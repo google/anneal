@@ -343,6 +343,18 @@ a.toc-entry:focus-visible .toc-title {
   font-style: italic;
 }
 
+.field-reports a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+.field-reports a:hover,
+.field-reports a:focus-visible {
+  text-decoration-thickness: 2px;
+}
+
 .guidebook {
   box-sizing: border-box;
   --library-lettering-bottom: none;

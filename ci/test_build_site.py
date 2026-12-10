@@ -732,6 +732,39 @@ class RealZolaBuildTests(unittest.TestCase):
                     ).read_text(encoding="utf-8")
                     self.assertIn(f"{base_url}/acknowledgments/", idx)
                     self.assertIn(f"{base_url}/blog/", idx)
+                    toc_match = re.search(
+                        r'<nav class="toc"[^>]*>.*?</nav>', idx, re.DOTALL
+                    )
+                    self.assertIsNotNone(
+                        toc_match, "missing TOC nav in index.html"
+                    )
+                    assert toc_match is not None
+                    toc_html = toc_match.group(0)
+                    for expected_entry in (
+                        "Preface", "Field Reports", "Promise", "Guidebook"
+                    ):
+                        self.assertIn(expected_entry, toc_html)
+                    self.assertNotIn("Blog", toc_html)
+                    self.assertNotIn('href="#field-reports"', toc_html)
+                    self.assertRegex(
+                        toc_html,
+                        rf'<a class="toc-entry" href="{re.escape(base_url)}/blog/">'
+                        r'\s*<span class="toc-title">Field Reports</span>',
+                    )
+                    field_reports_match = re.search(
+                        r'<section id="field-reports"[^>]*>.*?</section>',
+                        idx,
+                        re.DOTALL,
+                    )
+                    self.assertIsNotNone(
+                        field_reports_match,
+                        "missing #field-reports section in index.html",
+                    )
+                    assert field_reports_match is not None
+                    self.assertIn(
+                        f'<p><a href="{base_url}/blog/">Coming Soon</a></p>',
+                        field_reports_match.group(0),
+                    )
                     self.assertIn(f'href="{base_url}/blog/atom.xml"', idx)
                     self.assertIn(f'href="{base_url}/blog/rss.xml"', idx)
                     self.assertIn(f'href="{base_url}/blog/atom.xml"', blog)
