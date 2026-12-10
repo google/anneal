@@ -417,7 +417,14 @@ pub struct Huge([u8; 1 << 60], [u8; 1 << 60]); pub fn bad_huge_struct(x: &Huge) 
 pub fn bad_ref_raw_float(x: &*const f64) -> &*const f64 { x }
 pub fn bad_ref_raw_dyn(x: &*const dyn Debug) -> &*const dyn Debug { x }
 pub fn bad_generic<T>(x: T) -> T { x } pub fn bad_lt_bound<'a: 'b, 'b>(x: &'a u8) -> &'b u8 { x }
-pub fn bad_closure(x: u8) -> u8 { let f = |y: u8| y + 1; f(x) }
+pub struct NonCopy(pub u8);
+pub fn ok_closure_fn(x: u8) -> u8 { let f = |y: u8| y.wrapping_add(1); f(x) }
+pub fn ok_closure_fnmut(x: u8, mut y: u8) -> u8 { let mut f = move |a: u8| { y = y.wrapping_add(a); y }; f(x) }
+pub fn ok_closure_fnonce_borrow(x: u8, y: u8) -> u8 { let n = NonCopy(x); let f = || { let m = n; m.0.wrapping_add(y) }; f() }
+pub fn bad_closure(v: Vec<u8>) -> usize { let f = move || v.len(); f() }
+pub fn bad_closure_borrow_fn(x: u8, y: u8) -> u8 { let f = |a: u8| a.wrapping_add(y); f(x) }
+pub fn bad_closure_ret(y: u8) -> impl Fn(u8) -> u8 { move |x| x.wrapping_add(y) }
+pub fn bad_closure_nested(y: u8) -> u8 { let a = move || y; let b = move || a(); b() }
 pub fn bad_dyn(d: &dyn Debug) -> &dyn Debug { d }
 pub async fn bad_async() -> u32 { 1 }
 #[repr(u8)] pub enum DropEnum { A = 0, B = 1 }
@@ -483,6 +490,9 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_mixed_struct",
         "ok_ref_struct_plus_raw_ptr",
         "ok_raw_struct_plus_ref",
+        "ok_closure_fn",
+        "ok_closure_fnmut",
+        "ok_closure_fnonce_borrow",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
@@ -557,7 +567,10 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             ],
         ),
         ("ty_param_const_generic", &["bad_generic", "bad_lt_bound"]),
-        ("ty_closure_or_fnptr", &["bad_closure"]),
+        (
+            "ty_closure_or_fnptr",
+            &["bad_closure", "bad_closure_borrow_fn", "bad_closure_ret", "bad_closure_nested"],
+        ),
         ("ty_dyn_trait_object", &["bad_dyn", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
         ("trait_objects_and_vtables", &["bad_dyn", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
         ("cast_transmute_and_box_as_raw_ptr", &["bad_raw_str_const_to_mut"]),
@@ -657,7 +670,8 @@ pub fn bad_ptr_eq(p: *const u8, q: *const u8) -> bool { p == q } pub fn ok_subsl
 pub fn ok_place_mention(r: &u8) { let _ = *r; } pub fn bad_place_mention_slice(s: &[u8]) { match *s { _ => () } }
 pub fn helper() {} pub fn bad_fn_cast() -> *const () { helper as *const () }
 pub fn bad_unsize_wrap(w: &WrapUnsize<[u8; 2]>) -> &WrapUnsize<[u8]> { w } pub fn ok_enum_agg(b: bool) -> Tag { if b { Tag::A } else { Tag::B } }
-pub fn bad_clo_agg(x: u8) -> u8 { let _c = move || x; x }
+pub fn ok_clo_agg(x: u8) -> u8 { let _c = move || x; x }
+pub fn bad_clo_agg(v: Vec<u8>) -> usize { let _c = move || v; 0 }
 pub unsafe fn ok_ptr_rw_copy_swap(s: *const u8, d: *mut u8, o: *mut u8) -> u8 { unsafe { let v = core::ptr::read(s); core::ptr::write(d, v); core::ptr::copy(s, d, 1); core::ptr::swap(d, o); v } }
 pub unsafe fn bad_ptr_read_volatile(p: *const u8) -> u8 { unsafe { core::ptr::read_volatile(p) } }
 pub unsafe fn bad_union_acc(u: &U) -> u8 { unsafe { u.a } } pub fn bad_static_const() -> &'static u8 { &ST }
@@ -683,6 +697,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_isize_ptr",
         "ok_expose",
         "ok_subslice",
+        "ok_clo_agg",
     ]
     .into_iter()
     .for_each(ok);
@@ -1048,7 +1063,14 @@ pub fn bad_rec_partial_eq_ne(a: &RecNode, b: &RecNode) -> bool { *a != *b }
 pub fn ok_tc_call(x: u8) -> u8 { helper_tc(x) }
 pub fn bad_ext_tc_call(o: Option<u8>) -> u8 { o.expect("x") }
 pub fn bad_fnptr_call(f: fn(u8) -> u8, x: u8) -> u8 { f(x) }
-pub fn bad_closure_call(x: u8) -> u8 { let c = |y: u8| y + 1; c(x) }
+pub struct NonCopyCall(pub u8);
+pub fn ok_closure_fn_call(x: u8, y: u8) -> u8 { let c = move |a: u8| a.wrapping_add(y); c(x) }
+pub fn ok_closure_fnmut_call(x: u8, mut y: u8) -> u8 { let mut c = move |a: u8| { y = y.wrapping_add(a); y }; c(x) }
+pub fn ok_closure_fnonce_call(x: u8) -> u8 { let s = NonCopyCall(x); let c = move || { let t = s; t.0 }; c() }
+pub fn ok_closure_fnonce_borrow_call(x: u8, y: u8) -> u8 { let s = NonCopyCall(x); let c = || { let t = s; t.0.wrapping_add(y) }; c() }
+pub fn bad_closure_call(v: Vec<u8>) -> usize { let c = move || v.len(); c() }
+pub fn bad_closure_borrow_fn_call(x: u8, y: u8) -> u8 { let c = |a: u8| a.wrapping_add(y); c(x) }
+pub fn bad_dyn_fn_call(f: &dyn Fn(u8) -> u8, x: u8) -> u8 { f(x) }
 pub fn bad_dyn_call(d: &dyn DynTr) -> u8 { d.ping() }
 pub fn bad_ext_ffi(x: u32) -> u32 { ext_fn(x) }
 pub unsafe fn bad_ext_div() -> ! { unsafe { ext_div() } }
@@ -1124,7 +1146,7 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let gen_wrap_callees = &get("ok_gen_wrap_calls").intra_crate_callees;
@@ -1145,6 +1167,19 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
         .expect("missing ZcSplitByteSlice::split_at_unchecked");
     assert!(zc_split.direct_blockers.is_empty() && zc_split.direct_admissible, "{zc_split:?}");
     assert!(get("ok_zc_copy_unchecked").direct_admissible);
+    for n in [
+        "ok_closure_fn_call",
+        "ok_closure_fnmut_call",
+        "ok_closure_fnonce_call",
+        "ok_closure_fnonce_borrow_call",
+    ] {
+        assert!(get(n).transitive_admissible, "{n}: {:?}", get(n).transitive_blockers);
+        assert!(
+            get(n).intra_crate_callees.iter().any(|c| c.contains("{closure#")),
+            "{n} missing closure callee: {:?}",
+            get(n).intra_crate_callees
+        );
+    }
     for ty_name in ["FmtEmpty", "FmtUnit", "FmtOrder"] {
         let dbg_fn = rep
             .functions
@@ -1233,8 +1268,11 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
             "bad_open_gen_call bad_alias_gen_call bad_open_gen_wrap_ne bad_local_trait_gen",
         ),
         ("term_call_track_caller", "bad_ext_tc_call"),
-        ("term_call_closure_or_fnptr", "bad_fnptr_call bad_closure_call"),
-        ("term_call_dyn_trait", "bad_dyn_call"),
+        (
+            "term_call_closure_or_fnptr",
+            "bad_fnptr_call bad_closure_call bad_closure_borrow_fn_call",
+        ),
+        ("term_call_dyn_trait", "bad_dyn_call bad_dyn_fn_call"),
         ("term_call_extern_ffi", "bad_ext_ffi"),
         ("term_call_diverging_other_unsupported", "bad_ext_div bad_panic_fmt"),
         ("cast_transmute_and_box_as_raw_ptr", "bad_transmute"),
@@ -1296,6 +1334,37 @@ pub fn bad_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmp
     assert!(has(rb, "core_ptr_ops_unmodeled") && !has(rb, sb));
     let uw = x.lib("pub fn p(x: u8) -> u8 { assert!(x != 0); x }\n", &[]);
     assert!(has(&uw.functions[0].direct_blockers, "term_call_diverging_other_unsupported"));
+    let xtrait = x.lib(
+        "#![feature(fn_traits, unboxed_closures)]\n\
+         pub fn ok_fn_via_fnmut(x: u8, y: u8) -> u8 {\n\
+             let mut f = move |a: u8| a.wrapping_add(y);\n\
+             core::ops::FnMut::call_mut(&mut f, (x,))\n\
+         }\n\
+         pub fn ok_fn_via_fnonce(x: u8, y: u8) -> u8 {\n\
+             let f = move |a: u8| a.wrapping_add(y);\n\
+             core::ops::FnOnce::call_once(f, (x,))\n\
+         }\n\
+         pub fn ok_fnmut_via_fnonce(x: u8, mut y: u8) -> u8 {\n\
+             let f = move |a: u8| { y = y.wrapping_add(a); y };\n\
+             core::ops::FnOnce::call_once(f, (x,))\n\
+         }\n\
+         pub fn bad_drop_once_shim(v: Vec<u8>) -> usize {\n\
+             let f = move || v.len();\n\
+             core::ops::FnOnce::call_once(f, ())\n\
+         }\n",
+        &["-Cpanic=abort"],
+    );
+    let xget = |n: &str| xtrait.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in ["ok_fn_via_fnmut", "ok_fn_via_fnonce", "ok_fnmut_via_fnonce"] {
+        assert!(xget(n).direct_blockers.is_empty(), "{n}: {:?}", xget(n));
+        assert_eq!(xget(n).transitive_blockers, ["crate_gate_feature_flags"], "{n}: {:?}", xget(n));
+        assert!(
+            xget(n).intra_crate_callees.iter().any(|c| c.contains("{closure#")),
+            "{n}: {:?}",
+            xget(n).intra_crate_callees
+        );
+    }
+    assert!(has(&xget("bad_drop_once_shim").direct_blockers, "term_call_closure_or_fnptr"));
 }
 
 #[test]

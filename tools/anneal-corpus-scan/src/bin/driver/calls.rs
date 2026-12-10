@@ -907,6 +907,76 @@ pub(super) fn walk_call<'tcx>(
     let resolved = (!gargs.has_param() && !gargs.has_aliases())
         .then(|| ty::Instance::try_resolve(tcx, tenv, did, gargs).ok().flatten())
         .flatten();
+    let dest_proj = !dest.projection.is_empty();
+    // Static `Fn::call`, `FnMut::call_mut`, and `FnOnce::call_once` calls on
+    // resolved crate-local static closures (including `(Fn, FnMut)` reborrows
+    // and drop-free `ClosureOnceShim` adapters) lower directly to the closure
+    // body in `extract/closures.rs#closure_call`.
+    if let Some(trait_did) = tcx.trait_of_assoc(did)
+        && let Some(trait_kind) = tcx.fn_trait_kind_from_def_id(trait_did)
+        && let Some(self_ty) = gargs.types().next()
+        && let ty::Closure(closure_def, closure_args) = *self_ty.kind()
+    {
+        if dest_proj {
+            blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+        }
+        let mono = TypingEnv::fully_monomorphized();
+        let norm_self = tcx
+            .try_normalize_erasing_regions(mono, ty::Unnormalized::new(self_ty))
+            .unwrap_or(self_ty);
+        let ckind = closure_args.as_closure().kind_ty().to_opt_closure_kind();
+        let has_ptr_or_ref = classify::ty_has_ptr_or_ref_leaf(tcx, norm_self, &mut Vec::new(), 0);
+        let args_ok = args.len() == 2
+            && !classify::mentions_closure(dest.ty(&body.local_decls, tcx).ty)
+            && match *args[1].node.ty(&body.local_decls, tcx).kind() {
+                ty::Tuple(elems) => {
+                    matches!(args[1].node, mir::Operand::Move(_))
+                        || (matches!(args[1].node, mir::Operand::Constant(_)) && elems.is_empty())
+                }
+                _ => false,
+            };
+        let resolved_ok = match (ckind, trait_kind, resolved) {
+            (
+                Some(ty::ClosureKind::Fn),
+                ty::ClosureKind::Fn | ty::ClosureKind::FnMut,
+                Some(ty::Instance { def: ty::InstanceKind::Item(d), .. }),
+            )
+            | (
+                Some(ty::ClosureKind::FnMut),
+                ty::ClosureKind::FnMut,
+                Some(ty::Instance { def: ty::InstanceKind::Item(d), .. }),
+            )
+            | (
+                Some(ty::ClosureKind::FnOnce),
+                ty::ClosureKind::FnOnce,
+                Some(ty::Instance { def: ty::InstanceKind::Item(d), .. }),
+            ) => d == closure_def,
+            (
+                Some(ty::ClosureKind::Fn | ty::ClosureKind::FnMut),
+                ty::ClosureKind::FnOnce,
+                Some(ty::Instance {
+                    def: ty::InstanceKind::ClosureOnceShim { call_once, track_caller: false },
+                    args: rargs,
+                }),
+            ) => call_once == did && rargs.len() == 2,
+            _ => false,
+        };
+        let closure_ok = classify::is_static_closure_def(tcx, closure_def)
+            && !norm_self.has_non_region_param()
+            && !norm_self.has_non_region_infer()
+            && !norm_self.references_error()
+            && !norm_self.needs_drop(tcx, mono)
+            && norm_self.is_freeze(tcx, mono)
+            && norm_self.is_unpin(tcx, mono)
+            && !(has_ptr_or_ref && ckind != Some(ty::ClosureKind::FnOnce))
+            && args_ok
+            && resolved_ok;
+        if closure_ok && let Some(local_def) = closure_def.as_local() {
+            rec.callees.insert(local_def.local_def_index.as_u32());
+            return;
+        }
+        return blk(rec, "term_call_closure_or_fnptr");
+    }
     let eff = match resolved {
         Some(inst) => match inst.def {
             ty::InstanceKind::Item(d) => d,
@@ -923,7 +993,6 @@ pub(super) fn walk_call<'tcx>(
     };
     let resolved_item =
         matches!(resolved, Some(ty::Instance { def: ty::InstanceKind::Item(_), .. }));
-    let dest_proj = !dest.projection.is_empty();
     if eff.is_local() {
         if is_trait && resolved.is_none() {
             if dest_proj {

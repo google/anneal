@@ -854,11 +854,11 @@ materialized:
 ### Static, non-escaping closures
 
 `trusted/rustc-capture/` admits a closure whose every call resolves at compile
-time to its own body and whose value never leaves the body that builds it,
-without altering `Trusted.MirAst` or `Trusted.MirSemantics`
-(`extract/closures.rs`). A closure's value is only its captured variables
-(upvars), and calling it runs the one MIR body its definition owns, so it
-lowers to existing constructs:
+time to its own body and whose value stays inside the body that builds it or
+monomorphized crate-local generic callees, without altering `Trusted.MirAst` or
+`Trusted.MirSemantics` (`extract/closures.rs`). A closure's value is only its
+captured variables (upvars), and calling it runs the one MIR body its
+definition owns, so it lowers to existing constructs:
 
 - **Type and value:** a closure type lowers to a synthetic `MirTy.struct_` of
   its upvar types, keyed by the closure's path. `rustc` lays a closure out as a
@@ -866,21 +866,29 @@ lowers to existing constructs:
   capture takes the size, alignment, and field offsets from `tcx.layout_of`
   and checks each upvar's model layout against `rustc`'s, as for tuples.
   `Rvalue::Aggregate(AggregateKind::Closure, upvars)` lowers to the struct
-  aggregate of the upvar operands, and the closure body's `(*_1).k` reads
-  field `k`. Upvars must be owned data, so by-reference captures are refused,
-  as are closures that capture closures and closures with drop glue
-  (`needs_drop`).
+  aggregate of the upvar operands, and the closure body's `(*_1).k` (or `_1.k`
+  for `FnOnce`) reads field `k`. Owned-data upvars are admitted for all closure
+  kinds (`Fn`, `FnMut`, `FnOnce`); 1-level borrowed-reference and raw-pointer
+  upvars (`try_new_synthetic_ptr_or_ref`) are admitted for `FnOnce` closures
+  (whose body takes `_1: C` by value, matching `map_split`-style borrowing
+  closures), while borrowing `Fn`/`FnMut` closures (which require `&C`/`&mut C`
+  to a pointer-bearing struct, outside Profile v2), interior-mutable
+  (`!Freeze`), `!Unpin`, closure-capturing, and drop-glue (`needs_drop`)
+  closures stay refused.
 - **Calls:** a `Fn::call`, `FnMut::call_mut`, or `FnOnce::call_once` call whose
   `Self` type is the closure lowers to a direct `TerminatorKind.call` of the
-  closure body. The trait's closure kind must equal the closure's own kind, the
-  call must resolve (`Instance::try_resolve`) to `InstanceKind::Item` of the
-  closure with the closure's own arguments, and the environment operand must
-  have the body's first parameter type (`closure_env_ty`: `&C`, `&mut C`, or
-  `C`). A `Fn` closure called through `FnMut`, and every `ClosureOnceShim`
-  (a `Fn`/`FnMut` closure called through `FnOnce`), stay refused. The `Fn*`
-  traits use the `rust-call` ABI, whose last argument is a tuple of the
-  closure's parameters, while the closure body takes them as separate locals
-  after the environment (`spread_arg` is `None`). Miri's `init_fn_call`
+  closure body across all six valid `(closure_kind, trait_kind)` pairs:
+  same-kind calls (`(Fn, Fn)`, `(FnMut, FnMut)`, `(FnOnce, FnOnce)`) pass the
+  environment directly; `(Fn, FnMut)` reborrows `&mut C` to `&C` through a
+  fresh local in `ClosureTemps`; and `(Fn, FnOnce)` / `(FnMut, FnOnce)`
+  (`InstanceKind::ClosureOnceShim { call_once, track_caller: false }`, verified
+  drop-free) move `env: C` into a fresh local and borrow `&C` / `&mut C` in
+  `ClosureTemps` (eliding the shim's post-call drop, which is a no-op when
+  `!C.needs_drop`). Invalid kind pairs, `track_caller` shims, drop-glue shims,
+  and adapters that would form an unsupported `&C`/`&mut C` local stay refused.
+  The `Fn*` traits use the `rust-call` ABI, whose last argument is a tuple of
+  the closure's parameters, while the closure body takes them as separate
+  locals after the environment (`spread_arg` is `None`). Miri's `init_fn_call`
   untuples a `rust-call` caller's last argument into its fields
   (`fn_arg_project_field` keeps copies as copies and in-place moves in place).
   Capture admits the tuple operand only as `move t` of a fresh temporary: `t`
@@ -911,13 +919,17 @@ lowers to existing constructs:
   stay refused.
 - **No escape:** in every captured body, a local whose type mentions a closure
   must have type `C`, `&C`, or `&mut C`; the return local never may, and an
-  argument local only may when it is a closure body's own environment. Only
-  `Use`, `Ref`, and the closure's own aggregate may read a closure value, so
-  casts (`ClosureFnPointer`, unsizing to `dyn Fn*`), raw borrows, and storing a
-  closure inside another aggregate are refused, and a call whose operands or
-  callee arguments mention a closure must be one of the `Fn*` calls above, so
-  passing a closure (or a reference to one) to any other function, generic or
-  not, is refused.
+  argument local only may when it is a closure body's own environment or a
+  parameter of a monomorphized crate-local generic instance. Only `Use`, `Ref`,
+  and the closure's own aggregate may read a closure value, so casts
+  (`ClosureFnPointer`, unsizing to `dyn Fn*`), raw borrows, and storing a
+  closure inside another aggregate are refused. A call whose operands or
+  callee arguments mention a closure must have a non-closure destination and be
+  either one of the returning `Fn*` calls above or a returning call to a
+  monomorphized crate-local generic function or trait impl method (keyed with
+  span-free `{closure@<path>}` instance identities); passing a closure to
+  external functions, diverging calls, tail calls, or indirect calls stays
+  refused.
 
 Together these make the lowering exact: the closure value never reaches code
 that could call it indirectly or reinterpret it, every call of it executes the

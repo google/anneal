@@ -703,7 +703,7 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
-    closures::check_closure_escapes(tcx, def, body)?;
+    closures::check_closure_escapes(tcx, def, instance, body)?;
     atomic::check_body(tcx, body)?;
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.

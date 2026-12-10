@@ -4,15 +4,15 @@
   "anneal_repo": "google/anneal",
   "rust_toolchain": "1.98.0-nightly (f8a08b688 2026-05-30) [rustc commit f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1]",
   "lean_toolchain": "leanprover/lean4:v4.35.0",
-  "total_constructs": 106,
+  "total_constructs": 107,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 61,
+    "SUPPORTED_END_TO_END": 62,
     "FAIL_CLOSED_REFUSED": 40,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
   "oracle_coverage_counts": {
-    "RUSTC_AND_MIRI": 76,
+    "RUSTC_AND_MIRI": 77,
     "RUSTC_ONLY": 10,
     "ANNEAL_MODEL_ONLY": 16,
     "NONE": 4
@@ -20,7 +20,7 @@
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
     "PROFILE_V2_CANARY_ONLY": 17,
-    "NO_CORRESPONDENCE_PROOF": 24,
+    "NO_CORRESPONDENCE_PROOF": 25,
     "NOT_APPLICABLE": 45
   },
   "categories": {
@@ -816,7 +816,7 @@
     {
       "id": "term_call_indirect_dyn_closure_generic_external_ffi",
       "mir_family": "TerminatorKind",
-      "variant": "Call(indirect fn ptr / dyn Trait / Fn closure / generic callee / external crate / extern FFI / #[track_caller])",
+      "variant": "Call(indirect fn ptr / dyn Trait / dynamic or unmodeled Fn closure / generic callee / external crate / extern FFI / #[track_caller])",
       "primary_category": "unsafe_ops",
       "secondary_categories": [
         "scalars_control_flow",
@@ -857,7 +857,7 @@
           "category": "scalars_control_flow",
           "unsafe_class": "none",
           "oracle_coverage": "RUSTC_AND_MIRI",
-          "desc": "Indirect fn-pointer or Fn/FnMut/FnOnce closure call"
+          "desc": "Indirect fn-pointer or dynamic/unmodeled closure call (static local Fn/FnMut/FnOnce closures admitted in closure_static_fn_call_v2)"
         },
         {
           "sub_id": "term_call_dyn_trait",
@@ -1163,7 +1163,7 @@
     {
       "id": "rvalue_aggregate_supported",
       "mir_family": "Rvalue",
-      "variant": "Aggregate(Tuple | Array | Range/RangeTo/RangeFrom<usize> | Option<T> | Ordering | CrateLocalStruct | CrateLocalEnum/Result) & Repeat",
+      "variant": "Aggregate(Tuple | Array | Range/RangeTo/RangeFrom<usize> | Option<T> | Ordering | CrateLocalStruct | CrateLocalEnum/Result | StaticClosure) & Repeat",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "enums_unions_layout"
@@ -1174,7 +1174,7 @@
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "PROFILE_V2_CANARY_ONLY",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/rvalues.rs#rvalue",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/rvalues.rs#rvalue; trusted/rustc-capture/src/extract/closures.rs#closure_aggregate",
       "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRvalueV2",
       "atomic_subcodes": [],
       "source_variants": [
@@ -1203,7 +1203,7 @@
     {
       "id": "rvalue_aggregate_closure_coroutine_rawptr_union_enum",
       "mir_family": "Rvalue",
-      "variant": "Aggregate(Closure | Coroutine | CoroutineClosure | RawPtr | Union | unmodeled Enum)",
+      "variant": "Aggregate(unmodeled Closure | Coroutine | CoroutineClosure | RawPtr | Union | unmodeled Enum)",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [
         "async_await",
@@ -2060,7 +2060,7 @@
     {
       "id": "ty_fnptr_fndef_closure_dyn_trait_coroutine_foreign",
       "mir_family": "TyKind",
-      "variant": "FnDef | FnPtr | Closure | Coroutine | CoroutineWitness | Dynamic (dyn Trait) | Foreign (extern type) | Bound | Placeholder",
+      "variant": "FnDef | FnPtr | unmodeled/escaping Closure | Coroutine | CoroutineWitness | Dynamic (dyn Trait) | Foreign (extern type) | Bound | Placeholder (static local closures admitted in closure_static_fn_call_v2)",
       "primary_category": "memory_refs_slices",
       "secondary_categories": [
         "scalars_control_flow",
@@ -2081,7 +2081,7 @@
           "category": "scalars_control_flow",
           "unsafe_class": "none",
           "oracle_coverage": "RUSTC_AND_MIRI",
-          "desc": "Closure, FnDef, or FnPtr type in local_decls"
+          "desc": "Unmodeled/escaping closure, FnDef, or FnPtr type in local_decls"
         },
         {
           "sub_id": "ty_coroutine_witness",
@@ -2563,6 +2563,25 @@
       "correspondence_tier": "NOT_APPLICABLE",
       "rustc_capture_ref": "trusted/rustc-capture/src/capture/lowering.rs#record_local_body",
       "lean_semantics_ref": "none (refused in trusted/rustc-capture/src/capture/lowering.rs SelectedUnit and Crate scopes before Lean)",
+      "atomic_subcodes": [],
+      "source_variants": []
+    },
+    {
+      "id": "closure_static_fn_call_v2",
+      "mir_family": "TerminatorKind",
+      "variant": "Static non-escaping closures (Fn/FnMut/FnOnce direct calls, Fn-via-FnMut reborrow, drop-free ClosureOnceShim, owned upvars and FnOnce ptr/ref upvars, and monomorphized crate-local generic closure passing)",
+      "primary_category": "scalars_control_flow",
+      "secondary_categories": [
+        "memory_refs_slices"
+      ],
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
+      "capture_lean_mismatch": false,
+      "unsafe_class": "none",
+      "oracle_coverage": "RUSTC_AND_MIRI",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/closures.rs#check_static_closure_def,closure_ty,closure_aggregate,closure_call,closure_body_signature,check_closure_escapes",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#evalCallV2; trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRefRvalueV2,evalRvalueV2",
       "atomic_subcodes": [],
       "source_variants": []
     }

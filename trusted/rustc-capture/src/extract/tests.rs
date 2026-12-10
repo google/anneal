@@ -1448,3 +1448,37 @@ pub struct PlainB(pub u32);
         assert!(err.contains("distinct lowered types"), "{err}");
     });
 }
+
+#[test]
+fn closure_ty_refuses_interior_mutable_under_tree_borrows() {
+    let src = r#"
+extern crate core;
+pub fn selected(y: u32) -> u32 {
+    let c = core::cell::Cell::new(y);
+    let f = move || c.get();
+    f()
+}
+"#;
+    crate::family::lower::tests::run_unit_tcx("closure_non_freeze_tb", src, |tcx| {
+        let def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "selected")
+            .expect("find selected");
+        let body = tcx.mir_built(def).borrow();
+        let closure_ty = body
+            .local_decls
+            .iter()
+            .map(|d| d.ty)
+            .find(|t| matches!(t.kind(), rustc_middle::ty::Closure(..)))
+            .expect("find closure local type");
+        let err = super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+            super::ty(tcx, closure_ty)
+        })
+        .expect_err("interior-mutable closure must fail closed under TreeBorrowsV3");
+        assert!(
+            err.contains("interior-mutable closures are unsupported"),
+            "unexpected error: {err}"
+        );
+    });
+}

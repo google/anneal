@@ -13,12 +13,13 @@ use std::collections::BTreeSet;
 
 use anneal_corpus_scan::RawFunctionInput;
 use rustc_abi::{Primitive, TagEncoding, Variants};
-use rustc_hir::LangItem;
+use rustc_hir::{LangItem, def::DefKind};
 use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
     mir,
     ty::{self, Ty, TyCtxt, TypeVisitableExt, TypingEnv},
 };
-use rustc_span::def_id::DefId;
+use rustc_span::def_id::{DefId, LocalDefId};
 
 use crate::{blk, ctfe};
 
@@ -424,7 +425,79 @@ pub(super) fn local_struct_generics_ok<'tcx>(
 /// leaf (transitively through structs, arrays, tuples, or `Option`), mirroring
 /// `Trusted.MirSemantics.tyHasPtrOrRefLeafV2` without looping on recursive
 /// definitions.
-fn ty_has_ptr_or_ref_leaf<'tcx>(
+/// Whether `t` mentions any `ty::Closure` anywhere in its type tree.
+pub(super) fn mentions_closure(t: Ty<'_>) -> bool {
+    t.walk().any(|a| a.as_type().is_some_and(|inner| matches!(inner.kind(), ty::Closure(..))))
+}
+
+/// If `t` is a plain closure value `C`, `&C`, or `&mut C`, return the inner
+/// closure `DefId`.
+pub(super) fn plain_closure_def(t: Ty<'_>) -> Option<DefId> {
+    match *t.kind() {
+        ty::Closure(def, _) => Some(def),
+        ty::Ref(_, pt, _) => match *pt.kind() {
+            ty::Closure(def, _) => Some(def),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Mirror `extract/closures.rs::check_static_closure_def`: a plain local
+/// (non-coroutine) closure without `#[track_caller]`, nested only in other
+/// such closures inside a crate-local function/method with at most lifetime
+/// generics and no predicates.
+pub(super) fn is_static_closure_def(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    const CLOSURE_SYNTHETIC_PARAMS: usize = 3;
+    let Some(mut cur) = def.as_local() else {
+        return false;
+    };
+    loop {
+        if tcx.def_kind(cur) != DefKind::Closure
+            || tcx.is_coroutine(cur.to_def_id())
+            || !matches!(
+                tcx.type_of(cur).instantiate_identity().skip_norm_wip().kind(),
+                ty::Closure(..)
+            )
+        {
+            return false;
+        }
+        let gens = tcx.generics_of(cur);
+        if gens.own_params.len() != CLOSURE_SYNTHETIC_PARAMS
+            || gens
+                .own_params
+                .iter()
+                .any(|p| !matches!(p.kind, ty::GenericParamDefKind::Type { .. }))
+            || !tcx.predicates_of(cur).predicates.is_empty()
+        {
+            return false;
+        }
+        let parent = tcx.local_parent(cur);
+        match tcx.def_kind(parent) {
+            DefKind::Closure => cur = parent,
+            DefKind::Fn | DefKind::AssocFn => {
+                let mut g = Some(parent.to_def_id());
+                while let Some(gd) = g {
+                    let gs = tcx.generics_of(gd);
+                    if gs
+                        .own_params
+                        .iter()
+                        .any(|p| !matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+                        || !tcx.predicates_of(gd).predicates.is_empty()
+                    {
+                        return false;
+                    }
+                    g = gs.parent;
+                }
+                break;
+            }
+            _ => return false,
+        }
+    }
+    !tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
+}
+
+pub(super) fn ty_has_ptr_or_ref_leaf<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
     visiting: &mut Vec<DefId>,
@@ -458,6 +531,14 @@ fn ty_has_ptr_or_ref_leaf<'tcx>(
             });
             visiting.pop();
             found
+        }
+        ty::Closure(_, args) => {
+            let mono = TypingEnv::fully_monomorphized();
+            args.as_closure().upvar_tys().iter().any(|u| {
+                let norm =
+                    tcx.try_normalize_erasing_regions(mono, ty::Unnormalized::new(u)).unwrap_or(u);
+                ty_has_ptr_or_ref_leaf(tcx, norm, visiting, next)
+            })
         }
         _ => false,
     }
@@ -633,7 +714,66 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                 }
             }
             ty::Adt(adt, args) => self.check_adt(t, adt, args, ctx, in_handle, next),
-            ty::FnDef(..) | ty::FnPtr(..) | ty::Closure(..) | ty::CoroutineClosure(..) => {
+            ty::Closure(def, _args) => {
+                if !is_static_closure_def(self.tcx, def)
+                    || t.has_non_region_param()
+                    || t.has_non_region_infer()
+                    || t.references_error()
+                    || !matches!(ctx, TyCtx::Local | TyCtx::Ref { .. })
+                {
+                    blk(self.rec, "ty_closure_or_fnptr");
+                    return;
+                }
+                let mono = TypingEnv::fully_monomorphized();
+                let t_norm = self
+                    .tcx
+                    .try_normalize_erasing_regions(mono, ty::Unnormalized::new(t))
+                    .unwrap_or(t);
+                let ty::Closure(_, norm_args) = *t_norm.kind() else {
+                    blk(self.rec, "ty_closure_or_fnptr");
+                    return;
+                };
+                let cargs = norm_args.as_closure();
+                let Some(ckind) = cargs.kind_ty().to_opt_closure_kind() else {
+                    blk(self.rec, "ty_closure_or_fnptr");
+                    return;
+                };
+                if t_norm.needs_drop(self.tcx, mono)
+                    || !t_norm.is_freeze(self.tcx, mono)
+                    || !t_norm.is_unpin(self.tcx, mono)
+                    || !self
+                        .tcx
+                        .layout_of(mono.as_query_input(t_norm))
+                        .is_ok_and(|l| !l.is_uninhabited())
+                {
+                    blk(self.rec, "ty_closure_or_fnptr");
+                    return;
+                }
+                let upvars = cargs.upvar_tys();
+                if upvars.iter().any(mentions_closure) {
+                    blk(self.rec, "ty_closure_or_fnptr");
+                    return;
+                }
+                let has_ptr_or_ref =
+                    ty_has_ptr_or_ref_leaf(self.tcx, t_norm, &mut self.visiting.clone(), 0);
+                if has_ptr_or_ref {
+                    if ckind != ty::ClosureKind::FnOnce {
+                        blk(self.rec, "ty_closure_or_fnptr");
+                    }
+                    if ctx != TyCtx::Local {
+                        blk(self.rec, B_MIXED);
+                    }
+                }
+                let fctx = if has_ptr_or_ref { TyCtx::PtrOrRefStructField } else { TyCtx::Owned };
+                for upvar in upvars.iter() {
+                    let norm_u = self
+                        .tcx
+                        .try_normalize_erasing_regions(mono, ty::Unnormalized::new(upvar))
+                        .unwrap_or(upvar);
+                    self.check(norm_u, fctx, false, next);
+                }
+            }
+            ty::FnDef(..) | ty::FnPtr(..) | ty::CoroutineClosure(..) => {
                 blk(self.rec, "ty_closure_or_fnptr");
             }
             ty::Coroutine(..) | ty::CoroutineWitness(..) => blk(self.rec, "ty_coroutine_witness"),
@@ -902,10 +1042,12 @@ pub(super) fn has_ty_blockers<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 
 pub(super) fn classify_body<'tcx>(
     tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
     body: &mir::Body<'tcx>,
     rec: &mut RawFunctionInput,
 ) -> ExemptPtrLocals {
     let exempt = collect_exempt_ptr_locals(tcx, body);
+    let own_closure = (tcx.def_kind(def) == DefKind::Closure).then(|| def.to_def_id());
     let mut cls = TyClassifier {
         tcx,
         rec,
@@ -917,6 +1059,20 @@ pub(super) fn classify_body<'tcx>(
     for (lid, decl) in body.local_decls.iter_enumerated() {
         cls.visiting.clear();
         cls.is_sig = lid.as_usize() <= body.arg_count;
+        if mentions_closure(decl.ty) {
+            let idx = lid.as_usize();
+            let plain_ok = match plain_closure_def(decl.ty) {
+                Some(_) if idx == 0 => false,
+                Some(cdef) if (1..=body.arg_count).contains(&idx) => {
+                    idx == 1 && own_closure == Some(cdef)
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if !plain_ok {
+                blk(cls.rec, "ty_closure_or_fnptr");
+            }
+        }
         if exempt.promoted_box.contains(&lid) {
             cls.has_heap_handle = true;
             if let ty::RawPtr(pt, _) = *decl.ty.kind() {

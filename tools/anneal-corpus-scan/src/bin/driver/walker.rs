@@ -1150,6 +1150,29 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                             self.blk(AGG_B);
                         }
                     }
+                    mir::AggregateKind::Closure(def, args) => {
+                        let mono = TypingEnv::fully_monomorphized();
+                        let closure_raw = ty::Ty::new_closure(self.tcx, *def, args);
+                        let norm = self
+                            .tcx
+                            .try_normalize_erasing_regions(mono, ty::Unnormalized::new(closure_raw))
+                            .unwrap_or(closure_raw);
+                        let ok = classify::is_static_closure_def(self.tcx, *def)
+                            && !norm.has_non_region_param()
+                            && !norm.has_non_region_infer()
+                            && !norm.references_error()
+                            && !norm.needs_drop(self.tcx, mono)
+                            && norm.is_freeze(self.tcx, mono)
+                            && norm.is_unpin(self.tcx, mono)
+                            && !args
+                                .as_closure()
+                                .upvar_tys()
+                                .iter()
+                                .any(classify::mentions_closure);
+                        if !ok {
+                            self.blk(AGG_B);
+                        }
+                    }
                     _ => self.blk(AGG_B),
                 }
             }
