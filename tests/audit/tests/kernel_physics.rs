@@ -130,9 +130,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   (`Anneal.CppEquiv`, `Anneal.PureLift.CppBridge`,
 ///   `Anneal.SafeTwin.Refines`, and `Anneal.SafeTwin.SymBridge`) out of
 ///   `theory/` removes 7 `_sparseCasesOn` splitters.
-/// - `524 -> 515`: adding `MirTy.fnDef`/`MirTy.fnPtr` while factoring
-///   `mirTyEqExact` through `mirTyEqExactStep` + `mirTyTag` constructor-tag
-///   pre-filtering removes 9 `_sparseCasesOn` splitters net (verified by
+/// - `524 -> 499`: replacing the diagonal sparse match in
+///   `Anneal.MirSymExec.TyEq.mirTyEqExact` with canonical head-key dispatch
+///   (`MirTyHead`) while adding `MirTy.dynTrait`/`MirTy.dynMetadata`,
+///   `Val.dynPtr`/`Val.dynMeta`, and Tree Borrows profile v3 removes 25
+///   `_sparseCasesOn` splitters net across the bundled theory (verified by
 ///   `kernel_physics_census.lean`).
 /// - `499 -> 500`: adding `MirTy.fmtFormatter` and `CoreCallOp.fmtWriteStr`
 ///   adds 1 `_sparseCasesOn` splitter across the bundled theory (verified by
@@ -140,7 +142,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `500 -> 503`: adding `&mut str`/range, uninhabited/overaligned enum, and
 ///   float negation/comparison semantics adds 3 `_sparseCasesOn` splitters
 ///   across the bundled theory (verified by `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 503;
+/// - `503 -> 501`: adding `MirTy.fnDef`/`MirTy.fnPtr`/`MirTy.union_`,
+///   `Rvalue.aggregateUnion`/`Rvalue.aggregateRawPtr`, and function-pointer
+///   comparisons removes 2 `_sparseCasesOn` splitters net across the bundled
+///   theory (observed by `bundled_theory_kernel_physics_ratchet`).
+const MAX_SPARSE_CASES_ON: usize = 501;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

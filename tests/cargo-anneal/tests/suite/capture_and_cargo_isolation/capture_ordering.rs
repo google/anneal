@@ -75,7 +75,13 @@ fn verify_runs_real_capture_before_spec_or_proof_audit_error() {
         &staged,
         &["--request", r2_path.to_str().unwrap(), "--artifacts", art2.to_str().unwrap()],
     );
-    expect_failed(&run2, 1, "unsupported", Some("capture"), "unsupported type: dyn [");
+    expect_failed(
+        &run2,
+        1,
+        "unsupported",
+        Some("capture"),
+        "marker-only trait objects without a principal trait are unsupported",
+    );
     assert!(!art2.join("capture/Captured.lean").exists());
 }
 

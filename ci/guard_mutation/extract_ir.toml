@@ -561,12 +561,12 @@ description = "check_binary_types requires matching operand types for float comp
 anchor = """
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             if l_ty == r_ty
-                && matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. })
+                && matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. } | Ty::FnPtr { .. })
                 && *dst_ty == Ty::Bool
             {"""
 replacement = """
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            if matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. })
+            if matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. } | Ty::FnPtr { .. })
                 && *dst_ty == Ty::Bool
             {"""
 unit_test_name = "ir::tests::body_places::float_unary_and_binary_type_checks"

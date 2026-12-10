@@ -412,10 +412,9 @@ fn ty_contains_raw_ptr(v: &Value) -> bool {
         Some("box") => v.get("pointee").is_some_and(ty_contains_raw_ptr),
         Some("rec_adt") => v.get("defn").is_some_and(ty_contains_raw_ptr),
         Some(
-            "bool" | "int" | "non_zero" | "float" | "simd" | "fn_def" | "fn_ptr" | "overflow_pair" | "unit"
-            | "never"
-            | "char" | "str" | "fmt_formatter" | "ordering" | "enum" | "ref" | "slice"
-            | "rec_self",
+            "bool" | "int" | "non_zero" | "float" | "simd" | "fn_def" | "fn_ptr" | "overflow_pair"
+            | "unit" | "never" | "char" | "str" | "fmt_formatter" | "ordering" | "enum" | "ref"
+            | "slice" | "rec_self",
         ) => false,
         _ => false,
     }

@@ -76,7 +76,8 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/validate.rs#L864-L871
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/projection.rs#L411-L413
             mir::ProjectionElem::OpaqueCast(target) => {
-                return Err(format!("unsupported place projection `OpaqueCast({target:?})` in `{place:?}`: \
+                return Err(format!(
+                    "unsupported place projection `OpaqueCast({target:?})` in `{place:?}`: \
                      analysis-only projection removed by PostAnalysisNormalize before \
                      Runtime(PostCleanup)"
                 ));
@@ -93,7 +94,8 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
                 return Err(format!(
                     "unsupported place projection `UnwrapUnsafeBinder({inner:?})` in \
                      `{place:?}`: #![feature(unsafe_binders)] is incomplete and unvalidated \
-                     in rustc_const_eval"));
+                     in rustc_const_eval"
+                ));
             }
         }
     }

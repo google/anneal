@@ -429,7 +429,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | str | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | str | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | simd _ _ _ => cases h
     | .recAdt i₁ d₁ => fun t₂ h => by
       cases t₂ with
       | recAdt i₂ d₂ =>
@@ -544,7 +544,7 @@ mutual
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
       | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | str
-      | dynTrait _ | dynMetadata _ | fmtFormatter => cases h
+      | dynTrait _ | dynMetadata _ | fmtFormatter | union_ _ _ | fnDef _ | fnPtr _ => cases h
     | .fnDef i₁ => fun t₂ h => by
       cases t₂ with
       | fnDef i₂ =>
@@ -553,7 +553,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | union_ _ _ | str | dynTrait _ | dynMetadata _ | fmtFormatter | fnPtr _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | union_ _ _ | str | dynTrait _ | dynMetadata _ | fmtFormatter | fnPtr _ | simd _ _ _ => cases h
     | .fnPtr i₁ => fun t₂ h => by
       cases t₂ with
       | fnPtr i₂ =>
@@ -562,7 +562,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | union_ _ _ | str | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | union_ _ _ | str | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | simd _ _ _ => cases h
     | .unsupported => fun t₂ h => by
       cases t₂ <;> first | rfl | cases h
 
