@@ -8,7 +8,7 @@ This file may not be copied, modified, or distributed except according to
 those terms.
 -->
 
-# Experimental Incubator (`experimental/`)
+# Experimental Prototypes
 
 > [!NOTE]
 > **Experimental incubator — not audited, not shipped.**
@@ -16,13 +16,9 @@ those terms.
 > repository verification gates, release archives, and release notes. It must
 > not be depended upon by any code outside its own slug directory.
 
-`experimental/<slug>/` hosts public-safe spikes, multi-pillar harnesses, solver
-prototypes, early frontends, and candidate benchmarks on `main` so they can be
-developed and tested locally against `HEAD` without blocking core refactors.
-
 ## Required layout
 
-Each experiment lives in `experimental/<slug>/` (lowercase `kebab-case`) with:
+Each experiment lives in `experimental/<slug>/` (lower `kebab-case`) with:
 
 - **`EXPERIMENT.toml`:**
   ```toml
