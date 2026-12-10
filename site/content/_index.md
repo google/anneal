@@ -33,7 +33,17 @@ page = "61"
 href = "#guidebook"
 
 [[extra.toc]]
+title = "Interactive Tour"
+page = "→"
+path = "@/tour/_index.md"
+
+[[extra.toc]]
+title = "Playground"
+page = "→"
+path = "@/play/_index.md"
+
+[[extra.toc]]
 title = "Blog"
-page = "blog"
+page = "→"
 path = "@/blog/_index.md"
 +++

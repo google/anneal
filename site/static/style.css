@@ -555,6 +555,26 @@ a.toc-entry:focus-visible .toc-title {
   font-size: inherit;
 }
 
+/* Editorial bookplate syntax palette for Zola Markdown code blocks (`style = "class"`),
+   aligned with the interactive CodeMirror 6 and read-only specimen palette (WCAG-AA >= 6:1). */
+pre.giallo.z-code {
+  color: #1c1b18;
+  background: #faf9f6;
+}
+
+.z-code .z-1 { color: #7a4419; }
+.z-code .z-2,
+.z-code .z-3 { color: #2a5d3b; }
+.z-code .z-4,
+.z-code .z-5 { color: #625e55; font-style: italic; }
+.z-code .z-6 { color: #234c75; }
+.z-code .z-7 { color: #9e2a1c; font-weight: 700; }
+.z-code .z-8 { color: #8f2d1b; font-weight: 600; }
+.z-code .z-9 { color: #5b3e7a; font-weight: 600; }
+.z-code .z-b { font-weight: 700; }
+.z-code .z-i { font-style: italic; }
+.z-code .z-u { text-decoration: underline; }
+
 .prose-page blockquote {
   margin: 1.15em 0;
   padding: 0.25em 1rem;

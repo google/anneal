@@ -126,13 +126,27 @@ class DocsWorkflowStaticCases:
             for i, s in enumerate(build_steps)
             if s.get("name") == "Build Anneal landing page"
         )
+        wasm_idx = next(
+            i
+            for i, s in enumerate(build_steps)
+            if s.get("name")
+            == "Build Tier-1 Wasm kernels and stage Tier-2 release assets"
+        )
         upload_idx = next(
             i
             for i, s in enumerate(build_steps)
             if s.get("uses", "").startswith("actions/upload-pages-artifact@")
         )
         self.assertLess(install_idx, site_idx)
-        self.assertLess(site_idx, upload_idx)
+        self.assertLess(site_idx, wasm_idx)
+        self.assertLess(wasm_idx, upload_idx)
+
+        wasm_step = build_steps[wasm_idx]
+        self.assertIn("site/wasm/scripts/gen_site_assets.py", wasm_step["run"])
+        self.assertIn("--fetch-tier2-release", wasm_step["run"])
+        self.assertIn("ci/check_site_specimens.py", wasm_step["run"])
+        self.assertNotIn("--allow-missing-tier2", wasm_step["run"])
+        self.assertNotIn("${{", wasm_step["run"])
 
         site_step = build_steps[site_idx]
         self.assertIsNone(site_step.get("working-directory"))

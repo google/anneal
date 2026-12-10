@@ -16,3 +16,7 @@ description = "Formal verification and optimization for Rust programs in Lean 4.
 # non-blog pages never pollute subscribers' blog feeds.
 generate_feeds = false
 feed_filenames = ["atom.xml", "rss.xml"]
+
+[markdown.highlighting]
+style = "class"
+theme = "github-light"

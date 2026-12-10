@@ -732,6 +732,8 @@ class RealZolaBuildTests(unittest.TestCase):
                     ).read_text(encoding="utf-8")
                     self.assertIn(f"{base_url}/acknowledgments/", idx)
                     self.assertIn(f"{base_url}/blog/", idx)
+                    self.assertIn(f"{base_url}/tour/", idx)
+                    self.assertIn(f"{base_url}/play/", idx)
                     self.assertIn(f'href="{base_url}/blog/atom.xml"', idx)
                     self.assertIn(f'href="{base_url}/blog/rss.xml"', idx)
                     self.assertIn(f'href="{base_url}/blog/atom.xml"', blog)
@@ -739,6 +741,24 @@ class RealZolaBuildTests(unittest.TestCase):
                     self.assertIn("No posts published yet", blog)
                     self._validate_blog_feeds(
                         out_dir, base_url, expected_entries=0
+                    )
+                    self.assertTrue((out_dir / "tour" / "index.html").is_file())
+                    self.assertTrue(
+                        (out_dir / "tour" / "all" / "index.html").is_file()
+                    )
+                    self.assertTrue(
+                        (
+                            out_dir / "tour" / "catching-ub" / "index.html"
+                        ).is_file()
+                    )
+                    self.assertTrue(
+                        (
+                            out_dir / "tour" / "inside-a-proof" / "index.html"
+                        ).is_file()
+                    )
+                    self.assertTrue((out_dir / "play" / "index.html").is_file())
+                    self.assertTrue(
+                        (out_dir / "specimens" / "index.json").is_file()
                     )
                     self.assertIn(f'href="{base_url}/"', ack)
                     self.assertIn(
@@ -789,7 +809,8 @@ class RealZolaBuildTests(unittest.TestCase):
                 'description = "Verifying Atom & RSS entry stability."\n'
                 'authors = ["Anneal Team"]\n'
                 "+++\n\n"
-                "Body with **HTML**, `a < b && b > c`, and `]]>`.\n",
+                "Body with **HTML**, `a < b && b > c`, and `]]>`.\n\n"
+                "```rust\npub fn add_one(x: usize) -> usize { x + 1 }\n```\n",
                 encoding="utf-8",
             )
             out_dir = td_path / "out"
@@ -818,6 +839,8 @@ class RealZolaBuildTests(unittest.TestCase):
             self.assertNotIn("No posts published yet", blog_idx)
             self.assertIn("Anneal Team", post_html)
             self.assertIn("<strong>HTML</strong>", post_html)
+            self.assertIn('class="giallo z-code"', post_html)
+            self.assertIn('<span class="z-', post_html)
 
             atom_root, rss_root = self._validate_blog_feeds(
                 out_dir, base_url, expected_entries=1
@@ -856,8 +879,11 @@ class RealZolaBuildTests(unittest.TestCase):
             rss_content = item.findtext("content:encoded", namespaces=RSS_NS)
             assert rss_content is not None
             self.assertIn("<strong>HTML</strong>", rss_content)
-            self.assertNotIn("acknowledgments", ET.tostring(atom_root, encoding="unicode"))
-            self.assertNotIn("acknowledgments", ET.tostring(rss_root, encoding="unicode"))
+            atom_xml = ET.tostring(atom_root, encoding="unicode")
+            rss_xml = ET.tostring(rss_root, encoding="unicode")
+            for excluded in ("acknowledgments", "/tour/", "/play/"):
+                self.assertNotIn(excluded, atom_xml)
+                self.assertNotIn(excluded, rss_xml)
 
 
 if __name__ == "__main__":

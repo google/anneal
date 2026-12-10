@@ -267,6 +267,32 @@ jobs:
             --base-url "${PAGES_BASE_URL%/}" \
             --output-dir "${GITHUB_WORKSPACE}/target/pages"
 
+      - name: Build Tier-1 Wasm kernels and stage Tier-2 release assets
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/site-wasm
+          TIER2_CACHE_DIR: ${{ runner.temp }}/tier2-cache
+        run: |
+          set -euo pipefail
+          RUST_STABLE="$(
+            python3 -I -B -c 'import tomllib; print(tomllib.load(open("ci/pins/rust-toolchains.toml", "rb"))["stable"])'
+          )"
+          rustup toolchain install "${RUST_STABLE}" --profile minimal --target wasm32-unknown-unknown
+          for crate_dir in site/wasm/crates/core site/wasm/crates/conron site/wasm/crates/nanoda site/wasm/crates/spec-lower; do
+            cargo "+${RUST_STABLE}" build \
+              --manifest-path "${crate_dir}/Cargo.toml" \
+              --target wasm32-unknown-unknown \
+              --release
+          done
+          python3 -I -B site/wasm/scripts/gen_site_assets.py \
+            --wasm-target-dir "${CARGO_TARGET_DIR}" \
+            --out-dir "${GITHUB_WORKSPACE}/target/site-assets" \
+            --fetch-tier2-release \
+            --tier2-cache-dir "${TIER2_CACHE_DIR}"
+          mkdir -p "${GITHUB_WORKSPACE}/target/pages/assets"
+          cp -R "${GITHUB_WORKSPACE}/target/site-assets/assets/." "${GITHUB_WORKSPACE}/target/pages/assets/"
+          python3 -I -B ci/check_site_specimens.py \
+            --built-dir "${GITHUB_WORKSPACE}/target/pages"
+
       - name: Assemble GitHub Pages output
         run: |
           set -euo pipefail
