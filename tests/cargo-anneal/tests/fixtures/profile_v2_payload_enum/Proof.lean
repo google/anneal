@@ -570,14 +570,16 @@ private theorem rv_binop {bl : List MirTy} {locals l1 l2 : List LocalSlot}
   have hGen : ∀ op' : BinOp, op' = .eq ∨ op' = .gt ∨ op' = .add →
       evalRvalueV2 bl locals mem dstTy (.binaryOp op' lhs rhs) =
         (match evalPrimitiveOperandV2 bl locals mem lhs with
-         | .error k => .error k
          | .ok (lVal, locals1, mem1) =>
            match evalPrimitiveOperandV2 bl locals1 mem1 rhs with
            | .error k => .error k
            | .ok (rVal, locals2, mem2) =>
              match evalBinOp op' lVal rVal with
              | .error k => .error k
-             | .ok res => .ok (res, locals2, mem2)) := by
+             | .ok res => .ok (res, locals2, mem2)
+         | .error .unsupported =>
+           evalFloatBinOpRvalueV2 bl locals mem dstTy op' lhs rhs
+         | .error k => .error k) := by
     intro op' h
     cases h with
     | inl h => subst h; rfl

@@ -141,7 +141,7 @@ pub fn over_a8_stride_and_size() -> u32 {
 pub fn over_zst_load_at_offset(off: u32) -> u32 {
     let buf = Buf16([0u8; 16]);
     let p = unsafe { (&raw const buf as *const u8).add(off as usize) as *const OverZst };
-    let v: OverZst = unsafe { *p };
+    let v: OverZst = unsafe { core::ptr::read(p) };
     match v {
         OverZst::Only => 77 + (core::mem::size_of::<OverZst>() as u32),
     }
