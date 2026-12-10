@@ -123,17 +123,25 @@ fn non_null_as_mut_ptr<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::T
 /// - `cast::<U>(self) -> NonNull<U>` (`:499-502`) is
 ///   `transmute(self.as_ptr() as *mut U)`, and `as_ptr(self) -> *mut T`
 ///   (`:398-404`) is `mem::transmute::<Self, *mut T>(self)`. Both keep the
-///   address and provenance, so on the `*mut T` model of `NonNull<T>` they are
-///   exactly `<*mut T>::cast::<U>` (`CoreCallOp::PtrCast { mutability: Mut }`,
-///   whose sized-target check refuses `as_ptr` on `NonNull<[T]>`). A non-null
-///   input yields a non-null output.
+///   address, provenance, and (for wide `as_ptr`) metadata, so on the `*mut T`
+///   model of `NonNull<T>` they lower to
+///   `CoreCallOp::PtrCast { mutability: Mut }` (admitting thin-to-thin,
+///   slice/str wide-to-thin, and same-pointee slice/str wide-to-wide
+///   `as_ptr`). A non-null input yields a non-null output.
 /// - `new_unchecked(ptr: *mut T) -> Self` (`:230-239`) asserts
 ///   `!ptr.is_null()` under `check_language_ub` and transmutes; its documented
 ///   null case is "undefined behavior" (`:213-218`). It lowers to
 ///   `CoreCallOp::NonNullNewUnchecked`, which is UB in the model on null.
+/// - `NonNull::<[T]>::slice_from_raw_parts(data: NonNull<T>, len: usize)`
+///   (`:1445-1448`) returns `Self` via
+///   `Self::new_unchecked(ptr::slice_from_raw_parts_mut(data.as_ptr(), len))`.
+///   On the `*mut T` model of `NonNull<T>`, it preserves `data`'s address,
+///   provenance, and non-nullness and attaches `len` metadata, lowering to
+///   `CoreCallOp::PtrSliceFromRawParts { mutability: Mut, elem }` for
+///   `is_sized_no_ref` element types `T`.
 ///
 /// `NonNull::new` (an `Option<NonNull<T>>`, refused as a nested `NonNull`),
-/// `dangling`, `slice_from_raw_parts`, and every other method stay refused.
+/// `dangling`, and every other method stay refused.
 /// So do `From<&T>`/`From<&mut T>` and `from_ref`/`from_mut`: a body holding
 /// both a reference and a `NonNull` (a raw pointer in the model) is already
 /// refused because Profile v2 does not model pointer aliasing
@@ -157,6 +165,22 @@ pub(in crate::extract) fn non_null_core_call_op<'tcx>(
         }
         "core::ptr::non_null::NonNull::<T>::new_unchecked" => {
             pointee().map(|pointee| ir::CoreCallOp::NonNullNewUnchecked { pointee })
+        }
+        "core::ptr::non_null::NonNull::<[T]>::slice_from_raw_parts" => {
+            if fn_args.len() != 1 {
+                Err(format!("unexpected type arguments in {path}"))
+            } else {
+                pointee().and_then(|elem| {
+                    if !elem.is_sized_no_ref() {
+                        Err(format!("unsupported {path} slice element type {elem:?}"))
+                    } else {
+                        Ok(ir::CoreCallOp::PtrSliceFromRawParts {
+                            mutability: ir::Mutability::Mut,
+                            elem,
+                        })
+                    }
+                })
+            }
         }
         _ => return None,
     })

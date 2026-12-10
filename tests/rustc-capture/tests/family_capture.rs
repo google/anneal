@@ -3983,6 +3983,10 @@ pub fn nn_as_ptr<T>(p: NonNull<T>) -> *mut T {
     p.as_ptr()
 }
 
+pub fn nn_as_ptr_slice<T>(p: NonNull<[T]>) -> *mut [T] {
+    p.as_ptr()
+}
+
 pub fn ptr_is_null_const<T>(p: *const T) -> bool {
     p.is_null()
 }
@@ -4040,7 +4044,12 @@ pub fn bad_zeroed_box<T>() -> Box<T> {
     unsafe { core::mem::zeroed() }
 }
 
-pub fn bad_nn_as_ptr_slice<T>(p: NonNull<[T]>) -> *mut [T] {
+pub struct DstWrap<T> {
+    pub head: u8,
+    pub tail: [T],
+}
+
+pub fn bad_nn_as_ptr_dst<T>(p: NonNull<DstWrap<T>>) -> *mut DstWrap<T> {
     p.as_ptr()
 }
 
@@ -4137,6 +4146,7 @@ pub fn bad_req_const_loop<const N: usize>() {
             ),
             ("nn_cast", "nn_cast", tcx.mk_args(&[tcx.types.u32.into(), tcx.types.u8.into()])),
             ("nn_as_ptr", "nn_as_ptr", tcx.mk_args(&[tcx.types.u32.into()])),
+            ("nn_as_ptr_slice", "nn_as_ptr_slice", tcx.mk_args(&[tcx.types.u16.into()])),
             ("ptr_is_null_const", "ptr_is_null_const", tcx.mk_args(&[tcx.types.u32.into()])),
             ("ptr_is_null_mut", "ptr_is_null_mut", tcx.mk_args(&[tcx.types.u16.into()])),
             ("ptr_is_aligned_const", "ptr_is_aligned_const", tcx.mk_args(&[tcx.types.u32.into()])),
@@ -4176,7 +4186,7 @@ pub fn bad_req_const_loop<const N: usize>() {
         for (bad_name, needle) in [
             ("bad_zeroed_open_nn", "null NonNull"),
             ("bad_zeroed_box", "unsupported open core::mem::zeroed"),
-            ("bad_nn_as_ptr_slice", "unsized"),
+            ("bad_nn_as_ptr_dst", "not owned data"),
             ("bad_split_at_struct", "isSizedNoRefV2Ty"),
         ] {
             let err = lower_family(tcx, find_local_fn(tcx, bad_name))

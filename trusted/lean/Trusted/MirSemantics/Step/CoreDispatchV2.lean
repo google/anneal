@@ -265,7 +265,12 @@ signature, and any mismatch is `.unsupported`.
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so it reads no element and is
   admitted for every slice element type `refValidInMem` admits. Lean also
   re-validates the `&[T]` argument, which is conservative: a reference passed
-  to a function is considered live.
+  to a function is considered live. On raw slice pointers (`*const [T]` /
+  `*mut [T]`), `.sliceLen` models `<*const [T]>::len` and `<*mut [T]>::len`
+  (`library/core/src/ptr/const_ptr.rs:1459-1461`,
+  `library/core/src/ptr/mut_ptr.rs:1736-1738`, same pin), which return
+  `ptr::metadata(self)` directly without dereferencing, alignment, or
+  `refValidInMem` checks (even on null or dangling raw slice pointers).
 - `.sliceAsPtr elem` / `.sliceAsMutPtr elem`: `<[T]>::as_ptr(&self) -> *const T`
   and `<[T]>::as_mut_ptr(&mut self) -> *mut T`
   (`library/core/src/slice/mod.rs:722-760`, same pin):
@@ -462,11 +467,12 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn as_bytes(&self) -> &[u8] {
   >     unsafe { mem::transmute(self) }
   > }"
-- `.ptrCast`: preserves raw pointer address and provenance across thin-to-thin
-  and wide-to-thin (dropping slice metadata) `*const T -> *const U`
-  (`.shared`) or `*mut T -> *mut U` (`.mut`) casts to a sized pointee `U`
-  without dereferencing, matching `library/core/src/ptr/const_ptr.rs:48-50`
-  and `library/core/src/ptr/mut_ptr.rs:31-33` (same pin):
+- `.ptrCast`: preserves raw pointer address and provenance across thin-to-thin,
+  wide-to-thin (dropping slice/`str` metadata), and same-pointee slice/`str`
+  wide-to-wide `*const T -> *const U` (`.shared`) or `*mut T -> *mut U` (`.mut`)
+  casts without dereferencing, matching
+  `library/core/src/ptr/const_ptr.rs:48-50` and
+  `library/core/src/ptr/mut_ptr.rs:31-33` (same pin):
 
   > "pub const fn cast<U>(self) -> *const U { self as _ }"
   > "pub const fn cast<U>(self) -> *mut U { self as _ }"
@@ -508,6 +514,11 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
       | .error k => .error k
       | .ok () =>
         .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩)
+  | .sliceLen, [(.rawPtr _ (.slice elem), .slicePtr _ len)] =>
+    if !MirTy.beq dstTy (.int .isize false) || !isSupportedV2PointeeTy elem then
+      .error .unsupported
+    else
+      .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩)
   | .sliceAsPtr elem, [(.ref .shared (.slice argElem), .slicePtr p len)] =>
     if !MirTy.beq elem argElem || !MirTy.beq dstTy (.rawPtr .shared elem) ||
         isUnsizedTy elem || !isSupportedV2PointeeTy elem ||
@@ -991,15 +1002,24 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   | .ptrCast reqMut, [(.rawPtr argMut argPt, argVal)] =>
     match dstTy with
     | .rawPtr dstMut dstPt =>
-      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut then
         .error .unsupported
       else
-        match argPt, argVal with
-        | .slice _, .slicePtr p _ => .ok (.ptr p)
-        | _, .ptr p =>
-          if isUnsizedTy argPt then .error .unsupported else .ok (.ptr p)
-        | _, _ => .error .unsupported
+        match argPt, argVal, dstPt with
+        | .slice elem, .slicePtr p len, .slice dstElem =>
+          if isUnsizedTy elem || !MirTy.beq elem dstElem then
+            .error .unsupported
+          else
+            .ok (.slicePtr p len)
+        | .str, .slicePtr p len, .str =>
+          .ok (.slicePtr p len)
+        | .slice elem, .slicePtr p _, _ =>
+          if isUnsizedTy elem || isUnsizedTy dstPt then .error .unsupported else .ok (.ptr p)
+        | .str, .slicePtr p _, _ =>
+          if isUnsizedTy dstPt then .error .unsupported else .ok (.ptr p)
+        | _, .ptr p, _ =>
+          if isUnsizedTy argPt || isUnsizedTy dstPt then .error .unsupported else .ok (.ptr p)
+        | _, _, _ => .error .unsupported
     | _ => .error .unsupported
   | .nonNullNewUnchecked pointee, [(.rawPtr .mut argPt, argV)] =>
     if !MirTy.beq pointee argPt || !MirTy.beq dstTy (.rawPtr .mut pointee) ||
@@ -1010,6 +1030,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         match isUnsizedTy pointee, pointee, argV with
         | false, _, .ptr p => some p
         | true, .slice _, .slicePtr p _ => some p
+        | true, .str, .slicePtr p _ => some p
         | _, _, _ => none
       match dataPtr? with
       | none => .error .unsupported
@@ -1601,6 +1622,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       match execCoreCallOp st1.mem op args dstTy with
       | .error k => (.fault k, .none, st1)
       | .ok v => (.ok v st1.mem, .none, st1)
+  | .sliceLen, [(.rawPtr _ (.slice _), .slicePtr _ _)], _ :: _ =>
+    execPure .none
   | .sliceAsPtr elem, [(.ref .shared (.slice argElem), .slicePtr p len)], t0 :: _ =>
     if !MirTy.beq elem argElem then (.fault .unsupported, .none, st)
     else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>

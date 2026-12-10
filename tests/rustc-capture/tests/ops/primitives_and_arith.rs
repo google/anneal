@@ -291,6 +291,7 @@ fn unmodeled_projections_tuples_casts_and_operators_fail_closed() {
             b"pub fn selected(a: u32, b: u32) -> Option<u32> { a.checked_add(b) }\n",
         ),
         ("slice_index_projection", b"pub fn selected(s: &[u8], i: usize) -> u8 { s[i] }\n"),
+        ("raw_slice_len_core_call", b"pub fn selected(p: *const [u8]) -> usize { p.len() }\n"),
     ];
     for (name, source) in v2_admitted_cases {
         let fixture = Capture::new(source);
@@ -321,8 +322,10 @@ fn unmodeled_projections_tuples_casts_and_operators_fail_closed() {
             "unsupported cast Transmute",
         ),
         (
-            "raw_slice_len_core_call_unsupported",
-            b"pub fn selected(p: *const [u8]) -> usize { p.len() }\n",
+            "raw_ptr_read_volatile_core_call_unsupported",
+            b"pub unsafe fn selected(p: *const u8) -> u8 {\n\
+                  unsafe { core::ptr::read_volatile(p) }\n\
+              }\n",
             "unsupported",
         ),
     ];

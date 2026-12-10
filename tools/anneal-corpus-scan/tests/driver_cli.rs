@@ -1089,7 +1089,8 @@ pub unsafe fn bad_zeroed_opt_box() -> Option<Box<u8>> { unsafe { core::mem::zero
 pub unsafe fn bad_zeroed_tuple() -> (u8, u16) { unsafe { core::mem::zeroed() } }
 pub fn bad_size_of_val_range(r: &RangeFrom<usize>) -> usize { core::mem::size_of_val(r) }
 pub fn bad_size_of_val_ptr(p: &*const u8) -> usize { core::mem::size_of_val(p) }
-pub fn bad_ptr_cast_str(p: *const str) -> *const u8 { p.cast::<u8>() }
+pub fn ok_ptr_cast_str(p: *const str) -> *const u8 { p.cast::<u8>() }
+pub fn ok_raw_slice_len(a: *const [u8], b: *mut [u32]) -> usize { a.len() + b.len() }
 pub fn bad_unit_clone() { ().clone() }
 pub fn bad_opt_box_is_some(o: Option<Box<u8>>) -> bool { o.is_some() }
 pub fn bad_opt_vec_take(mut o: Option<Vec<u8>>) -> Option<Vec<u8>> { o.take() }
@@ -1183,7 +1184,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let gen_wrap_callees = &get("ok_gen_wrap_calls").intra_crate_callees;
@@ -1314,7 +1315,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
         ("term_call_diverging_other_unsupported", "bad_ext_div bad_panic_fmt"),
         ("cast_transmute_and_box_as_raw_ptr", "bad_transmute"),
         (sb, "bad_from_raw bad_from_raw_mut bad_slice_as_ptr bad_slice_as_mut_ptr"),
-        ("core_ptr_ops_unmodeled", "bad_ptr_dangling bad_nonnull_as_ptr bad_ptr_cast_str"),
+        ("core_ptr_ops_unmodeled", "bad_ptr_dangling bad_nonnull_as_ptr"),
         ("std_atomics_and_threads", "bad_atomic bad_atomic_as_ptr"),
         (
             eb,
@@ -1352,7 +1353,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     assert!(
         !has(&get("bad_atomic").direct_blockers, eb)
             && !has(&get("bad_atomic_as_ptr").direct_blockers, eb)
-            && !has(&get("bad_ptr_cast_str").direct_blockers, "ty_mut_str_bare_str_nonusize_range")
+            && !has(&get("ok_ptr_cast_str").direct_blockers, "ty_mut_str_bare_str_nonusize_range")
     );
     assert!(
         !has(&get("bad_local_trait_gen").transitive_blockers, "term_call_intra_unresolved_callee")

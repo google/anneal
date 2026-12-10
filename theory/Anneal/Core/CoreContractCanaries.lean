@@ -1645,12 +1645,34 @@ theorem canary_bytes_zeroed_size_of_val_str_and_cast :
     execCoreCallWithMem mem (.ptrCast .shared)
       [(.rawPtr .shared u16SliceTy, .slicePtr pU16Slice 3)] (.rawPtr .shared u8SliceTy) =
       .error .unsupported ∧
+    execCoreCallWithMem mem (.ptrCast .mut)
+      [(.rawPtr .mut u8SliceTy, .slicePtr pStr 3)] (.rawPtr .mut u8SliceTy) =
+      .ok (.slicePtr pStr 3, mem) ∧
+    execCoreCallWithMem mem (.ptrCast .mut)
+      [(.rawPtr .mut .str, .slicePtr pStr 3)] (.rawPtr .mut .str) =
+      .ok (.slicePtr pStr 3, mem) ∧
+    execCoreCallWithMem mem (.ptrCast .mut)
+      [(.rawPtr .mut .str, .slicePtr pStr 3)] (.rawPtr .mut canaryU8Ty) =
+      .ok (.ptr pStr, mem) ∧
+    execCoreCallWithMem mem (.nonNullNewUnchecked .str)
+      [(.rawPtr .mut .str, .slicePtr pStr 3)] (.rawPtr .mut .str) =
+      .ok (.slicePtr pStr 3, mem) ∧
+    execCoreCallWithMem mem (.nonNullNewUnchecked .str)
+      [(.rawPtr .mut .str, .slicePtr ⟨none, 0, .isize⟩ 3)] (.rawPtr .mut .str) =
+      .error .undefined ∧
+    execCoreCallWithMem mem .sliceLen
+      [(.rawPtr .mut u8SliceTy, .slicePtr ⟨none, 0, .isize⟩ 5)] canaryUsizeTy =
+      .ok (canaryUsizeVal 5, mem) ∧
+    execCoreCallWithMem mem .sliceLen
+      [(.rawPtr .shared u16SliceTy, .slicePtr pDangling 7)] canaryUsizeTy =
+      .ok (canaryUsizeVal 7, mem) ∧
     evalPtrToPtrCastV2 (.rawPtr .shared u16SliceTy) (.slicePtr pU16Slice 3)
       (.rawPtr .shared canaryU8Ty) = .ok (.ptr pU16Slice) ∧
     evalPtrToPtrCastV2 (.rawPtr .shared u16SliceTy) (.slicePtr pU16Slice 3)
       (.rawPtr .mut canaryU8Ty) = .error .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Canary: zero-sized `.struct_` and `.adtEnum` self-overlapping copies pass
 `checkAssignCopyHazardV2` while non-ZST `.struct_` self-overlapping copies

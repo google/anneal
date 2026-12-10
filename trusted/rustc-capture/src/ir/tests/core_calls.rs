@@ -1524,6 +1524,46 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         )
         .is_ok()
     );
+    let raw_const_u8_slice = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let raw_mut_u8_slice = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
+    let raw_const_str = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Str) };
+    // Same-pointee wide-to-wide `PtrCast` (e.g. `NonNull::<[u8]>::as_ptr`,
+    // `NonNull::<str>::as_ptr`) and `str` wide-to-thin `PtrCast` are admitted.
+    for (dst, arg, mutability) in [
+        (raw_mut_u8_slice.clone(), raw_mut_u8_slice.clone(), Mutability::Mut),
+        (raw_const_u16_slice.clone(), raw_const_u16_slice.clone(), Mutability::Shared),
+        (raw_mut_str.clone(), raw_mut_str.clone(), Mutability::Mut),
+        (raw_const_str.clone(), raw_const_str.clone(), Mutability::Shared),
+        (raw_mut_u8.clone(), raw_mut_str.clone(), Mutability::Mut),
+        (raw_const_u8.clone(), raw_const_str.clone(), Mutability::Shared),
+    ] {
+        assert!(call_body(dst, vec![arg], CoreCallOp::PtrCast { mutability }).is_ok());
+    }
+    assert_invalid_call(
+        "ptr_cast_unsized_dst_mismatch_slice_elem",
+        raw_const_u8_slice,
+        vec![raw_const_u16_slice.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+    assert_invalid_call(
+        "ptr_cast_unsized_dst_slice_to_str",
+        raw_mut_str.clone(),
+        vec![raw_mut_u8_slice.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Mut },
+    );
+    assert_invalid_call(
+        "ptr_cast_thin_to_unsized_dst",
+        raw_const_u16_slice,
+        vec![raw_const_u8.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
     assert_invalid_call(
         "ptr_cast_mut_mismatch",
         raw_const_u8,
@@ -1542,15 +1582,29 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) }],
         CoreCallOp::PtrCast { mutability: Mutability::Mut },
     );
-    assert_invalid_call(
-        "ptr_cast_unsized_dst",
-        raw_const_u16_slice.clone(),
-        vec![raw_const_u16_slice],
-        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+
+    // Raw-pointer `CoreCallOp::SliceLen` (`*const [T]::len` / `*mut [T]::len`).
+    let usize_ty_len = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    assert!(
+        call_body(usize_ty_len.clone(), vec![raw_mut_u8_slice.clone()], CoreCallOp::SliceLen)
+            .is_ok()
     );
+    assert!(
+        call_body(
+            usize_ty_len.clone(),
+            vec![Ty::RawPtr {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(u32_ty()) }),
+            }],
+            CoreCallOp::SliceLen,
+        )
+        .is_ok()
+    );
+    assert_invalid_call("slice_len_raw_str_rejected", usize_ty_len.clone(), vec![raw_mut_str.clone()], CoreCallOp::SliceLen);
+    assert_invalid_call("slice_len_raw_bad_dst", u32_ty(), vec![raw_mut_u8_slice], CoreCallOp::SliceLen);
 
     // `NonNull::new_unchecked(ptr: *mut T) -> NonNull<T>`, with `NonNull<T>`
-    // modeled as `*mut T`, for thin and slice pointees.
+    // modeled as `*mut T`, for thin, slice, and `str` pointees.
     let raw_mut = |pointee: Ty| Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(pointee) };
     let raw_const = |pointee: Ty| Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(pointee) };
     let u16_slice = Ty::Slice { elem: Box::new(u16_ty.clone()) };
@@ -1567,6 +1621,14 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
             raw_mut(u16_slice.clone()),
             vec![raw_mut(u16_slice.clone())],
             CoreCallOp::NonNullNewUnchecked { pointee: u16_slice },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut(Ty::Str),
+            vec![raw_mut(Ty::Str)],
+            CoreCallOp::NonNullNewUnchecked { pointee: Ty::Str },
         )
         .is_ok()
     );

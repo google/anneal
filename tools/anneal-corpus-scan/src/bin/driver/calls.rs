@@ -236,6 +236,18 @@ fn core_call_supported<'tcx>(
     const AB: &str = "term_call_alloc_vec_box";
     match path.as_str() {
         "core::slice::<impl [T]>::len" => slice_len_elem_ok(ta(0)?).then_some((SL, false)),
+        "core::ptr::const_ptr::<impl *const [T]>::len"
+        | "core::ptr::mut_ptr::<impl *mut [T]>::len" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let elem = ta(0)?;
+            let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
+            (sized
+                && !classify::has_ty_blockers(
+                    tcx,
+                    Ty::new_ptr(tcx, Ty::new_slice(tcx, elem), mutab),
+                ))
+            .then_some((SL, false))
+        }
         "core::slice::<impl [T]>::is_empty"
         | "core::slice::<impl [T]>::split_at"
         | "core::slice::<impl [T]>::split_at_mut" => {
@@ -514,7 +526,7 @@ fn core_call_supported<'tcx>(
         | "core::ptr::mut_ptr::<impl *mut T>::cast" => {
             let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
             let (src, dst) = (ta(0)?, ta(1)?);
-            let src_ok = matches!(*src.kind(), ty::Slice(_))
+            let src_ok = matches!(*src.kind(), ty::Slice(_) | ty::Str)
                 || tcx.layout_of(tenv.as_query_input(src)).is_ok_and(|l| !l.is_unsized());
             let dst_ok = tcx.layout_of(tenv.as_query_input(dst)).is_ok_and(|l| !l.is_unsized());
             (src_ok

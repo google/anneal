@@ -402,7 +402,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return op;
     }
     match path.as_str() {
-        "core::slice::<impl [T]>::len" => Ok(ir::CoreCallOp::SliceLen),
+        "core::slice::<impl [T]>::len"
+        | "core::ptr::const_ptr::<impl *const [T]>::len"
+        | "core::ptr::mut_ptr::<impl *mut [T]>::len" => Ok(ir::CoreCallOp::SliceLen),
         "core::slice::<impl [T]>::get_unchecked" => {
             let idx_ty = fn_args
                 .get(1)

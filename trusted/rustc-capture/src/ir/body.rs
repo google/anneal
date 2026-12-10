@@ -1972,6 +1972,11 @@ impl Body {
                                 &**pointee,
                                 Ty::Slice { elem: e } if e.is_sized_no_ref() || e.is_owned_data()
                             ) && dst_ty == usize_ty => {}
+                        (CoreCallOp::SliceLen, [Ty::RawPtr { pointee, .. }])
+                            if matches!(
+                                &**pointee,
+                                Ty::Slice { elem: e } if e.is_supported_v2_pointee()
+                            ) && dst_ty == usize_ty => {}
                         (
                             CoreCallOp::SliceAsPtr { elem },
                             [Ty::Ref {
@@ -2312,7 +2317,8 @@ impl Body {
                                 || matches!(
                                     pointee,
                                     Ty::Slice { elem } if elem.is_sized_no_ref()
-                                ))
+                                )
+                                || matches!(pointee, Ty::Str))
                             && dst_ty
                                 == Ty::RawPtr {
                                     mutability: Mutability::Mut,
@@ -2650,13 +2656,21 @@ impl Body {
                             CoreCallOp::PtrCast { mutability },
                             [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
                         ) if arg_mut == mutability
-                            && (arg_pt.is_sized() || matches!(&**arg_pt, Ty::Slice { .. }))
                             && matches!(
                                 &dst_ty,
                                 Ty::RawPtr {
                                     mutability: dst_mut,
-                                    pointee,
-                                } if dst_mut == mutability && pointee.is_sized()
+                                    pointee: dst_pt,
+                                } if dst_mut == mutability
+                                    && match (&**arg_pt, &**dst_pt) {
+                                        (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) => {
+                                            e1.is_sized() && e1 == e2
+                                        }
+                                        (Ty::Str, Ty::Str) => true,
+                                        (Ty::Slice { elem }, d) => elem.is_sized() && d.is_sized(),
+                                        (Ty::Str, d) => d.is_sized(),
+                                        (s, d) => s.is_sized() && d.is_sized(),
+                                    }
                             ) => {}
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },

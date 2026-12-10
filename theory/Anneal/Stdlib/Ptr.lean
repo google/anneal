@@ -298,7 +298,7 @@ theorem coreCall_ptrCast_thin (m : MemoryState)
   cases argPt with
   | slice _ | str => cases hSizedArg
   | _ =>
-    rw [hSizedArg, ite_bool_false rfl]
+    rw [hSizedArg, Bool.false_or, ite_bool_false rfl]
 
 /-- `CoreCallOp.ptrCast` on slice raw pointers (`*const [T]` / `*mut [T]`)
 drops length metadata and preserves the data `PtrVal`. -/
@@ -307,6 +307,7 @@ theorem coreCall_ptrCast_slice_as_ptr (m : MemoryState)
     (p : PtrVal) (len : UInt64)
     (hArgMut : Mutability.beq reqMut argMut = true)
     (hDstMut : Mutability.beq reqMut dstMut = true)
+    (hSizedElem : isUnsizedTy elem = false)
     (hSizedDst : isUnsizedTy dstPt = false) :
     execCoreCallOp m (.ptrCast reqMut)
         [(.rawPtr argMut (.slice elem), .slicePtr p len)]
@@ -315,7 +316,13 @@ theorem coreCall_ptrCast_slice_as_ptr (m : MemoryState)
   unfold execCoreCallOp specPtrCast
   dsimp only
   rw [hArgMut, hDstMut, hSizedDst]
-  rfl
+  simp only [Bool.not_true, Bool.false_or]
+  rw [ite_bool_false rfl]
+  cases dstPt with
+  | slice _ => cases hSizedDst
+  | _ =>
+    dsimp only
+    rw [hSizedElem, Bool.false_or, ite_bool_false rfl]
 
 /-- `CoreCallOp.ptrCast` fails closed with `.error .unsupported` on mismatched
 argument or destination mutability. -/

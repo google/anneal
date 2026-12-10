@@ -2458,9 +2458,16 @@ noncomputable def evalPtrToPtrCastTb (srcTy : MirTy) (srcVal : Val)
   | .rawPtr _ castPt, .rawPtr _ srcPt, .ptr p =>
     if isUnsizedTy srcPt || isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
   | .rawPtr _ (.slice castElem), .rawPtr _ (.slice srcElem), .slicePtr p len =>
-    if MirTy.beq srcElem castElem then .ok (.slicePtr p len) else .error .unsupported
-  | .rawPtr _ .str, .rawPtr _ .str, .slicePtr p len => .ok (.slicePtr p len)
+    if isUnsizedTy srcElem || isUnsizedTy castElem then .error .unsupported else .ok (.slicePtr p len)
+  | .rawPtr _ .str, .rawPtr _ (.slice srcElem), .slicePtr p len =>
+    if isUnsizedTy srcElem then .error .unsupported else .ok (.slicePtr p len)
   | .rawPtr _ castPt, .rawPtr _ (.slice _), .slicePtr p _ =>
+    if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
+  | .rawPtr _ (.slice castElem), .rawPtr _ .str, .slicePtr p len =>
+    if isUnsizedTy castElem then .error .unsupported else .ok (.slicePtr p len)
+  | .rawPtr _ .str, .rawPtr _ .str, .slicePtr p len =>
+    .ok (.slicePtr p len)
+  | .rawPtr _ castPt, .rawPtr _ .str, .slicePtr p _ =>
     if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
   | .rawPtr _ (.dynTrait castTid), .rawPtr _ (.dynTrait srcTid), .dynPtr p vtId =>
     if Nat.beq srcTid castTid then .ok (.dynPtr p vtId) else .error .unsupported
@@ -2764,6 +2771,9 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
         if !MirTy.beq dstTy (.int .isize false) then .error .unsupported
         else checkRef .shared .str (lenScalar len)
       | .rawPtr _ (.slice _), .slicePtr _ len =>
+        if !MirTy.beq dstTy (.int .isize false) then .error .unsupported
+        else .ok (lenScalar len, .none, ls1, ts1, st1)
+      | .rawPtr _ .str, .slicePtr _ len =>
         if !MirTy.beq dstTy (.int .isize false) then .error .unsupported
         else .ok (lenScalar len, .none, ls1, ts1, st1)
       | .ref srcMut (.dynTrait traitId), .dynPtr p vtId =>

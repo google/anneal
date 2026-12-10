@@ -5429,7 +5429,26 @@ fn eval_ptr_to_ptr_cast_v2(src_ty: &Ty, src_val: Val, cast_ty: &Ty) -> Result<Va
                         Ok(Val::SlicePtr { ptr, len })
                     }
                 }
-                (Ty::Slice { .. }, _) => {
+                (Ty::Slice { elem: src_elem }, Ty::Str) => {
+                    if src_elem.is_unsized() {
+                        Err(FaultDetail::unsupported(
+                            "wide PtrToPtr cast requires sized slice element type",
+                        ))
+                    } else {
+                        Ok(Val::SlicePtr { ptr, len })
+                    }
+                }
+                (Ty::Str, Ty::Slice { elem: cast_elem }) => {
+                    if cast_elem.is_unsized() {
+                        Err(FaultDetail::unsupported(
+                            "wide PtrToPtr cast requires sized slice element type",
+                        ))
+                    } else {
+                        Ok(Val::SlicePtr { ptr, len })
+                    }
+                }
+                (Ty::Str, Ty::Str) => Ok(Val::SlicePtr { ptr, len }),
+                (Ty::Slice { .. } | Ty::Str, _) => {
                     if cast_pt.is_unsized() {
                         Err(FaultDetail::unsupported(
                             "wide-to-thin PtrToPtr cast requires sized target pointee",
@@ -5439,7 +5458,7 @@ fn eval_ptr_to_ptr_cast_v2(src_ty: &Ty, src_val: Val, cast_ty: &Ty) -> Result<Va
                     }
                 }
                 _ => Err(FaultDetail::unsupported(
-                    "wide PtrToPtr cast requires slice pointer source",
+                    "wide PtrToPtr cast requires slice or str pointer source",
                 )),
             }
         }
@@ -6414,6 +6433,13 @@ fn exec_core_call_op(
             }
             ref_valid_in_mem(mem, endian, *mutability, pointee, val)
                 .map_err(downgrade_conservative_ref_check)?;
+            Ok(CoreCallValue::Returned(Val::usize_val(*len)))
+        }
+        (CoreCallOp::SliceLen, [(Ty::RawPtr { pointee, .. }, Val::SlicePtr { len, .. })]) if matches!(pointee.as_ref(), Ty::Slice { elem } if !elem.is_unsized()) =>
+        {
+            if !dst_ty.is_usize() {
+                return Err(FaultDetail::unsupported("SliceLen destination must be usize"));
+            }
             Ok(CoreCallValue::Returned(Val::usize_val(*len)))
         }
         (

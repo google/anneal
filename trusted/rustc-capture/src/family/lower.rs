@@ -1504,15 +1504,18 @@ impl<'tcx> LoweringCtx<'tcx> {
                 } else {
                     ir::Mutability::Mut
                 };
+                let is_as_ptr = path.ends_with("::as_ptr");
                 let src_raw = self.normalize_ty(arg_ty(0)?)?;
-                let dst_raw = if path.ends_with("::as_ptr") {
+                let dst_raw = if is_as_ptr {
                     src_raw
                 } else {
                     self.normalize_ty(arg_ty(1)?)?
                 };
                 if !src_raw.has_non_region_param() {
                     let closed = extract_closed_nested_ty(self.tcx, src_raw)?;
-                    if !closed.is_sized() && !matches!(closed, ir::Ty::Slice { .. }) {
+                    if !closed.is_sized()
+                        && !matches!(closed, ir::Ty::Slice { .. } | ir::Ty::Str)
+                    {
                         return Err(format!("unsupported `{path}` source pointee {closed:?}"));
                     }
                 } else {
@@ -1525,15 +1528,23 @@ impl<'tcx> LoweringCtx<'tcx> {
                 }
                 if !dst_raw.has_non_region_param() {
                     let closed = extract_closed_nested_ty(self.tcx, dst_raw)?;
-                    if !closed.is_sized() {
+                    let dst_ok = closed.is_sized()
+                        || (is_as_ptr
+                            && match &closed {
+                                ir::Ty::Str => true,
+                                ir::Ty::Slice { elem } => elem.is_sized(),
+                                _ => false,
+                            });
+                    if !dst_ok {
                         return Err(format!("unsupported unsized `{path}` target {closed:?}"));
                     }
                 } else {
                     let dst_fty = self.lower_nested_ty(dst_raw)?;
-                    if matches!(dst_fty, FamilyTy::Slice(_)) {
+                    if !is_as_ptr && matches!(dst_fty, FamilyTy::Slice(_)) {
                         return Err(format!("unsupported unsized `{path}` target {dst_fty:?}"));
                     }
-                    if matches!(dst_fty, FamilyTy::Param(_))
+                    if !is_as_ptr
+                        && matches!(dst_fty, FamilyTy::Param(_))
                         && !self.ptr_cast_dst_tys.contains(&dst_fty)
                     {
                         self.ptr_cast_dst_tys.push(dst_fty);
@@ -1602,7 +1613,9 @@ impl<'tcx> LoweringCtx<'tcx> {
                 let elem = self.lower_pointee_layout_ty(raw, path)?;
                 Ok(FamilyCoreCallOp::PtrCopyFromNonoverlapping { elem })
             }
-            "core::slice::<impl [T]>::len" => {
+            "core::slice::<impl [T]>::len"
+            | "core::ptr::const_ptr::<impl *const [T]>::len"
+            | "core::ptr::mut_ptr::<impl *mut [T]>::len" => {
                 let _ = self.lower_nested_ty(arg_ty(0)?)?;
                 Ok(FamilyCoreCallOp::SliceLen)
             }

@@ -321,11 +321,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallOp .ptrCast requires argument raw-pointer mutability to match reqMut (preventing *const T -> *mut U)"
 anchor = '''
-      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then'''
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut then'''
 replacement = '''
-      if false || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then'''
+      if false || !Mutability.beq reqMut dstMut then'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_core_ptr_cast_mutability"
 sanity_module = "StepCoreDispatchSanity"
@@ -337,11 +335,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallOp .ptrCast requires destination raw-pointer mutability to match reqMut (preventing *const T -> *mut U)"
 anchor = '''
-      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then'''
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut then'''
 replacement = '''
-      if !Mutability.beq reqMut argMut || false ||
-          isUnsizedTy dstPt then'''
+      if !Mutability.beq reqMut argMut || false then'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_core_ptr_cast_mutability"
 sanity_module = "StepCoreDispatchSanity"
