@@ -224,3 +224,6 @@ fn schema_v5_golden_matches_live_capture_serialization() {
          (plus EXPECTED_SCHEMA_V5_GOLDEN_SHA256 in both crates) in lockstep"
     );
 }
+
+#[path = "schema_v5_golden/schema_v5_ctfe_and_mono_edges.rs"]
+mod schema_v5_ctfe_and_mono_edges;
