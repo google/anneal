@@ -68795,6 +68795,63 @@
         "zerocopy"
       ]
     },
+    "lean4-v435-nat-comparison-shadowing-6checker-matrix-and-cargo-checksum-replace": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0 kernel, elaborator, leanchecker, leanchecker-paranoid, and lean4lean"
+        },
+        {
+          "identity": {
+            "artifact": "con-ron",
+            "sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec",
+            "toolchain_version": "leanprover/lean4:v4.35.0"
+          },
+          "name": "con-ron external Lean 4 checker (bundled in Lean v4.35.0 toolchain)"
+        },
+        {
+          "identity": {
+            "artifact": "nanoda_bin",
+            "sha256": "cbf13950fc4a48f635a0beceeb5ed32dd82568b870cfd081b6391c1f2cf02ba5",
+            "version": "0.4.19"
+          },
+          "name": "nanoda_bin 0.4.19 external Lean 4 checker (bundled in Lean v4.35.0 toolchain)"
+        },
+        {
+          "identity": {
+            "cargo_version": "1.102.0-nightly (c07ac2c4d 2026-11-06)",
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Cargo 1.102.0-nightly and rustc 1.102.0-nightly"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+            "version": "1.100.0"
+          },
+          "name": "Cargo 1.100.0 and rustc 1.100.0"
+        }
+      ],
+      "topics": [
+        "lean/kernel",
+        "lean/export-format",
+        "lean/options",
+        "verification/external-checkers",
+        "verification/soundness",
+        "cargo/caching",
+        "cargo/manifests",
+        "security/tcb-bypass",
+        "security/adversarial-testing"
+      ]
+    },
     "lean4-v435-nat-log2-bitwise-forged-false-init-axioms-and-checker-stack-limits": {
       "observed_at": "2026-12-11",
       "subjects": [
