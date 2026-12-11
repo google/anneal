@@ -1,0 +1,39 @@
+{
+  "topics": [
+    "rustc/mir",
+    "rustc/ub-preservation",
+    "rustc/shims-and-mono-items",
+    "rustc/rmeta-mir",
+    "rustc/proc-macro-internals",
+    "rustc/rustc-public",
+    "zerocopy/mir-census",
+    "verification/mir-capture"
+  ],
+  "subjects": [
+    {
+      "name": "rustc nightly toolchain (with rustc-dev, rustc-src, miri)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "1.102.0-nightly (2026-11-24)"
+      }
+    },
+    {
+      "name": "rustc stable toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "version": "1.100.0 (2026-11-09)"
+      }
+    },
+    {
+      "name": "zerocopy crate",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

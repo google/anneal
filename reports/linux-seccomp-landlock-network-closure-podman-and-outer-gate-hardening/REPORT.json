@@ -1,0 +1,79 @@
+{
+  "topics": [
+    "systems/linux-sandboxing",
+    "systems/seccomp",
+    "systems/landlock",
+    "security/sandboxing",
+    "security/ci-isolation",
+    "security/outer-gate-hardening",
+    "tooling/ci",
+    "tooling/podman",
+    "rust/process-spawning",
+    "lean/runtime-syscalls",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Linux kernel (Landlock LSM, seccomp-BPF, PR_SET_PDEATHSIG, oom_score_adj)",
+      "identity": {
+        "repository": "torvalds/linux",
+        "runtime_version": "7.1.6",
+        "landlock_abi_observed": "9",
+        "architecture": "x86_64"
+      }
+    },
+    {
+      "name": "Bubblewrap",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0"
+      }
+    },
+    {
+      "name": "Podman (rootless crun/netavark runtime and Ubuntu 24.04 package)",
+      "identity": {
+        "repository": "containers/podman",
+        "runtime_version": "5.8.6",
+        "ubuntu_24_04_runner_version": "4.9.3"
+      }
+    },
+    {
+      "name": "Rust toolchain and standard library (rustc, Cargo, std::process::Command)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.100.0",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a"
+      }
+    },
+    {
+      "name": "google/zerocopy (Cargo build.rs and zerocopy-derive positive control)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+      }
+    },
+    {
+      "name": "Lean 4 compiler and libuv runtime",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "version": "v4.35.0",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc"
+      }
+    },
+    {
+      "name": "GitHub Actions Runner",
+      "identity": {
+        "repository": "actions/runner",
+        "revision": "75697f7df6b1104a47f8109b276e38f700fd921f"
+      }
+    },
+    {
+      "name": "GitHub Actions Runner Images (ubuntu-24.04)",
+      "identity": {
+        "repository": "actions/runner-images",
+        "revision": "1937559d16e74ef8152d9c781d2ebafd2501d8b5"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

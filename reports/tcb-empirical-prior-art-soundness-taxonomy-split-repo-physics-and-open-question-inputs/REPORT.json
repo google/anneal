@@ -1,0 +1,86 @@
+{
+  "topics": [
+    "verification/soundness-taxonomy",
+    "verification/tcb-architecture",
+    "security/tcb-isolation",
+    "rust/init-array-and-cargo-workspaces",
+    "cargo/lockfile-and-binding-vectors",
+    "vcs/split-repo-vs-monorepo",
+    "anneal/commit-churn",
+    "tooling/code-review-and-supply-chain"
+  ],
+  "subjects": [
+    {
+      "name": "Rust stable compiler and Cargo",
+      "identity": {
+        "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Rust nightly compiler and Cargo",
+      "identity": {
+        "toolchain": "rustc 1.102.0-nightly (739adecd4 2026-11-24)",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Anneal public repository commit history",
+      "identity": {
+        "repository": "joshlf/anneal",
+        "revision": "c131b320eeeb26ef692e5afd5ec8db49ee518613"
+      }
+    },
+    {
+      "name": "Csmith empirical compiler bug study",
+      "identity": {
+        "doi": "10.1145/1993498.1993532",
+        "publication": "PLDI 2011"
+      }
+    },
+    {
+      "name": "MetaCoq verified type checking and erasure paper",
+      "identity": {
+        "doi": "10.1145/3371076",
+        "publication": "POPL 2020"
+      }
+    },
+    {
+      "name": "Bosu, Greiler, and Bird Microsoft CodeFlow study",
+      "identity": {
+        "doi": "10.1109/MSR.2015.21",
+        "publication": "MSR 2015"
+      }
+    },
+    {
+      "name": "Sadowski et al. Google Modern Code Review study",
+      "identity": {
+        "doi": "10.1145/3183519.3183525",
+        "publication": "ICSE-SEIP 2018"
+      }
+    },
+    {
+      "name": "seL4 binary translation validation paper",
+      "identity": {
+        "doi": "10.1145/2462156.2462183",
+        "publication": "PLDI 2013"
+      }
+    },
+    {
+      "name": "SLSA Framework specifications",
+      "identity": {
+        "url": "https://slsa.dev/spec/v1.2/",
+        "specification": "SLSA Build and Source Tracks"
+      }
+    },
+    {
+      "name": "The Update Framework (TUF) specification",
+      "identity": {
+        "url": "https://theupdateframework.github.io/specification/latest/",
+        "specification": "TUF Specification (delegations and terminating rules)"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

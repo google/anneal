@@ -1,0 +1,81 @@
+{
+  "topics": [
+    "verification/compositional-certificates",
+    "verification/certificate-checkers",
+    "verification/anti-vacuity",
+    "rustc/svh-and-mir-metadata",
+    "cargo/feature-unification",
+    "compilers/optimizer-and-linker-preservation",
+    "lean/kernel-and-checkers",
+    "smt/proof-checking",
+    "anneal/tcb-interfaces"
+  ],
+  "subjects": [
+    {
+      "name": "Rust nightly compiler (rustc_private SVH and MIR metadata)",
+      "identity": {
+        "toolchain": "rustc 1.102.0-nightly (739adecd4 2026-11-24)",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Rust stable compiler and Cargo",
+      "identity": {
+        "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Lean 4 theorem prover and kernel",
+      "identity": {
+        "version": "v4.35.0",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Anneal public repository (Trusted MIR AST and semantics)",
+      "identity": {
+        "repository": "joshlf/anneal",
+        "revision": "c131b320eeeb26ef692e5afd5ec8db49ee518613"
+      }
+    },
+    {
+      "name": "CompCertO compositional verified compiler paper",
+      "identity": {
+        "doi": "10.1145/3453483.3454032",
+        "publication": "PLDI 2021"
+      }
+    },
+    {
+      "name": "Carcara Alethe SMT proof checker paper",
+      "identity": {
+        "doi": "10.1007/978-3-031-30823-9_19",
+        "publication": "TACAS 2023"
+      }
+    },
+    {
+      "name": "cake_lpr verified LRAT/LPR checker paper",
+      "identity": {
+        "doi": "10.1007/978-3-030-72013-1_10",
+        "publication": "TACAS 2021"
+      }
+    },
+    {
+      "name": "What You Get Is What You C constant-time compiler study",
+      "identity": {
+        "doi": "10.1109/EuroSP.2018.00010",
+        "publication": "IEEE EuroS&P 2018"
+      }
+    },
+    {
+      "name": "seL4 binary translation validation paper",
+      "identity": {
+        "doi": "10.1145/2462156.2462183",
+        "publication": "PLDI 2013"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

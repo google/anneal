@@ -1,0 +1,53 @@
+{
+  "topics": [
+    "lean",
+    "lean/elaboration-surface",
+    "lean/olean-format",
+    "lean/sysroot-isolation",
+    "security/sandboxing",
+    "verification/spec-isolation",
+    "build/startup-hashing",
+    "anneal",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 v4.35.0 toolchain and runtime",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "Rust 1.100.0 stable toolchain",
+      "identity": {
+        "version": "1.100.0",
+        "commit": "0ef1bc386",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "bubblewrap Linux sandbox",
+      "identity": {
+        "package": "bubblewrap",
+        "version": "0.12.0"
+      }
+    },
+    {
+      "name": "zerocopy repository (with Anneal proofs and spec lowering)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+      }
+    },
+    {
+      "name": "anneal repository",
+      "identity": {
+        "repository": "joshlf/anneal",
+        "revision": "c131b320eeeb26ef692e5afd5ec8db49ee518613"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

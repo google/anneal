@@ -1,0 +1,38 @@
+{
+  "topics": [
+    "zerocopy/mir-ndjson",
+    "lean/lean4export",
+    "lean/con-ron",
+    "lean/nanoda",
+    "lean/external-checkers",
+    "rustc/mir-serialization",
+    "verification/checker-scaling"
+  ],
+  "subjects": [
+    {
+      "name": "zerocopy crate",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "rustc nightly toolchain (rustc_private MIR extractor)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "1.102.0-nightly (2026-11-24)"
+      }
+    },
+    {
+      "name": "Lean 4.35.0 toolchain (lean, leanexport 3.1.0, con-ron, nanoda_bin 0.4.19)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

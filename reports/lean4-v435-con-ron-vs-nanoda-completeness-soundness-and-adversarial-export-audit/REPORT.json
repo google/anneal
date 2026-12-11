@@ -1,0 +1,44 @@
+{
+  "topics": [
+    "lean",
+    "lean/external-checkers",
+    "lean/export-format",
+    "verification/kernel-checking",
+    "verification/soundness",
+    "security/adversarial-testing",
+    "anneal"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 v4.35.0 toolchain and lean4export 3.1.0",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "con-ron verified Rust Lean kernel checker",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+      }
+    },
+    {
+      "name": "nanoda_lib / nanoda_bin Rust Lean kernel checker",
+      "identity": {
+        "repository": "ammkrn/nanoda_lib",
+        "revision": "3a2407216ee84a75f9e1aead6803d0578be06ae7",
+        "version": "0.4.19"
+      }
+    },
+    {
+      "name": "anneal repository (Trusted and Anneal Lean proof modules)",
+      "identity": {
+        "repository": "joshlf/anneal",
+        "revision": "c131b320eeeb26ef692e5afd5ec8db49ee518613"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

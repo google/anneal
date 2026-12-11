@@ -1,0 +1,77 @@
+{
+  "topics": [
+    "rust/musl",
+    "rust/static-linking",
+    "rustc/linking",
+    "rustc/lld",
+    "build/hermeticity",
+    "build/c-toolchains",
+    "systems/elf",
+    "systems/macos-sandboxing",
+    "systems/windows-sandboxing",
+    "security/sandboxing",
+    "security/supply-chain",
+    "runtimes/allocators",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Rust toolchain and standard library (1.100.0 stable, Channel v2 manifest and x86_64-unknown-linux-musl target)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.100.0",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "manifest_sha256": "8265ca1d3ad5912461c870284754eed75541b0d52afbe2c06331d5066d4896a3",
+        "rust_std_x86_64_musl_xz_sha256": "9d5211bc7b40195f9700a6f9133831832a32f50d0e2a2c0ae8af801e7656de5c"
+      }
+    },
+    {
+      "name": "Rust toolchain (1.102.0-nightly 2026-11-25, Channel v2 manifest)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "date": "2026-11-25",
+        "manifest_sha256": "dea8ac6ff59d01c786c98389eab7d1c715cac3dfe9eb7cb8a3fd8cc4583bf2b7",
+        "rust_std_x86_64_musl_xz_sha256": "2b66b44609b646aa97dfbf74d624d92d0e1e009ca79d2c897a0154d670c3873e"
+      }
+    },
+    {
+      "name": "google/zerocopy (pure-Rust rust-lld musl linking control)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+      }
+    },
+    {
+      "name": "cc-rs build helper crate",
+      "identity": {
+        "repository": "rust-lang/cc-rs",
+        "crate_version_tested": "1.5.1",
+        "upstream_revision": "fa70fd3ca7dd19ece10ead4c426d3ddf6237ca2f"
+      }
+    },
+    {
+      "name": "musl libc (bundled in rust-std-1.100.0-x86_64-unknown-linux-musl) vs GNU glibc/GCC",
+      "identity": {
+        "gcc_version": "15.2.0-17",
+        "linux_kernel": "7.1.6",
+        "architecture": "x86_64"
+      }
+    },
+    {
+      "name": "Apple macOS 15 Apple Silicon confinement platform (Seatbelt, Hardened Runtime, APFS, Virtualization.framework)",
+      "identity": {
+        "platform": "macos-15-arm64",
+        "documentation": "Apple Developer Documentation (APFS, Hardened Runtime, Virtualization.framework, sandbox-exec/sandbox_init)"
+      }
+    },
+    {
+      "name": "Microsoft Windows Server 2022/2025 confinement platform (AppContainer, Job Objects, NTFS, Win32 DLL loader)",
+      "identity": {
+        "platform": "windows-2022/windows-2025",
+        "documentation": "Microsoft Learn Win32 Security (AppContainer, Job Objects, SetDefaultDllDirectories, /DEPENDENTLOADFLAG, NTFS reparse points)"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

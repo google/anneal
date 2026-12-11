@@ -1,0 +1,79 @@
+{
+  "topics": [
+    "security/supply-chain",
+    "security/vcs-integrity",
+    "rust/git-packfile",
+    "tooling/git",
+    "vcs/git",
+    "vcs/git-objects",
+    "vcs/sha256"
+  ],
+  "subjects": [
+    {
+      "name": "Git",
+      "identity": {
+        "repository": "git/git",
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "zerocopy (benchmark repository)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+      }
+    },
+    {
+      "name": "Rust compiler",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386",
+        "version": "1.100.0"
+      }
+    },
+    {
+      "name": "miniz_oxide",
+      "identity": {
+        "crate": "miniz_oxide",
+        "version": "0.8.9"
+      }
+    },
+    {
+      "name": "RustCrypto sha1",
+      "identity": {
+        "crate": "sha1",
+        "version": "0.10.6"
+      }
+    },
+    {
+      "name": "RustCrypto sha2",
+      "identity": {
+        "crate": "sha2",
+        "version": "0.10.9"
+      }
+    },
+    {
+      "name": "gitoxide (gix)",
+      "identity": {
+        "crate": "gix",
+        "repository": "GitoxideLabs/gitoxide",
+        "version": "0.70.0"
+      }
+    },
+    {
+      "name": "Git SHA-1 Collision Detection (sha1dc)",
+      "identity": {
+        "project": "sha1collisiondetection",
+        "repository": "cr-marcstevens/sha1collisiondetection"
+      }
+    },
+    {
+      "name": "GitHub SHA-256 Git Repositories Public Preview",
+      "identity": {
+        "announcement_date": "2026-12-03",
+        "documentation": "GitHub Changelog and REST API hash_algorithm / objectFormat=sha256 preview"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

@@ -1,0 +1,75 @@
+{
+  "topics": [
+    "cargo",
+    "cargo/wrapper",
+    "rust",
+    "rustc",
+    "rustc/layout",
+    "rustc/toolchain-parity",
+    "security",
+    "security/fd-inheritance",
+    "security/ipc",
+    "systems",
+    "systems/linux",
+    "verification",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustc 1.102.0-nightly",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "Cargo 1.102.0-nightly",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "ae8f06eb41b8c4a534d0f280f1b9d287f45ead73",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "rustc 1.100.0",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "version": "1.100.0"
+      }
+    },
+    {
+      "name": "Cargo 1.100.0",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "3acc79c0c841844675bc53a605922dbfc441e750",
+        "version": "1.100.0"
+      }
+    },
+    {
+      "name": "rustc 1.99.1",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+        "version": "1.99.1"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "bubblewrap",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

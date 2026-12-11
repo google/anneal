@@ -1,0 +1,88 @@
+{
+  "topics": [
+    "cargo/crates-io",
+    "cargo/trusted-publishing",
+    "security/attestations",
+    "security/provenance",
+    "security/sigstore",
+    "tooling/github-actions",
+    "tooling/release-gates",
+    "vcs/github-api",
+    "vcs/github-rulesets"
+  ],
+  "subjects": [
+    {
+      "name": "GitHub documentation and REST OpenAPI specifications (fpt and ghec)",
+      "identity": {
+        "repository": "github/docs",
+        "revision": "6c6156e23d1f3cd3a4425a4d1b0575c101895c78",
+        "rest_api_schemas": "fpt-2026-03-10, ghec-2026-03-10"
+      }
+    },
+    {
+      "name": "Sigstore Fulcio X.509 OID specification and extension encoder",
+      "identity": {
+        "repository": "sigstore/fulcio",
+        "revision": "1f2ca20735273e08fa82da1b88029cdc1733d88d"
+      }
+    },
+    {
+      "name": "Sigstore protobuf bundle and Rekor specifications",
+      "identity": {
+        "repository": "sigstore/protobuf-specs",
+        "revision": "835da66e062cca0933341ff85f7cd622528b1786"
+      }
+    },
+    {
+      "name": "Sigstore Rekor v2 (rekor-tiles)",
+      "identity": {
+        "repository": "sigstore/rekor-tiles",
+        "revision": "181c7ad344db2919a358fcc29b2a9210a3d530b0"
+      }
+    },
+    {
+      "name": "sigstore-go verification library",
+      "identity": {
+        "repository": "sigstore/sigstore-go",
+        "revision": "93e81d7978560c07687893c941ed993c7c2206fb"
+      }
+    },
+    {
+      "name": "Sigstore Public Good and GitHub trusted root snapshot (via gh attestation trusted-root)",
+      "identity": {
+        "tool": "cli/cli gh v2.103.3",
+        "media_type": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+        "observed_date": "2026-12-11"
+      }
+    },
+    {
+      "name": "Live multi-attestation Sigstore v0.3 bundles (astral-sh/uv 0.13.14 and sigstore/cosign v3.1.6)",
+      "identity": {
+        "repositories": "astral-sh/uv@0.13.14, sigstore/cosign@v3.1.6",
+        "uv_asset_digest": "sha256:103e1da5c916203085dc3ae0291355e057021af81e5063e37a2fe64a7760cf44"
+      }
+    },
+    {
+      "name": "GitHub Actions artifact toolkit and actions",
+      "identity": {
+        "repositories": "actions/toolkit@0c3a9c332b678ff1e776f93d728a4ad279803abe, actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9, actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333, actions/attest@badbb428b0055a04f53d6ce00bda98cf1c04e56e"
+      }
+    },
+    {
+      "name": "crates.io Trusted Publishing implementation",
+      "identity": {
+        "repository": "rust-lang/crates.io",
+        "revision": "cbbc11ac14747909a2ca3a390e192f80190e0f4c"
+      }
+    },
+    {
+      "name": "GitHub REST API (live public ruleset and attestation endpoints)",
+      "identity": {
+        "endpoint": "https://api.github.com",
+        "api_version": "2022-11-28",
+        "probed_targets": "orgs/google/rulesets, repos/google/zerocopy/rulesets, repos/astral-sh/uv/attestations, repos/cli/cli/attestations"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

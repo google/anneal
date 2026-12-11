@@ -1,0 +1,80 @@
+{
+  "topics": [
+    "build/reproducibility",
+    "build/toolchains",
+    "cargo/dependencies",
+    "cargo/packaging",
+    "cargo/yank",
+    "lean/toolchains",
+    "rust/reproducible-builds",
+    "rustc/flags",
+    "security/cryptography",
+    "security/revocation",
+    "security/supply-chain",
+    "security/tcb"
+  ],
+  "subjects": [
+    {
+      "name": "Rust stable toolchain 1.100.0 (x86_64-unknown-linux-gnu) and release manifest",
+      "identity": {
+        "version": "1.100.0",
+        "commit": "0ef1bc386",
+        "commit_date": "2026-11-09",
+        "manifest_url": "https://static.rust-lang.org/dist/channel-rust-1.100.0.toml"
+      }
+    },
+    {
+      "name": "Rust nightly toolchain 1.102.0-nightly (nightly-2026-11-25) and release manifest",
+      "identity": {
+        "version": "1.102.0-nightly",
+        "channel": "nightly-2026-11-25",
+        "commit": "739adecd4",
+        "commit_date": "2026-11-24",
+        "manifest_url": "https://static.rust-lang.org/dist/2026-11-25/channel-rust-nightly.toml",
+        "pgp_key_id": "85AB96E6FA1BE5FE"
+      }
+    },
+    {
+      "name": "Lean 4 multi-arch release archives",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "tags": "v4.35.0, v4.36.0"
+      }
+    },
+    {
+      "name": "nanoda_lib Lean 4 external checker",
+      "identity": {
+        "repository": "ammkrn/nanoda_lib",
+        "revision": "7aa17cf6d5ac"
+      }
+    },
+    {
+      "name": "Audited Rust cryptography, ASN.1, Sigstore, and archive crates (x86_64-unknown-linux-gnu)",
+      "identity": {
+        "crates": "p384@0.13.1, p256@0.13.2, ecdsa@0.16.9, x509-cert@0.2.5, der@0.7.10, sha2@0.10.9, miniz_oxide@0.8.9, ruzstd@0.8.3, tar@0.4.46, ring@0.17.14, aws-lc-rs@1.19.0, sigstore@0.13, ed25519-compact@2.6.1, ed25519-dalek@2.2.0"
+      }
+    },
+    {
+      "name": "sigstore-rs upstream manifest",
+      "identity": {
+        "repository": "sigstore/sigstore-rs",
+        "revision": "7aea22aa7bfab5d4fa0c910871d3d4297e9c677a"
+      }
+    },
+    {
+      "name": "GitHub documentation (hosted ARM64 runners, Immutable Releases, and GHCR package deletion)",
+      "identity": {
+        "repository": "github/docs",
+        "revision": "6c6156e23d1f3cd3a4425a4d1b0575c101895c78"
+      }
+    },
+    {
+      "name": "The Update Framework (TUF) specification",
+      "identity": {
+        "repository": "theupdateframework/specification",
+        "revision": "e2bc7d83d0740aaae8dd7133dd4f237ce3d86b16"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

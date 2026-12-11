@@ -1,0 +1,83 @@
+{
+  "topics": [
+    "lean/unicode-security",
+    "rust/process-exit",
+    "rustc/unicode-lints",
+    "security/anti-rollback",
+    "security/diff-deception",
+    "security/parser-differentials",
+    "security/supply-chain",
+    "vcs/git",
+    "vcs/git-merges",
+    "verification/tcb-signoff"
+  ],
+  "subjects": [
+    {
+      "name": "Git",
+      "identity": {
+        "repository": "git/git",
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "Lean 4",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "4.35.0"
+      }
+    },
+    {
+      "name": "Rust compiler (stable)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386",
+        "version": "1.100.0"
+      }
+    },
+    {
+      "name": "Rust compiler (nightly)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd4",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "CPython",
+      "identity": {
+        "repository": "python/cpython",
+        "version": "3.13.18"
+      }
+    },
+    {
+      "name": "jq",
+      "identity": {
+        "repository": "jqlang/jq",
+        "version": "1.8.2"
+      }
+    },
+    {
+      "name": "PyYAML",
+      "identity": {
+        "repository": "yaml/pyyaml",
+        "version": "6.0.3"
+      }
+    },
+    {
+      "name": "serde_json",
+      "identity": {
+        "crate": "serde_json",
+        "repository": "serde-rs/json",
+        "version": "1.x"
+      }
+    },
+    {
+      "name": "GitHub Repository Rulesets and Actions YAML Specification",
+      "identity": {
+        "documentation": "GitHub Docs: Repository Rulesets REST API (target: branch|tag|push) and GitHub Actions YAML anchors/aliases (Sept 2025)"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
