@@ -2,7 +2,8 @@
   "schema_version": 1,
   "cluster": "PlacesV2",
   "op": "tuple_field_projection_v2",
-  "status": "UNBRIDGED_V2",
-  "issue": "https://github.com/google/anneal/issues/47",
-  "notes": "Tuple and field projection correspondence consolidated onto Profile v2."
+  "status": "CORRESPONDED_V2",
+  "correspondence_scope": "canary_witness",
+  "correspondence_theorem": "Anneal.MirCorrespondence.V2_tupleFieldProj_lockstep",
+  "notes": "Positive lockstep canary covering PlacesV2 tuple field projections (.field 0 and .field 1)."
 }
