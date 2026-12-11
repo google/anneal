@@ -1129,6 +1129,12 @@ pub(super) fn statement_with_fn_ptrs<'tcx>(
                 ir::Statement::PlaceMentionPlace { place: place(tcx, mention)? }
             }
         }
+        mir::StatementKind::SetDiscriminant { place: p, variant_index } => {
+            ir::Statement::SetDiscriminant {
+                place: place(tcx, p)?,
+                variant_idx: variant_index.as_usize(),
+            }
+        }
         mir::StatementKind::Intrinsic(intrinsic) => match &**intrinsic {
             mir::NonDivergingIntrinsic::Assume(cond) => ir::Statement::IntrinsicAssume {
                 cond: operand(tcx, typing_env, cond)?,
@@ -1190,6 +1196,9 @@ pub(super) fn statement_with_fn_ptrs<'tcx>(
         | mir::StatementKind::Coverage(_)
         | mir::StatementKind::ConstEvalCounter
         | mir::StatementKind::BackwardIncompatibleDropHint { .. } => ir::Statement::Nop,
+        // All `StatementKind` variants on the pinned nightly are handled above;
+        // retain the default-deny arm for future compiler additions.
+        #[allow(unreachable_patterns)]
         other => return reject_unsupported_statement(other),
     })
 }

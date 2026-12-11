@@ -1480,7 +1480,7 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
         | index _ | unsupported =>
           cases hStep
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases hStep
+  | setDiscriminant _ _ | unsupported => cases hStep
 
 end Anneal.MirSymExec.V2
 

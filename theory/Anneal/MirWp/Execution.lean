@@ -525,7 +525,7 @@ theorem evalStatement_frame_retag (body : Body) (defId : DefId)
                   injection hStep with hEq; subst hEq
                   exact ⟨_, rfl, h_id⟩
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => exact ⟨(fun _ h => by cases h), rfl⟩
+  | setDiscriminant _ _ | unsupported => exact ⟨(fun _ h => by cases h), rfl⟩
 
 private theorem evalAssertFailure_ne_step (msg : AssertKind)
     (ps : PanicStrategy) (unwind : UnwindAction) (cm : CallerMemory)
@@ -1889,7 +1889,7 @@ private theorem step_eq_evalAssignWith_of_truncate {body : Body}
               cases stmt with
               | nop | storageLive _ | storageDead _ | placeMention _
               | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-              | unsupported =>
+              | setDiscriminant _ _ | unsupported =>
                 cases h_next
               | assign dst rvalue =>
                 dsimp only at h_val h_next

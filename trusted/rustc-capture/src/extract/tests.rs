@@ -913,14 +913,22 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 );
             }
 
-            // SetDiscriminant still fails closed while Intrinsic(Assume) lowers
-            // to Statement::IntrinsicAssume.
+            // SetDiscriminant lowers to Statement::SetDiscriminant and
+            // Intrinsic(Assume) lowers to Statement::IntrinsicAssume.
             let set_discr = mir::StatementKind::SetDiscriminant {
                 place: Box::new(ret_place),
                 variant_index: VariantIdx::from_u32(0),
             };
-            let err = statement(tcx, typing_env, &mir_body.local_decls, &set_discr).unwrap_err();
-            assert!(err.contains("unsupported statement"), "{err}");
+            assert_eq!(
+                statement(tcx, typing_env, &mir_body.local_decls, &set_discr).unwrap(),
+                ir::Statement::SetDiscriminant {
+                    place: ir::Place {
+                        local: ret_place.local.as_u32(),
+                        projection: vec![],
+                    },
+                    variant_idx: 0,
+                },
+            );
             let assume_stmt = mir::StatementKind::Intrinsic(Box::new(
                 mir::NonDivergingIntrinsic::Assume(mir::Operand::Copy(ret_place)),
             ));

@@ -95,6 +95,7 @@ inductive RefStatementKind where
   | intrinsicAssume (cond : RefOperand)
   | intrinsicCopyNonoverlapping (elemTy : TyId)
       (src : RefOperand) (dst : RefOperand) (count : RefOperand)
+  | setDiscriminant (place : RefPlace) (variantIdx : Nat)
   | unsupported
 
 /-- Reference MIR terminator (`Miri.MIR.TerminatorKind`). -/
@@ -347,6 +348,7 @@ noncomputable def collectStmt (acc : List MirTy) : StatementKind → List MirTy
   | .intrinsicAssume cond => collectOperand acc cond
   | .intrinsicCopyNonoverlapping elemTy src dst count =>
     collectTy (collectOperand (collectOperand (collectOperand acc src) dst) count) elemTy
+  | .setDiscriminant p _ => collectPlace acc p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => acc
 
 /-- Intern all `MirTy` descriptors carried in a `TerminatorKind`. -/
@@ -461,6 +463,7 @@ noncomputable def encodeStmt (ts : List MirTy) :
   | .intrinsicCopyNonoverlapping elemTy src dst count =>
     .intrinsicCopyNonoverlapping (lookupTyId ts elemTy)
       (encodeOperand ts src) (encodeOperand ts dst) (encodeOperand ts count)
+  | .setDiscriminant p vi => .setDiscriminant (encodePlace ts p) vi
   | .unsupported => .unsupported
 
 /-- Encode a `TerminatorKind` against type table `ts`. -/
@@ -621,6 +624,8 @@ noncomputable def decodeStmt (ts : List MirTy) :
     | some ty, some sOp, some dOp, some cOp =>
       some (.intrinsicCopyNonoverlapping ty sOp dOp cOp)
     | _, _, _, _ => none
+  | .setDiscriminant p vi =>
+    optMap (fun p' => .setDiscriminant p' vi) (decodePlace ts p)
   | .unsupported => some .unsupported
 
 /-- Decode a `RefTerminatorKind` against type table `ts`. -/

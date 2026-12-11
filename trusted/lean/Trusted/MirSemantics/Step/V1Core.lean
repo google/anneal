@@ -589,7 +589,7 @@ noncomputable def evalStatement (body : Body) (frame : FrameState)
               mem := memAfterWrite
             }
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => .fault .unsupported
+  | .setDiscriminant _ _ | .unsupported => .fault .unsupported
 
 /-- Evaluate a `SwitchTargets` branch list against discriminant bits `discrBits`
 at width `w`, matching `SwitchInt` in

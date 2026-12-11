@@ -3490,40 +3490,13 @@ theorem evalRvalueV2_discriminant_indirect {bl : List MirTy}
   | none => exact Function.comp False.elim eq_error_not_ok
   | some st =>
     dsimp only
-    cases st with
-    | enum ety =>
-      intro h
-      have h := ite_err_ok h
-      revert h
-      cases loadIndirectV2 m (.enum ety) mp with
+    cases layoutOfTyV2 st with
+    | none => exact Function.comp False.elim eq_error_not_ok
+    | some lay =>
+      dsimp only
+      cases readMemDiscriminantV2 m mp.allocId mp.offset lay.alignLog2 st ty with
       | error _ => exact Function.comp False.elim eq_error_not_ok
-      | ok _ => exact evalDiscriminantOfVal_frame
-    | ordering =>
-      intro h
-      have h := ite_err_ok h
-      revert h
-      cases loadIndirectV2 m .ordering mp with
-      | error _ => exact Function.comp False.elim eq_error_not_ok
-      | ok _ => exact evalOrderingDiscriminantOfVal_frame
-    | option inner =>
-      intro h
-      have h := ite_err_ok h
-      revert h
-      cases loadIndirectV2 m (.option inner) mp with
-      | error _ => exact Function.comp False.elim eq_error_not_ok
-      | ok _ => exact evalOptionDiscriminantOfVal_frame
-    | adtEnum lay vs =>
-      cases loadIndirectV2 m (.adtEnum lay vs) mp with
-      | error _ => exact Function.comp False.elim eq_error_not_ok
-      | ok _ => exact evalAdtDiscriminantOfVal_frame
-    | recAdt id d =>
-      cases d with
-      | adtEnum lay vs =>
-        cases loadIndirectV2 m (.recAdt id (.adtEnum lay vs)) mp with
-        | error _ => exact Function.comp False.elim eq_error_not_ok
-        | ok _ => exact evalAdtDiscriminantOfVal_frame
-      | _ => exact Function.comp False.elim eq_error_not_ok
-    | _ => exact Function.comp False.elim eq_error_not_ok
+      | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
 
 /-- `discriminant place` of a projected place, such as `(*_2).f3`, leaves
 the locals and memory unchanged. -/
@@ -3541,7 +3514,13 @@ theorem evalRvalueV2_discriminant_proj {bl : List MirTy}
   have h := iteT_ok h
   revert h
   cases hR : readPlaceV2 bl l m false place with
-  | error _ => intro h; cases h
+  | error _ =>
+    cases readProjMemDiscriminantV2 bl l m ty place with
+    | error _ => intro h; cases h
+    | ok opt =>
+      cases opt with
+      | none => intro h; cases h
+      | some _ => intro h; cases h; exact ⟨rfl, rfl⟩
   | ok r =>
     cases r with
     | mk st r2 =>
@@ -3551,16 +3530,58 @@ theorem evalRvalueV2_discriminant_proj {bl : List MirTy}
         | mk la ma =>
           let ⟨hla, hma⟩ := readPlaceV2_copy_frame hR
           subst hla hma
-          cases st with
-          | enum _ => intro h; exact evalDiscriminantOfVal_frame (ite_err_ok h)
-          | ordering => intro h; exact evalOrderingDiscriminantOfVal_frame (ite_err_ok h)
-          | option _ => intro h; exact evalOptionDiscriminantOfVal_frame (ite_err_ok h)
-          | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
-          | recAdt _ d =>
-            cases d with
+          cases o with
+          | some _ =>
+            dsimp only
+            cases st with
+            | enum _ => intro h; exact evalDiscriminantOfVal_frame (ite_err_ok h)
+            | ordering => intro h; exact evalOrderingDiscriminantOfVal_frame (ite_err_ok h)
+            | option _ => intro h; exact evalOptionDiscriminantOfVal_frame (ite_err_ok h)
             | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
-            | _ => exact Function.comp False.elim eq_error_not_ok
-          | _ => exact Function.comp False.elim eq_error_not_ok
+            | recAdt _ d =>
+              cases d with
+              | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+              | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
+              | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
+              | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
+              | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _
+              | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsupported =>
+                exact Function.comp False.elim eq_error_not_ok
+            | bool | int _ _ | unit | never | char | str | tuple _ | ref _ _
+            | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
+            | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _
+            | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _
+            | union_ _ _ | unsupported =>
+              exact Function.comp False.elim eq_error_not_ok
+          | none =>
+            dsimp only
+            cases readProjMemDiscriminantV2 bl la ma ty place with
+            | error _ => intro h; cases h
+            | ok opt =>
+              cases opt with
+              | some _ => intro h; cases h; exact ⟨rfl, rfl⟩
+              | none =>
+                dsimp only
+                cases st with
+                | enum _ => intro h; exact evalDiscriminantOfVal_frame (ite_err_ok h)
+                | ordering => intro h; exact evalOrderingDiscriminantOfVal_frame (ite_err_ok h)
+                | option _ => intro h; exact evalOptionDiscriminantOfVal_frame (ite_err_ok h)
+                | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+                | recAdt _ d =>
+                  cases d with
+                  | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+                  | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
+                  | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
+                  | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
+                  | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _
+                  | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsupported =>
+                    exact Function.comp False.elim eq_error_not_ok
+                | bool | int _ _ | unit | never | char | str | tuple _ | ref _ _
+                | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
+                | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _
+                | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _
+                | union_ _ _ | unsupported =>
+                  exact Function.comp False.elim eq_error_not_ok
 
 /-! ## Projected Copies -/
 

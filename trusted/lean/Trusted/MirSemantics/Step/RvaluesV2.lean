@@ -1362,6 +1362,262 @@ noncomputable def evalBinaryOpNonOffsetV2 (bodyLocals : List MirTy)
     | .error k => .error k
   | .error k => .error k
 
+/-- Read ONLY the discriminant/tag bytes of an in-memory enum (`MirTy.enum`,
+`MirTy.ordering`, `MirTy.option`, `MirTy.adtEnum`, or
+`MirTy.recAdt _ (.adtEnum)`), leaving payload bytes untouched so
+`SetDiscriminant` followed by `Discriminant` with an uninitialized payload
+matches Miri (`interpret/discriminant.rs`). -/
+noncomputable def readMemDiscriminantV2 (mem : MemoryState)
+    (aid baseOff placeAlignLog2 : Nat) (srcTy dstTy : MirTy) :
+    Except FaultKind Val :=
+  match srcTy with
+  | .enum ety =>
+    if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
+      .error .unsupported
+    else
+      match layoutOfTyV2 srcTy with
+      | none => .error .unsupported
+      | some lay =>
+        match readBytes mem ⟨aid, baseOff⟩ lay.size
+            (Nat.min placeAlignLog2 lay.alignLog2) with
+        | .error k => .error k
+        | .ok bs =>
+          match decodeValV2 profileV2TargetEndian srcTy bs with
+          | .error k => .error k
+          | .ok optV =>
+            match evalDiscriminantOfVal ety optV [] mem with
+            | .error k => .error k
+            | .ok (v, _, _) => .ok v
+  | .ordering =>
+    if !MirTy.beq dstTy (.int .i8 true) then
+      .error .unsupported
+    else
+      match readBytes mem ⟨aid, baseOff⟩ 1 0 with
+      | .error k => .error k
+      | .ok bs =>
+        match decodeValV2 profileV2TargetEndian .ordering bs with
+        | .error k => .error k
+        | .ok optV =>
+          match evalOrderingDiscriminantOfVal optV [] mem with
+          | .error k => .error k
+          | .ok (v, _, _) => .ok v
+  | .option inner =>
+    if !MirTy.beq dstTy (.int .isize true) then
+      .error .unsupported
+    else
+      match layoutOfTyV2 (.option inner), findAllocation aid mem.allocations with
+      | none, _ => .error .unsupported
+      | some _, none => .error .undefined
+      | some _, some a =>
+        if !a.live || !isAligned a baseOff placeAlignLog2 then
+          .error .undefined
+        else
+          match inner with
+          | .bool | .unit =>
+            match readBytes mem ⟨aid, baseOff⟩ 1 0 with
+            | .error k => .error k
+            | .ok bs =>
+              match decodeValV2 profileV2TargetEndian (.option inner) bs with
+              | .error k => .error k
+              | .ok optV =>
+                match evalOptionDiscriminantOfVal optV [] mem with
+                | .error k => .error k
+                | .ok (v, _, _) => .ok v
+          | .box _ =>
+            match readBytes mem ⟨aid, baseOff⟩ 8 (Nat.min placeAlignLog2 3) with
+            | .error k => .error k
+            | .ok tagBytes =>
+              if isAllZeroNoProv tagBytes then
+                .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩)
+              else
+                match initBytes? tagBytes, readPtrProv? tagBytes with
+                | some raw, some prov =>
+                  if prov.isNone &&
+                      Nat.beq (decodeUInt profileV2TargetEndian raw) 0 then
+                    .error .undefined
+                  else
+                    .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩)
+                | _, _ => .error .undefined
+          | .vec _ =>
+            let effAlign :=
+              Nat.min (restrictAlignForOffsetV2 placeAlignLog2 vecCapOffsetV2) 3
+            match readBytes mem ⟨aid, baseOff + vecCapOffsetV2⟩ 8 effAlign with
+            | .error k => .error k
+            | .ok tagBytes =>
+              match initBytes? tagBytes with
+              | none => .error .undefined
+              | some raw =>
+                let capNat := decodeUInt profileV2TargetEndian raw
+                if Nat.beq capNat vecNoneNicheV2 then
+                  .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩)
+                else if Nat.blt capNat isizeMaxBytes then
+                  .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩)
+                else
+                  .error .undefined
+          | _ =>
+            if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
+              .error .unsupported
+            else
+              match layoutOfTyV2 inner with
+              | none => .error .unsupported
+              | some lay =>
+                let tagSz := Nat.pow 2 lay.alignLog2
+                let effAlign := Nat.min placeAlignLog2 lay.alignLog2
+                match readBytes mem ⟨aid, baseOff⟩ tagSz effAlign with
+                | .error k => .error k
+                | .ok tagBytes =>
+                  match initBytes? tagBytes with
+                  | none => .error .undefined
+                  | some raw =>
+                    let tv := decodeUInt profileV2TargetEndian raw
+                    if Nat.beq tv 0 then
+                      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩)
+                    else if Nat.beq tv 1 then
+                      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩)
+                    else
+                      .error .undefined
+  | .adtEnum l vs | .recAdt _ (.adtEnum l vs) =>
+    match layoutOfTyV2 srcTy with
+    | none => .error .unsupported
+    | some _ =>
+      if !MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then
+        .error .unsupported
+      else
+        match l.encoding with
+        | .empty => .error .undefined
+        | .single =>
+          match getElem? vs l.tagValidStart with
+          | none => .error .unsupported
+          | some vStruct =>
+            if !isInhabitedV2Ty vStruct then
+              .error .undefined
+            else
+              match getElem? l.discriminants l.tagValidStart with
+              | some d =>
+                .ok (.scalar ⟨l.discrWidth, l.discrSigned,
+                  truncateBits l.discrWidth (BitVec.ofNat 128 d)⟩)
+              | none => .error .unsupported
+        | _ =>
+          match findAllocation aid mem.allocations with
+          | none => .error .undefined
+          | some a =>
+            if !a.live || !isAligned a baseOff placeAlignLog2 then
+              .error .undefined
+            else
+              let tagSz := l.tagWidth.byteSize
+              let effTagAlign :=
+                Nat.min (restrictAlignForOffsetV2 placeAlignLog2 l.tagOffset)
+                  (intLayout l.tagWidth).alignLog2
+              match readBytes mem ⟨aid, baseOff + l.tagOffset⟩ tagSz effTagAlign with
+              | .error k => .error k
+              | .ok tagBytes =>
+                match adtDecodeTagBytesV2 profileV2TargetEndian l tagBytes with
+                | .error k => .error k
+                | .ok none => .error .undefined
+                | .ok (some vi) =>
+                  match getElem? vs vi with
+                  | none => .error .unsupported
+                  | some vStruct =>
+                    if !isInhabitedV2Ty vStruct then
+                      .error .undefined
+                    else
+                      match getElem? l.discriminants vi with
+                      | some d =>
+                        .ok (.scalar ⟨l.discrWidth, l.discrSigned,
+                          truncateBits l.discrWidth (BitVec.ofNat 128 d)⟩)
+                      | none => .error .unsupported
+  | _ => .error .unsupported
+
+/-- Read the discriminant of a projected memory-backed place (`*p`, `(*p).f`,
+`(*slice)[i]`, or an indirect local's projected field) using tag-only reads
+(`readMemDiscriminantV2`), returning `.ok none` when `place` is a projected
+immediate local so the caller falls back to `readPlaceV2`. -/
+noncomputable def readProjMemDiscriminantV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
+    (place : Place) : Except FaultKind (Option Val) :=
+  match getElem? bodyLocals place.localId, getElem? locals place.localId with
+  | some _, some .dead => .error .undefined
+  | some baseTy, some slot =>
+    match resolveIndexProjsV2 bodyLocals locals mem place.projection with
+    | .error k => .error k
+    | .ok projs' =>
+      match projs' with
+      | .deref :: rest =>
+        match baseTy with
+        | .ref _ pt | .rawPtr _ pt =>
+          let isRef := match baseTy with | .ref _ _ => true | _ => false
+          let ptrRes : Except FaultKind (Option Val) :=
+            match slot with
+            | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
+            | .immediate optVal => .ok optVal
+            | .indirect mplace => loadIndirectV2 mem baseTy mplace
+          match ptrRes with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some (.slicePtr p len)) =>
+            match pt with
+            | .slice elem =>
+              match sliceElemAddrV2 mem elem p len.toNat rest with
+              | .error k => .error k
+              | .ok (leafTy, aid, off) =>
+                match layoutOfTyV2 leafTy with
+                | none => .error .unsupported
+                | some leafLay =>
+                  let effAlign :=
+                    (underAlignedPlaceAlignV2 baseTy (.deref :: rest)).getD leafLay.alignLog2
+                  match readMemDiscriminantV2 mem aid off effAlign leafTy dstTy with
+                  | .error k => .error k
+                  | .ok v => .ok (some v)
+            | _ => .error .unsupported
+          | .ok (some (.ptr pv)) =>
+            match layoutOfTyV2 pt with
+            | none => .error .unsupported
+            | some ptLay =>
+              match pv.allocId with
+              | none => .ok none
+              | some aid =>
+                match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt [] rest with
+                | .error k => .error k
+                | .ok (leafTy, off) =>
+                  match layoutOfTyV2 leafTy, findAllocation aid mem.allocations with
+                  | none, _ => .error .unsupported
+                  | _, none => .error .undefined
+                  | some leafLay, some a =>
+                    let bad :=
+                      !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
+                      (isRef && (!rest.isEmpty || Nat.blt 0 ptLay.size) &&
+                        (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
+                      (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
+                      !Nat.blt off (Nat.pow 2 64) ||
+                      (!isRef && Nat.blt pv.offsetBytes.toNat off &&
+                        (!a.live || !isInBounds a off leafLay.size))
+                    if bad then
+                      .error .undefined
+                    else
+                      let effAlign :=
+                        (underAlignedPlaceAlignV2 baseTy (.deref :: rest)).getD leafLay.alignLog2
+                      match readMemDiscriminantV2 mem aid off effAlign leafTy dstTy with
+                      | .error k => .error k
+                      | .ok v => .ok (some v)
+          | .ok (some _) => .error .unsupported
+        | _ => .error .unsupported
+      | projs =>
+        match slot with
+        | .indirect mp =>
+          match projectMemoryPlaceV2 mem mp.allocId mp.offset baseTy [] projs with
+          | .error k => .error k
+          | .ok (leafTy, off) =>
+            match layoutOfTyV2 leafTy with
+            | none => .error .unsupported
+            | some leafLay =>
+              let effAlign :=
+                (underAlignedPlaceAlignV2 baseTy projs).getD leafLay.alignLog2
+              match readMemDiscriminantV2 mem mp.allocId off effAlign leafTy dstTy with
+              | .error k => .error k
+              | .ok v => .ok (some v)
+        | _ => .ok none
+  | _, _ => .error .unsupported
+
 /-- Evaluate an `Rvalue` in Profile v2.
 
 The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
@@ -1821,27 +2077,37 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
   | .discriminant place =>
     if !place.projection.isEmpty then
       match readPlaceV2 bodyLocals locals mem false place with
-      | .error k => .error k
+      | .error k =>
+        match readProjMemDiscriminantV2 bodyLocals locals mem dstTy place with
+        | .error k' => .error k'
+        | .ok (some v) => .ok (v, locals, mem)
+        | .ok none => .error k
       | .ok (srcTy, optVal, locals1, mem1) =>
-        match srcTy with
-        | .enum ety =>
-          if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
-            .error .unsupported
-          else
-            evalDiscriminantOfVal ety optVal locals1 mem1
-        | .ordering =>
-          if !MirTy.beq dstTy (.int .i8 true) then
-            .error .unsupported
-          else
-            evalOrderingDiscriminantOfVal optVal locals1 mem1
-        | .option _ =>
-          if !MirTy.beq dstTy (.int .isize true) then
-            .error .unsupported
-          else
-            evalOptionDiscriminantOfVal optVal locals1 mem1
-        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
-          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1
-        | _ => .error .unsupported
+        match (match optVal with
+            | some _ => Except.ok none
+            | none => readProjMemDiscriminantV2 bodyLocals locals mem dstTy place) with
+        | .error k => .error k
+        | .ok (some v) => .ok (v, locals, mem)
+        | .ok none =>
+          match srcTy with
+          | .enum ety =>
+            if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
+              .error .unsupported
+            else
+              evalDiscriminantOfVal ety optVal locals1 mem1
+          | .ordering =>
+            if !MirTy.beq dstTy (.int .i8 true) then
+              .error .unsupported
+            else
+              evalOrderingDiscriminantOfVal optVal locals1 mem1
+          | .option _ =>
+            if !MirTy.beq dstTy (.int .isize true) then
+              .error .unsupported
+            else
+              evalOptionDiscriminantOfVal optVal locals1 mem1
+          | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+            evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1
+          | _ => .error .unsupported
     else
       match getElem? bodyLocals place.localId, getElem? locals place.localId with
       | some _, some .dead => .error .undefined
@@ -1866,33 +2132,13 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           evalAdtDiscriminantOfVal l dstTy optVal locals mem
         | _ => .error .unsupported
       | some srcTy, some (.indirect mplace) =>
-        match srcTy with
-        | .enum ety =>
-          if !MirTy.beq dstTy (.int ety.discrWidth ety.discrSigned) then
-            .error .unsupported
-          else
-            match loadIndirectV2 mem srcTy mplace with
-            | .error k => .error k
-            | .ok optVal => evalDiscriminantOfVal ety optVal locals mem
-        | .ordering =>
-          if !MirTy.beq dstTy (.int .i8 true) then
-            .error .unsupported
-          else
-            match loadIndirectV2 mem srcTy mplace with
-            | .error k => .error k
-            | .ok optVal => evalOrderingDiscriminantOfVal optVal locals mem
-        | .option _ =>
-          if !MirTy.beq dstTy (.int .isize true) then
-            .error .unsupported
-          else
-            match loadIndirectV2 mem srcTy mplace with
-            | .error k => .error k
-            | .ok optVal => evalOptionDiscriminantOfVal optVal locals mem
-        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
-          match loadIndirectV2 mem srcTy mplace with
+        match layoutOfTyV2 srcTy with
+        | none => .error .unsupported
+        | some lay =>
+          match readMemDiscriminantV2 mem mplace.allocId mplace.offset lay.alignLog2
+              srcTy dstTy with
           | .error k => .error k
-          | .ok optVal => evalAdtDiscriminantOfVal l dstTy optVal locals mem
-        | _ => .error .unsupported
+          | .ok v => .ok (v, locals, mem)
       | some srcTy, some (.movedEnumDiscr vi) =>
         -- After `move ((_k as V).f)`, drop elaboration selects
         -- `DropStyle::Open`
@@ -2609,26 +2855,36 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
                 .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 (if isSome then 1 else 0)⟩, st1)
       | _, _ => .error .unsupported
   | _ =>
-    let lOpt := match srcTy with
-      | .adtEnum l _ => Option.some l
-      | .recAdt id defn => match unfoldRecV2 id defn with | .adtEnum l _ => Option.some l | _ => Option.none
+    let adtOpt := match srcTy with
+      | .adtEnum l vs => Option.some (l, vs)
+      | .recAdt id defn => match unfoldRecV2 id defn with | .adtEnum l vs => Option.some (l, vs) | _ => Option.none
       | _ => Option.none
-    match lOpt, layoutOfTyV2 srcTy with
-    | Option.some l, Option.some eLay =>
+    match adtOpt, layoutOfTyV2 srcTy with
+    | Option.some (l, vs), Option.some eLay =>
       if !MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then .error .unsupported
-      else andThen (readBytes st.mem ⟨aid, base⟩ eLay.size eLay.alignLog2) fun allBytes =>
-        let (tagRel, tagSz) :=
-          match l.encoding with | .single | .empty => (0, 0) | _ => (l.tagOffset, l.tagWidth.byteSize)
-        let stRes :=
-          if Nat.beq tagSz 0 then .ok st
-          else tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read
-        match stRes, adtDecodeVariantV2 profileV2TargetEndian l allBytes with
-        | .error k, _ | _, .error k => .error k
-        | _, .ok Option.none => .error .undefined
-        | .ok st1, .ok (Option.some vi) =>
-          if adtVariantTaggedV2 l vi &&
-              !tbBytesHaveNoProv ((allBytes.drop tagRel).take tagSz) then .error .unsupported
-          else unwrapDiscr (evalAdtDiscriminantOfVal l dstTy (Option.some (.adtVal vi .unit)) [] st1.mem) st1
+      else match l.encoding with
+        | .empty => .error .undefined
+        | .single =>
+          match getElem? vs l.tagValidStart with
+          | Option.none => .error .unsupported
+          | Option.some vStruct =>
+            if !isInhabitedV2Ty vStruct then .error .undefined
+            else unwrapDiscr (evalAdtDiscriminantOfVal l dstTy (Option.some (.adtVal l.tagValidStart .unit)) [] st.mem) st
+        | _ =>
+          andThen (readBytes st.mem ⟨aid, base⟩ eLay.size eLay.alignLog2) fun allBytes =>
+            let (tagRel, tagSz) := (l.tagOffset, l.tagWidth.byteSize)
+            andThen (tbAccessMem st (Option.some aid) tagOpt (base + tagRel) tagSz .read) fun st1 =>
+              match adtDecodeVariantV2 profileV2TargetEndian l allBytes with
+              | .error k => .error k
+              | .ok Option.none => .error .undefined
+              | .ok (Option.some vi) =>
+                match getElem? vs vi with
+                | Option.none => .error .unsupported
+                | Option.some vStruct =>
+                  if !isInhabitedV2Ty vStruct then .error .undefined
+                  else if adtVariantTaggedV2 l vi &&
+                      !tbBytesHaveNoProv ((allBytes.drop tagRel).take tagSz) then .error .unsupported
+                  else unwrapDiscr (evalAdtDiscriminantOfVal l dstTy (Option.some (.adtVal vi .unit)) [] st1.mem) st1
     | _, _ => .error .unsupported
 
 /-- Validate reference validity and run `.default_` Tree Borrows retagging

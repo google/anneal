@@ -646,7 +646,8 @@ theorem encodeStmt_assign_iff_base : EncodeStmtAssignIffClaim := by
       dsimp only [encodeStmt]
       rw [h_dst, h_rv]
   | storageLive _ | storageDead _ | nop | placeMention _
-  | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _ | unsupported =>
+  | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
+  | setDiscriminant _ _ | unsupported =>
     constructor
     · intro h; cases h
     · intro h
@@ -1351,6 +1352,12 @@ theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
     dsimp only [encodeStmt, decodeStmt]
     rw [h_dec ts h_s]
     rfl
+  | setDiscriminant p vi =>
+    let ⟨h_sub, h_dec⟩ := collectPlace_spec acc p
+    refine ⟨h_sub, fun ts h_s => ?_⟩
+    dsimp only [encodeStmt, decodeStmt]
+    rw [h_dec ts h_s]
+    rfl
   | intrinsicAssume cond =>
     let ⟨h_sub, h_dec⟩ := collectOperand_spec acc cond
     refine ⟨h_sub, fun ts h_s => ?_⟩
@@ -1767,6 +1774,7 @@ theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)
     exact collectRvalue_canonical (collectPlace acc dst) rv
       (collectPlace_canonical acc dst h)
   | placeMention p => exact collectPlace_canonical acc p h
+  | setDiscriminant p _ => exact collectPlace_canonical acc p h
   | intrinsicAssume cond => exact collectOperand_canonical acc cond h
   | intrinsicCopyNonoverlapping elemTy src dst count =>
     exact collectTy_canonical _ elemTy

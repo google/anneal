@@ -702,6 +702,10 @@ fn statement_at(tys: &TyDefs, stmt: &Statement, indent: usize) -> String {
             operand_at(tys, dst, indent),
             operand_at(tys, count, indent),
         ),
+        Statement::SetDiscriminant { place, variant_idx } => format!(
+            "(Trusted.MirAst.StatementKind.setDiscriminant {} {variant_idx})",
+            place_at(tys, place, indent),
+        ),
     }
 }
 
@@ -2458,5 +2462,38 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("Trusted.MirAst.StatementKind.nop"), "{rendered}");
+    }
+
+    #[test]
+    fn render_lowers_set_discriminant_to_statement_kind_set_discriminant() {
+        let body = Body::try_new(
+            1,
+            true,
+            vec![
+                Ty::Unit,
+                Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Ordering) },
+            ],
+            vec![Block {
+                statements: vec![Statement::SetDiscriminant {
+                    place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                    variant_idx: 2,
+                }],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+            "rust-path-v1::set_discriminant_render".into(),
+        )
+        .unwrap();
+        let program =
+            Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body])
+                .unwrap();
+        let rendered = render(&program);
+        assert!(
+            rendered.contains(
+                "(Trusted.MirAst.StatementKind.setDiscriminant \
+                 (Trusted.MirAst.Place.mk 1 [Trusted.MirAst.ProjectionElem.deref]) 2)"
+            ),
+            "{rendered}"
+        );
     }
 }

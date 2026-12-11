@@ -281,6 +281,11 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
                         return false;
                     }
                 }
+                Statement::SetDiscriminant { place, .. } => {
+                    if place_mentions_local_v2(place, lid_u32) {
+                        return false;
+                    }
+                }
             }
         }
         if terminator_mentions_local_v2(&bb.terminator, lid_u32) {
@@ -1993,6 +1998,106 @@ impl Body {
                             }
                         }
                     }
+                    Statement::SetDiscriminant { place, variant_idx } => {
+                        let dst_ty = if place.projection.is_empty() {
+                            check_local(&local_tys, place.local, "SetDiscriminant")?.clone()
+                        } else {
+                            let require_mut_deref =
+                                matches!(place.projection.first(), Some(PlaceElem::Deref));
+                            check_place(
+                                &local_tys,
+                                place,
+                                "assignment",
+                                false,
+                                require_mut_deref,
+                                true,
+                            )?
+                        };
+                        match &dst_ty {
+                            Ty::Enum(ety) => {
+                                if *variant_idx >= ety.discriminants().len() {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for enum with {} variants",
+                                        ety.discriminants().len()
+                                    ));
+                                }
+                            }
+                            Ty::Ordering => {
+                                if *variant_idx >= 3 {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for Ordering"
+                                    ));
+                                }
+                            }
+                            Ty::Option { elem } => {
+                                if *variant_idx >= 2 {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for Option"
+                                    ));
+                                }
+                                match elem.as_ref() {
+                                    Ty::Ref { .. } => {
+                                        if !place.projection.is_empty() {
+                                            return Err(format!(
+                                                "SetDiscriminant on projected non-addressable \
+                                                 Option<&T> place is unsupported: {place:?}"
+                                            ));
+                                        }
+                                    }
+                                    Ty::Vec { elem: vec_elem } => {
+                                        if vec_elem.v2_layout().is_none_or(|(sz, _)| sz == 0) {
+                                            return Err(format!(
+                                                "SetDiscriminant on Option<Vec<ZST>> is \
+                                                 unsupported: {dst_ty:?}"
+                                            ));
+                                        }
+                                    }
+                                    _ => {
+                                        if dst_ty.v2_layout().is_none() {
+                                            return Err(format!(
+                                                "SetDiscriminant on Option without Profile v2 \
+                                                 layout is unsupported: {dst_ty:?}"
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            Ty::AdtEnum(aty) => {
+                                if *variant_idx >= aty.variants().len() {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for payload enum with {} variants",
+                                        aty.variants().len()
+                                    ));
+                                }
+                            }
+                            Ty::RecAdt { defn, .. } => match defn.as_ref() {
+                                Ty::AdtEnum(aty) => {
+                                    if *variant_idx >= aty.variants().len() {
+                                        return Err(format!(
+                                            "SetDiscriminant variant index {variant_idx} out of \
+                                             bounds for recursive payload enum with {} variants",
+                                            aty.variants().len()
+                                        ));
+                                    }
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "SetDiscriminant on non-enum recursive ADT is \
+                                         unsupported: {dst_ty:?}"
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(format!(
+                                    "SetDiscriminant on non-enum type is unsupported: {dst_ty:?}"
+                                ));
+                            }
+                        }
+                    }
                     Statement::Nop => {}
                 }
             }
@@ -3675,6 +3780,9 @@ impl Body {
                     Statement::IntrinsicCopyNonoverlapping { .. } => {
                         return Some(format!("bb{bb}[{idx}]: `Intrinsic::CopyNonOverlapping`"));
                     }
+                    Statement::SetDiscriminant { .. } => {
+                        return Some(format!("bb{bb}[{idx}]: `SetDiscriminant`"));
+                    }
                     Statement::Assign { value, .. } => match value {
                         Rvalue::Use { operand, .. } => {
                             if operand.is_profile_v2() {
@@ -3898,7 +4006,8 @@ impl Body {
                 let (place_opt, value_opt) = match stmt {
                     Statement::Assign { value, .. } => (None, Some(value)),
                     Statement::AssignPlace { place, value } => (Some(place), Some(value)),
-                    Statement::PlaceMentionPlace { place } => (Some(place), None),
+                    Statement::PlaceMentionPlace { place }
+                    | Statement::SetDiscriminant { place, .. } => (Some(place), None),
                     Statement::IntrinsicAssume { cond } => {
                         cond.for_each_ty(f);
                         (None, None)

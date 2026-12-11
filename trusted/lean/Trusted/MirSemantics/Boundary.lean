@@ -649,6 +649,7 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
       operandDynTraitIdsAdmittedV2 vtables src &&
       operandDynTraitIdsAdmittedV2 vtables dst &&
       operandDynTraitIdsAdmittedV2 vtables count
+  | .setDiscriminant p _ => placeDynTraitIdsAdmittedV2 vtables p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on every `MirTy` carried by a

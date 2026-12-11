@@ -212,11 +212,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "evalRvalueV2 reads the discriminant of a projected payload enum"
 anchor = '''
-        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
-          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
+          | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+            evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
 replacement = '''
-        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
-          evalAdtDiscriminantOfVal l dstTy (some (.adtVal 0 .unit)) locals1 mem1'''
+          | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+            evalAdtDiscriminantOfVal l dstTy (some (.adtVal 0 .unit)) locals1 mem1'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_adt_discriminant_deref"
 sanity_module = "StepRvaluesSanity"
@@ -465,11 +465,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "discriminant(*r) of a recursive payload enum behind a reference"
 anchor = '''
-        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
-          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
+          | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+            evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
 replacement = '''
-        | .adtEnum l _ =>
-          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
+          | .adtEnum l _ =>
+            evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_adt_rec_discriminant"
 sanity_module = "StepRvaluesSanity"
@@ -479,13 +479,21 @@ needs_wf_helper = false
 guard_id = "step_v2_adt_rec_discriminant_indirect"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "discriminant(x) of an in-memory recursive payload enum local"
+description = "discriminant(x) of an in-memory local dispatches through readMemDiscriminantV2"
 anchor = '''
-        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
-          match loadIndirectV2 mem srcTy mplace with'''
+      | some srcTy, some (.indirect mplace) =>
+        match layoutOfTyV2 srcTy with
+        | none => .error .unsupported
+        | some lay =>
+          match readMemDiscriminantV2 mem mplace.allocId mplace.offset lay.alignLog2
+              srcTy dstTy with'''
 replacement = '''
-        | .adtEnum l _ =>
-          match loadIndirectV2 mem srcTy mplace with'''
+      | some srcTy, some (.indirect mplace) =>
+        match (none : Option LayoutData) with
+        | none => .error .unsupported
+        | some lay =>
+          match readMemDiscriminantV2 mem mplace.allocId mplace.offset lay.alignLog2
+              srcTy dstTy with'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_adt_rec_discriminant"
 sanity_module = "StepRvaluesSanity"
@@ -553,17 +561,17 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "evalRvalueV2 .discriminant on projected Option checks dstTy is isize"
 anchor = '''
-        | .option _ =>
-          if !MirTy.beq dstTy (.int .isize true) then
-            .error .unsupported
-          else
-            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+          | .option _ =>
+            if !MirTy.beq dstTy (.int .isize true) then
+              .error .unsupported
+            else
+              evalOptionDiscriminantOfVal optVal locals1 mem1'''
 replacement = '''
-        | .option _ =>
-          if false then
-            .error .unsupported
-          else
-            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+          | .option _ =>
+            if false then
+              .error .unsupported
+            else
+              evalOptionDiscriminantOfVal optVal locals1 mem1'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_option_discriminant_dst_ty"
 sanity_module = "StepRvaluesSanity"
@@ -707,17 +715,17 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "evalRvalueV2 reads the discriminant of a projected Option"
 anchor = '''
-        | .option _ =>
-          if !MirTy.beq dstTy (.int .isize true) then
-            .error .unsupported
-          else
-            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+          | .option _ =>
+            if !MirTy.beq dstTy (.int .isize true) then
+              .error .unsupported
+            else
+              evalOptionDiscriminantOfVal optVal locals1 mem1'''
 replacement = '''
-        | .option _ =>
-          if true then
-            .error .unsupported
-          else
-            evalOptionDiscriminantOfVal optVal locals1 mem1'''
+          | .option _ =>
+            if true then
+              .error .unsupported
+            else
+              evalOptionDiscriminantOfVal optVal locals1 mem1'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_discriminant_deref_option"
 sanity_module = "StepRvaluesSanity"
@@ -749,19 +757,19 @@ needs_wf_helper = false
 guard_id = "step_v2_discriminant_indirect_option_ty"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalRvalueV2 requires an isize destination for an unprojected in-memory Option discriminant"
+description = "readMemDiscriminantV2 requires an isize destination for an in-memory Option discriminant"
 anchor = '''
-        | .option _ =>
-          if !MirTy.beq dstTy (.int .isize true) then
-            .error .unsupported
-          else
-            match loadIndirectV2 mem srcTy mplace with'''
+  | .option inner =>
+    if !MirTy.beq dstTy (.int .isize true) then
+      .error .unsupported
+    else
+      match layoutOfTyV2 (.option inner), findAllocation aid mem.allocations with'''
 replacement = '''
-        | .option _ =>
-          if false then
-            .error .unsupported
-          else
-            match loadIndirectV2 mem srcTy mplace with'''
+  | .option inner =>
+    if false then
+      .error .unsupported
+    else
+      match layoutOfTyV2 (.option inner), findAllocation aid mem.allocations with'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_discriminant_indirect_option_ty"
 sanity_module = "StepRvaluesSanity"

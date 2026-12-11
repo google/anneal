@@ -1471,12 +1471,15 @@ private theorem decBox_inv {bs : List AllocByte} {hv : Val}
     ∃ (prov : Option AllocId) (off : UInt64), hv = .boxPtr ⟨prov, off, .isize⟩ none := by
   have h' : (if !Nat.beq bs.length 8 then Except.error FaultKind.unsupported
       else
-        match initBytes? bs, readPtrProv? bs with
-        | some pRaw, some prov =>
-          Except.ok (some (Val.boxPtr
-            ⟨prov, UInt64.ofNat (decodeUInt profileV2TargetEndian pRaw), .isize⟩
-            none))
-        | _, _ => Except.ok none) = .ok (some hv) := h
+        match initBytes? bs with
+        | none => Except.ok none
+        | some pRaw =>
+          match readPtrProv? bs with
+          | none => Except.ok none
+          | some prov =>
+            Except.ok (some (Val.boxPtr
+              ⟨prov, UInt64.ofNat (decodeUInt profileV2TargetEndian pRaw), .isize⟩
+              none))) = .ok (some hv) := h
   cases hN : Nat.beq bs.length 8 with
   | false => rw [hN] at h'; cases h'
   | true =>

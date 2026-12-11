@@ -150,7 +150,7 @@ private theorem updateCacheLoop_stepTouchesLocal_stmt (body : Body) (f : FrameSt
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported =>
+  | setDiscriminant _ _ | unsupported =>
     have h_fn : stepTouchesLocal body f = fun _ => false := by
       funext idx; dsimp only [stepTouchesLocal]; rw [h_bb]; dsimp only; rw [h_st]
     rw [h_fn]; exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)

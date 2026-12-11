@@ -950,7 +950,7 @@ theorem writePlaceBy_eq (tyEq : MirTy → MirTy → Bool)
                       [{ frame with stmtIdx := frame.stmtIdx + 1, locals := localsAfterWrite }],
                     callerMem, mem := memAfterWrite }
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => .fault .unsupported
+  | .setDiscriminant _ _ | .unsupported => .fault .unsupported
 
 /-- Agreement between `evalStatementBy` and `evalStatement` when `tyEq` agrees
 with `MirTy.beq`. -/
@@ -962,7 +962,7 @@ theorem evalStatementBy_eq (tyEq : MirTy → MirTy → Bool)
       evalStatement body frame mem callerMem stmt := by
   cases stmt with
   | nop | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | storageLive localId =>
     dsimp only [evalStatementBy, evalStatement]
     rw [compGetElem?_eq, compGetElem?_eq]
@@ -1918,7 +1918,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | assign dst rv =>
     cases rv with
     | use _ | useRetag _ | binaryOp _ _ _ | unaryOp _ _ | cast _ _ _ | ref _ _
@@ -1984,7 +1984,7 @@ theorem castTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | assign dst rv =>
     cases rv with
     | use _ | useRetag _ | binaryOp _ _ _ | unaryOp _ _ | discriminant _ | ref _ _
@@ -2131,7 +2131,7 @@ theorem assignTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | assign dst rv =>
     dsimp only
     cases dst.projection.isEmpty with

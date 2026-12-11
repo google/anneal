@@ -422,7 +422,7 @@ private theorem isCopy1To0Stmt_eq {st : StatementKind}
   | storageLive _ => cases h
   | storageDead _ => cases h
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases h
+  | setDiscriminant _ _ | unsupported => cases h
   | assign dst rv =>
     cases dst with
     | mk dId dProj =>

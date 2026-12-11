@@ -1550,7 +1550,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                           | error _ => intro h; cases h
                           | ok r3 => intro h; cases h; exact ⟨_, rfl, rfl, rfl⟩
               | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-              | unsupported => cases h
+              | setDiscriminant _ _ | unsupported => cases h
           | none =>
               intro h
               dsimp only at h

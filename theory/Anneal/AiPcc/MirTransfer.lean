@@ -3428,7 +3428,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
             else none
           | none => none
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => none
+  | .setDiscriminant _ _ | .unsupported => none
 
 private theorem deallocateLocal_nonIndirect (mem : MemoryState)
     {ty : MirTy} {locals : List LocalSlot} {s : MirAbsSlot} {cs : LocalSlot}

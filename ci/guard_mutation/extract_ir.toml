@@ -607,3 +607,41 @@ replacement = """
                                         && { let _ = arg_ty; true }
                             ) && dst_ty == *ty => {}"""
 unit_test_name = "ir::tests::core_calls::simd_core_call_ops_validate_signatures"
+
+[[guards]]
+guard_id = "extract_ir_set_discriminant_variant_bounds"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new rejects out-of-bounds variant_idx in Statement::SetDiscriminant"
+anchor = """
+                            Ty::AdtEnum(aty) => {
+                                if *variant_idx >= aty.variants().len() {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \\
+                                         bounds for payload enum with {} variants",
+                                        aty.variants().len()
+                                    ));
+                                }
+                            }"""
+replacement = """
+                            Ty::AdtEnum(aty) => {
+                                let _ = (variant_idx, aty);
+                            }"""
+unit_test_name = "ir::tests::body_places::set_discriminant_validates_enum_types_and_variant_bounds"
+
+[[guards]]
+guard_id = "extract_ir_set_discriminant_non_enum_refused"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new refuses Statement::SetDiscriminant on non-enum types"
+anchor = """
+                            _ => {
+                                return Err(format!(
+                                    "SetDiscriminant on non-enum type is unsupported: {dst_ty:?}"
+                                ));
+                            }"""
+replacement = """
+                            _ => {
+                                let _ = dst_ty;
+                            }"""
+unit_test_name = "ir::tests::body_places::set_discriminant_validates_enum_types_and_variant_bounds"
