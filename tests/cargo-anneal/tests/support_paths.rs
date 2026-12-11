@@ -177,3 +177,6 @@ fn run_evidence_links_do_not_overwrite_targets_or_hide_the_failure() {
     assert_eq!(fs::read(sentinel).unwrap(), b"keep");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[path = "support_paths/safe_fs_and_sanitizer.rs"]
+mod safe_fs_and_sanitizer;
