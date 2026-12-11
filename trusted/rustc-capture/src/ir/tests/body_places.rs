@@ -1341,6 +1341,148 @@ fn intrinsic_statements_validate_operands_and_types() {
 }
 
 #[test]
+fn set_discriminant_validates_enum_types_and_variant_bounds() {
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let isize_ty = IntTy { width: IntWidth::Isize, signed: true };
+    let fieldless = Ty::Enum(
+        EnumTy::try_new(
+            901,
+            IntTy { width: IntWidth::I8, signed: false },
+            EnumTagRepr::Scalar(IntTy { width: IntWidth::I8, signed: false }),
+            vec![0, 1],
+        )
+        .unwrap(),
+    );
+    let payload_enum = Ty::AdtEnum(Box::new(
+        AdtEnumTy::try_new(
+            902,
+            false,
+            8,
+            2,
+            IntTy { width: IntWidth::I8, signed: false },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![
+                Ty::Struct(StructTy::try_new(903, 8, 2, vec![4], vec![u32_ty.clone()]).unwrap()),
+                Ty::Struct(StructTy::try_new(904, 8, 2, vec![4], vec![u32_ty.clone()]).unwrap()),
+            ],
+        )
+        .unwrap(),
+    ));
+
+    // Valid SetDiscriminant on payload enum local and `*mut` deref passes and
+    // marks Profile v2.
+    let body = Body::try_new(
+        1,
+        true,
+        vec![
+            Ty::Unit,
+            Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(payload_enum.clone()) },
+            payload_enum.clone(),
+            fieldless.clone(),
+            Ty::Ordering,
+            Ty::Option { elem: Box::new(Ty::Bool) },
+        ],
+        vec![Block {
+            statements: vec![
+                Statement::SetDiscriminant {
+                    place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                    variant_idx: 1,
+                },
+                Statement::SetDiscriminant {
+                    place: Place { local: 2, projection: vec![] },
+                    variant_idx: 0,
+                },
+                Statement::SetDiscriminant {
+                    place: Place { local: 3, projection: vec![] },
+                    variant_idx: 1,
+                },
+                Statement::SetDiscriminant {
+                    place: Place { local: 4, projection: vec![] },
+                    variant_idx: 2,
+                },
+                Statement::SetDiscriminant {
+                    place: Place { local: 5, projection: vec![] },
+                    variant_idx: 0,
+                },
+            ],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::set_discriminant_valid".into(),
+    )
+    .expect("valid SetDiscriminant statements must pass");
+    let program = Program::try_new(
+        Scope::Crate { excluded_traits: BTreeSet::new() },
+        vec![body],
+    )
+    .expect("valid SetDiscriminant program");
+    assert_eq!(program.mir_profile_version(), 2);
+
+    // Out-of-bounds variant_idx on payload enum is rejected.
+    let oob_err = Body::try_new(
+        0,
+        false,
+        vec![Ty::Unit, payload_enum.clone()],
+        vec![Block {
+            statements: vec![Statement::SetDiscriminant {
+                place: Place { local: 1, projection: vec![] },
+                variant_idx: 2,
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::set_discriminant_oob".into(),
+    )
+    .unwrap_err();
+    assert!(oob_err.contains("out of bounds"), "{oob_err}");
+
+    // SetDiscriminant on non-enum type (u8) is rejected.
+    let non_enum_err = Body::try_new(
+        0,
+        false,
+        vec![Ty::Unit, u8_ty],
+        vec![Block {
+            statements: vec![Statement::SetDiscriminant {
+                place: Place { local: 1, projection: vec![] },
+                variant_idx: 0,
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::set_discriminant_non_enum".into(),
+    )
+    .unwrap_err();
+    assert!(non_enum_err.contains("non-enum type"), "{non_enum_err}");
+
+    // SetDiscriminant through `*const` is rejected.
+    let const_ptr_err = Body::try_new(
+        1,
+        true,
+        vec![
+            Ty::Unit,
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(payload_enum) },
+        ],
+        vec![Block {
+            statements: vec![Statement::SetDiscriminant {
+                place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                variant_idx: 0,
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::set_discriminant_const_ptr".into(),
+    )
+    .unwrap_err();
+    assert!(const_ptr_err.contains("shared") || const_ptr_err.contains("mutable"), "{const_ptr_err}");
+    let _ = isize_ty;
+}
+
+#[test]
 fn body_collect_enum_ids_visits_locals_and_constant_operands() {
     let isize_discr = IntTy { width: IntWidth::Isize, signed: true };
     let enum_a = EnumTy::try_new(101, isize_discr, EnumTagRepr::ZeroSized, vec![0]).unwrap();

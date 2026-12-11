@@ -949,6 +949,10 @@ pub enum Statement {
     PlaceMentionPlace {
         place: Place,
     },
+    SetDiscriminant {
+        place: Place,
+        variant_idx: usize,
+    },
     Nop,
     Unsupported,
 }

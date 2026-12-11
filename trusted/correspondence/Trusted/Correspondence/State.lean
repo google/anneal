@@ -864,7 +864,7 @@ noncomputable def toMiriStatement (types : List MirTy) :
     { sourceInfo := ⟨⟨0⟩, 0⟩
       kind := .Assign (toMiriPlace dst) (toMiriRvalue types rvalue) }
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported =>
+  | .setDiscriminant _ _ | .unsupported =>
     { sourceInfo := ⟨⟨0⟩, 0⟩
       kind := .Assign ⟨0, Array.empty⟩ (.CopyForDeref ⟨0, Array.empty⟩) }
 

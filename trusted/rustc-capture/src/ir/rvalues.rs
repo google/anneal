@@ -460,6 +460,7 @@ impl Statement {
             | Self::StorageDead { .. }
             | Self::PlaceMention { .. }
             | Self::PlaceMentionPlace { .. }
+            | Self::SetDiscriminant { .. }
             | Self::Nop => Ok(()),
         }
     }
@@ -479,6 +480,7 @@ impl Statement {
             | Self::StorageDead { .. }
             | Self::PlaceMention { .. }
             | Self::PlaceMentionPlace { .. }
+            | Self::SetDiscriminant { .. }
             | Self::Nop => {}
         }
     }
@@ -531,6 +533,15 @@ pub enum Statement {
         dst: Operand,
         count: Operand,
     },
+    /// `StatementKind::SetDiscriminant { place, variant_index }`
+    /// (`Trusted.MirAst.StatementKind.setDiscriminant`). Sets the discriminant
+    /// of the enum at `place` to `variant_idx`, writing the tag scalar bytes
+    /// for tagged variants or validating the implicit tag for untagged niche
+    /// and single-variant layouts (`rustc_const_eval`'s `write_discriminant`).
+    SetDiscriminant {
+        place: Place,
+        variant_idx: usize,
+    },
     Nop,
 }
 
@@ -547,6 +558,7 @@ impl Statement {
                 dst,
                 count,
             } => 1 + elem.ast_nodes() + src.ast_nodes() + dst.ast_nodes() + count.ast_nodes(),
+            Self::SetDiscriminant { place, .. } => 1 + place.ast_nodes(),
             Self::StorageLive { .. }
             | Self::StorageDead { .. }
             | Self::PlaceMention { .. }

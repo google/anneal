@@ -348,6 +348,12 @@ pub(super) fn promote_box_as_ref(
                             break 'scan;
                         }
                     }
+                    ir::Statement::SetDiscriminant { place, .. } => {
+                        if place.local == lid {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
                     ir::Statement::StorageLive { .. }
                     | ir::Statement::StorageDead { .. }
                     | ir::Statement::PlaceMention { .. }

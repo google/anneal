@@ -490,6 +490,11 @@ private theorem stmtHasStorageMarker_toMiriStatement (types : List MirTy)
     cases h_p : decodePlace types rp' with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; cases h_dec; rfl
+  | setDiscriminant rp' _ =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace types rp' with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; cases h_dec; rfl
   | intrinsicAssume rop' =>
     dsimp only [decodeStmt] at h_dec
     cases h_o : decodeOperand types rop' with

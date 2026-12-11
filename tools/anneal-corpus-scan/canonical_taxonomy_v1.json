@@ -6,8 +6,8 @@
   "lean_toolchain": "leanprover/lean4:v4.35.0",
   "total_constructs": 110,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 67,
-    "FAIL_CLOSED_REFUSED": 38,
+    "SUPPORTED_END_TO_END": 68,
+    "FAIL_CLOSED_REFUSED": 37,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
@@ -20,8 +20,8 @@
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
     "PROFILE_V2_CANARY_ONLY": 18,
-    "NO_CORRESPONDENCE_PROOF": 29,
-    "NOT_APPLICABLE": 43
+    "NO_CORRESPONDENCE_PROOF": 30,
+    "NOT_APPLICABLE": 42
   },
   "categories": {
     "scalars_control_flow": "Scalar primitives (bool, char, fixed/pointer ints, Ordering, OverflowPair, ()), arithmetic/bitwise/shift/comparison/cast operations, basic control flow (Goto, SwitchInt, Return, Unreachable, Assert), safe direct calls, and sysroot checked/wrapping arithmetic.",
@@ -202,19 +202,22 @@
     {
       "id": "stmt_set_discriminant",
       "mir_family": "StatementKind",
-      "variant": "SetDiscriminant / Deinit",
+      "variant": "SetDiscriminant",
       "primary_category": "enums_unions_layout",
       "secondary_categories": [],
-      "status": "FAIL_CLOSED_REFUSED",
-      "admissible_for_coverage": false,
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
       "capture_lean_mismatch": false,
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
-      "correspondence_tier": "NOT_APPLICABLE",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
       "rustc_capture_ref": "trusted/rustc-capture/src/extract/rvalues.rs#statement",
-      "lean_semantics_ref": "none",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Statements.lean#StatementKind; trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean#evalStatementV2,evalStatementTb",
       "atomic_subcodes": [],
-      "source_variants": []
+      "source_variants": [
+        "ir:Statement::SetDiscriminant",
+        "lean:StatementKind::setDiscriminant"
+      ]
     },
     {
       "id": "stmt_retag",
@@ -2614,7 +2617,7 @@
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
       "rustc_capture_ref": "trusted/rustc-capture/src/extract/mod.rs#admitted_abi_kind,admitted_fn_ptr_abi; trusted/rustc-capture/src/extract/types.rs#fn_def_ty,fn_ptr_ty; trusted/rustc-capture/src/extract/calls.rs#resolve_reifiable_fn_callee,terminator; trusted/rustc-capture/src/extract/rvalues.rs#rvalue_with_fn_ptrs",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy,AbiKind; trusted/lean/Trusted/MirSemantics/Bytes.lean#evalConstLitV2; trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#abiAdmittedV2,fnPtrAbiCheckV2,evalCallIndirectV2,evalCallIndirectTb; trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRvalueV2",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Types.lean#MirTy; trusted/lean/Trusted/MirAst/Body.lean#AbiKind; trusted/lean/Trusted/MirSemantics/Bytes.lean#evalConstLitV2; trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#abiAdmittedV2,fnPtrAbiCheckV2,evalCallIndirectV2,evalCallIndirectTb; trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean#evalRvalueV2",
       "atomic_subcodes": [],
       "source_variants": [
         "ir:CastKind::UnsafeFnPointer",
@@ -2741,7 +2744,7 @@
       "ir:CastKind": 9,
       "ir:CoreCallOp": 140,
       "ir:Rvalue": 22,
-      "ir:Statement": 9,
+      "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
       "ir:Terminator": 15,
       "ir:Ty": 33,
@@ -2751,13 +2754,13 @@
       "lean:CoreCallOp": 140,
       "lean:MirTy": 33,
       "lean:Rvalue": 23,
-      "lean:StatementKind": 8,
+      "lean:StatementKind": 9,
       "lean:SysrootNumKind": 6,
       "lean:TerminatorKind": 15,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 526,
-    "mapped_to_construct_count": 514,
+    "gated_variant_count": 528,
+    "mapped_to_construct_count": 516,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -2962,6 +2965,7 @@
     "ir:Statement::Nop": "stmt_nop",
     "ir:Statement::PlaceMention": "stmt_place_mention_unprojected",
     "ir:Statement::PlaceMentionPlace": "stmt_place_mention_projected",
+    "ir:Statement::SetDiscriminant": "stmt_set_discriminant",
     "ir:Statement::StorageDead": "stmt_storage_live_dead",
     "ir:Statement::StorageLive": "stmt_storage_live_dead",
     "ir:SysrootNumKind::UncheckedAdd": "term_call_sysroot_core_num",
@@ -3248,6 +3252,7 @@
     "lean:StatementKind::intrinsicCopyNonoverlapping": "stmt_intrinsic",
     "lean:StatementKind::nop": "stmt_nop",
     "lean:StatementKind::placeMention": "stmt_place_mention_unprojected",
+    "lean:StatementKind::setDiscriminant": "stmt_set_discriminant",
     "lean:StatementKind::storageDead": "stmt_storage_live_dead",
     "lean:StatementKind::storageLive": "stmt_storage_live_dead",
     "lean:StatementKind::unsupported": "INTENTIONALLY_EXEMPT_META",

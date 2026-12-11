@@ -47,6 +47,11 @@ theorem refStmtHasStorageMarker_eq {ts : List MirTy} {localId : LocalId}
     cases h₁ : decodePlace ts rp with
     | none => rw [h₁] at h; cases h
     | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
+  | setDiscriminant rp _ =>
+    dsimp only [decodeStmt] at h
+    cases h₁ : decodePlace ts rp with
+    | none => rw [h₁] at h; cases h
+    | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
   | intrinsicAssume rop =>
     dsimp only [decodeStmt] at h
     cases h₁ : decodeOperand ts rop with
@@ -111,6 +116,11 @@ theorem refStmtInBounds_eq {ts : List MirTy} {n : Nat}
   | storageDead id => injection h with h_eq; subst h_eq; rfl
   | nop => injection h with h_eq; subst h_eq; rfl
   | placeMention rp =>
+    dsimp only [decodeStmt] at h
+    cases h₁ : decodePlace ts rp with
+    | none => rw [h₁] at h; cases h
+    | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
+  | setDiscriminant rp _ =>
     dsimp only [decodeStmt] at h
     cases h₁ : decodePlace ts rp with
     | none => rw [h₁] at h; cases h
@@ -1235,7 +1245,7 @@ private theorem evalStatement_preserves_meta {body : Body} {f f' : FrameState}
             have h_f := (List.cons.inj hfs).1
             rw [← h_f]; exact ⟨rfl, rfl, rfl⟩
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases h
+  | setDiscriminant _ _ | unsupported => cases h
 
 private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
     {f f' : FrameState} {amem mem' : MemoryState} {cm cm' : CallerMemory}

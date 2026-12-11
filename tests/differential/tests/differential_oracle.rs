@@ -550,6 +550,8 @@ mod ref_int_ord_cmp_probes;
 mod runtime_checks_and_noop_stmts_probes;
 #[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
 mod rvalues_v2_widening_litmus;
+#[path = "differential_oracle/set_discriminant_probes.rs"]
+mod set_discriminant_probes;
 #[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
 mod slice_raw_parts_tb_probes;
 #[path = "differential_oracle/stage2_auth_probe.rs"]

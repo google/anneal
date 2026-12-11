@@ -166,6 +166,7 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
   | .placeMention _ => .error (.unsupportedStmt stmt)
   | .intrinsicAssume _ => .error (.unsupportedStmt stmt)
   | .intrinsicCopyNonoverlapping _ _ _ _ => .error (.unsupportedStmt stmt)
+  | .setDiscriminant _ _ => .error (.unsupportedStmt stmt)
   | .unsupported => .error (.unsupportedStmt stmt)
 
 /-- Validate statically that every branch case constant in an integer

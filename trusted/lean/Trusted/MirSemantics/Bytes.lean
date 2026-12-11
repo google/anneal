@@ -660,6 +660,14 @@ noncomputable def adtDecodeVariantV2 (endian : TargetEndian)
                 (BitVec.ofNat 128 tag))
               l.discriminants)
 
+/-- Decode the variant of a payload enum with layout `l` from ONLY its
+`l.tagWidth.byteSize` tag bytes `tagBytes` (as read at offset `l.tagOffset`),
+without requiring the enum's payload bytes to be readable or initialized. -/
+noncomputable def adtDecodeTagBytesV2 (endian : TargetEndian)
+    (l : AdtEnumLayout) (tagBytes : List AllocByte) :
+    Except FaultKind (Option Nat) :=
+  adtDecodeVariantV2 endian { l with tagOffset := 0 } tagBytes
+
 /-- The tag value that variant `v` of a payload enum with layout `l` writes
 (`write_discriminant`): the discriminant truncated to the tag for
 `.direct`, and `(v - first + start) mod 2^tagWidth` for a niche variant
@@ -1142,23 +1150,32 @@ mutual
           else
             let pBytes := bytes.take 8
             let lBytes := bytes.drop 8
-            match initBytes? pBytes, readPtrProv? pBytes, initBytes? lBytes with
-            | some pRaw, some prov, some lRaw =>
-              let p : PtrVal :=
-                ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
-              let len := UInt64.ofNat (decodeUInt endian lRaw)
-              .ok (some (.boxPtr p (some len)))
-            | _, _, _ => .ok none
+            match initBytes? pBytes with
+            | none => .ok none
+            | some pRaw =>
+              match readPtrProv? pBytes with
+              | none => .ok none
+              | some prov =>
+                match initBytes? lBytes with
+                | none => .ok none
+                | some lRaw =>
+                  let p : PtrVal :=
+                    ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
+                  let len := UInt64.ofNat (decodeUInt endian lRaw)
+                  .ok (some (.boxPtr p (some len)))
         | _ => .error .unsupported
       else
         if !Nat.beq bytes.length 8 then
           .error .unsupported
         else
-          match initBytes? bytes, readPtrProv? bytes with
-          | some pRaw, some prov =>
-            let off := UInt64.ofNat (decodeUInt endian pRaw)
-            .ok (some (.boxPtr ⟨prov, off, .isize⟩ none))
-          | _, _ => .ok none
+          match initBytes? bytes with
+          | none => .ok none
+          | some pRaw =>
+            match readPtrProv? bytes with
+            | none => .ok none
+            | some prov =>
+              let off := UInt64.ofNat (decodeUInt endian pRaw)
+              .ok (some (.boxPtr ⟨prov, off, .isize⟩ none))
     | .option .bool, bytes =>
       if !Nat.beq bytes.length 1 then
         .error .unsupported

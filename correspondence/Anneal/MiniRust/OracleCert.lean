@@ -1732,7 +1732,7 @@ private theorem mrMachineWF_step (body : Body) (retMirTy : MirTy) (m : Machine)
                         mirStmt hstmtsAdm hmirStmt
                       cases mirStmt with
                       | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-                      | unsupported => cases hsAdm
+                      | setDiscriminant _ _ | unsupported => cases hsAdm
                       | nop =>
                         dsimp only [translateStmt, stepStatement, evalPlace]
                         cases listGet?_some_of_lt calleeFrame.func.locals 0

@@ -1897,6 +1897,11 @@ private theorem refDiscrStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | setDiscriminant rp _ =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace ts rp with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
   | intrinsicAssume rop =>
     dsimp only [decodeStmt] at h_dec
     cases h_o : decodeOperand ts rop with
@@ -2133,6 +2138,11 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
   | storageLive _ => injection h_dec with h; subst h; rfl
   | storageDead _ => injection h_dec with h; subst h; rfl
   | placeMention rp =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace ts rp with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | setDiscriminant rp _ =>
     dsimp only [decodeStmt] at h_dec
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
@@ -2516,6 +2526,11 @@ private theorem refAssignStmtOk_eq {ts localTys : List MirTy}
   | storageLive _ => injection h_dec with h; subst h; rfl
   | storageDead _ => injection h_dec with h; subst h; rfl
   | placeMention rp =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace ts rp with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | setDiscriminant rp _ =>
     dsimp only [decodeStmt] at h_dec
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec

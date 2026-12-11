@@ -331,7 +331,7 @@ noncomputable def translateStmt (bodyLocals : List MirTy) :
   | .storageDead id => .storageDead id
   | .nop => .placeMention (.local 0)
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => .placeMention (.local 0)
+  | .setDiscriminant _ _ | .unsupported => .placeMention (.local 0)
 
 /-- Translate `SwitchTargets` branch entries for integer discriminant `(w, s)`,
 shifting target basic-block indices by `+ 1` past the `initBlock`. -/
@@ -644,7 +644,7 @@ noncomputable def stmtAdmitted (exact : Bool) (argCount : Nat)
       | none => false
       | some dstTy => rvalueAdmitted exact bodyLocals dstTy rv
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => false
+  | .setDiscriminant _ _ | .unsupported => false
 
 /-- Check that all branch targets in `branches` are in-bounds basic blocks and
 all case keys are well-formed for `discrTy`. -/
@@ -874,7 +874,7 @@ theorem stmtAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
   | storageLive _ => exact h
   | storageDead _ => exact h
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases h
+  | setDiscriminant _ _ | unsupported => cases h
   | assign dst rv =>
     dsimp only [stmtAdmitted] at h; dsimp only [stmtAdmitted]
     cases hp : dst.projection.isEmpty with
@@ -1610,7 +1610,7 @@ theorem translateStmt_wf (body : Body) (stmt : StatementKind)
     rw [hlen]
     exact nat_blt_of_lt_tr h0
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases hadm
+  | setDiscriminant _ _ | unsupported => cases hadm
   | storageLive id =>
     dsimp only [stmtAdmitted] at hadm
     dsimp only [translateStmt, mrStmtWellFormed]

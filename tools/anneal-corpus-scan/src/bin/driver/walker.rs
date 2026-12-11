@@ -1449,7 +1449,19 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 }
                 self.place(p, sp, Role::Read);
             }
-            SK::SetDiscriminant { .. } => self.blk("stmt_set_discriminant"),
+            SK::SetDiscriminant { place, variant_index } => {
+                self.place(place, sp, Role::Write);
+                let place_ty = place.ty(&self.body.local_decls, self.tcx).ty;
+                let ok = match *place_ty.kind() {
+                    ty::Adt(adt, _) if adt.is_enum() => {
+                        variant_index.as_usize() < adt.variants().len()
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    self.blk("stmt_set_discriminant");
+                }
+            }
             SK::Intrinsic(intr) => {
                 self.uop(UnsafeCls::RawPtrDeref, "stmt_intrinsic", sp);
                 match &**intr {

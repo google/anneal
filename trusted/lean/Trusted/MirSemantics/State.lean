@@ -903,6 +903,7 @@ noncomputable def stmtRespectsFakePtrMetadataLocalV2 (locals : List MirTy)
   | .intrinsicCopyNonoverlapping _ src dst count =>
     !operandMentionsLocalV2 lid src && !operandMentionsLocalV2 lid dst &&
       !operandMentionsLocalV2 lid count
+  | .setDiscriminant p _ => !placeMentionsLocalV2 lid p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => true
 
 /-- Return `true` when local `lid` of `body` is a compiler-synthesized

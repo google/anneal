@@ -427,7 +427,8 @@ pub fn is_fake_ptr_metadata_local_v2(body: &Body, lid: usize) -> bool {
                 }
             } else {
                 match stmt {
-                    Statement::PlaceMentionPlace { place } => {
+                    Statement::PlaceMentionPlace { place }
+                    | Statement::SetDiscriminant { place, .. } => {
                         if place_mentions_local_v2(place, lid_u32) {
                             return false;
                         }
@@ -1412,6 +1413,11 @@ impl MachineState {
             Statement::PlaceMentionPlace { .. } => {
                 return StepOutcome::Fault(FaultDetail::unsupported(
                     "PlaceMentionPlace is unsupported in Profile v2",
+                ));
+            }
+            Statement::SetDiscriminant { .. } => {
+                return StepOutcome::Fault(FaultDetail::unsupported(
+                    "SetDiscriminant is unsupported in anneal-mir-eval Profile v2",
                 ));
             }
             _ => {

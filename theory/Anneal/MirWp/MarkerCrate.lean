@@ -239,7 +239,7 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
       (match dst.projection with | [] => true | _ :: _ => false) &&
       isZeroSizedUnitRval rv)
     (fun _ => false) (fun _ => false) false (fun _ => false)
-    (fun _ => false) (fun _ _ _ _ => false) false
+    (fun _ => false) (fun _ _ _ _ => false) (fun _ _ => false) false
 
 @[expose] def isCanonicalUnitMarkerBlock (bb : BasicBlock) : Bool :=
   isSingleton isCanonicalUnitMarkerStmt bb.statements &&
@@ -310,6 +310,7 @@ private theorem eq_canonicalUnitMarkerStmt {st : StatementKind}
   | placeMention _ => nomatch h
   | intrinsicAssume _ => nomatch h
   | intrinsicCopyNonoverlapping _ _ _ _ => nomatch h
+  | setDiscriminant _ _ => nomatch h
   | unsupported => nomatch h
 
 private theorem eq_canonicalUnitMarkerBlock {bb : BasicBlock}
