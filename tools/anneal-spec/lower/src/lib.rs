@@ -630,12 +630,14 @@ fn maybe_lower_hints(
 
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
 ///
-/// Unselected items still undergo mode-independent checks (parsing,
-/// type-checking, and mode-independent effect conflicts), while format- and
-/// panic-strategy-specific effect diagnostics apply only to selected items (or
-/// to every item when no selection is given). When selecting, only the
-/// `#[anneal::pure]` helpers the selected items reach are emitted; without a
-/// selection the output is exactly [`lower`]'s.
+/// File-level soundness checks (Rust syntax, `cfg(anneal)` misuse, unread
+/// `anneal::` paths, duplicate targets, claim collisions, and `--safety-docs`
+/// checks on items whose clauses parsed cleanly) still run across `sources`.
+/// When `--claim` or `--target` selection is active, only the selected items
+/// and the `#[anneal::pure]` helpers they transitively reach are type-checked
+/// and lowered, so unselected items in other claims (even with unsupported
+/// types, clauses, or expressions) do not block lowering. Without a selection,
+/// every item and helper is checked and the output is exactly [`lower`]'s.
 pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<LowerError>> {
     let (namespace, lean_module) = opts.validate_names().map_err(|msg| {
         vec![LowerError {
@@ -644,30 +646,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         }]
     })?;
     let hint_cfg = opts.hint_check_config();
-    let analyze_mode = if opts.selecting() { None } else { Some((opts.format, opts.panic)) };
-    let a = analyze_with_hints(
-        sources,
-        &namespace,
-        &BTreeMap::new(),
-        opts.hint_span_map.as_ref(),
-        &hint_cfg,
-        analyze_mode,
-    )?;
-    if a.fns.is_empty() {
-        return Err(vec![LowerError {
-            file: 0,
-            diag: Diagnostic::new(
-                "E_ANNEAL_EMPTY_UNIT",
-                Span::call_site(),
-                "no `anneal::spec` items were found",
-            ),
-        }]);
-    }
-    let (safety_doc_warnings, safety_doc_errors) =
-        safety_docs::check_all(&a.fns, sources, opts.safety_docs);
-    if !safety_doc_errors.is_empty() {
-        return Err(safety_doc_errors);
-    }
+    let (fns, mut helpers) = collect_with_hints(sources, opts.hint_span_map.as_ref(), &hint_cfg)?;
     let hints_ns = if opts.format == Format::V2Module {
         format!("{namespace}.{}", check::HINTS_NAMESPACE)
     } else {
@@ -680,6 +659,22 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         _ => None,
     };
     if !opts.selecting() {
+        let a = analyze_all(fns, helpers, &namespace, &BTreeMap::new(), (opts.format, opts.panic))?;
+        if a.fns.is_empty() {
+            return Err(vec![LowerError {
+                file: 0,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_EMPTY_UNIT",
+                    Span::call_site(),
+                    "no `anneal::spec` items were found",
+                ),
+            }]);
+        }
+        let (safety_doc_warnings, safety_doc_errors) =
+            safety_docs::check_all(&a.fns, sources, opts.safety_docs);
+        if !safety_doc_errors.is_empty() {
+            return Err(safety_doc_errors);
+        }
         let helpers: Vec<_> =
             a.helper_bodies.iter().map(|(i, b)| (&a.helpers[*i], b.clone())).collect();
         let fns: Vec<_> = a.fns.iter().zip(a.lowered_fns).collect();
@@ -713,77 +708,59 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         return Ok(lowered);
     }
 
-    let selected = select(&a.fns, opts)?;
+    if fns.is_empty() {
+        return Err(vec![LowerError {
+            file: 0,
+            diag: Diagnostic::new(
+                "E_ANNEAL_EMPTY_UNIT",
+                Span::call_site(),
+                "no `anneal::spec` items were found",
+            ),
+        }]);
+    }
+
+    let selected = select(&fns, opts)?;
     let mut selected_bodies: BTreeSet<String> =
         selected.iter().map(|f| format!("rust-path-v1::{}", f.path)).collect();
     if let Some(cap) = &opts.capture {
         let all_annotated: BTreeSet<String> =
-            a.fns.iter().map(|f| format!("rust-path-v1::{}", f.path)).collect();
+            fns.iter().map(|f| format!("rust-path-v1::{}", f.path)).collect();
         for body in &cap.bodies {
             if !body.is_external && !body.is_unsafe && !all_annotated.contains(&body.identity) {
                 selected_bodies.insert(body.identity.clone());
             }
         }
     }
+
+    let mut errors = Vec::new();
+    for f in &selected {
+        for d in &f.deferred_errors {
+            errors.push(LowerError { file: f.file, diag: d.clone() });
+        }
+    }
+
     // The helpers the selected specification items reach, directly or through
     // other helpers. Computed strictly from spec clauses (never in-body hints)
     // so `Spec.lean`, `spec-surface.golden.json`, and `spec_span_map.json`
     // remain byte-for-byte invariant under `--hint-span-map`.
-    let index: BTreeMap<&str, usize> =
-        a.helpers.iter().enumerate().map(|(i, h)| (h.name.as_str(), i)).collect();
-    let mut pending = Vec::new();
-    for f in &selected {
-        for c in &f.clauses {
-            // Exhaustive, so that a new clause carrying an expression cannot
-            // silently drop the helpers it calls.
-            match &c.clause {
-                ast::Clause::Requires(e)
-                | ast::Clause::SafetyRequires(e)
-                | ast::Clause::MaxSteps(e)
-                | ast::Clause::Ensures { body: e, .. } => check::calls_in(e, &mut pending),
-                ast::Clause::Effect(_)
-                | ast::Clause::Target(_)
-                | ast::Clause::Claim(_)
-                | ast::Clause::VacuousOk(_)
-                | ast::Clause::Instantiate(_) => {}
-            }
-        }
-    }
-    let mut reached = vec![false; a.helpers.len()];
-    while let Some(name) = pending.pop() {
-        if let Some(&i) = index.get(name.as_str()) {
-            if !std::mem::replace(&mut reached[i], true) {
-                check::calls_in(&a.helpers[i].body, &mut pending);
-            }
-        }
-    }
-    // Lower the selection again with fresh `Uses`, so the runtime
-    // definitions emitted are exactly the ones the selection references.
-    let mut errors = Vec::new();
-    let runtime = check::Uses::default();
-    let mut helper_bodies = Vec::new();
-    let mut hint_sigs = BTreeMap::new();
-    for &i in a.order.iter().filter(|&&i| reached[i]) {
-        let h = &a.helpers[i];
-        if let Some(sig) = a.sigs.get(&h.name) {
-            hint_sigs.insert(
-                h.name.clone(),
-                check::HelperSig {
-                    lean_name: sig.lean_name.clone(),
-                    params: sig.params.clone(),
-                    ret: sig.ret,
-                },
-            );
-        }
-        match check::lower_helper(h, &a.sigs, &runtime) {
-            Ok(body) => helper_bodies.push((h, body)),
-            Err(d) => errors.push(LowerError { file: h.file, diag: d }),
-        }
-    }
+    helpers.sort_by(|a, b| a.name.cmp(&b.name));
+    let by_name = index_helpers_by_name(&helpers);
+    let mut reached = vec![false; helpers.len()];
+    let mut dup_reported: BTreeSet<&str> = BTreeSet::new();
+    expand_helper_cone(
+        direct_spec_calls(&selected),
+        &helpers,
+        &by_name,
+        None,
+        &mut reached,
+        &mut dup_reported,
+        &mut errors,
+    );
+
     // Any `#[anneal::pure]` helpers reachable only from in-body proof hints
     // are emitted locally inside `Hints.lean` (`namespace Hints`), keeping
     // `Spec.lean` and `spec-surface.golden.json` 100% hint-free.
-    let mut hint_local_helpers_lean = String::new();
+    let mut hint_reached = vec![false; helpers.len()];
     if let Some(table) = &opts.hint_span_map {
         let mut hint_pending = Vec::new();
         hints::collect_hint_helper_calls(
@@ -794,31 +771,92 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             &selected_bodies,
             &mut hint_pending,
         );
-        let mut hint_reached = vec![false; a.helpers.len()];
-        while let Some(name) = hint_pending.pop() {
-            if let Some(&i) = index.get(name.as_str()) {
-                if !reached[i] && !std::mem::replace(&mut hint_reached[i], true) {
-                    check::calls_in(&a.helpers[i].body, &mut hint_pending);
-                }
+        expand_helper_cone(
+            hint_pending,
+            &helpers,
+            &by_name,
+            Some(&reached),
+            &mut hint_reached,
+            &mut dup_reported,
+            &mut errors,
+        );
+    }
+
+    for (i, h) in helpers.iter().enumerate() {
+        if reached[i] || hint_reached[i] {
+            for d in &h.deferred_errors {
+                errors.push(LowerError { file: h.file, diag: d.clone() });
             }
         }
-        for &i in a.order.iter().filter(|&&i| hint_reached[i]) {
-            let h = &a.helpers[i];
-            if let Some(sig) = a.sigs.get(&h.name) {
-                hint_sigs.insert(
-                    h.name.clone(),
-                    check::HelperSig {
-                        lean_name: check::helper_lean_name(&hints_ns, &h.name),
-                        params: sig.params.clone(),
-                        ret: sig.ret,
-                    },
-                );
-            }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    let (safety_doc_warnings, safety_doc_errors) = safety_docs::check_iter(
+        fns.iter().filter(|f| f.deferred_errors.is_empty()),
+        sources,
+        opts.safety_docs,
+    );
+    if !safety_doc_errors.is_empty() {
+        return Err(safety_doc_errors);
+    }
+
+    let active: Vec<bool> = reached.iter().zip(&hint_reached).map(|(&r, &hr)| r || hr).collect();
+    let order = helper_order_subset(&helpers, &active).map_err(|e| vec![e])?;
+
+    let mut sigs = BTreeMap::new();
+    for &i in order.iter().filter(|&&i| reached[i]) {
+        let h = &helpers[i];
+        sigs.insert(
+            h.name.clone(),
+            check::HelperSig {
+                lean_name: check::helper_lean_name(&namespace, &h.name),
+                params: h.params.iter().map(|p| p.ty).collect(),
+                ret: h.ret,
+            },
+        );
+    }
+
+    // Lower the selection with fresh `Uses`, so the runtime definitions
+    // emitted are exactly the ones the selection references.
+    let runtime = check::Uses::default();
+    let mut helper_bodies = Vec::new();
+    let mut hint_sigs = BTreeMap::new();
+    for &i in order.iter().filter(|&&i| reached[i]) {
+        let h = &helpers[i];
+        if let Some(sig) = sigs.get(&h.name) {
+            hint_sigs.insert(
+                h.name.clone(),
+                check::HelperSig {
+                    lean_name: sig.lean_name.clone(),
+                    params: sig.params.clone(),
+                    ret: sig.ret,
+                },
+            );
+        }
+        match check::lower_helper(h, &sigs, &runtime) {
+            Ok(body) => helper_bodies.push((h, body)),
+            Err(d) => errors.push(LowerError { file: h.file, diag: d }),
+        }
+    }
+    let mut hint_local_helpers_lean = String::new();
+    if opts.hint_span_map.is_some() {
+        for &i in order.iter().filter(|&&i| hint_reached[i]) {
+            let h = &helpers[i];
+            hint_sigs.insert(
+                h.name.clone(),
+                check::HelperSig {
+                    lean_name: check::helper_lean_name(&hints_ns, &h.name),
+                    params: h.params.iter().map(|p| p.ty).collect(),
+                    ret: h.ret,
+                },
+            );
         }
         let hint_runtime = check::Uses::default();
         let mut hint_only_bodies = Vec::new();
-        for &i in a.order.iter().filter(|&&i| hint_reached[i]) {
-            let h = &a.helpers[i];
+        for &i in order.iter().filter(|&&i| hint_reached[i]) {
+            let h = &helpers[i];
             match check::lower_helper(h, &hint_sigs, &hint_runtime) {
                 Ok(body) => hint_only_bodies.push((h, body)),
                 Err(d) => errors.push(LowerError { file: h.file, diag: d }),
@@ -828,7 +866,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
     }
     let mut lowered_fns = Vec::new();
     for f in selected {
-        match check::lower_fn_with_mode(f, &a.sigs, &runtime, opts.format, opts.panic) {
+        match check::lower_fn_with_mode(f, &sigs, &runtime, opts.format, opts.panic) {
             Ok(l) => lowered_fns.push((f, l)),
             Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
         }
@@ -913,20 +951,31 @@ fn select<'a>(
     Ok(selected)
 }
 
-/// Every item and helper of a set of sources, checked and lowered.
+/// Every item and helper of a set of sources, checked and lowered
+/// (full-file mode).
 struct Analysis {
     /// Sorted by name.
     helpers: Vec<ast::PureFn>,
-    /// Indices into `helpers`, each after the helpers it calls.
-    order: Vec<usize>,
     sigs: BTreeMap<String, check::HelperSig>,
-    /// `(index into helpers, body)` in `order`.
+    /// `(index into helpers, body)` in topological order.
     helper_bodies: Vec<(usize, String)>,
     /// Sorted by path.
     fns: Vec<ast::SpecFn>,
     /// Parallel to `fns`.
     lowered_fns: Vec<check::LoweredFn>,
     runtime: check::Uses,
+}
+
+/// Checked selection returned to `emit_checks`.
+pub(crate) struct EmitChecksAnalysis {
+    /// Every specified item path collected across all input sources (including
+    /// unselected items), used to verify quantifier path resolution.
+    pub all_paths: BTreeSet<String>,
+    /// Selected items, sorted by path.
+    pub selected_fns: Vec<ast::SpecFn>,
+    /// Helpers transitively reachable from `selected_fns`, in topological
+    /// call order.
+    pub helpers: Vec<ast::PureFn>,
 }
 
 /// Parses `sources` and collects their items (sorted by path) and helpers,
@@ -1119,32 +1168,227 @@ fn collect_with_hints(
     Ok((fns, helpers))
 }
 
-pub(crate) fn analyze_with_quant_uses_and_mode(
-    sources: &[Source],
-    namespace: &str,
-    quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
-    mode: Option<(Format, PanicStrategy)>,
-) -> Result<Analysis, Vec<LowerError>> {
-    analyze_with_hints(
-        sources,
-        namespace,
-        quant_uses,
-        None,
-        &parse::HintCheckConfig::default(),
-        mode,
-    )
+fn index_helpers_by_name(helpers: &[ast::PureFn]) -> BTreeMap<&str, Vec<usize>> {
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, h) in helpers.iter().enumerate() {
+        by_name.entry(h.name.as_str()).or_default().push(i);
+    }
+    by_name
 }
 
-fn analyze_with_hints(
+fn direct_spec_calls(fns: &[&ast::SpecFn]) -> Vec<String> {
+    let mut pending = Vec::new();
+    for f in fns {
+        for c in &f.clauses {
+            // Exhaustive, so that a new clause carrying an expression cannot
+            // silently drop the helpers it calls.
+            match &c.clause {
+                ast::Clause::Requires(e)
+                | ast::Clause::SafetyRequires(e)
+                | ast::Clause::MaxSteps(e)
+                | ast::Clause::Ensures { body: e, .. } => check::calls_in(e, &mut pending),
+                ast::Clause::Effect(_)
+                | ast::Clause::Target(_)
+                | ast::Clause::Claim(_)
+                | ast::Clause::VacuousOk(_)
+                | ast::Clause::Instantiate(_) => {}
+            }
+        }
+    }
+    pending
+}
+
+fn expand_helper_cone<'a>(
+    mut pending: Vec<String>,
+    helpers: &'a [ast::PureFn],
+    by_name: &BTreeMap<&'a str, Vec<usize>>,
+    exclude: Option<&[bool]>,
+    reached: &mut [bool],
+    dup_reported: &mut BTreeSet<&'a str>,
+    errors: &mut Vec<LowerError>,
+) {
+    while let Some(name) = pending.pop() {
+        let Some(indices) = by_name.get(name.as_str()) else { continue };
+        if indices.len() > 1 && dup_reported.insert(helpers[indices[0]].name.as_str()) {
+            for &dup_idx in &indices[1..] {
+                let h = &helpers[dup_idx];
+                errors.push(LowerError {
+                    file: h.file,
+                    diag: Diagnostic::new(
+                        "E_ANNEAL_DUPLICATE_HELPER",
+                        h.span,
+                        format!("`#[anneal::pure]` helper `{}` is defined twice", h.name),
+                    ),
+                });
+            }
+        }
+        let i = indices[0];
+        if exclude.is_some_and(|ex| ex[i]) {
+            continue;
+        }
+        if !std::mem::replace(&mut reached[i], true) && helpers[i].deferred_errors.is_empty() {
+            check::calls_in(&helpers[i].body, &mut pending);
+        }
+    }
+}
+
+pub(crate) fn analyze_for_emit_checks(
     sources: &[Source],
+    quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
+    targets: &[String],
+    claim: Option<&str>,
+    mode: (Format, PanicStrategy),
+    quant_errors: Vec<(String, LowerError)>,
+) -> Result<EmitChecksAnalysis, Vec<LowerError>> {
+    let (fns, mut helpers) = collect_with_hints(sources, None, &parse::HintCheckConfig::default())?;
+    let all_paths: BTreeSet<String> = fns.iter().map(|f| f.path.clone()).collect();
+    let opts = Options {
+        targets: targets.to_vec(),
+        claim: claim.map(str::to_owned),
+        ..Options::default()
+    };
+
+    if !opts.selecting() {
+        if !quant_errors.is_empty() {
+            return Err(quant_errors.into_iter().map(|(_, e)| e).collect());
+        }
+        let a = analyze_all(fns, helpers, check::SPEC_NAMESPACE, quant_uses, mode)?;
+        if a.fns.is_empty() {
+            return Err(vec![LowerError {
+                file: 0,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_EMPTY_UNIT",
+                    Span::call_site(),
+                    "no `anneal::spec` items were found",
+                ),
+            }]);
+        }
+        let selected_refs: Vec<&ast::SpecFn> = a.fns.iter().collect();
+        let by_name = index_helpers_by_name(&a.helpers);
+        let mut reached = vec![false; a.helpers.len()];
+        let mut dup_reported = BTreeSet::new();
+        let mut ignored_errors = Vec::new();
+        expand_helper_cone(
+            direct_spec_calls(&selected_refs),
+            &a.helpers,
+            &by_name,
+            None,
+            &mut reached,
+            &mut dup_reported,
+            &mut ignored_errors,
+        );
+        let order = helper_order_subset(&a.helpers, &reached).map_err(|e| vec![e])?;
+        let helpers = order.into_iter().map(|i| a.helpers[i].clone()).collect();
+        return Ok(EmitChecksAnalysis { all_paths, selected_fns: a.fns, helpers });
+    }
+
+    if fns.is_empty() {
+        return Err(vec![LowerError {
+            file: 0,
+            diag: Diagnostic::new(
+                "E_ANNEAL_EMPTY_UNIT",
+                Span::call_site(),
+                "no `anneal::spec` items were found",
+            ),
+        }]);
+    }
+
+    let selected = select(&fns, &opts)?;
+    let selected_paths: BTreeSet<&str> = selected.iter().map(|f| f.path.as_str()).collect();
+    let mut errors: Vec<LowerError> = quant_errors
+        .into_iter()
+        .filter(|(path, _)| selected_paths.contains(path.as_str()))
+        .map(|(_, e)| e)
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    for f in &selected {
+        for d in &f.deferred_errors {
+            errors.push(LowerError { file: f.file, diag: d.clone() });
+        }
+    }
+
+    helpers.sort_by(|a, b| a.name.cmp(&b.name));
+    let by_name = index_helpers_by_name(&helpers);
+    let mut reached = vec![false; helpers.len()];
+    let mut dup_reported = BTreeSet::new();
+    expand_helper_cone(
+        direct_spec_calls(&selected),
+        &helpers,
+        &by_name,
+        None,
+        &mut reached,
+        &mut dup_reported,
+        &mut errors,
+    );
+    for (i, h) in helpers.iter().enumerate() {
+        if reached[i] {
+            for d in &h.deferred_errors {
+                errors.push(LowerError { file: h.file, diag: d.clone() });
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    let order = helper_order_subset(&helpers, &reached).map_err(|e| vec![e])?;
+    let mut sigs = BTreeMap::new();
+    for &i in &order {
+        let h = &helpers[i];
+        sigs.insert(
+            h.name.clone(),
+            check::HelperSig {
+                lean_name: check::helper_lean_name(check::SPEC_NAMESPACE, &h.name),
+                params: h.params.iter().map(|p| p.ty).collect(),
+                ret: h.ret,
+            },
+        );
+    }
+    let runtime = check::Uses::default();
+    for &i in &order {
+        let h = &helpers[i];
+        if let Err(d) = check::lower_helper(h, &sigs, &runtime) {
+            errors.push(LowerError { file: h.file, diag: d });
+        }
+    }
+    for f in &selected {
+        let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
+        if let Err(ds) = check::lower_fn_with_quant_uses_and_mode(f, &sigs, &runtime, q_uses, mode)
+        {
+            errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d }));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let selected_fns = selected.into_iter().cloned().collect();
+    let helpers = order.into_iter().map(|i| helpers[i].clone()).collect();
+    Ok(EmitChecksAnalysis { all_paths, selected_fns, helpers })
+}
+
+fn analyze_all(
+    fns: Vec<ast::SpecFn>,
+    mut helpers: Vec<ast::PureFn>,
     namespace: &str,
     quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
-    hint_span_map: Option<&hint_sites::HintSiteTable>,
-    hint_cfg: &parse::HintCheckConfig,
-    mode: Option<(Format, PanicStrategy)>,
+    mode: (Format, PanicStrategy),
 ) -> Result<Analysis, Vec<LowerError>> {
-    let (fns, mut helpers) = collect_with_hints(sources, hint_span_map, hint_cfg)?;
     let mut errors = Vec::new();
+    for f in &fns {
+        for d in &f.deferred_errors {
+            errors.push(LowerError { file: f.file, diag: d.clone() });
+        }
+    }
+    for h in &helpers {
+        for d in &h.deferred_errors {
+            errors.push(LowerError { file: h.file, diag: d.clone() });
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
 
     // Helper signatures, duplicate names, and a call-graph order that puts
     // every helper after the helpers it calls.
@@ -1171,7 +1415,8 @@ fn analyze_with_hints(
         );
     }
     helpers.sort_by(|a, b| a.name.cmp(&b.name));
-    let order = match helper_order(&helpers) {
+    let included = vec![true; helpers.len()];
+    let order = match helper_order_subset(&helpers, &included) {
         Ok(o) => o,
         Err(e) => {
             errors.push(e);
@@ -1199,12 +1444,19 @@ fn analyze_with_hints(
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(Analysis { helpers, order, sigs, helper_bodies, fns, lowered_fns, runtime })
+    Ok(Analysis { helpers, sigs, helper_bodies, fns, lowered_fns, runtime })
 }
 
-fn helper_order(helpers: &[ast::PureFn]) -> Result<Vec<usize>, LowerError> {
-    let index: BTreeMap<&str, usize> =
-        helpers.iter().enumerate().map(|(i, h)| (h.name.as_str(), i)).collect();
+fn helper_order_subset(
+    helpers: &[ast::PureFn],
+    included: &[bool],
+) -> Result<Vec<usize>, LowerError> {
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, h) in helpers.iter().enumerate() {
+        if included[i] {
+            index.entry(h.name.as_str()).or_insert(i);
+        }
+    }
     // 0 = unvisited, 1 = on the current path, 2 = done.
     let mut state = vec![0u8; helpers.len()];
     let mut order = Vec::new();
@@ -1244,8 +1496,10 @@ fn helper_order(helpers: &[ast::PureFn]) -> Result<Vec<usize>, LowerError> {
         order.push(i);
         Ok(())
     }
-    for i in 0..helpers.len() {
-        visit(i, helpers, &index, &mut state, &mut order)?;
+    for (i, &inc) in included.iter().enumerate().take(helpers.len()) {
+        if inc {
+            visit(i, helpers, &index, &mut state, &mut order)?;
+        }
     }
     Ok(order)
 }

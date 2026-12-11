@@ -4556,7 +4556,9 @@ fn selection_checks_everything_but_lowers_only_the_selection() {
         ["E_ANNEAL_EMPTY_CLAIM"]
     );
 
-    // An error in an unselected item still fails the selection.
+    // A file-level declaration syntax error in an unselected item still fails
+    // parsing of the input file (unsupported types/expressions and type-check
+    // errors in unselected claims are isolated; see `claim_isolation.rs`).
     let broken = CLAIMS_SPEC.replace("fn c(x: u8) -> u8;", "fn c(x: u8) -> u8 { x }");
     assert!(lower_selected(&broken, &Options { claim: Some("pair".into()), ..Options::default() })
         .is_err());

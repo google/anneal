@@ -274,6 +274,16 @@ pub fn check_all(
     sources: &[Source],
     policy: SafetyDocsPolicy,
 ) -> (Vec<LowerError>, Vec<LowerError>) {
+    check_iter(fns.iter(), sources, policy)
+}
+
+/// Checks every inline function yielded by `fns` against `policy` and returns
+/// `(warnings, errors)`.
+pub(crate) fn check_iter<'a>(
+    fns: impl IntoIterator<Item = &'a SpecFn>,
+    sources: &[Source],
+    policy: SafetyDocsPolicy,
+) -> (Vec<LowerError>, Vec<LowerError>) {
     if policy == SafetyDocsPolicy::Allow {
         return (Vec::new(), Vec::new());
     }
@@ -295,7 +305,7 @@ pub fn check_all(
 /// `external_spec!` declarations are skipped because rustdoc never renders doc
 /// comments written inside `external_spec!`.
 pub fn check_fn(f: &SpecFn, src: &Source, policy: SafetyDocsPolicy) -> CheckOutcome {
-    if policy == SafetyDocsPolicy::Allow || f.external {
+    if policy == SafetyDocsPolicy::Allow || f.external || !f.is_unsafe {
         return CheckOutcome::Pass;
     }
     let clauses = safety_requires_clauses(f);

@@ -13,6 +13,8 @@
 
 use proc_macro2::Span;
 
+use crate::diag::Diagnostic;
+
 /// Fixed-width Rust integer types admitted by MIR profile v1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntTy {
@@ -369,6 +371,11 @@ pub struct SpecFn {
     pub attr_span: Span,
     /// Index of the source file the item came from.
     pub file: usize,
+    /// Item-level parse diagnostics (unsupported types, clauses, or
+    /// expressions) deferred until this item is selected or lowered in
+    /// full-file mode, so unselected claims in the same file do not block
+    /// lowering.
+    pub deferred_errors: Vec<Diagnostic>,
 }
 
 impl SpecFn {
@@ -429,6 +436,10 @@ pub struct PureFn {
     pub span: Span,
     /// Index of the source file the item came from.
     pub file: usize,
+    /// Helper-level parse diagnostics (unsupported types or body expressions)
+    /// deferred until this helper is transitively reached by a selected item
+    /// or lowered in full-file mode.
+    pub deferred_errors: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Default)]

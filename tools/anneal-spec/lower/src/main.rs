@@ -40,10 +40,11 @@ usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-
                          [--crate-path PATH] (--out-dir DIR | --check DIR) FILE...
 
 Lowers the `anneal::spec` items and `anneal::external_spec!` blocks in FILE...
-to one specification unit. Unselected items still undergo mode-independent
-checks (parsing, type-checking, and mode-independent effect conflicts); format-
-and panic-strategy-specific effect diagnostics apply only to selected items (or
-to every item when no selection is given).
+to one specification unit. File-level parsing, identity, and `--safety-docs`
+checks run across FILE...; when `--target` or `--claim` selection is active,
+only the selected items and the `#[anneal::pure]` helpers they transitively
+reach are type-checked and lowered (without a selection, every item and helper
+is checked and lowered).
 
   --src-root DIR    Resolve FILE relative to DIR and derive each file's module
                     path from its location (`a/b.rs` is `a::b`). Without it,

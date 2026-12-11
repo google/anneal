@@ -125,12 +125,14 @@ cargo run -p anneal-spec-lower -- --src-root SRC --out-dir OUT FILE...
 cargo run -p anneal-spec-lower -- --src-root SRC --check OUT FILE...
 ```
 
-Unselected items still undergo mode-independent checks (parsing, type-checking,
-and mode-independent effect conflicts), while format- and
-panic-strategy-specific effect diagnostics apply only to selected items (or to
-every item when no selection is given). `--target PATH` (repeatable) and
-`--claim C` lower only the selected items, together with the `#[anneal::pure]`
-helpers they reach. `--list-targets` prints every specified item, its claim,
+File-level parsing, `cfg(anneal)` soundness, duplicate-target, claim-collision,
+and `--safety-docs` checks (on cleanly parsed items) run across every input
+file. When `--target PATH` (repeatable) or `--claim C` is active, only the
+selected items and the `#[anneal::pure]` helpers they transitively reach are
+type-checked and lowered, so unselected items in other claims (even with
+unsupported types, clauses, or expressions) do not block incremental lowering;
+without a selection, every item and helper is checked and lowered.
+`--list-targets` prints every specified item, its claim,
 file, and kind (`inline` or `external`) as JSON, without type-checking clauses.
 `--format v2-module --crate-slug S --claim C` writes the selection as the Lean
 module `OUT/Specs/S/C.lean` in namespace `Specs.S.C` (spelled

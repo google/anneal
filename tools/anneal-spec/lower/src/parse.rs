@@ -1381,7 +1381,22 @@ pub fn int_ty(name: &str) -> Option<IntTy> {
 
 /// Parses the arguments of one `anneal::spec(...)` attribute.
 pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClause>, Diagnostic> {
+    let (clauses, deferred) = parse_clauses_deferred(stream, span)?;
+    if let Some(d) = deferred.into_iter().next() {
+        return Err(d);
+    }
+    Ok(clauses)
+}
+
+/// Parses the arguments of one `anneal::spec(...)` attribute, deferring
+/// unsupported clause/expression diagnostics so unselected items in other
+/// claims can still be collected for selection and identity checks.
+fn parse_clauses_deferred(
+    stream: TokenStream,
+    span: Span,
+) -> Result<(Vec<SpannedClause>, Vec<Diagnostic>), Diagnostic> {
     let mut clauses = Vec::new();
+    let mut deferred = Vec::new();
     for part in split_commas(stream) {
         let toks = tokenize(part.clone());
         let Some(Tok::Ident(name, name_span)) = toks.first().cloned() else {
@@ -1390,6 +1405,66 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
         };
         let clause_span = toks.iter().map(Tok::span).fold(name_span, join);
         let effect = |e| Ok(Clause::Effect(e));
+        match (name.as_str(), &toks[1..]) {
+            ("modifies" | "ensures_unwind" | "after_expiry", _) => {
+                deferred.push(Diagnostic::new(
+                    "E_ANNEAL_UNSUPPORTED_CLAUSE",
+                    name_span,
+                    format!("`{name}` is not supported by the profile v1 lowering yet"),
+                ));
+                continue;
+            }
+            ("requires", [Tok::Group(Delimiter::Parenthesis, inner, g)]) => {
+                match parse_expr(inner.clone(), *g) {
+                    Ok(e) => clauses
+                        .push(SpannedClause { clause: Clause::Requires(e), span: clause_span }),
+                    Err(d) => deferred.push(d),
+                }
+                continue;
+            }
+            ("safety_requires", [Tok::Group(Delimiter::Parenthesis, inner, g)]) => {
+                match parse_expr(inner.clone(), *g) {
+                    Ok(e) => clauses.push(SpannedClause {
+                        clause: Clause::SafetyRequires(e),
+                        span: clause_span,
+                    }),
+                    Err(d) => deferred.push(d),
+                }
+                continue;
+            }
+            ("ensures", [Tok::Group(Delimiter::Parenthesis, inner, g)]) => {
+                match parse_ensures(inner.clone(), *g) {
+                    Ok(c) => clauses.push(SpannedClause { clause: c, span: clause_span }),
+                    Err(d) => deferred.push(d),
+                }
+                continue;
+            }
+            ("max_steps", [eq, rest @ ..]) if eq.is_op("=") => {
+                if rest.is_empty() {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SYNTAX",
+                        eq.span(),
+                        "expected an expression",
+                    )
+                    .help("write `max_steps = <expr>`"));
+                }
+                match (ExprParser {
+                    toks: rest.to_vec(),
+                    pos: 0,
+                    end_span: clause_span,
+                    in_cond: false,
+                    allow_hints_ext: false,
+                })
+                .parse_all()
+                {
+                    Ok(e) => clauses
+                        .push(SpannedClause { clause: Clause::MaxSteps(e), span: clause_span }),
+                    Err(d) => deferred.push(d),
+                }
+                continue;
+            }
+            _ => {}
+        }
         let clause: Result<Clause, Diagnostic> = match (name.as_str(), &toks[1..]) {
             ("total" | "terminates" | "no_panic" | "no_unwind" | "no_abort", _) => {
                 Err(Diagnostic::new(
@@ -1454,35 +1529,6 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             ("instantiate", [eq, Tok::Group(Delimiter::Bracket, inner, g)]) if eq.is_op("=") => {
                 parse_instantiate(inner.clone(), *g).map(Clause::Instantiate)
             }
-            ("requires", [Tok::Group(Delimiter::Parenthesis, inner, g)]) => {
-                parse_expr(inner.clone(), *g).map(Clause::Requires)
-            }
-            ("safety_requires", [Tok::Group(Delimiter::Parenthesis, inner, g)]) => {
-                parse_expr(inner.clone(), *g).map(Clause::SafetyRequires)
-            }
-            ("ensures", [Tok::Group(Delimiter::Parenthesis, inner, g)]) => {
-                parse_ensures(inner.clone(), *g)
-            }
-            ("max_steps", [eq, rest @ ..]) if eq.is_op("=") => {
-                if rest.is_empty() {
-                    Err(Diagnostic::new(
-                        "E_ANNEAL_SPEC_SYNTAX",
-                        eq.span(),
-                        "expected an expression",
-                    )
-                    .help("write `max_steps = <expr>`"))
-                } else {
-                    ExprParser {
-                        toks: rest.to_vec(),
-                        pos: 0,
-                        end_span: clause_span,
-                        in_cond: false,
-                        allow_hints_ext: false,
-                    }
-                    .parse_all()
-                    .map(Clause::MaxSteps)
-                }
-            }
             ("lean", [colon, ..]) if colon.is_op(":") => Err(Diagnostic::new(
                 "E_ANNEAL_RAW_LEAN_IN_SPEC",
                 name_span,
@@ -1491,11 +1537,6 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             .help(
                 "use `lean: \"...\"` only inside zero-TCB in-body hints (`loop_invariant!`, \
                  `proof_assert!`)",
-            )),
-            ("modifies" | "ensures_unwind" | "after_expiry", _) => Err(Diagnostic::new(
-                "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                name_span,
-                format!("`{name}` is not supported by the profile v1 lowering yet"),
             )),
             (
                 "requires" | "safety_requires" | "ensures" | "may_diverge" | "may_unwind"
@@ -1520,7 +1561,7 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
         };
         clauses.push(SpannedClause { clause: clause?, span: clause_span });
     }
-    Ok(clauses)
+    Ok((clauses, deferred))
 }
 
 /// Parses the bracketed list of `instantiate = [["u8"], ["u32", "bool"]]`:
@@ -1888,9 +1929,13 @@ fn collect_type_or_trait_attrs(
     Ok(())
 }
 
-fn params_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Vec<Param>, Diagnostic> {
+fn params_of_deferred(
+    sig: &syn::Signature,
+    self_ty: Option<Ty>,
+    deferred: &mut Vec<Diagnostic>,
+) -> Result<Vec<Param>, Diagnostic> {
     if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() {
-        return Err(Diagnostic::new(
+        deferred.push(Diagnostic::new(
             "E_ANNEAL_UNSUPPORTED_TYPE",
             sig.generics.span(),
             "generic functions are not supported by profile v1 specifications",
@@ -1901,20 +1946,6 @@ fn params_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Vec<Param>, Di
     for input in &sig.inputs {
         match input {
             syn::FnArg::Receiver(r) => {
-                if r.reference.is_some() || r.colon_token.is_some() {
-                    return Err(Diagnostic::new(
-                        "E_ANNEAL_UNSUPPORTED_TYPE",
-                        r.span(),
-                        "only a by-value `self` receiver is supported in profile v1",
-                    ));
-                }
-                let ty = self_ty.ok_or_else(|| {
-                    Diagnostic::new(
-                        "E_ANNEAL_UNSUPPORTED_TYPE",
-                        r.span(),
-                        "`self` is only meaningful inside an `impl` block",
-                    )
-                })?;
                 if !seen.insert("self".to_string()) {
                     return Err(Diagnostic::new(
                         "E_ANNEAL_SPEC_SYNTAX",
@@ -1922,15 +1953,32 @@ fn params_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Vec<Param>, Di
                         "duplicate parameter name `self`",
                     ));
                 }
+                if r.reference.is_some() || r.colon_token.is_some() {
+                    deferred.push(Diagnostic::new(
+                        "E_ANNEAL_UNSUPPORTED_TYPE",
+                        r.span(),
+                        "only a by-value `self` receiver is supported in profile v1",
+                    ));
+                    continue;
+                }
+                let Some(ty) = self_ty else {
+                    deferred.push(Diagnostic::new(
+                        "E_ANNEAL_UNSUPPORTED_TYPE",
+                        r.span(),
+                        "`self` is only meaningful inside an `impl` block",
+                    ));
+                    continue;
+                };
                 params.push(Param { name: "self".into(), ty, span: r.span() });
             }
             syn::FnArg::Typed(pt) => {
                 let syn::Pat::Ident(pi) = &*pt.pat else {
-                    return Err(Diagnostic::new(
+                    deferred.push(Diagnostic::new(
                         "E_ANNEAL_SPEC_SYNTAX",
                         pt.pat.span(),
                         "parameters must be plain identifiers",
                     ));
+                    continue;
                 };
                 let name = pi.ident.to_string();
                 if !seen.insert(name.clone()) {
@@ -1940,7 +1988,10 @@ fn params_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Vec<Param>, Di
                         format!("duplicate parameter name `{name}`"),
                     ));
                 }
-                params.push(Param { name, ty: parse_type(&pt.ty, self_ty)?, span: pt.span() });
+                match parse_type(&pt.ty, self_ty) {
+                    Ok(ty) => params.push(Param { name, ty, span: pt.span() }),
+                    Err(d) => deferred.push(d),
+                }
             }
         }
     }
@@ -1957,10 +2008,38 @@ fn ret_of_spec(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Ty, Diagnost
     }
 }
 
+fn ret_of_spec_deferred(
+    sig: &syn::Signature,
+    self_ty: Option<Ty>,
+    deferred: &mut Vec<Diagnostic>,
+) -> Ty {
+    match ret_of_spec(sig, self_ty) {
+        Ok(ty) => ty,
+        Err(d) => {
+            deferred.push(d);
+            Ty::Unit
+        }
+    }
+}
+
 fn ret_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Ty, Diagnostic> {
     match &sig.output {
         syn::ReturnType::Default => Ok(Ty::Unit),
         syn::ReturnType::Type(_, ty) => parse_type(ty, self_ty),
+    }
+}
+
+fn ret_of_deferred(
+    sig: &syn::Signature,
+    self_ty: Option<Ty>,
+    deferred: &mut Vec<Diagnostic>,
+) -> Ty {
+    match ret_of(sig, self_ty) {
+        Ok(ty) => ty,
+        Err(d) => {
+            deferred.push(d);
+            Ty::Unit
+        }
     }
 }
 
@@ -2078,11 +2157,30 @@ pub fn spec_fn(
     spec: (TokenStream, Span),
     vacuous_ok: Option<String>,
 ) -> Result<SpecFn, Diagnostic> {
-    let clauses = parse_clauses(spec.0, spec.1)?;
+    let f = spec_fn_deferred(path, sig, self_ty, spec, vacuous_ok, Vec::new())?;
+    if let Some(d) = f.deferred_errors.into_iter().next() {
+        return Err(d);
+    }
+    Ok(SpecFn { deferred_errors: Vec::new(), ..f })
+}
+
+fn spec_fn_deferred(
+    path: String,
+    sig: &syn::Signature,
+    self_ty: Option<Ty>,
+    spec: (TokenStream, Span),
+    vacuous_ok: Option<String>,
+    impl_deferred: Vec<Diagnostic>,
+) -> Result<SpecFn, Diagnostic> {
+    let (clauses, clause_deferred) = parse_clauses_deferred(spec.0, spec.1)?;
+    let mut deferred = impl_deferred;
+    deferred.extend(clause_deferred);
+    let params = params_of_deferred(sig, self_ty, &mut deferred)?;
+    let ret = ret_of_spec_deferred(sig, self_ty, &mut deferred);
     Ok(SpecFn {
         path,
-        params: params_of(sig, self_ty)?,
-        ret: ret_of_spec(sig, self_ty)?,
+        params,
+        ret,
         is_unsafe: sig.unsafety.is_some(),
         clauses,
         vacuous_ok,
@@ -2092,6 +2190,7 @@ pub fn spec_fn(
         sig_span: sig.span(),
         attr_span: spec.1,
         file: 0,
+        deferred_errors: deferred,
     })
 }
 
@@ -2124,6 +2223,7 @@ fn pure_fn(sig: &syn::Signature, body: &syn::Block) -> Result<PureFn, Diagnostic
             "`#[anneal::pure]` helpers cannot be `unsafe`",
         ));
     }
+    let mut deferred = Vec::new();
     // The body is a block like any other: `let` statements, then its value.
     let well_formed = match body.stmts.split_last() {
         Some((syn::Stmt::Expr(_, None), lets)) => {
@@ -2132,20 +2232,34 @@ fn pure_fn(sig: &syn::Signature, body: &syn::Block) -> Result<PureFn, Diagnostic
         _ => false,
     };
     if !well_formed {
-        return Err(Diagnostic::new(
+        deferred.push(Diagnostic::new(
             "E_ANNEAL_IMPURE_SPEC_EXPR",
             body.span(),
             "a `#[anneal::pure]` helper body must be `let` statements followed by an expression",
         ));
     }
-    let stmts: TokenStream = body.stmts.iter().map(ToTokens::to_token_stream).collect();
+    let params = params_of_deferred(sig, None, &mut deferred)?;
+    let ret = ret_of_deferred(sig, None, &mut deferred);
+    let parsed_body = if well_formed {
+        let stmts: TokenStream = body.stmts.iter().map(ToTokens::to_token_stream).collect();
+        match parse_block(stmts, body.span(), false) {
+            Ok(e) => e,
+            Err(d) => {
+                deferred.push(d);
+                Expr { kind: ExprKind::Unit, span: body.span() }
+            }
+        }
+    } else {
+        Expr { kind: ExprKind::Unit, span: body.span() }
+    };
     Ok(PureFn {
         name: sig.ident.to_string(),
-        params: params_of(sig, None)?,
-        ret: ret_of(sig, None)?,
-        body: parse_block(stmts, body.span(), false)?,
+        params,
+        ret,
+        body: parsed_body,
         span: sig.span(),
         file: 0,
+        deferred_errors: deferred,
     })
 }
 
@@ -2298,6 +2412,7 @@ fn collect_ext_fn(
     f: &ExtFn,
     path: String,
     self_ty: Option<Ty>,
+    impl_deferred: Vec<Diagnostic>,
 ) -> Result<(), Diagnostic> {
     let attrs = collect_attrs(&f.attrs, true, &mut out.handled)?;
     attrs.reject_assume_stub("inside `external_spec!`")?;
@@ -2319,7 +2434,8 @@ fn collect_ext_fn(
         ));
     }
     let spec = require_spec(&attrs, &f.sig)?;
-    let mut spec_f = apply_target(spec_fn(path, &f.sig, self_ty, spec, None)?)?;
+    let mut spec_f =
+        apply_target(spec_fn_deferred(path, &f.sig, self_ty, spec, None, impl_deferred)?)?;
     spec_f.external = true;
     spec_f.doc_items = extract_doc_items(&f.attrs);
     out.fns.push(spec_f);
@@ -2333,24 +2449,49 @@ pub fn parse_external(tokens: TokenStream, out: &mut Collected) -> Result<(), Di
     for item in items {
         match item {
             ExtItem::Impl(imp) => {
-                let ty_path = type_path(&imp.self_ty)?;
-                let tr = trait_path(&imp.trait_path)?;
+                let mut impl_deferred = Vec::new();
+                let ty_path = match type_path(&imp.self_ty) {
+                    Ok(p) => p,
+                    Err(d) => {
+                        impl_deferred.push(d);
+                        token_path(imp.self_ty.to_token_stream())
+                    }
+                };
+                let tr = match trait_path(&imp.trait_path) {
+                    Ok(p) => p,
+                    Err(d) => {
+                        impl_deferred.push(d);
+                        token_path(imp.trait_path.to_token_stream())
+                    }
+                };
+                if imp.fns.is_empty() {
+                    if let Some(d) = impl_deferred.into_iter().next() {
+                        return Err(d);
+                    }
+                    continue;
+                }
                 let self_ty = self_spec_ty(&imp.self_ty);
                 for f in &imp.fns {
                     let path = format!("<{ty_path} as {tr}>::{}", f.sig.ident);
-                    collect_ext_fn(out, f, path, self_ty)?;
+                    collect_ext_fn(out, f, path, self_ty, impl_deferred.clone())?;
                 }
             }
             ExtItem::Mod(path, fns) => {
                 let prefix: Vec<String> =
                     path.segments.iter().map(|s| s.ident.to_string()).collect();
                 for f in &fns {
-                    collect_ext_fn(out, f, join_path(&prefix, &f.sig.ident.to_string()), None)?;
+                    collect_ext_fn(
+                        out,
+                        f,
+                        join_path(&prefix, &f.sig.ident.to_string()),
+                        None,
+                        Vec::new(),
+                    )?;
                 }
             }
             ExtItem::Fn(f) => {
                 let name = f.sig.ident.to_string();
-                collect_ext_fn(out, &f, name, None)?;
+                collect_ext_fn(out, &f, name, None, Vec::new())?;
             }
         }
     }
@@ -2833,7 +2974,14 @@ pub fn collect_items(
                 } else if let Some(spec) = attrs.spec.clone() {
                     attrs.reject_assume_stub("on a function with `#[anneal::spec]`")?;
                     let path = join_path(module, &f.sig.ident.to_string());
-                    let mut spec_f = apply_target(spec_fn(path, &f.sig, None, spec, None)?)?;
+                    let mut spec_f = apply_target(spec_fn_deferred(
+                        path,
+                        &f.sig,
+                        None,
+                        spec,
+                        None,
+                        Vec::new(),
+                    )?)?;
                     spec_f.doc_items = extract_doc_items(&f.attrs);
                     out.fns.push(spec_f);
                 }
@@ -2855,22 +3003,39 @@ pub fn collect_items(
                         continue;
                     };
                     attrs.reject_assume_stub("on an impl method with `#[anneal::spec]`")?;
+                    let mut impl_deferred = Vec::new();
                     let base = if module.is_empty() {
                         match &imp.trait_ {
                             Some((None, tr, _)) => {
-                                format!(
-                                    "<{} as {}>::{}",
-                                    type_path(&imp.self_ty)?,
-                                    trait_path(tr)?,
-                                    f.sig.ident
-                                )
+                                let self_path = match type_path(&imp.self_ty) {
+                                    Ok(p) => p,
+                                    Err(d) => {
+                                        impl_deferred.push(d);
+                                        token_path(imp.self_ty.to_token_stream())
+                                    }
+                                };
+                                let tr_path = match trait_path(tr) {
+                                    Ok(p) => p,
+                                    Err(d) => {
+                                        impl_deferred.push(d);
+                                        token_path(tr.to_token_stream())
+                                    }
+                                };
+                                format!("<{self_path} as {tr_path}>::{}", f.sig.ident)
                             }
                             _ => String::new(),
                         }
                     } else {
                         String::new()
                     };
-                    let mut spec_f = apply_target(spec_fn(base, &f.sig, self_ty, spec, None)?)?;
+                    let mut spec_f = apply_target(spec_fn_deferred(
+                        base,
+                        &f.sig,
+                        self_ty,
+                        spec,
+                        None,
+                        impl_deferred,
+                    )?)?;
                     if spec_f.path.is_empty() {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_TARGET_REQUIRED",
@@ -3581,7 +3746,19 @@ pub fn check_model_syntax(stream: TokenStream, span: Span) -> Result<(), Diagnos
 
 /// Checks only the syntax of an `external_spec! { ... }` body.
 pub fn check_external_syntax(stream: TokenStream) -> Result<(), Diagnostic> {
-    parse_external(stream, &mut Collected::default())
+    let mut c = Collected::default();
+    parse_external(stream, &mut c)?;
+    for f in c.fns {
+        if let Some(d) = f.deferred_errors.into_iter().next() {
+            return Err(d);
+        }
+    }
+    for h in c.helpers {
+        if let Some(d) = h.deferred_errors.into_iter().next() {
+            return Err(d);
+        }
+    }
+    Ok(())
 }
 
 /// Configuration for resolving in-body hint markers (`--hint-marker-path`,

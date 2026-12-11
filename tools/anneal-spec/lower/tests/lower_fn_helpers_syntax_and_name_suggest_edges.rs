@@ -96,6 +96,7 @@ fn spec_fn_stub(params: Vec<Param>, ret: Ty, is_unsafe: bool, clauses: Vec<Claus
         sig_span: span,
         attr_span: span,
         file: 0,
+        deferred_errors: Vec::new(),
     }
 }
 
@@ -261,6 +262,7 @@ fn lower_helper_suggest_distance_mentions_and_calls_in() {
             body: expr(kind),
             span: Span::call_site(),
             file: 0,
+            deferred_errors: Vec::new(),
         };
         lower_helper(&pure, &helpers, &runtime).unwrap_err().code
     };
