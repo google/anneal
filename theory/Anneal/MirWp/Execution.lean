@@ -427,8 +427,9 @@ theorem safeFrom_and_no_done_of_productiveInvariant
 /-- Rewrite the active single-frame `defId` of `s` to `d`. -/
 @[expose] def retagDefId (d : DefId) (s : State) : State :=
   match s.frames with
+  | [] => s
   | [f] => { s with frames := [{ f with defId := d }] }
-  | _ => s
+  | _ :: _ :: _ => s
 
 /-- True iff `s` has a single active stack frame at `defId = 0`. -/
 @[expose] def IsSingleFrame0 (s : State) : Prop :=
@@ -1758,6 +1759,7 @@ theorem checkVal_u64_bvZeroExtend (w : BitVec 64) :
 evaluates to `out`. -/
 @[expose] def EvalAssignVal (body : Body) (s : State) (out : Val) : Prop :=
   match s.frames with
+  | [] => False
   | [frame] =>
     match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
     | some bb =>
@@ -1769,9 +1771,11 @@ evaluates to `out`. -/
           | .ok (val, _, _) => val = out
           | .error _ => False
         | none => False
-      | _ => False
+      | none | some (.storageLive _) | some (.storageDead _) | some .nop
+      | some (.placeMention _) | some (.intrinsicAssume _)
+      | some (.intrinsicCopyNonoverlapping _ _ _ _) | some .unsupported => False
     | none => False
-  | _ => False
+  | _ :: _ :: _ => False
 
 /-- Relational predicate asserting that stepping an `.assign` statement to a
 `u64` local while overriding the written value with `overrideVal` reaches
@@ -1779,6 +1783,7 @@ evaluates to `out`. -/
 @[expose] def EvalAssignWith (body : Body) (s : State)
     (overrideVal : Val) (next : State) : Prop :=
   match s.frames with
+  | [] => False
   | [frame] =>
     match frame.sysrootOp? with
     | some _ => False
@@ -1836,8 +1841,10 @@ evaluates to `out`. -/
                         mem := memAfterWrite
                       } : StepResult State TerminalOut) = .step next
                     | .error _ => False
-        | _ => False
-  | _ => False
+        | none | some (.storageLive _) | some (.storageDead _) | some .nop
+        | some (.placeMention _) | some (.intrinsicAssume _)
+        | some (.intrinsicCopyNonoverlapping _ _ _ _) | some .unsupported => False
+  | _ :: _ :: _ => False
 
 private theorem step_eq_evalAssignWith_of_truncate {body : Body}
     {s next : State} {val : Val} {bits : BitVec 128}

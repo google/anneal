@@ -84,7 +84,7 @@ mutual
     | .unsafeCell _, _, _ => rfl
     | .atomic _, _, _ => rfl
     | .struct_ l fs, bs, h => by
-      dsimp only [refPointeeBytesValidV2] at h ⊢
+      dsimp only [refPointeeBytesValidV2] at h; dsimp only [refPointeeBytesValidV2]
       cases hU : tyContainsUnsafeCellOrAtomic (.struct_ l fs) with
       | false =>
         rw [hU, ite_bool_true (rfl : (!false) = true)] at h
@@ -101,7 +101,7 @@ mutual
         rw [ite_bool_false (rfl : (!true) = false)]
         exact refStructFieldsValidV2_shared_of_mut bs l.fieldOffsets fs h
     | .array elem len, bs, h => by
-      dsimp only [refPointeeBytesValidV2] at h ⊢
+      dsimp only [refPointeeBytesValidV2] at h; dsimp only [refPointeeBytesValidV2]
       cases hU : tyContainsUnsafeCellOrAtomic elem with
       | false =>
         rw [hU, ite_bool_true (rfl : (!false) = true)] at h
@@ -116,7 +116,7 @@ mutual
       | true =>
         rw [ite_bool_false (rfl : (!true) = false)]
     | .recAdt id defn, bs, h => by
-      dsimp only [refPointeeBytesValidV2] at h ⊢
+      dsimp only [refPointeeBytesValidV2] at h; dsimp only [refPointeeBytesValidV2]
       cases hU : tyContainsUnsafeCellOrAtomic (.recAdt id defn) with
       | false =>
         rw [hU, ite_bool_true (rfl : (!false) = true)] at h
@@ -141,7 +141,7 @@ mutual
     | .float _, bs, h | .dynTrait _, bs, h | .dynMetadata _, bs, h
     | .fmtFormatter, bs, h | .simd _ _ _, bs, h | .fnDef _, bs, h
     | .fnPtr _, bs, h | .unsupported, bs, h => by
-      dsimp only [refPointeeBytesValidV2] at h ⊢
+      dsimp only [refPointeeBytesValidV2] at h; dsimp only [refPointeeBytesValidV2]
       cases hU : tyContainsUnsafeCellOrAtomic _ with
       | true => rw [ite_bool_true rfl]
       | false =>
@@ -162,7 +162,7 @@ mutual
         refStructFieldsValidV2 m false vis bs offs fs = .ok ()
     | [], [], _ => rfl
     | off :: offs, f :: fs, h => by
-      dsimp only [refStructFieldsValidV2] at h ⊢
+      dsimp only [refStructFieldsValidV2] at h; dsimp only [refStructFieldsValidV2]
       cases hL : layoutOfTyV2 f with
       | none => rw [hL] at h; cases h
       | some fLay =>
@@ -393,7 +393,11 @@ theorem refsValidInMem_of_refValid {m : MemoryState} {reqMut : Mutability}
     {pt : MirTy} {v : Val}
     (h : refValidInMem m reqMut pt v = .ok ()) :
     refsValidInMem m (.ref reqMut pt) v = true := by
-  rw [Trusted.MirSemantics.refsValidInMem.eq_1, h]
+  cases v <;>
+    (change (match refValidInMem m reqMut pt _ with
+      | .ok () => true
+      | .error _ => false) = true
+     rw [h])
 
 /-- `sliceElemsValidV2` over the `count * elemSize` bytes at `off` implies
 `validateSliceElemsV2` at `off`: both decode the same `count` elements. -/
