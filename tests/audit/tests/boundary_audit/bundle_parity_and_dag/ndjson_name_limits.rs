@@ -311,3 +311,6 @@ fn ndjson_comparator_reused_checker_recovers_after_name_limit_rejection() {
         );
     }
 }
+
+#[path = "ndjson_name_limits/verdict_and_export_plan_invariants.rs"]
+mod verdict_and_export_plan_invariants;
