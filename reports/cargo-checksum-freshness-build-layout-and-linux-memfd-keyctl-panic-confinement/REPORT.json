@@ -1,0 +1,39 @@
+{
+  "topics": [
+    "cargo",
+    "rustc",
+    "build",
+    "security",
+    "systems"
+  ],
+  "subjects": [
+    {
+      "name": "Cargo and rustc 1.100.0 toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "version": "1.100.0",
+        "cargo_version": "1.100.0 (3acc79c0c 2026-11-05)"
+      }
+    },
+    {
+      "name": "Cargo and rustc 1.102.0-nightly (nightly-2026-11-25) toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "1.102.0-nightly",
+        "cargo_version": "1.102.0-nightly (ae8f06eb4 2026-11-21)"
+      }
+    },
+    {
+      "name": "Linux x86_64 kernel (Landlock ABI v9, seccomp-bpf, keyrings, memfd_create) and bubblewrap",
+      "identity": {
+        "kernel": "Linux 7.1.6 (x86_64)",
+        "landlock_abi": "9",
+        "bwrap_version": "0.12.0",
+        "bwrap_sha256": "f61203cd78ded7831b60554e19cdb123383559ace8b0f8a86058f801936406dd"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

@@ -26594,6 +26594,45 @@
         "security/supply-chain"
       ]
     },
+    "cargo-checksum-freshness-build-layout-and-linux-memfd-keyctl-panic-confinement": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "cargo_version": "1.100.0 (3acc79c0c 2026-11-05)",
+            "repository": "rust-lang/rust",
+            "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+            "version": "1.100.0"
+          },
+          "name": "Cargo and rustc 1.100.0 toolchain"
+        },
+        {
+          "identity": {
+            "cargo_version": "1.102.0-nightly (ae8f06eb4 2026-11-21)",
+            "repository": "rust-lang/rust",
+            "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Cargo and rustc 1.102.0-nightly (nightly-2026-11-25) toolchain"
+        },
+        {
+          "identity": {
+            "bwrap_sha256": "f61203cd78ded7831b60554e19cdb123383559ace8b0f8a86058f801936406dd",
+            "bwrap_version": "0.12.0",
+            "kernel": "Linux 7.1.6 (x86_64)",
+            "landlock_abi": "9"
+          },
+          "name": "Linux x86_64 kernel (Landlock ABI v9, seccomp-bpf, keyrings, memfd_create) and bubblewrap"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "rustc",
+        "build",
+        "security",
+        "systems"
+      ]
+    },
     "cargo-codegen-backend-procmacro-atexit-linkarg-rsp-and-container-bwrap-escapes": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -68754,6 +68793,41 @@
         "build/startup-hashing",
         "anneal",
         "zerocopy"
+      ]
+    },
+    "lean4-v435-nat-log2-bitwise-forged-false-init-axioms-and-checker-stack-limits": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 toolchain, kernel, Init library, and lean4export 3.1.0"
+        },
+        {
+          "identity": {
+            "package": "leanprover/lean4 v4.35.0 bin/con-ron",
+            "sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec"
+          },
+          "name": "Bundled con-ron external NDJSON kernel checker (Lean v4.35.0 release)"
+        },
+        {
+          "identity": {
+            "package": "ammkrn/nanoda_lib (bundled in leanprover/lean4 v4.35.0)",
+            "sha256": "cbf13950fc4a48f635a0beceeb5ed32dd82568b870cfd081b6391c1f2cf02ba5",
+            "version": "0.4.19"
+          },
+          "name": "Bundled nanoda_bin external NDJSON kernel checker"
+        }
+      ],
+      "topics": [
+        "lean",
+        "lean/kernel",
+        "lean/export-format",
+        "lean/external-checkers",
+        "verification/tcb"
       ]
     },
     "lean4-v435-real-spec-ast-census-anti-vacuity-and-base-kernel-prims": {
