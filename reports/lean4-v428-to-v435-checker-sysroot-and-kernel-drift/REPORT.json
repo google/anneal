@@ -1,0 +1,29 @@
+{
+  "topics": [
+    "lean",
+    "lean/kernel",
+    "lean/sysroot",
+    "lean/external-checkers",
+    "lean/module-system",
+    "verification/tcb"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 (v4.28.0-rc1)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "3b0f2862196c6a8af9eb0025ee650252694013dd",
+        "version": "4.28.0-rc1"
+      }
+    },
+    {
+      "name": "Lean 4 (v4.35.0)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "4.35.0"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

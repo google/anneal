@@ -53261,6 +53261,40 @@
         "verification/tcb-signoff"
       ]
     },
+    "git-sparse-checkout-cone-trap-and-multi-root-tcb-treehash": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "git/git",
+            "version": "2.56.1"
+          },
+          "name": "Git"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d",
+            "version": "1.102.0-nightly (2026-11-06)"
+          },
+          "name": "Cargo"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cd",
+            "version": "1.102.0-nightly (2026-11-11)"
+          },
+          "name": "Rust compiler"
+        }
+      ],
+      "topics": [
+        "vcs/git",
+        "cargo/workspaces",
+        "security/tcb-isolation",
+        "verification/tcb-signoff"
+      ]
+    },
     "github-actions-artifact-attestations-fulcio-oidc-and-gh-verify-reusable-workflows": {
       "observed_at": "2026-11-22",
       "subjects": [
@@ -69043,6 +69077,35 @@
         "systems/linux",
         "security/isolation",
         "security/adversarial-testing"
+      ]
+    },
+    "lean4-v428-to-v435-checker-sysroot-and-kernel-drift": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "3b0f2862196c6a8af9eb0025ee650252694013dd",
+            "version": "4.28.0-rc1"
+          },
+          "name": "Lean 4 (v4.28.0-rc1)"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "4.35.0"
+          },
+          "name": "Lean 4 (v4.35.0)"
+        }
+      ],
+      "topics": [
+        "lean",
+        "lean/kernel",
+        "lean/sysroot",
+        "lean/external-checkers",
+        "lean/module-system",
+        "verification/tcb"
       ]
     },
     "lean4-v435-comparator-peeled-anti-vacuity-unicode-and-typeclass-audit": {

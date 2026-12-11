@@ -1,0 +1,34 @@
+{
+  "topics": [
+    "vcs/git",
+    "cargo/workspaces",
+    "security/tcb-isolation",
+    "verification/tcb-signoff"
+  ],
+  "subjects": [
+    {
+      "name": "Git",
+      "identity": {
+        "repository": "git/git",
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "Cargo",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "c07ac2c4d",
+        "version": "1.102.0-nightly (2026-11-06)"
+      }
+    },
+    {
+      "name": "Rust compiler",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cd",
+        "version": "1.102.0-nightly (2026-11-11)"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
