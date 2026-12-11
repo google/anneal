@@ -1,0 +1,66 @@
+{
+  "topics": [
+    "lean",
+    "lean/external-checkers",
+    "verification/con-ron",
+    "rust/musl",
+    "rust/reproducible-builds",
+    "security/parser-differentials",
+    "systems/allocators"
+  ],
+  "subjects": [
+    {
+      "name": "con-ron (Lean v4.35.0 bundled revision)",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+      }
+    },
+    {
+      "name": "con-ron (upstream master)",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "f8771bc976cf9c9e0ff91bf7ab21872e4fcfe0a1"
+      }
+    },
+    {
+      "name": "con-leche (pinned by con-ron dd8d8218)",
+      "identity": {
+        "repository": "leanprover/con-leche",
+        "revision": "67f04630d88718e81aa4d07ab64501f68f105398"
+      }
+    },
+    {
+      "name": "con-leche (pinned by con-ron f8771bc9)",
+      "identity": {
+        "repository": "leanprover/con-leche",
+        "revision": "1b8e4fc303b165f592d9db11b93bb9dae0224013"
+      }
+    },
+    {
+      "name": "Lean 4 toolchain (lean, leanexport, bundled con-ron, Init)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "Rust compiler and standard library (glibc and musl targets)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "version": "1.100.0"
+      }
+    },
+    {
+      "name": "zerocopy proof units (zc01, zc08, zc18, zc29)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

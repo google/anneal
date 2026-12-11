@@ -1,0 +1,48 @@
+{
+  "topics": [
+    "lean",
+    "lean/elaboration",
+    "lean/export",
+    "lean/sysroot",
+    "verification",
+    "verification/tcb",
+    "zerocopy",
+    "anneal",
+    "security",
+    "security/licensing"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+      }
+    },
+    {
+      "name": "Anneal",
+      "identity": {
+        "repository": "google/anneal",
+        "revision": "05c55059cca9179c9baf5210f372acf58c834e87"
+      }
+    },
+    {
+      "name": "GNU Multiple Precision Arithmetic Library (GMP)",
+      "identity": {
+        "software": "GNU GMP",
+        "version": "6.3.0",
+        "license": "LGPL-3.0"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

@@ -1,0 +1,53 @@
+{
+  "topics": [
+    "lean",
+    "lean/export-format",
+    "verification/anti-vacuity",
+    "security/unicode",
+    "security/typeclass-audit",
+    "zerocopy",
+    "anneal"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 toolchain, elaborator, and lean4export 3.1.0",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "con-ron verified external kernel checker",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+      }
+    },
+    {
+      "name": "zerocopy production Anneal specifications",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "Anneal specification fixtures and Trusted.MirSemantics",
+      "identity": {
+        "repository": "google/anneal",
+        "revision": "05c55059cca9179c9baf5210f372acf58c834e87"
+      }
+    },
+    {
+      "name": "Unicode Security Mechanisms (UTS #39 confusables table)",
+      "identity": {
+        "standard": "UTS #39",
+        "version": "18.0.0",
+        "artifact": "confusables.txt",
+        "date": "2026-08-06"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

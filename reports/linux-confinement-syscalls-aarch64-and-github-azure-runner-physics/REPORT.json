@@ -1,0 +1,90 @@
+{
+  "topics": [
+    "security/linux-confinement",
+    "security/seccomp-bpf",
+    "security/landlock",
+    "security/ci-runners",
+    "systems/linux-syscalls",
+    "isa/aarch64-linux-abi",
+    "cargo/config-discovery",
+    "cargo/rustc-wrapper",
+    "tooling/github-actions"
+  ],
+  "subjects": [
+    {
+      "name": "Linux kernel (Landlock ABI v1-v9, seccomp-bpf, x86_64 and aarch64 UAPI)",
+      "identity": {
+        "repository": "torvalds/linux",
+        "revision": "c283b6cbdd9cc1c8e658d629297abf7a8a309273",
+        "runtime_kernel": "Linux 7.1.6 (x86_64, Landlock ABI v9)"
+      }
+    },
+    {
+      "name": "Cargo",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "GNU C Library (glibc)",
+      "identity": {
+        "repository": "bminor/glibc",
+        "revision": "04e750e75b73957cf1c791535a3f4319534a52fc"
+      }
+    },
+    {
+      "name": "musl libc",
+      "identity": {
+        "repository": "ifduyue/musl",
+        "revision": "0784374d561435f7c787a555aeab8ede699ed298",
+        "version": "1.2.5"
+      }
+    },
+    {
+      "name": "GitHub Actions Runner",
+      "identity": {
+        "repository": "actions/runner",
+        "revision": "75697f7df6b1104a47f8109b276e38f700fd921f"
+      }
+    },
+    {
+      "name": "GitHub Actions Runner Images",
+      "identity": {
+        "repository": "actions/runner-images",
+        "revision": "c0ba054dfb3d1a8c4d74e4b0e854bf8b92173b09"
+      }
+    },
+    {
+      "name": "Moby / Docker Engine default seccomp profile",
+      "identity": {
+        "repository": "moby/moby",
+        "revision": "846d7a951669cdda9ca6989e02a066ab91cbac87",
+        "path": "vendor/github.com/moby/profiles/seccomp/default.json"
+      }
+    },
+    {
+      "name": "Swatinem/rust-cache",
+      "identity": {
+        "repository": "Swatinem/rust-cache",
+        "revision": "eedcf2fb1c22f010a0eb66b92f378c110977f266"
+      }
+    },
+    {
+      "name": "dtolnay/rust-toolchain",
+      "identity": {
+        "repository": "dtolnay/rust-toolchain",
+        "revision": "d915a31d3cb64096b97269d1c7dd6373c82e7d31"
+      }
+    },
+    {
+      "name": "taiki-e/install-action",
+      "identity": {
+        "repository": "taiki-e/install-action",
+        "revision": "6b1983e84476c97f6b18dcdbcd440e2c7b9cb579"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

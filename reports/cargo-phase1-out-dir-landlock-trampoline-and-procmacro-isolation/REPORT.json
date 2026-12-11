@@ -1,0 +1,54 @@
+{
+  "topics": [
+    "cargo/build-dir",
+    "cargo/build-scripts",
+    "cargo/config",
+    "cargo/features",
+    "cargo/metadata",
+    "rustc/metadata",
+    "rustc/proc-macros",
+    "security/isolation",
+    "systems/linux-sandboxing",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Cargo 1.102.0-nightly and rustc 1.102.0-nightly",
+      "identity": {
+        "cargo_version": "1.102.0-nightly (c07ac2c4d 2026-11-06)",
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "google/zerocopy 0.8.66",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "Linux 7.1.6 kernel (Landlock ABI 9)",
+      "identity": {
+        "arch": "x86_64",
+        "kernel_release": "7.1.6"
+      }
+    },
+    {
+      "name": "Offline proc-macro and build-script crate fixture (crates.io releases)",
+      "identity": {
+        "libc": "0.2.191",
+        "proc-macro2": "1.0.107",
+        "quote": "1.0.47",
+        "serde": "1.0.230",
+        "serde_core": "1.0.230",
+        "serde_derive": "1.0.230",
+        "syn": "3.0.10",
+        "unicode-ident": "1.0.27"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

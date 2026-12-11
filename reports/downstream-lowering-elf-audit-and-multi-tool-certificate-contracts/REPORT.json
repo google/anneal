@@ -1,0 +1,84 @@
+{
+  "topics": [
+    "build/reproducibility",
+    "compilers/mir",
+    "llvm/codegen",
+    "rustc/flags",
+    "security/elf-auditing",
+    "security/supply-chain",
+    "smt/proof-checking",
+    "systems/linking",
+    "verification/certificate-contracts",
+    "verification/sat-checking",
+    "verification/witnesses",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Rust compiler (rustc)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "revision": "3ef0c22cd",
+        "release_date": "2026-11-11"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "cake_lpr",
+      "identity": {
+        "repository": "tanyongkiam/cake_lpr",
+        "revision": "033aad53d1733bd4b8ca41cf6f1b5fb5d84f8de2",
+        "tag": "cake_lpr/v1.0.0"
+      }
+    },
+    {
+      "name": "CakeML lpr_checker",
+      "identity": {
+        "repository": "CakeML/cakeml",
+        "revision": "fcd52c7f1aef72f7588ced2855cbaadf1306704c",
+        "path": "examples/lpr_checker"
+      }
+    },
+    {
+      "name": "Carcara",
+      "identity": {
+        "repository": "ufmg-smite/carcara",
+        "revision": "7043482ea0335e4146a13449e264299fbb904e8b",
+        "version": "1.1.0"
+      }
+    },
+    {
+      "name": "SV-COMP Verification Witnesses (YAML format)",
+      "identity": {
+        "repository": "sosy-lab/sv-witnesses",
+        "revision": "49f0e026928e76a1e0a095aa9b5f71cc3751b40c",
+        "specification": "SV-COMP Witnesses 2.0 YAML"
+      }
+    },
+    {
+      "name": "Goblint YAML Witness 2.0/2.1 implementation",
+      "identity": {
+        "repository": "goblint/analyzer",
+        "revision": "99091376887ebc76d8798a99367e699e8969b972",
+        "path": "src/witness/yamlWitnessType.ml"
+      }
+    },
+    {
+      "name": "Kani Rust Verifier",
+      "identity": {
+        "repository": "model-checking/kani",
+        "revision": "2ab619d529aca4f3f24a175a4874adc0ae5b3f02",
+        "release": "kani-0.68.0"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

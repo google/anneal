@@ -1,0 +1,71 @@
+{
+  "topics": [
+    "rustc",
+    "rustc/linker",
+    "rustc/proc-macros",
+    "cargo",
+    "security",
+    "security/confinement",
+    "security/sha1dc",
+    "vcs",
+    "vcs/git",
+    "build",
+    "systems"
+  ],
+  "subjects": [
+    {
+      "name": "rustc nightly (x86_64-unknown-linux-gnu) and bundled rust-lld",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)"
+      }
+    },
+    {
+      "name": "zerocopy and zerocopy-derive",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "sha1collisiondetection C reference implementation",
+      "identity": {
+        "repository": "cr-marcstevens/sha1collisiondetection",
+        "revision": "a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988"
+      }
+    },
+    {
+      "name": "sha1collisiondetection Rust crate",
+      "identity": {
+        "repository": "sequoia-pgp/sha1collisiondetection",
+        "revision": "2c3a1758411e4000506360e5fdfbb5631e84b12c",
+        "version": "0.4.0"
+      }
+    },
+    {
+      "name": "sha1-checked Rust crate",
+      "identity": {
+        "repository": "RustCrypto/hashes",
+        "revision": "e766aecfe34f29a5628fa9047775b2eb8e713aa9",
+        "version": "0.10.0"
+      }
+    },
+    {
+      "name": "Git CLI",
+      "identity": {
+        "repository": "git/git",
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "GitHub SHA-256 repository documentation and REST API",
+      "identity": {
+        "repository": "github/docs",
+        "revision": "670f79d1998c3d8f0ad13a6c890e88ad0a85e68b"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
