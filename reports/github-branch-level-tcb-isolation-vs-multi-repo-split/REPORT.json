@@ -1,0 +1,83 @@
+{
+  "topics": [
+    "vcs/github-branch-isolation",
+    "vcs/git-orphan-branches",
+    "vcs/github-rulesets",
+    "vcs/github-environments",
+    "security/tcb-isolation",
+    "security/supply-chain",
+    "security/cache-poisoning",
+    "security/provenance",
+    "tooling/github-actions",
+    "cargo/git-dependencies",
+    "cargo/trusted-publishing",
+    "verification/tcb-architecture"
+  ],
+  "subjects": [
+    {
+      "name": "GitHub Documentation and REST OpenAPI Schema (fpt-2026-03-10)",
+      "identity": {
+        "repository": "github/docs",
+        "revision": "6c6156e23d1f3cd3a4425a4d1b0575c101895c78"
+      }
+    },
+    {
+      "name": "crates.io Trusted Publishing Server",
+      "identity": {
+        "repository": "rust-lang/crates.io",
+        "revision": "cbbc11ac14747909a2ca3a390e192f80190e0f4c"
+      }
+    },
+    {
+      "name": "Cargo Git Source Resolver",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "3e0ec0872f1a1322435cf998b25f72b966f670e4"
+      }
+    },
+    {
+      "name": "Cargo CLI (nightly execution probe)",
+      "identity": {
+        "artifact": "cargo",
+        "revision": "c07ac2c4d",
+        "version": "1.102.0-nightly (2026-11-06)"
+      }
+    },
+    {
+      "name": "Git CLI (execution probe)",
+      "identity": {
+        "artifact": "git",
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "GitHub Actions Cache Action",
+      "identity": {
+        "repository": "actions/cache",
+        "revision": "3edfce9056124e459a23f683a21433670d47daca"
+      }
+    },
+    {
+      "name": "GitHub Actions Toolkit (@actions/cache)",
+      "identity": {
+        "repository": "actions/toolkit",
+        "revision": "0c3a9c332b678ff1e776f93d728a4ad279803abe"
+      }
+    },
+    {
+      "name": "Sigstore Fulcio X.509 Extension OID Mapping",
+      "identity": {
+        "repository": "sigstore/fulcio",
+        "revision": "1f2ca20735273e08fa82da1b88029cdc1733d88d"
+      }
+    },
+    {
+      "name": "Cacheract GitHub Actions Cache Poisoning PoC",
+      "identity": {
+        "repository": "AdnaneKhan/Cacheract",
+        "revision": "10f00b0cfba6a416c86a16145698720281436358"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
