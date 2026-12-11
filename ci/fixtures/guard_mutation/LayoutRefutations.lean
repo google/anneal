@@ -293,4 +293,47 @@ theorem refute_layout_adt_niche_untagged_inhabited :
          .struct_ ⟨752, 1, 0, []⟩ []]) = none :=
   rfl
 
+/-- Guards `layout_v2_ty_array_align`, `layout_v2_ty_array_zero_len_align`,
+`layout_v2_array_elem_align`, and `layout_v2_array_elem_zero_len_align`:
+both non-empty and zero-length fixed-size arrays (`[u32; 2]`, `[u32; 0]`,
+`[[u32; 2]; 1]`, and `[[u32; 0]; 1]`) preserve their element alignment
+`alignLog2 = 2` in both `layoutOfTyV2` and `layoutOfArrayV2`. -/
+theorem refute_layout_v2_array_align_preserved :
+    layoutOfTyV2 (.array (.int .i32 false) 2) = some ⟨8, 2⟩ ∧
+    layoutOfTyV2 (.array (.int .i32 false) 0) = some ⟨0, 2⟩ ∧
+    layoutOfTyV2 (.array (.array (.int .i32 false) 2) 1) = some ⟨8, 2⟩ ∧
+    layoutOfTyV2 (.array (.array (.int .i32 false) 0) 1) = some ⟨0, 2⟩ :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `layout_v2_ty_option_unit_size` and
+`layout_v2_array_option_unit_size`: `Option<()>` has 1-byte layout `⟨1, 0⟩`
+rather than ZST `⟨0, 0⟩` both at top level (`layoutOfTyV2`) and inside
+arrays/structs (`layoutOfArrayV2`), so `[Option<()>; 2]` has size `2`. -/
+theorem refute_layout_v2_option_unit_size :
+    layoutOfTyV2 (.option .unit) = some ⟨1, 0⟩ ∧
+    layoutOfTyV2 (.array (.option .unit) 2) = some ⟨2, 0⟩ :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `layout_v2_ty_option_int_align`: niche-free addressable
+`Option<u64>` preserves `alignLog2 = 3` (`⟨16, 3⟩`) at top level. -/
+theorem refute_layout_v2_option_int_align :
+    layoutOfTyV2 (.option (.int .i64 false)) = some ⟨16, 3⟩ :=
+  rfl
+
+/-- Guard `layout_v2_struct_align_preserved`: `layoutOfArrayV2` preserves
+declared struct alignments above 4 bytes (`alignLog2 > 2`), covering both an
+8-byte `i64` struct (`alignLog2 = 3`) and `alignLog2 = 29`. -/
+theorem refute_layout_v2_struct_align_preserved :
+    layoutOfTyV2 (.struct_ ⟨72, 8, 3, [0]⟩ [.int .i64 false]) = some ⟨8, 3⟩ ∧
+    layoutOfTyV2 (.struct_ ⟨70, 0, 29, []⟩ []) = some ⟨0, 29⟩ :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `layout_adt_align_preserved`: a payload enum layout keeps its
+declared `l.alignLog2` (`2` for `layETy`/`layRTy`, rather than decaying to its
+narrower `i16` tag's `alignLog2 = 1`). -/
+theorem refute_layout_adt_align_preserved :
+    layoutOfTyV2 layETy = some ⟨8, 2⟩ ∧
+    layoutOfTyV2 layRTy = some ⟨8, 2⟩ :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

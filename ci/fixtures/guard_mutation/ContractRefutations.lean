@@ -484,4 +484,85 @@ theorem refute_contract_specs_checks_entries :
     }]).property contractOkUnitProg :=
   fun ⟨_, hEntries⟩ => refute_contract_entries_satisfied_head hEntries
 
+/-- Guard `contract_specs_safety_dispatch_waived`: `ContractSpecs.safety`
+enforces `safetyArgPre` even when `requireInhabited = false`. -/
+theorem refute_contract_specs_safety_dispatch_waived :
+    ¬ (ContractSpecs [{
+      identity := "guard_mutation::contract_ok_unit"
+      contract := {
+        safetyPre := fun _ => False
+        effects := EffectMask.totalNormal
+      }
+      requireInhabited := false
+    }]).safety "guard_mutation::contract_ok_unit" [] :=
+  fun hSafe => hSafe
+
+/-- Safe (`isUnsafe = false`) zero-argument body returning `true : bool`. -/
+noncomputable def contractReturnBoolBody : Body := {
+  argumentCount := 0
+  locals := [.bool]
+  basicBlocks := [{
+    statements := [.assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar (BitVec.ofNat 128 1)⟩))]
+    terminator := .return_
+  }]
+  isUnsafe := false
+  identity := "guard_mutation::contract_return_bool"
+}
+
+/-- Two-body program where body `0` returns `()` cleanly and body `1`
+faults at `.unreachable`. -/
+noncomputable def contractOkThenUnreachableProg : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [contractOkUnitBody, contractSafeUnreachableBody]
+}
+
+/-- Two-body program where body `0` returns `()` cleanly and body `1`
+returns `true : bool`. -/
+noncomputable def contractOkThenBoolProg : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [contractOkUnitBody, contractReturnBoolBody]
+}
+
+/-- Guard `contract_body_satisfied_wf_entry_prog`: `BodyContractSatisfied`
+checks `WellFormed` against `entryProgForBody p defId`, not `p`
+(`entryDefId := 0`). -/
+theorem refute_contract_body_satisfied_wf_entry_prog :
+    ¬ BodyContractSatisfied contractOkThenUnreachableProg 1
+        contractSafeUnreachableBody {
+          effects := EffectMask.totalNormal
+        } :=
+  fun hSat =>
+    have hWf : WellFormed (entryProgForBody contractOkThenUnreachableProg 1)
+        { args := [] } :=
+      (hSat.2.2 [] rfl).1 (fun _ => trivial)
+    hWf.2 .undefined (reachesResult_of_execFault (fuel := 1) rfl)
+
+/-- Guard `contract_body_satisfied_behavior_entry_prog`: `BodyContractSatisfied`
+checks `Behavior` against `entryProgForBody p defId`, not `p`
+(`entryDefId := 0`). -/
+theorem refute_contract_body_satisfied_behavior_entry_prog :
+    ¬ BodyContractSatisfied contractOkThenBoolProg 1
+        contractReturnBoolBody {
+          postReturn := fun _ out => out.ret = .unit
+          effects := EffectMask.totalNormal
+        } :=
+  fun hSat =>
+    have hRet : Val.bool true = Val.unit :=
+      (hSat.2.2 [] rfl).2 ⟨fun _ => trivial, trivial⟩ |>.1
+        (.returned ⟨.bool true, ⟨[]⟩⟩) (behavior_of_execDone (fuel := 2) rfl)
+    Val.noConfusion hRet
+
+/-- Guard `contract_pre_inhabited_unsafe_gate`: `ContractPreInhabited` passes
+`body.isUnsafe` (not `false`) to `effectiveBehaviorPre`. -/
+theorem refute_contract_pre_inhabited_unsafe_gate :
+    ¬ ContractPreInhabited contractUnsafeUnreachableBody {
+      safetyPre := fun _ => False
+      effects := EffectMask.totalNormal
+    } :=
+  fun ⟨_, _, hPre⟩ => hPre.1 rfl
+
 end GuardMutation

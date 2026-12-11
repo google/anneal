@@ -375,3 +375,179 @@ fixture_module = "LayoutRefutations"
 theorem_name = "refute_layout_v2_rec_self_field_none"
 sanity_module = "LayoutSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_ty_array_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTyV2 preserves element alignment on fixed-size arrays"
+anchor = """
+    match ty with
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩"""
+replacement = """
+    match ty with
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay => some ⟨len * elemLay.size, 0⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_array_align_preserved"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_ty_array_zero_len_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTyV2 preserves element alignment on zero-length arrays [T; 0]"
+anchor = """
+    match ty with
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩"""
+replacement = """
+    match ty with
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay =>
+        let alignLog2 := if Nat.beq len 0 then 0 else elemLay.alignLog2
+        some ⟨len * elemLay.size, alignLog2⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_array_align_preserved"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_array_elem_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 preserves element alignment on nested arrays"
+anchor = """
+  noncomputable def layoutOfArrayV2 : MirTy → Option LayoutData
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩"""
+replacement = """
+  noncomputable def layoutOfArrayV2 : MirTy → Option LayoutData
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay => some ⟨len * elemLay.size, 0⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_array_align_preserved"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_array_elem_zero_len_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 preserves element alignment on nested zero-length arrays"
+anchor = """
+  noncomputable def layoutOfArrayV2 : MirTy → Option LayoutData
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩"""
+replacement = """
+  noncomputable def layoutOfArrayV2 : MirTy → Option LayoutData
+    | .array elem len =>
+      match layoutOfArrayV2 elem with
+      | none => none
+      | some elemLay =>
+        let alignLog2 := if Nat.beq len 0 then 0 else elemLay.alignLog2
+        some ⟨len * elemLay.size, alignLog2⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_array_align_preserved"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_ty_option_unit_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTyV2 gives Option<()> size 1 (non-ZST tag)"
+anchor = """
+      | .vec _ => some ⟨24, 3⟩
+      | .bool | .unit => some ⟨1, 0⟩"""
+replacement = """
+      | .vec _ => some ⟨24, 3⟩
+      | .bool => some ⟨1, 0⟩
+      | .unit => some ⟨0, 0⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_option_unit_size"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_array_option_unit_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 gives Option<()> size 1 (non-ZST tag)"
+anchor = """
+    | .option .bool | .option .unit => some ⟨1, 0⟩
+    | .option (.int w s) =>"""
+replacement = """
+    | .option .bool => some ⟨1, 0⟩
+    | .option .unit => some ⟨0, 0⟩
+    | .option (.int w s) =>"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_option_unit_size"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_ty_option_int_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTyV2 preserves inner alignment on addressable Option<int>"
+anchor = """
+            let tagBytes := Nat.pow 2 lay.alignLog2
+            some ⟨tagBytes + lay.size, lay.alignLog2⟩"""
+replacement = """
+            let tagBytes := Nat.pow 2 lay.alignLog2
+            some ⟨tagBytes + lay.size, 0⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_option_int_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_struct_align_preserved"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 preserves struct alignments above 4 bytes (alignLog2 > 2)"
+anchor = """
+            natSpansPairwiseDisjoint spans then
+          some ⟨l.size, l.alignLog2⟩"""
+replacement = """
+            natSpansPairwiseDisjoint spans then
+          some ⟨l.size, if Nat.blt 2 l.alignLog2 then 2 else l.alignLog2⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_struct_align_preserved"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_align_preserved"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 preserves payload enum alignLog2 instead of falling back to tag alignment"
+anchor = """
+    | .adtEnum l vs =>
+      if adtEnumHeadWfV2 l vs.length && adtVariantsWfV2 l 0 vs then
+        some ⟨l.size, l.alignLog2⟩"""
+replacement = """
+    | .adtEnum l vs =>
+      if adtEnumHeadWfV2 l vs.length && adtVariantsWfV2 l 0 vs then
+        some ⟨l.size, (intLayout l.tagWidth).alignLog2⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_align_preserved"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
