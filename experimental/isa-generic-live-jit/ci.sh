@@ -31,6 +31,11 @@ if command -v rustc >/dev/null 2>&1; then
     runtime/tests/runtime_mdwe_and_dispatch.rs \
     -o "$OUT_DIR/runtime_mdwe_and_dispatch"
   "$OUT_DIR/runtime_mdwe_and_dispatch"
+  rustc --edition 2021 -C opt-level=2 -C codegen-units=1 \
+    --extern isa_generic_live_jit="$OUT_DIR/libisa_generic_live_jit.rlib" \
+    --extern isa_generic_live_jit_runtime="$OUT_DIR/libisa_generic_live_jit_runtime.rlib" \
+    runtime/examples/bench_and_emit.rs -o "$OUT_DIR/bench_and_emit"
+  "$OUT_DIR/bench_and_emit" --emit-stencils >/dev/null
   echo "CI_RUST=RAN"
 else
   echo "CI_RUST=SKIPPED (no rustc on sandbox PATH)"
