@@ -23,26 +23,28 @@ cd "$(dirname "$0")/.."
 anneal_root=$(pwd -P)
 
 resolved_paths=()
-for arg in "${raw_args[@]}"; do
-  if [ -z "$arg" ]; then
-    echo "Error: path argument must not be empty" >&2
-    exit 1
-  fi
-  if [[ "$arg" == /* ]]; then
-    cand="$arg"
-  else
-    cand="$caller_pwd/$arg"
-  fi
-  if [ -e "$cand" ]; then
-    norm_cand=$(python3 -I -B -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")
-    if [[ "$norm_cand" == "$anneal_root/experimental" ]] || [[ "$norm_cand" == "$anneal_root/experimental/"* ]]; then
-      continue
+if [ "$had_explicit_args" -eq 1 ]; then
+  for arg in "${raw_args[@]}"; do
+    if [ -z "$arg" ]; then
+      echo "Error: path argument must not be empty" >&2
+      exit 1
     fi
-    resolved_paths+=("$norm_cand")
-  else
-    resolved_paths+=("$cand")
-  fi
-done
+    if [[ "$arg" == /* ]]; then
+      cand="$arg"
+    else
+      cand="$caller_pwd/$arg"
+    fi
+    if [ -e "$cand" ]; then
+      norm_cand=$(python3 -I -B -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")
+      if [[ "$norm_cand" == "$anneal_root/experimental" ]] || [[ "$norm_cand" == "$anneal_root/experimental/"* ]]; then
+        continue
+      fi
+      resolved_paths+=("$norm_cand")
+    else
+      resolved_paths+=("$cand")
+    fi
+  done
+fi
 
 # This allows us to leave XODO comments in this file and have them still be
 # picked up by this script without having the script itself trigger false
