@@ -1170,6 +1170,7 @@ noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState
     | some (.intrinsicAssume cond) =>
       .ok (operandReadAccesses body.locals frame.locals mem cond)
     | some (.intrinsicCopyNonoverlapping _ _ _ _)
+    | some (.setDiscriminant _ _)
     | some .unsupported => .error .unsupported
     | none =>
       if Nat.beq frame.stmtIdx bb.statements.length then

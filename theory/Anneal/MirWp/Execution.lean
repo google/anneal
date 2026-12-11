@@ -1773,7 +1773,8 @@ evaluates to `out`. -/
         | none => False
       | none | some (.storageLive _) | some (.storageDead _) | some .nop
       | some (.placeMention _) | some (.intrinsicAssume _)
-      | some (.intrinsicCopyNonoverlapping _ _ _ _) | some .unsupported => False
+      | some (.intrinsicCopyNonoverlapping _ _ _ _) | some (.setDiscriminant _ _)
+      | some .unsupported => False
     | none => False
   | _ :: _ :: _ => False
 
@@ -1843,7 +1844,8 @@ evaluates to `out`. -/
                     | .error _ => False
         | none | some (.storageLive _) | some (.storageDead _) | some .nop
         | some (.placeMention _) | some (.intrinsicAssume _)
-        | some (.intrinsicCopyNonoverlapping _ _ _ _) | some .unsupported => False
+        | some (.intrinsicCopyNonoverlapping _ _ _ _) | some (.setDiscriminant _ _)
+        | some .unsupported => False
   | _ :: _ :: _ => False
 
 private theorem step_eq_evalAssignWith_of_truncate {body : Body}
