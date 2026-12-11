@@ -246,7 +246,11 @@ replacement = "            let _ = &s.static_roots;"
 negative_source = """
 #[track_caller]
 const fn tracked() -> usize { 1 }
-static S: fn() -> usize = tracked;
+const fn helper() -> usize {
+    let _f: fn() -> usize = tracked;
+    1
+}
+static S: usize = helper();
 pub fn selected(x: u32) -> u32 { x }
 """
 expected_baseline_diagnostic = "#[track_caller]"

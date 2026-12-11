@@ -421,13 +421,14 @@ pub enum S { A }
 impl core::fmt::Debug for S {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let _ = unsafe { core::mem::transmute::<u8, i8>(1) };
+        let _ = 0u16.leading_ones();
         f.write_str("s")
     }
 }
 pub fn zero() -> u64 { 0 }
 """
 capture_scope = "crate"
-expected_baseline_diagnostic = "std::fmt::Error"
+expected_baseline_diagnostic = "unsupported core call"
 exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
