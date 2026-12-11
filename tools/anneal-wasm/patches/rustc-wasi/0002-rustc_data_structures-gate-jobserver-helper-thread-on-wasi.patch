@@ -1,0 +1,23 @@
+Skip spawning the jobserver helper thread on `wasm32-wasip1`, where OS threads
+are unavailable in single-threaded WASI.
+
+diff --git a/compiler/rustc_data_structures/src/jobserver.rs b/compiler/rustc_data_structures/src/jobserver.rs
+index 3ed1ea75..a2a862ad 100644
+--- a/compiler/rustc_data_structures/src/jobserver.rs
++++ b/compiler/rustc_data_structures/src/jobserver.rs
+@@ -100,6 +100,8 @@ pub fn new() -> Arc<Self> {
+             wake_pending: Condvar::new(),
+             helper: OnceLock::new(),
+         });
++        #[cfg(not(target_os = "wasi"))]
++        {
+         let proxy_ = Arc::clone(&proxy);
+         let helper = proxy
+             .client
+@@ -123,5 +125,6 @@ pub fn new() -> Arc<Self> {
+             })
+             .expect("failed to create helper thread");
+         proxy.helper.set(helper).unwrap();
++        }
+         proxy
+     }

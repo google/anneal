@@ -46,20 +46,27 @@ impl Callbacks for AnalysisCallbacks {
 }
 
 pub(super) fn resolve_packaged_sysroot() -> Result<std::path::PathBuf, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("cannot resolve capture executable: {error}"))?;
-    let install_root = executable
-        .parent()
-        .and_then(|bin| bin.parent())
-        .ok_or_else(|| "capture executable has no installation root".to_owned())?;
-    let packaged_sysroot = install_root.join("rust");
-    if !packaged_sysroot.join("lib/rustlib").is_dir() {
-        return Err(format!(
-            "packaged Rust sysroot is missing at {}; pass --sysroot for an unbundled binary",
-            packaged_sysroot.display()
-        ));
+    #[cfg(target_os = "wasi")]
+    {
+        Ok(std::path::PathBuf::from("/sysroot"))
     }
-    Ok(packaged_sysroot)
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("cannot resolve capture executable: {error}"))?;
+        let install_root = executable
+            .parent()
+            .and_then(|bin| bin.parent())
+            .ok_or_else(|| "capture executable has no installation root".to_owned())?;
+        let packaged_sysroot = install_root.join("rust");
+        if !packaged_sysroot.join("lib/rustlib").is_dir() {
+            return Err(format!(
+                "packaged Rust sysroot is missing at {}; pass --sysroot for an unbundled binary",
+                packaged_sysroot.display()
+            ));
+        }
+        Ok(packaged_sysroot)
+    }
 }
 
 /// Apply the pinned compiler version and packaged-sysroot policy.

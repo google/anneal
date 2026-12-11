@@ -205,7 +205,7 @@ impl RecordingLoader {
         // Membership must precede filesystem queries: even a symlink to an
         // allowed target is invisible under an undeclared name. The canonical
         // name itself must still denote the declared regular file.
-        if path.canonicalize()? != path || !path.is_file() {
+        if identity::canonicalize_path(&path)? != path || !path.is_file() {
             return Err(io::Error::other("declared source is not a canonical regular file"));
         }
         Ok(path)
@@ -228,7 +228,7 @@ impl RecordingLoader {
     }
 
     pub(super) fn record(&self, path: &Path, bytes: &[u8], read_kind: &'static str) -> io::Result<()> {
-        let path = path.canonicalize()?;
+        let path = identity::canonicalize_path(path)?;
         let mut reads =
             self.reads.lock().map_err(|_| io::Error::other("input read mutex poisoned"))?;
         // Membership, not an empty-list convention, authorizes the read. Keep
@@ -341,6 +341,11 @@ impl rustc_driver::Callbacks for Callbacks<'_> {
         // Pin both explicit and default sysroot unconditionally to the
         // pre-verified logical sysroot so `rustc_session::filesearch` can
         // never fall back to `AT_FDCWD` `./lib/rustlib`.
+        #[cfg(target_os = "wasi")]
+        {
+            config.make_codegen_backend =
+                Some(Box::new(|_| Box::new(AnnealMonoOnlyCodegenBackend)));
+        }
         config.opts.sysroot.explicit = Some(self.verified_sysroot.to_path_buf());
         config.opts.sysroot.default = self.verified_sysroot.to_path_buf();
         if let Err(reason) = validate_compiler_options(
@@ -2324,6 +2329,9 @@ pub(crate) fn run(
         format!("--out-dir={}", compiler_path(&args.out_dir)?),
     ];
     compiler_args.push(format!("--sysroot={}", compiler_path(verified_sysroot)?));
+    if let Some(error_format) = args.rustc_error_format {
+        compiler_args.push(format!("--error-format={}", error_format.as_str()));
+    }
     // The pinned driver expands argument files before parsing compiler options:
     // "Replaces any `@file` arguments with the contents of `file`, with each
     // line of `file` as a separate argument." Keep cfg text attached to its
@@ -2397,4 +2405,67 @@ pub(super) fn compiler_path(path: &Path) -> Result<&str, Failure> {
     path.to_str().ok_or_else(|| {
         Failure::unsupported("non-UTF-8 paths cannot be passed to the compiler driver")
     })
+}
+
+/// Monomorphization-only codegen backend for LLVM-free WASI builds.
+///
+/// Runs `tcx.collect_and_partition_mono_items(())` so post-monomorphization
+/// `required_consts` checks still execute under `--emit=metadata,obj` without
+/// linking LLVM or emitting object files.
+#[cfg(target_os = "wasi")]
+struct AnnealMonoOnlyCodegenBackend;
+
+#[cfg(target_os = "wasi")]
+impl rustc_codegen_ssa::traits::CodegenBackend for AnnealMonoOnlyCodegenBackend {
+    fn name(&self) -> &'static str {
+        "anneal-mono-only"
+    }
+
+    fn target_config(&self, sess: &rustc_session::Session) -> rustc_codegen_ssa::TargetConfig {
+        rustc_interface::util::DummyCodegenBackend { target_config_override: None }
+            .target_config(sess)
+    }
+
+    fn supported_crate_types(
+        &self,
+        sess: &rustc_session::Session,
+    ) -> Vec<rustc_session::config::CrateType> {
+        rustc_interface::util::DummyCodegenBackend { target_config_override: None }
+            .supported_crate_types(sess)
+    }
+
+    fn target_cpu(&self, _sess: &rustc_session::Session) -> String {
+        String::new()
+    }
+
+    fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn std::any::Any> {
+        let _ = tcx.collect_and_partition_mono_items(());
+        Box::new(rustc_codegen_ssa::CompiledModules { modules: vec![], allocator_module: None })
+    }
+
+    fn join_codegen(
+        &self,
+        ongoing_codegen: Box<dyn std::any::Any>,
+        _sess: &rustc_session::Session,
+        _outputs: &rustc_session::config::OutputFilenames,
+        _crate_info: &rustc_codegen_ssa::CrateInfo,
+    ) -> (
+        rustc_codegen_ssa::CompiledModules,
+        rustc_data_structures::fx::FxIndexMap<
+            rustc_middle::dep_graph::WorkProductId,
+            rustc_middle::dep_graph::WorkProduct,
+        >,
+    ) {
+        (*ongoing_codegen.downcast().unwrap(), Default::default())
+    }
+
+    fn link(
+        &self,
+        _sess: &rustc_session::Session,
+        _compiled_modules: rustc_codegen_ssa::CompiledModules,
+        _crate_info: rustc_codegen_ssa::CrateInfo,
+        _metadata: rustc_metadata::EncodedMetadata,
+        _outputs: &rustc_session::config::OutputFilenames,
+    ) {
+    }
 }

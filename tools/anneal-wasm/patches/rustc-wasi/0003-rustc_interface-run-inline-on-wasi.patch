@@ -1,0 +1,76 @@
+Run `run_in_thread_with_globals` inline on the main Wasm stack under
+`target_os = "wasi"` instead of spawning a scoped OS thread. Link the resulting
+`.wasm` with `-C link-arg=-zstack-size=16777216` to provide a 16 MiB shadow
+stack.
+
+diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
+index d7d30691..115b4f6f 100644
+--- a/compiler/rustc_interface/src/util.rs
++++ b/compiler/rustc_interface/src/util.rs
+@@ -145,30 +145,43 @@ fn run_in_thread_with_globals<F: FnOnce(CurrentGcx, Arc<Proxy>) -> R + Send, R:
+     // the parallel compiler, in particular to ensure there is no accidental
+     // sharing of data between the main thread and the compilation thread
+     // (which might cause problems for the parallel compiler).
+-    let builder = thread::Builder::new().name("rustc".to_string()).stack_size(thread_stack_size);
+-
+-    // We build the session globals and run `f` on the spawned thread, because
+-    // `SessionGlobals` does not impl `Send` in the non-parallel compiler.
+-    thread::scope(|s| {
+-        // `unwrap` is ok here because `spawn_scoped` only panics if the thread
+-        // name contains null bytes.
+-        let r = builder
+-            .spawn_scoped(s, move || {
+-                rustc_span::create_session_globals_then(
+-                    edition,
+-                    extra_symbols,
+-                    Some(sm_inputs),
+-                    || f(CurrentGcx::new(), Proxy::new()),
+-                )
+-            })
+-            .unwrap()
+-            .join();
++    #[cfg(target_os = "wasi")]
++    {
++        let _ = thread_stack_size;
++        rustc_span::create_session_globals_then(
++            edition,
++            extra_symbols,
++            Some(sm_inputs),
++            || f(CurrentGcx::new(), Proxy::new()),
++        )
++    }
++    #[cfg(not(target_os = "wasi"))]
++    {
++        let builder = thread::Builder::new().name("rustc".to_string()).stack_size(thread_stack_size);
++
++        // We build the session globals and run `f` on the spawned thread, because
++        // `SessionGlobals` does not impl `Send` in the non-parallel compiler.
++        thread::scope(|s| {
++            // `unwrap` is ok here because `spawn_scoped` only panics if the thread
++            // name contains null bytes.
++            let r = builder
++                .spawn_scoped(s, move || {
++                    rustc_span::create_session_globals_then(
++                        edition,
++                        extra_symbols,
++                        Some(sm_inputs),
++                        || f(CurrentGcx::new(), Proxy::new()),
++                    )
++                })
++                .unwrap()
++                .join();
+
+-        match r {
+-            Ok(v) => v,
+-            Err(e) => std::panic::resume_unwind(e),
+-        }
+-    })
++            match r {
++                Ok(v) => v,
++                Err(e) => std::panic::resume_unwind(e),
++            }
++        })
++    }
+ }
+
+ pub(crate) fn run_in_thread_pool_with_globals<

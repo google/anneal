@@ -1,0 +1,26 @@
+Return `/sysroot` as the default sysroot path on WASI (where `current_exe` and
+dynamic-library address probing are unavailable).
+
+diff --git a/compiler/rustc_session/src/filesearch.rs b/compiler/rustc_session/src/filesearch.rs
+index bf1e1f5f..10431f10 100644
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -3,6 +3,7 @@
+ use std::path::{Path, PathBuf};
+ use std::{env, fs};
+
++#[cfg(any(unix, windows))]
+ use rustc_fs_util::try_canonicalize;
+ use rustc_target::spec::Target;
+
+@@ -251,6 +252,10 @@ fn from_env_args_next() -> Option<PathBuf> {
+         rustlib_path.exists().then_some(p)
+     }
+
++    if cfg!(target_os = "wasi") {
++        return PathBuf::from("/sysroot");
++    }
++
+     from_env_args_next()
+         .unwrap_or_else(|| default_from_rustc_driver_dll().expect("Failed finding sysroot"))
+ }

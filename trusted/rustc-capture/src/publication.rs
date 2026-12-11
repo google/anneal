@@ -41,7 +41,7 @@ impl Publication {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
-        let parent = parent.canonicalize()?;
+        let parent = crate::identity::canonicalize_path(parent)?;
         let destination = parent.join(name);
         // The success receipt serializes this resolved path after publication.
         // A UTF-8 argument can still have a non-UTF-8 canonical parent through

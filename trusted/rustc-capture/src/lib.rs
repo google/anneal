@@ -15,6 +15,8 @@
 
 extern crate rustc_abi;
 extern crate rustc_ast;
+#[cfg(target_os = "wasi")]
+extern crate rustc_codegen_ssa;
 extern crate rustc_data_structures;
 extern crate rustc_driver;
 extern crate rustc_expand;
@@ -94,6 +96,21 @@ impl From<CliStdlibCrate> for ir::StdlibCrate {
     fn from(value: CliStdlibCrate) -> Self {
         match value {
             CliStdlibCrate::Core => Self::Core,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CliRustcErrorFormat {
+    Human,
+    Json,
+}
+
+impl CliRustcErrorFormat {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Json => "json",
         }
     }
 }
@@ -267,6 +284,9 @@ pub struct Args {
     /// ref/raw-pointer mixing and `*const -> *mut` refusals.
     #[arg(long, conflicts_with = "stdlib_crate")]
     experimental_tree_borrows: bool,
+    /// Diagnostic emission format passed through to `rustc` (`--error-format`).
+    #[arg(long, value_enum)]
+    rustc_error_format: Option<CliRustcErrorFormat>,
 }
 
 fn parse_nonzero_usize(raw: &str) -> Result<usize, String> {
@@ -432,6 +452,7 @@ impl Args {
     pub(crate) fn resolved_externs(
         &self,
     ) -> Result<(BTreeMap<String, DeclaredExtern>, Option<tempfile::TempDir>), Failure> {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
 
         if (!self.externs.is_empty() || self.allow_pruned_native_libraries)
@@ -455,6 +476,7 @@ impl Args {
             .prefix("anneal-extern-stage-")
             .tempdir()
             .map_err(Failure::io)?;
+        #[cfg(unix)]
         fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))
             .map_err(Failure::io)?;
         let mut declared = BTreeMap::new();
@@ -483,8 +505,9 @@ impl Args {
             let sha256 = identity::sha256_bytes(&bytes);
             let staged = staging.path().join(format!("lib{name}.{ext}"));
             fs::write(&staged, &bytes).map_err(Failure::io)?;
+            #[cfg(unix)]
             fs::set_permissions(&staged, fs::Permissions::from_mode(0o444)).map_err(Failure::io)?;
-            let path = fs::canonicalize(&staged).map_err(Failure::io)?;
+            let path = identity::canonicalize_path(&staged).map_err(Failure::io)?;
             let (staged_bytes, dev_ino) = read(&path)?;
             if identity::sha256_bytes(&staged_bytes) != sha256 {
                 return Err(Failure::unsupported(format!(
@@ -629,50 +652,58 @@ pub(crate) fn manifest_path(
 /// closed.
 #[derive(Default)]
 struct InputResolver {
+    #[cfg(not(target_os = "wasi"))]
     resolved: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl InputResolver {
     fn canonicalize(&mut self, path: &Path) -> std::io::Result<PathBuf> {
-        if path.as_os_str().is_empty() {
-            return path.canonicalize();
+        #[cfg(target_os = "wasi")]
+        {
+            identity::canonicalize_path(path)
         }
-        let absolute = std::path::absolute(path)?;
-        let mut raw = PathBuf::new();
-        let mut canonical = PathBuf::new();
-        for component in absolute.components() {
-            raw.push(component);
-            match component {
-                Component::RootDir => canonical.push(component),
-                Component::Normal(_) | Component::ParentDir => {
-                    canonical = match self.resolved.get(&raw) {
-                        Some(resolved) => resolved.clone(),
-                        None => {
-                            let resolved = canonical.join(component).canonicalize()?;
-                            self.resolved.insert(raw.clone(), resolved.clone());
-                            resolved
-                        }
-                    };
-                }
-                // `std::path::absolute` removes `.` components on Unix, and
-                // capture runs only on Linux, where paths have no prefix.
-                Component::CurDir | Component::Prefix(_) => {
-                    return Err(std::io::Error::other(format!(
-                        "unexpected component in absolute input path: {}",
-                        absolute.display()
-                    )));
+        #[cfg(not(target_os = "wasi"))]
+        {
+            if path.as_os_str().is_empty() {
+                return path.canonicalize();
+            }
+            let absolute = std::path::absolute(path)?;
+            let mut raw = PathBuf::new();
+            let mut canonical = PathBuf::new();
+            for component in absolute.components() {
+                raw.push(component);
+                match component {
+                    Component::RootDir => canonical.push(component),
+                    Component::Normal(_) | Component::ParentDir => {
+                        canonical = match self.resolved.get(&raw) {
+                            Some(resolved) => resolved.clone(),
+                            None => {
+                                let resolved = canonical.join(component).canonicalize()?;
+                                self.resolved.insert(raw.clone(), resolved.clone());
+                                resolved
+                            }
+                        };
+                    }
+                    // `std::path::absolute` removes `.` components on Unix, and
+                    // capture runs only on Linux, where paths have no prefix.
+                    Component::CurDir | Component::Prefix(_) => {
+                        return Err(std::io::Error::other(format!(
+                            "unexpected component in absolute input path: {}",
+                            absolute.display()
+                        )));
+                    }
                 }
             }
+            // `Path::components` drops a trailing `/` or `/.`, either of which
+            // requires the path to name a directory. Check that requirement as
+            // `canonicalize` does, so that `file.rs/` fails rather than naming
+            // `file.rs`.
+            let spelling = path.as_os_str().as_encoded_bytes();
+            if spelling.ends_with(b"/") || spelling.ends_with(b"/.") {
+                canonical = canonical.join(".").canonicalize()?;
+            }
+            Ok(canonical)
         }
-        // `Path::components` drops a trailing `/` or `/.`, either of which
-        // requires the path to name a directory. Check that requirement as
-        // `canonicalize` does, so that `file.rs/` fails rather than naming
-        // `file.rs`.
-        let spelling = path.as_os_str().as_encoded_bytes();
-        if spelling.ends_with(b"/") || spelling.ends_with(b"/.") {
-            canonical = canonical.join(".").canonicalize()?;
-        }
-        Ok(canonical)
     }
 }
 
@@ -932,6 +963,36 @@ pub fn cli_main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_rustc_error_format_accepts_human_and_json_only() {
+        let base = [
+            "anneal-rustc-capture capture",
+            "--crate-root=lib.rs",
+            "--crate-name=demo",
+            "--target=x86_64-unknown-linux-gnu",
+            "--out-dir=out",
+            "--select=f",
+            "--source-file=lib.rs",
+        ];
+
+        let default_args = Args::try_parse_from(base).unwrap();
+        assert_eq!(default_args.rustc_error_format, None);
+
+        let json_args =
+            Args::try_parse_from(base.into_iter().chain(["--rustc-error-format=json"])).unwrap();
+        assert_eq!(json_args.rustc_error_format, Some(CliRustcErrorFormat::Json));
+        assert_eq!(json_args.rustc_error_format.unwrap().as_str(), "json");
+
+        let human_args =
+            Args::try_parse_from(base.into_iter().chain(["--rustc-error-format=human"])).unwrap();
+        assert_eq!(human_args.rustc_error_format, Some(CliRustcErrorFormat::Human));
+        assert_eq!(human_args.rustc_error_format.unwrap().as_str(), "human");
+
+        assert!(
+            Args::try_parse_from(base.into_iter().chain(["--rustc-error-format=short"])).is_err()
+        );
+    }
 
     #[test]
     fn parse_env_binding_validates_syntax_and_nul_bytes() {

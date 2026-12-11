@@ -1,0 +1,17 @@
+Enable building `rustc_driver` as a static `lib` in addition to `dylib` so
+`anneal-rustc-capture` can link the compiler driver statically into a single
+`wasm32-wasip1` binary.
+
+diff --git a/compiler/rustc_driver/Cargo.toml b/compiler/rustc_driver/Cargo.toml
+index 51909719..bd6f96fd 100644
+--- a/compiler/rustc_driver/Cargo.toml
++++ b/compiler/rustc_driver/Cargo.toml
+@@ -4,7 +4,7 @@ version = "0.0.0"
+ edition = "2024"
+
+ [lib]
+-crate-type = ["dylib"]
++crate-type = ["lib", "dylib"]
+
+ [dependencies]
+ # tidy-alphabetical-start

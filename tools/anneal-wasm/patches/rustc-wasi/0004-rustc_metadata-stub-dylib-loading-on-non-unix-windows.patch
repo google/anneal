@@ -1,0 +1,51 @@
+Gate `libloading` dylib helpers behind `#[cfg(any(unix, windows))]` and provide
+a fail-closed `load_symbol_from_dylib` stub on other targets (including WASI).
+
+diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
+index 3082af3f..b8cf1cc7 100644
+--- a/compiler/rustc_metadata/src/creader.rs
++++ b/compiler/rustc_metadata/src/creader.rs
+@@ -1409,10 +1409,12 @@ fn visit_item(&mut self, item: &'ast ast::Item) {
+     f.spans
+ }
+
++#[cfg(any(unix, windows))]
+ fn format_dlopen_err(e: &(dyn std::error::Error + 'static)) -> String {
+     e.sources().map(|e| format!(": {e}")).collect()
+ }
+
++#[cfg(any(unix, windows))]
+ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Error> {
+     #[cfg(target_os = "aix")]
+     if let Some(ext) = path.extension()
+@@ -1440,6 +1442,7 @@ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Er
+ // proc-macro DLL with `Error::LoadLibraryExW`. It is suspected that something in the
+ // system still holds a lock on the file, so we retry a few times before calling it
+ // an error.
++#[cfg(any(unix, windows))]
+ fn load_dylib(path: &Path, max_attempts: usize) -> Result<libloading::Library, String> {
+     assert!(max_attempts > 0);
+
+@@ -1503,6 +1506,7 @@ fn from(err: DylibError) -> CrateError {
+     }
+ }
+
++#[cfg(any(unix, windows))]
+ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     path: &Path,
+     sym_name: &str,
+@@ -1522,3 +1526,14 @@ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+
+     Ok(*sym)
+ }
++
++#[cfg(not(any(unix, windows)))]
++pub unsafe fn load_symbol_from_dylib<T: Copy>(
++    path: &Path,
++    _sym_name: &str,
++) -> Result<T, DylibError> {
++    Err(DylibError::DlOpen(
++        path.display().to_string(),
++        "dlopen not supported on this platform".to_owned(),
++    ))
++}

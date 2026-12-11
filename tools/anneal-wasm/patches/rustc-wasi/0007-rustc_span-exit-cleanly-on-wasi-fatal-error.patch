@@ -1,0 +1,22 @@
+Exit cleanly with WASI status code 1 instead of trapping with `unreachable`
+when `FatalError::raise` fires under `panic = "abort"` on WASI.
+
+diff --git a/compiler/rustc_span/src/fatal_error.rs b/compiler/rustc_span/src/fatal_error.rs
+index 00000000..11111111 100644
+--- a/compiler/rustc_span/src/fatal_error.rs
++++ b/compiler/rustc_span/src/fatal_error.rs
+@@ -13,6 +13,13 @@ impl !Send for FatalError {}
+
+ impl FatalError {
+     pub fn raise(self) -> ! {
+-        std::panic::resume_unwind(Box::new(FatalErrorMarker))
++        #[cfg(all(target_os = "wasi", panic = "abort"))]
++        {
++            std::process::exit(1);
++        }
++        #[cfg(not(all(target_os = "wasi", panic = "abort")))]
++        {
++            std::panic::resume_unwind(Box::new(FatalErrorMarker))
++        }
+     }
+ }

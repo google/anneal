@@ -37,13 +37,13 @@ const FORBIDDEN_LOADER_ENV_VARS: &[&str] = &[
 
 /// Device and inode identity `(st_dev, st_ino)` for a regular file or
 /// directory.
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 pub(crate) type DevIno = (u64, u64);
 
 /// Authenticated compiler identity and pinned sysroot directory inode returned
 /// by [`verify_compiler`] for downstream TOCTOU checks and manifest emission.
 pub(crate) struct VerifiedCompiler {
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "wasi"))]
     pub(crate) sysroot_id: DevIno,
     pub(crate) rustc_sha256: String,
     pub(crate) driver: DriverIdentity,
@@ -57,6 +57,43 @@ fn digest_to_hex(bytes: &[u8]) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+/// Canonicalize a path on native targets, or lexically normalize and check
+/// existence on WASI (where WASI preview1 has no `realpath` syscall).
+pub(crate) fn canonicalize_path(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(not(target_os = "wasi"))]
+    {
+        fs::canonicalize(path)
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        if path.as_os_str().is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "empty path"));
+        }
+        let abs = std::path::absolute(path)?;
+        let norm = abs
+            .normalize_lexically()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        let meta = fs::metadata(&norm)?;
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if (bytes.ends_with(b"/") || bytes.ends_with(b"/.")) && !meta.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
+        }
+        Ok(norm)
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn wasi_synthetic_dev_ino(path: &Path, salt: &[u8]) -> DevIno {
+    let mut hasher = Sha256::new();
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    hasher.update(b"\0");
+    hasher.update(salt);
+    let d = hasher.finalize();
+    let hi = u64::from_le_bytes(d[0..8].try_into().unwrap());
+    let lo = u64::from_le_bytes(d[8..16].try_into().unwrap());
+    (hi, lo)
 }
 
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
@@ -76,6 +113,47 @@ fn sha256_reader<R: io::Read>(mut reader: R) -> io::Result<String> {
     }
     let digest = hasher.finalize();
     Ok(digest_to_hex(digest.as_ref()))
+}
+
+#[cfg(target_os = "wasi")]
+pub(crate) fn regular_file_dev_ino(path: &Path) -> io::Result<DevIno> {
+    let norm = canonicalize_path(path)?;
+    let meta = fs::metadata(&norm)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    Ok(wasi_synthetic_dev_ino(&norm, &meta.len().to_le_bytes()))
+}
+
+#[cfg(target_os = "wasi")]
+pub(crate) fn read_regular_file_with_dev_ino(path: &Path) -> io::Result<(Vec<u8>, DevIno)> {
+    let norm = canonicalize_path(path)?;
+    let meta = fs::metadata(&norm)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    let bytes = fs::read(&norm)?;
+    let id = wasi_synthetic_dev_ino(&norm, &(bytes.len() as u64).to_le_bytes());
+    Ok((bytes, id))
+}
+
+#[cfg(target_os = "wasi")]
+pub(crate) fn dir_dev_ino(path: &Path) -> io::Result<DevIno> {
+    let norm = canonicalize_path(path)?;
+    let meta = fs::metadata(&norm)?;
+    if !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a directory",
+        ));
+    }
+    Ok(wasi_synthetic_dev_ino(&norm, b"dir"))
 }
 
 #[cfg(unix)]
@@ -2132,6 +2210,67 @@ fn verify_driver_residency(_sysroot: &Path, _host: &str) -> Result<DriverIdentit
 }
 
 /// Verify ambient loader hygiene, sysroot layout, pinned linked driver
+/// version, and sysroot target-library SHA-256 digests on WASI (where the
+/// driver is statically linked into one `.wasm` module and Linux
+/// `/proc/self/maps` residency checks do not exist).
+#[cfg(target_os = "wasi")]
+pub(crate) fn verify_compiler(sysroot: &Path, target: &str) -> Result<VerifiedCompiler, Failure> {
+    reject_ambient_loader_env()?;
+    let target_lib = sysroot.join("lib/rustlib").join(target).join("lib");
+    if !sysroot.is_dir() || !target_lib.is_dir() {
+        return Err(Failure::tool(format!(
+            "invalid Rust sysroot layout at {}",
+            sysroot.display()
+        )));
+    }
+    let linked_version = rustc_interface::util::rustc_version_str()
+        .ok_or_else(|| Failure::tool("capture was linked against an unknown rustc revision"))?;
+    if linked_version != ir::COMPILER_VERSION {
+        return Err(Failure::tool(format!(
+            "capture was linked against an unexpected rustc revision ({linked_version})"
+        )));
+    }
+    let mut dso_digests = BTreeMap::new();
+    let mut combined = Sha256::new();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&target_lib).map_err(Failure::io)? {
+        entries.push(entry.map_err(Failure::io)?.path());
+    }
+    entries.sort();
+    for entry in entries {
+        if entry.is_file() {
+            let name = entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            let digest =
+                sha256_reader(fs::File::open(&entry).map_err(Failure::io)?).map_err(Failure::io)?;
+            combined.update(name.as_bytes());
+            combined.update(digest.as_bytes());
+            dso_digests.insert(name, digest);
+        }
+    }
+    if dso_digests.is_empty() {
+        return Err(Failure::tool(format!(
+            "no target libraries found in sysroot {}",
+            target_lib.display()
+        )));
+    }
+    let driver_sha256 = digest_to_hex(combined.finalize().as_ref());
+    let sysroot_id = dir_dev_ino(sysroot).map_err(Failure::io)?;
+    Ok(VerifiedCompiler {
+        sysroot_id,
+        rustc_sha256: driver_sha256.clone(),
+        driver: DriverIdentity {
+            linkage: DriverLinkage::StaticExe,
+            driver_sha256,
+            dso_digests,
+        },
+    })
+}
+
+/// Verify ambient loader hygiene, sysroot layout, pinned linked driver
 /// version, sanitized `<sysroot>/bin/rustc --version --verbose` agreement with
 /// the pinned commit, pre/post `<sysroot>/bin/rustc` TOCTOU identity, and
 /// Linux closed-world driver residency before entering `rustc`'s fatal-error
@@ -2140,6 +2279,7 @@ fn verify_driver_residency(_sysroot: &Path, _host: &str) -> Result<DriverIdentit
 /// Returns the pinned sysroot directory `(st_dev, st_ino)` together with the
 /// authenticated `rustc` and driver/DSO SHA-256 digests so downstream capture
 /// checks can detect symlink retargeting and emit the digests in the manifest.
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn verify_compiler(sysroot: &Path, target: &str) -> Result<VerifiedCompiler, Failure> {
     reject_ambient_loader_env()?;
     #[cfg(unix)]

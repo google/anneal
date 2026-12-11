@@ -2017,11 +2017,10 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         let FileName::Real(real) = &file.name else {
             return Err(Failure::unsupported("non-file compiler source input is unsupported"));
         };
-        let path = real
+        let local_path = real
             .local_path()
-            .ok_or_else(|| Failure::unsupported("source input lacks a local path"))?
-            .canonicalize()
-            .map_err(Failure::io)?;
+            .ok_or_else(|| Failure::unsupported("source input lacks a local path"))?;
+        let path = crate::identity::canonicalize_path(local_path).map_err(Failure::io)?;
         if !reads.files.contains_key(&path) {
             return Err(Failure::unsupported(format!(
                 "source input bypassed read recording: {}",
@@ -2034,7 +2033,8 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
     // as textual source, even when they have no source-map entry.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_session/src/session.rs#L158-L159
     for file in tcx.sess.file_depinfo.borrow().iter() {
-        let path = Path::new(file.as_str()).canonicalize().map_err(Failure::io)?;
+        let path =
+            crate::identity::canonicalize_path(Path::new(file.as_str())).map_err(Failure::io)?;
         if !reads.files.contains_key(&path) {
             return Err(Failure::unsupported(format!(
                 "dependency input bypassed read recording: {}",
