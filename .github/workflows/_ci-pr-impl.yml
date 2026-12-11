@@ -58,8 +58,8 @@ jobs:
           REPO_SLUG: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: main
-          TARGET_REF: refs/pull/${{ github.event.pull_request.number }}/head
-          TARGET_SHA: ${{ github.event.pull_request.head.sha }}
+          TARGET_REF: ${{ github.ref }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/plan-bundle/cached-claims"

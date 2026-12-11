@@ -14,16 +14,13 @@
 # when it emits one.
 
 [[guards]]
-guard_id = "panic_abort_fmt_requires_panic_abort_strategy"
+guard_id = "panic_abort_fmt_refuses_local_panic_handler"
 target_file = "trusted/rustc-capture/src/extract/calls/panic_format.rs"
-mode = "capture"
-description = "literal-message panic_fmt panics lower to PanicAbort only under an eligible -Cpanic=abort capture"
+mode = "unit"
+description = "literal-message panic_fmt panics lower to PanicAbort only when the crate defines no local #[panic_handler]"
 anchor = "    if admit_core_panicking_abort(tcx) {"
 replacement = "    if true {"
-negative_source = """
-pub fn selected(c: bool) -> u32 { if c { panic!("boom") } 1 }
-"""
-mutant_lean_needle = "CoreCallOp.panicAbort"
+unit_test_name = "extract::tests::panic_abort_fmt_refuses_local_panic_handler"
 
 [[guards]]
 guard_id = "panic_abort_fmt_region_storage_statements_only"

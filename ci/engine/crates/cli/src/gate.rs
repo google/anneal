@@ -37,7 +37,7 @@ use anneal_ci_model::{
 };
 use anneal_ci_policy::{
     Codeowners, DominanceConfig, JoinedDominance, MergeQueueGraphQlResponse,
-    evaluate_merge_queue_entries,
+    evaluate_merge_queue_entries, select_merge_queue_prefix,
 };
 use anneal_ci_sigstore::{TrustRoot, VerificationPolicy, verify_bundle_json};
 use clap::Args;
@@ -400,12 +400,24 @@ fn verify_live_merge_group_approval_str(
     gql_raw: &str,
     repo: &anneal_ci_git_bare::BareRepo,
 ) -> Result<(), CliError> {
-    let entries = MergeQueueGraphQlResponse::parse_entries(gql_raw).map_err(|e| {
+    let all_entries = MergeQueueGraphQlResponse::parse_entries(gql_raw).map_err(|e| {
         CliError::GateFailed {
             clause: 2,
             reason: format!("GraphQL mergeQueue parse failed: {e}"),
         }
     })?;
+    let entries = select_merge_queue_prefix(&all_entries, &plan.commit_sha).map_err(|e| {
+        CliError::GateFailed {
+            clause: 2,
+            reason: format!("GraphQL mergeQueue prefix selection failed: {e}"),
+        }
+    })?;
+    let replay_base_sha = entries
+        .first()
+        .and_then(|e| e.base_commit.as_ref())
+        .map(|c| c.oid.as_str())
+        .filter(|oid| !oid.is_empty())
+        .unwrap_or(plan.base_sha.as_str());
     let slice_inputs: Vec<SliceInput> = entries
         .iter()
         .map(|e| SliceInput {
@@ -415,7 +427,7 @@ fn verify_live_merge_group_approval_str(
         .collect();
     let replayed = repo
         .slice_replayer()
-        .replay(&plan.base_sha, &slice_inputs, Some(&plan.commit_sha))
+        .replay(replay_base_sha, &slice_inputs, Some(&plan.commit_sha))
         .map_err(|e| CliError::GateFailed {
             clause: 2,
             reason: format!("CommitSliceReplayer failed: {e}"),

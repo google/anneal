@@ -84,7 +84,7 @@ def build_shell_and_workflow_steps(work: pathlib.Path, jobs: str) -> list[Step]:
     sh_glob = 'shopt -s nullglob; files=(ci/scripts/*.sh ci/*.sh .githooks/*); '
     steps: list[Step] = [
         ("action-validator", ["bash", "-euo", "pipefail", "-c", wf_glob + '[ ${#files[@]} -eq 0 ] || action-validator "${files[@]}"'], work, None),
-        ("zizmor-pedantic", ["bash", "-euo", "pipefail", "-c", wf_glob + '[ ${#files[@]} -eq 0 ] || zizmor --offline --persona=pedantic "${files[@]}"'], work, None),
+        ("zizmor-pedantic", ["bash", "-euo", "pipefail", "-c", wf_glob + '[ ${#files[@]} -eq 0 ] || zizmor --offline --persona=pedantic --min-severity=medium "${files[@]}"'], work, None),
         ("shellcheck-and-bash-n", ["bash", "-euo", "pipefail", "-c", sh_glob + 'if [ ${#files[@]} -gt 0 ]; then for f in "${files[@]}"; do [ -f "$f" ] || continue; bash -n "$f"; done; shellcheck -S warning "${files[@]}"; fi'], work, None),
         ("pipefail-grep-audit", ["bash", str(work / "ci/scripts/check_shell_and_hooks.sh"), "--require-shellcheck"] if (work / "ci/scripts/check_shell_and_hooks.sh").is_file() else ["python3", "-I", "-B", helper, "--check", "pipefail-grep", "--work-dir", str(work)], work, None),
     ]

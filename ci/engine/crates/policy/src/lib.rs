@@ -44,6 +44,7 @@ pub use approval::{
     CommitRef, MergeQueueEntry, MergeQueueGraphQlResponse, MergeQueueVerdict, PrApprovalOutcome,
     PullRequestAuthor, PullRequestNode, RepoOwner, ReviewAuthor, ReviewNode, ReviewState,
     SliceVerdict, evaluate_merge_queue_entries, evaluate_pr_approval, is_external_fork,
+    select_merge_queue_prefix,
 };
 pub use codeowners::{Codeowners, CodeownersRule, validate_positive_pattern};
 pub use dominance::{

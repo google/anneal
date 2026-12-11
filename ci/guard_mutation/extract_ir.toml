@@ -269,7 +269,7 @@ replacement = "    if idx <= arg_count {"
 negative_source = """
 pub fn selected() -> u8 { let _x: &'static dyn Send; 0 }
 """
-expected_baseline_diagnostic = "dyn ["
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
 
 [[guards]]
 guard_id = "capture_adt_mut_downcast_niche_untagged"
