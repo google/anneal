@@ -765,7 +765,7 @@ noncomputable def terminatorDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     hasVTableForTraitId traitId vtables &&
       operandListDynTraitIdsAdmittedV2 vtables args &&
       placeDynTraitIdsAdmittedV2 vtables dst
-  | .callIndirect func args dst _ _ =>
+  | .callIndirect _ func args dst _ _ =>
     operandDynTraitIdsAdmittedV2 vtables func &&
       operandListDynTraitIdsAdmittedV2 vtables args &&
       placeDynTraitIdsAdmittedV2 vtables dst
@@ -941,7 +941,7 @@ noncomputable def terminatorCallsUnsafeV2 (p : Program) : TerminatorKind → Boo
     | some b => b.isUnsafe
     | none => false
   | .vtableCall _ _ _ _ _ _ => vtablesCallUnsafe p p.vtables
-  | .callIndirect _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)
+  | .callIndirect _ _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)
   | _ => false
 
 /-- Return `true` when any basic block in `bbs` terminates with a call to an

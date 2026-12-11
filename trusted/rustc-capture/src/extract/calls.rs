@@ -198,7 +198,8 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// callable function pointer (`Rvalue::ReifyFnPtr` or `ConstLit::FnPtr`).
 ///
 /// Admits only crate-local `Fn`/`AssocFn` items (or monomorphic instances /
-/// local trait impl methods) with non-variadic `extern "Rust"` ABI, no
+/// local trait impl methods) with an admitted non-variadic non-unwinding ABI
+/// (`extern "Rust"`, `extern "C"`, or Linux `extern "system"`), no
 /// `#[track_caller]` attribute, and direct `InstanceKind::Item` resolution
 /// (refusing shims, foreign items, constructors, and external functions).
 pub(super) fn resolve_reifiable_fn_callee<'tcx>(
@@ -207,8 +208,8 @@ pub(super) fn resolve_reifiable_fn_callee<'tcx>(
     callee_did: DefId,
     generic_args: ty::GenericArgsRef<'tcx>,
     instances: &mut Vec<ty::Instance<'tcx>>,
-) -> Result<CalleeRef> {
-    let check_item = |def_id: DefId, args: ty::GenericArgsRef<'tcx>| -> Result<()> {
+) -> Result<(CalleeRef, ir::AbiKind)> {
+    let check_item = |def_id: DefId, args: ty::GenericArgsRef<'tcx>| -> Result<ir::AbiKind> {
         let path = canonical_def_path(tcx, def_id);
         if tcx.is_foreign_item(def_id) {
             return Err(format!(
@@ -231,20 +232,19 @@ pub(super) fn resolve_reifiable_fn_callee<'tcx>(
             .try_normalize_erasing_regions(typing_env, bound_sig)
             .map_err(|_| format!("failed to normalize reified function signature for `{path}`"))?;
         let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
-        if sig.abi() != ExternAbi::Rust || sig.c_variadic() {
-            return Err(format!(
-                "reifying non-Rust or variadic ABI function `{path}` ({:?}) into a fn pointer is unsupported",
-                sig.abi()
-            ));
-        }
-        Ok(())
+        super::admitted_fn_ptr_abi(tcx, sig.abi(), sig.c_variadic()).map_err(|reason| {
+            format!("reifying function `{path}` into a fn pointer is unsupported: {reason}")
+        })
     };
 
     if let Some(callee) = local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)? {
         return match callee {
             LocalCallTarget::Def(local_callee) => {
-                check_item(local_callee.to_def_id(), ty::GenericArgs::identity_for_item(tcx, local_callee.to_def_id()))?;
-                Ok(CalleeRef::Local(local_callee))
+                let abi = check_item(
+                    local_callee.to_def_id(),
+                    ty::GenericArgs::identity_for_item(tcx, local_callee.to_def_id()),
+                )?;
+                Ok((CalleeRef::Local(local_callee), abi))
             }
             LocalCallTarget::Instance(instance) => {
                 if !matches!(instance.def, ty::InstanceKind::Item(_)) {
@@ -252,8 +252,8 @@ pub(super) fn resolve_reifiable_fn_callee<'tcx>(
                         "reifying shim instance `{instance:?}` into a fn pointer is unsupported"
                     ));
                 }
-                check_item(instance.def_id(), instance.args)?;
-                Ok(CalleeRef::Instance(instance_slot(instances, instance)))
+                let abi = check_item(instance.def_id(), instance.args)?;
+                Ok((CalleeRef::Instance(instance_slot(instances, instance)), abi))
             }
         };
     }
@@ -271,11 +271,11 @@ pub(super) fn resolve_reifiable_fn_callee<'tcx>(
                 "reifying shim instance `{instance:?}` into a fn pointer is unsupported"
             ));
         }
-        check_item(instance.def_id(), instance.args)?;
-        return Ok(CalleeRef::Instance(instance_slot(instances, instance)));
+        let abi = check_item(instance.def_id(), instance.args)?;
+        return Ok((CalleeRef::Instance(instance_slot(instances, instance)), abi));
     }
-    check_item(callee_did, ty::GenericArgs::identity_for_item(tcx, callee_did))?;
-    Ok(CalleeRef::Local(local_callee))
+    let abi = check_item(callee_did, ty::GenericArgs::identity_for_item(tcx, callee_did))?;
+    Ok((CalleeRef::Local(local_callee), abi))
 }
 
 pub(super) fn terminator<'tcx>(
@@ -407,11 +407,14 @@ pub(super) fn terminator<'tcx>(
                 .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(func_raw_ty))
                 .unwrap_or(func_raw_ty);
             if let ty::FnPtr(_sig_tys, hdr) = *func_norm_ty.kind() {
-                if hdr.abi() != ExternAbi::Rust || hdr.c_variadic() {
-                    return Err(format!(
-                        "indirect calls with non-Rust or variadic ABI are unsupported: {func_norm_ty:?}"
-                    ));
-                }
+                let abi =
+                    super::admitted_fn_ptr_abi(tcx, hdr.abi(), hdr.c_variadic()).map_err(
+                        |reason| {
+                            format!(
+                                "indirect call with unsupported ABI ({func_norm_ty:?}): {reason}"
+                            )
+                        },
+                    )?;
                 let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
                 let func_ir = operand_with_fn_ptrs(tcx, typing_env, func, Some(&mut fn_ptrs))?;
                 let args_ir = args
@@ -421,6 +424,7 @@ pub(super) fn terminator<'tcx>(
                     })
                     .collect::<Result<Vec<_>>>()?;
                 return Ok(RawTerminator::Resolved(ir::Terminator::CallIndirect {
+                    abi,
                     func: func_ir,
                     args: args_ir,
                     dst: local(destination)?,

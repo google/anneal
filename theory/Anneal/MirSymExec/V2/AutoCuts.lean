@@ -90,7 +90,7 @@ flow. -/
     match optTgt with
     | some tgt => [tgt]
     | none => []
-  | .callIndirect _ _ _ optTgt _ =>
+  | .callIndirect _ _ _ _ optTgt _ =>
     match optTgt with
     | some tgt => [tgt]
     | none => []

@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-use rustc_abi::{Endian, ExternAbi, HasDataLayout, Size};
+use rustc_abi::{Endian, HasDataLayout, Size};
 use rustc_middle::mir;
 use rustc_middle::mir::interpret::{GlobalAlloc, Scalar};
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
@@ -251,7 +251,7 @@ pub(super) fn operand_with_fn_ptrs<'tcx>(
                                             .into(),
                                     );
                                 };
-                                let callee_ref = resolve_reifiable_fn_callee(
+                                let (callee_ref, _callee_abi) = resolve_reifiable_fn_callee(
                                     tcx,
                                     typing_env,
                                     instance.def_id(),
@@ -493,21 +493,27 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     "ReifyFnPointer target type must be FnPtr, got {dst_norm:?}"
                 ));
             };
-            if dst_hdr.abi() != ExternAbi::Rust || dst_hdr.c_variadic() {
-                return Err(format!(
-                    "ReifyFnPointer to non-Rust or variadic ABI fn pointer is unsupported: {dst_norm:?}"
-                ));
-            }
+            let dst_abi = super::admitted_fn_ptr_abi(tcx, dst_hdr.abi(), dst_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "ReifyFnPointer to unsupported ABI fn pointer ({dst_norm:?}): {reason}"
+                    )
+                })?;
             let Some(collector) = fn_ptrs.as_deref_mut() else {
                 return Err("ReifyFnPointer requires callee resolution context".into());
             };
-            let callee_ref = resolve_reifiable_fn_callee(
+            let (callee_ref, callee_abi) = resolve_reifiable_fn_callee(
                 tcx,
                 typing_env,
                 callee_did,
                 generic_args,
                 collector.instances,
             )?;
+            if dst_abi != callee_abi {
+                return Err(format!(
+                    "ReifyFnPointer ABI mismatch: callee has {callee_abi:?}, target has {dst_abi:?}"
+                ));
+            }
             let slot = collector.push_callee(callee_ref);
             let operand_ir = operand_with_fn_ptrs(tcx, typing_env, value, None)?;
             ir::Rvalue::ReifyFnPtr {
@@ -535,10 +541,21 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     "UnsafeFnPointer requires FnPtr source and target, got {src_norm:?} -> {dst_norm:?}"
                 ));
             };
-            if src_hdr.abi() != ExternAbi::Rust
-                || dst_hdr.abi() != ExternAbi::Rust
-                || src_hdr.c_variadic()
-                || dst_hdr.c_variadic()
+            let src_abi = super::admitted_fn_ptr_abi(tcx, src_hdr.abi(), src_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}: \
+                         {reason}"
+                    )
+                })?;
+            let dst_abi = super::admitted_fn_ptr_abi(tcx, dst_hdr.abi(), dst_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}: \
+                         {reason}"
+                    )
+                })?;
+            if src_abi != dst_abi
                 || !src_hdr.safety().is_safe()
                 || !dst_hdr.safety().is_unsafe()
                 || tcx.erase_and_anonymize_regions(src_sig)

@@ -631,10 +631,16 @@ theorem refute_tb_core_recv_facts_rejects_projected_ref :
       .error .unsupported :=
   rfl
 
-/-- Guards `tb_call_indirect_forged_scalar_ub` and
-`tb_call_indirect_protects_params`: `evalCallIndirectTb` faults `.undefined`
-on a forged integer fn pointer and retags reference parameters under the fresh
-callee `FnEntry` protector (advancing `nextTag` from `2` to `3`). -/
+/-- Guards `tb_call_indirect_forged_scalar_ub`,
+`tb_call_indirect_protects_params`, `tb_call_indirect_abi_mismatch_ub`,
+`tb_call_indirect_unwinding_call_abi`, and
+`tb_body_call_admitted_rejects_unwinding_abi`: `evalCallIndirectTb` faults
+`.undefined` on a forged integer fn pointer and on Rust <-> C ABI mismatches,
+fails closed `.unsupported` on unwinding call-site ABIs (even on forged
+scalars) and on unwinding callee bodies in `bodyCallAdmittedTb`, and retags
+reference parameters under the fresh callee `FnEntry` protector (advancing
+`nextTag` from `2` to `3`) for both `.rust` and matching `.c false` indirect
+calls. -/
 theorem refute_tb_call_indirect_guards :
     let u32Ty : MirTy := .int .i32 false
     let refMutU32 : MirTy := .ref .mut u32Ty
@@ -644,19 +650,31 @@ theorem refute_tb_call_indirect_guards :
       basicBlocks := [{ statements := [], terminator := .return_ }]
       identity := "guard_mutation::tb_indirect_callee"
     }
+    let cCallee : Body := { callee with
+      identity := "guard_mutation::tb_indirect_callee_c"
+      abi := .c false
+    }
+    let cUnwindCallee : Body := { callee with
+      identity := "guard_mutation::tb_indirect_callee_c_unwind"
+      abi := .c true
+    }
+    let sysUnwindCallee : Body := { callee with
+      identity := "guard_mutation::tb_indirect_callee_sys_unwind"
+      abi := .system true
+    }
     let caller : Body := {
       argumentCount := 2
       locals := [u32Ty, .fnPtr 1, refMutU32]
       basicBlocks := [{
         statements := []
         terminator :=
-          .callIndirect (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+          .callIndirect .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
       }]
       identity := "guard_mutation::tb_indirect_caller"
     }
     let prog : Program := {
-      bodies := [callee, caller]
-      entryDefId := 1
+      bodies := [callee, cCallee, caller]
+      entryDefId := 2
       pointerWidthBits := 64
       mirProfileVersion := 3
       scope := .crate
@@ -674,7 +692,7 @@ theorem refute_tb_call_indirect_guards :
     let frForged : FrameTb := {
       frameId := 1
       frame := {
-        defId := 1, blockIdx := 0, stmtIdx := 0
+        defId := 2, blockIdx := 0, stmtIdx := 0
         locals := [.immediate none,
                    .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)),
                    .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
@@ -684,20 +702,45 @@ theorem refute_tb_call_indirect_guards :
     let frOk : FrameTb := {
       frameId := 1
       frame := {
-        defId := 1, blockIdx := 0, stmtIdx := 0
+        defId := 2, blockIdx := 0, stmtIdx := 0
         locals := [.immediate none,
                    .immediate (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)),
                    .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
       }
       localTags := [.none, .none, .ptrTag (some 1)]
     }
+    let frC : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 2, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none,
+                   .immediate (some (.ptr ⟨some 0, UInt64.ofNat 2, .isize⟩)),
+                   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .none, .ptrTag (some 1)]
+    }
     evalCallIndirectTb { bodyMeta := [] } prog caller frForged [] st
-      (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
       .fault .undefined ∧
-    match evalCallIndirectTb { bodyMeta := [] } prog caller frOk [] st
-        (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
-    | .step st' => st'.nextTag = 3
-    | _ => False :=
-  ⟨rfl, rfl⟩
+    evalCallIndirectTb { bodyMeta := [] } prog caller frForged [] st
+      (.c true) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .unsupported ∧
+    evalCallIndirectTb { bodyMeta := [] } prog caller frC [] st
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectTb { bodyMeta := [] } prog caller frOk [] st
+      (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    (match evalCallIndirectTb { bodyMeta := [] } prog caller frOk [] st
+        .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+     | .step st' => st'.nextTag = 3
+     | _ => False) ∧
+    (match evalCallIndirectTb { bodyMeta := [] } prog caller frC [] st
+        (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+     | .step st' => st'.nextTag = 3
+     | _ => False) ∧
+    bodyCallAdmittedTb cUnwindCallee = false ∧
+    bodyCallAdmittedTb sysUnwindCallee = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

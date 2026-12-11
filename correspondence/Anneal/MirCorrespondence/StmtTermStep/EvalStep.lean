@@ -183,7 +183,7 @@ private theorem updateCacheLoop_stepTouchesLocal_term (body : Body) (f : FrameSt
   | assert cond _ _ _ _ => exact updateCacheLoop_operandCacheTouch cache cond
   | goto _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ =>
     exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)
 
 private theorem calleeTys_head_eq_of_beq {tys : List MirTy} {retTy dstTy : MirTy}
@@ -303,7 +303,7 @@ private theorem decodeTerminator_ne_call {types : List MirTy}
       | some _ =>
         rw [h_d] at h_dec; cases h_dec
         constructor <;> (intro _ _ _ _ _ h; cases h)
-  | callIndirect rfunc rargs rdst _ _ =>
+  | callIndirect _ rfunc rargs rdst _ _ =>
     dsimp only [decodeTerminator] at h_dec
     cases h_f : decodeOperand types rfunc with
     | none => rw [h_f] at h_dec; cases h_dec
@@ -396,7 +396,7 @@ private theorem decodeTerminator_ne_return {types : List MirTy}
       cases h_d : decodePlace types rdst with
       | none => rw [h_d] at h_dec; cases h_dec
       | some _ => rw [h_d] at h_dec; cases h_dec; intro h_eq; cases h_eq
-  | callIndirect rfunc rargs rdst _ _ =>
+  | callIndirect _ rfunc rargs rdst _ _ =>
     dsimp only [decodeTerminator] at h_dec
     cases h_f : decodeOperand types rfunc with
     | none => rw [h_f] at h_dec; cases h_dec
@@ -450,7 +450,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
   | return_ => exact False.elim (h_nr h_t)
   | goto _ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ =>
     dsimp only [evalTerminator] at h_ev
     rw [h_t] at h_ev
     cases h_ev
@@ -1179,7 +1179,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rfl
         | return_ | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -1216,7 +1216,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | switchInt _ _ | assert _ _ _ _ _
             | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ | unsupported =>
               exact attachCallers_nil _
           rw [h_rhs_ev]
           cases h_et : evalTerminator body bb f s.mem s.callerMem
@@ -2122,7 +2122,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rfl
         | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -2158,7 +2158,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | goto _ | unreachable | unwindResume
             | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
           rw [h_rhs_ev]
           rw [h_rterm] at h_step_term
           cases h_et : evalTerminator body bb f s.mem s.callerMem

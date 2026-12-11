@@ -841,7 +841,7 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
   | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
   | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
     operandListMentionsLocalV2 lid args || placeMentionsLocalV2 lid dst
-  | .callIndirect func args dst _ _ =>
+  | .callIndirect _ func args dst _ _ =>
     operandMentionsLocalV2 lid func ||
       operandListMentionsLocalV2 lid args ||
       placeMentionsLocalV2 lid dst
@@ -1037,7 +1037,7 @@ noncomputable def terminatorHasFnPtrProvSourceV2 (locals : List MirTy) :
   | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
   | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
     args.any operandIsFnPtrConstV2 || callDstHasFnPtrV2 locals dst
-  | .callIndirect func args dst _ _ =>
+  | .callIndirect _ func args dst _ _ =>
     operandIsFnPtrConstV2 func || args.any operandIsFnPtrConstV2 ||
       callDstHasFnPtrV2 locals dst
   | .switchInt discr _ => operandIsFnPtrConstV2 discr

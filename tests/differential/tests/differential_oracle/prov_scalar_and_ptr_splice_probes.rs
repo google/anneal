@@ -402,7 +402,7 @@ impl LiveV2Env {
         )
     }
 
-    fn capture_and_compile_with_profile(
+    pub(super) fn capture_and_compile_with_profile(
         &self,
         work_dir: &Path,
         crate_name: &str,

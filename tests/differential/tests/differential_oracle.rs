@@ -496,6 +496,8 @@ mod const_generic_adt_probes;
 mod drop_cleanup_abort_probes;
 #[path = "differential_oracle/enum_uninhabited_overaligned_probes.rs"]
 mod enum_uninhabited_overaligned_probes;
+#[path = "differential_oracle/ffi_abi_call_probes.rs"]
+mod ffi_abi_call_probes;
 #[path = "differential_oracle/float_neg_and_cmp_probes.rs"]
 mod float_neg_and_cmp_probes;
 #[path = "differential_oracle/float_scalar_probes.rs"]

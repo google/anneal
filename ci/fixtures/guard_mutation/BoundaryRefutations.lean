@@ -1657,7 +1657,7 @@ theorem refute_boundary_v2_terminator_calls_unsafe_indirect :
       isUnsafe := true
     }
     let term : TerminatorKind :=
-      .callIndirect (.copy ⟨1, []⟩) [] ⟨0, []⟩ (some 0) .continue_
+      .callIndirect .rust (.copy ⟨1, []⟩) [] ⟨0, []⟩ (some 0) .continue_
     let progUnsafe : Program := {
       bodies := [safeBody, unsafeBody]
       entryDefId := 0

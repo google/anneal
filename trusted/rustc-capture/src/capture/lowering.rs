@@ -686,9 +686,15 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             continue;
         }
         let admission = match scope {
-            ir::Scope::Crate { .. } => {
-                whole_crate_item(tcx, def, has_body, &exclusion_index, &stub_index, &crate_facts)
-            }
+            ir::Scope::Crate { .. } => whole_crate_item(
+                tcx,
+                def,
+                has_body,
+                args.allow_foreign_exports,
+                &exclusion_index,
+                &stub_index,
+                &crate_facts,
+            ),
             ir::Scope::SelectedUnit { .. } if is_stubbed => {
                 Err("stubbed items cannot be selected as verified roots".into())
             }

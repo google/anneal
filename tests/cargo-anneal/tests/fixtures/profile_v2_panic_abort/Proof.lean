@@ -322,7 +322,7 @@ private theorem evalStepV2_term {B : Body} (p : Program) (frame : FrameState)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
       | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
-      | .callIndirect _ _ _ _ _ => false
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p (stateV2 frame cm mem) =
       evalTerminatorV2 B bb frame mem cm p.panicStrategy
@@ -1625,7 +1625,7 @@ private theorem evalStepV2_term_body1 (frame : FrameState) (cm : CallerMemory)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
       | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
-      | .callIndirect _ _ _ _ _ => false
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 (entryProgForBody Captured.program 1) ⟨[frame], cm, mem⟩ =
       evalTerminatorV2 Captured.body_1 bb frame mem cm

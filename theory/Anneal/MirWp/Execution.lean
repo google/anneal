@@ -723,7 +723,7 @@ theorem evalTerminator_frame_retag (body : Body) (bb : BasicBlock)
             exact ⟨(fun _ h => by cases h), rfl⟩
   | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
-  | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
+  | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ | unsupported =>
     exact ⟨(fun _ h => by cases h), rfl⟩
 
 private theorem basicBlocks_getElem_hasCall_false
@@ -977,7 +977,7 @@ theorem evalStep_entryProg_frame {p : Program} {defId : DefId} {body : Body}
               exact hTerm
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _
             | unsupported =>
               exact evalStep_attachCallers_nil_pair hTerm.1 hTerm.2
     | none =>
@@ -1011,7 +1011,7 @@ theorem evalStep_entryProg_frame {p : Program} {defId : DefId} {body : Body}
               exact hTerm
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _
             | unsupported =>
               exact evalStep_attachCallers_nil_pair hTerm.1 hTerm.2
 
@@ -1094,7 +1094,7 @@ private theorem evalStep_entryProg_any_ps {p : Program} {defId : DefId}
                 exact Or.inr ⟨msg, unwind, cm, hL, hR⟩
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ =>
               cases hAny with
               | inl hEq =>
                 exact Or.inl (evalStep_attachCallers_nil_pair hInv hEq).2
@@ -1144,7 +1144,7 @@ private theorem evalStep_entryProg_any_ps {p : Program} {defId : DefId}
                 exact Or.inr ⟨msg, unwind, cm, hL, hR⟩
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ =>
               cases hAny with
               | inl hEq =>
                 exact Or.inl (evalStep_attachCallers_nil_pair hInv hEq).2

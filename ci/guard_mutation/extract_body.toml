@@ -242,3 +242,90 @@ pub extern "C" fn selected(flag: bool, x: u32) -> u32 {
 expected_baseline_diagnostic = "cleanup block bb"
 panic_strategy = "abort"
 allow_foreign_exports = true
+
+[[guards]]
+guard_id = "extract_fn_ptr_abi_reject_c_unwind"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_fn_ptr_abi rejects unwinding foreign fn-pointer ABIs (extern \"C-unwind\") on indirect calls"
+anchor = '''
+    match abi {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        other => Err(format!(
+            "fn-pointer ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) ABIs are admitted"
+        )),
+    }'''
+replacement = '''
+    match abi {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        _ => Ok(ir::AbiKind::Rust),
+    }'''
+negative_source = """
+pub fn selected(f: extern "C-unwind" fn(u32) -> u32, x: u32) -> u32 {
+    f(x)
+}
+"""
+expected_baseline_diagnostic = "fn-pointer ABI"
+
+[[guards]]
+guard_id = "extract_fn_ptr_abi_reject_c_variadic"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_fn_ptr_abi rejects C-variadic fn pointers on indirect calls"
+anchor = '''
+    if c_variadic {
+        return Err("C-variadic function pointers are unsupported".into());
+    }'''
+replacement = '''
+    if false {
+        return Err("C-variadic function pointers are unsupported".into());
+    }'''
+negative_source = """
+pub unsafe fn selected(f: unsafe extern "C" fn(u32, ...) -> u32, x: u32) -> u32 {
+    unsafe { f(x) }
+}
+"""
+expected_baseline_diagnostic = "C-variadic function pointers are unsupported"
+
+[[guards]]
+guard_id = "extract_unsafe_fn_ptr_reject_c_unwind"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "capture"
+description = "UnsafeFnPointer coercion rejects unwinding foreign fn-pointer ABIs via admitted_fn_ptr_abi"
+anchor = '''
+            let src_abi = super::admitted_fn_ptr_abi(tcx, src_hdr.abi(), src_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}: \
+                         {reason}"
+                    )
+                })?;
+            let dst_abi = super::admitted_fn_ptr_abi(tcx, dst_hdr.abi(), dst_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}: \
+                         {reason}"
+                    )
+                })?;'''
+replacement = '''
+            let src_abi = ir::AbiKind::Rust;
+            let dst_abi = ir::AbiKind::Rust;'''
+negative_source = """
+pub fn selected(f: extern "C-unwind" fn(u32) -> u32) -> unsafe extern "C-unwind" fn(u32) -> u32 {
+    f
+}
+"""
+expected_baseline_diagnostic = "unsupported UnsafeFnPointer coercion"

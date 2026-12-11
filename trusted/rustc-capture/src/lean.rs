@@ -1383,15 +1383,17 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                 unwind.lean_expr(),
             )
         }
-        Terminator::CallIndirect { func, args, dst, target, unwind } => {
+        Terminator::CallIndirect { abi, func, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             format!(
                 "(Trusted.MirAst.TerminatorKind.callIndirect\n\
                  {child_pad}{}\n\
                  {child_pad}{}\n\
+                 {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
                  {child_pad}{})",
+                abi.lean_call_abi_expr(),
                 operand_at(tys, func, indent + 2),
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),

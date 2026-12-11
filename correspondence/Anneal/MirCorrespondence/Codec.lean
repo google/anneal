@@ -1452,7 +1452,7 @@ theorem collectTerminator_spec (acc : List MirTy) (term : TerminatorKind) :
     dsimp only [encodeTerminator, decodeTerminator]
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
-  | callIndirect func args dst t u =>
+  | callIndirect abi func args dst t u =>
     let ⟨h_sub₀, h_dec₀⟩ := collectOperand_spec acc func
     let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
       encodeOperand decodeOperand collectOperand_spec (collectOperand acc func) args
@@ -1787,7 +1787,7 @@ theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)
     exact collectPlace_canonical (args.foldl collectOperand acc) dst
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical args h)
-  | callIndirect func args dst _ _ =>
+  | callIndirect _ func args dst _ _ =>
     exact collectPlace_canonical (args.foldl collectOperand (collectOperand acc func)) dst
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical args (collectOperand_canonical acc func h))

@@ -1529,17 +1529,90 @@ needs_wf_helper = false
 guard_id = "step_v2_call_indirect_non_rust_abi_ub"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "evalCallIndirectV2 faults .undefined when calleeBody.abi is not .rust"
+description = "evalCallIndirectV2 enforces fnPtrAbiCheckV2 between call-site ABI and calleeBody.abi"
 anchor = """
                       if !bodyCallAdmittedWithProgramV2 p calleeBody then
                         .fault .unsupported
-                      else if !AbiKind.beq calleeBody.abi .rust then
-                        .fault .undefined"""
+                      else
+                        match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
+                        | .error k => .fault k
+                        | .ok () =>"""
 replacement = """
                       if !bodyCallAdmittedWithProgramV2 p calleeBody then
                         .fault .unsupported
-                      else if false then
-                        .fault .undefined"""
+                      else
+                        match (.ok () : Except FaultKind Unit) with
+                        | .error k => .fault k
+                        | .ok () =>"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_indirect_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_indirect_fn_ptr_abi_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "fnPtrAbiCheckV2 faults .undefined on Rust <-> C/system ABI mismatches"
+anchor = """
+noncomputable def fnPtrAbiCheckV2 (callAbi calleeAbi : AbiKind) :
+    Except FaultKind Unit :=
+  match callAbi, calleeAbi with
+  | .rust, .rust => .ok ()
+  | .c false, .c false => .ok ()
+  | .system false, .system false => .ok ()
+  | .rust, .c false | .rust, .system false
+  | .c false, .rust | .system false, .rust => .error .undefined
+  | _, _ => .error .unsupported"""
+replacement = """
+noncomputable def fnPtrAbiCheckV2 (callAbi calleeAbi : AbiKind) :
+    Except FaultKind Unit :=
+  match callAbi, calleeAbi with
+  | .rust, .rust => .ok ()
+  | .c false, .c false => .ok ()
+  | .system false, .system false => .ok ()
+  | .rust, .c false | .rust, .system false
+  | .c false, .rust | .system false, .rust => .error .unsupported
+  | _, _ => .error .unsupported"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_indirect_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_indirect_unwinding_call_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectV2 rejects unwinding call-site ABIs fail-closed via abiAdmittedV2"
+anchor = """
+    if !abiAdmittedV2 abi.toAbiKind ||
+        !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 frame.locals (func :: args) ||"""
+replacement = """
+    if false ||
+        !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 frame.locals (func :: args) ||"""
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_call_indirect_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_body_call_admitted_rejects_unwinding_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedV2 rejects callees with unwinding foreign ABIs (C-unwind / system-unwind)"
+anchor = """
+noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
+  !callee.isExternal &&
+    abiAdmittedV2 callee.abi &&
+    !callee.basicBlocks.isEmpty &&"""
+replacement = """
+noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
+  !callee.isExternal &&
+    !callee.basicBlocks.isEmpty &&"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_indirect_guards"
 sanity_module = "PositiveSanity"

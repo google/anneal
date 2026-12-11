@@ -119,6 +119,16 @@ impl AbiKind {
             Self::System { unwind: true } => "(Trusted.MirAst.AbiKind.system true)",
         }
     }
+
+    pub const fn lean_call_abi_expr(self) -> &'static str {
+        match self {
+            Self::Rust => "Trusted.MirAst.CallAbi.rust",
+            Self::C { unwind: false } => "(Trusted.MirAst.CallAbi.c false)",
+            Self::C { unwind: true } => "(Trusted.MirAst.CallAbi.c true)",
+            Self::System { unwind: false } => "(Trusted.MirAst.CallAbi.system false)",
+            Self::System { unwind: true } => "(Trusted.MirAst.CallAbi.system true)",
+        }
+    }
 }
 
 /// The closed table of sysroot `core` calls that Profile v2 executes,
@@ -656,6 +666,8 @@ pub enum Terminator {
     /// Indirect call through a `Ty::FnPtr` operand
     /// (`Trusted.MirAst.TerminatorKind.callIndirect`).
     CallIndirect {
+        #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
+        abi: AbiKind,
         func: Operand,
         args: Vec<Operand>,
         dst: u32,

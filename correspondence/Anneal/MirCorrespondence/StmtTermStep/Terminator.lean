@@ -1661,7 +1661,7 @@ theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
         dsimp only [evalTerminator]
         rw [← h_eq]
         exact ⟨_, _, rfl, rfl⟩
-  | callIndirect rfunc rargs rdst _ _ =>
+  | callIndirect _ rfunc rargs rdst _ _ =>
     intro res
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator] at h_term_dec

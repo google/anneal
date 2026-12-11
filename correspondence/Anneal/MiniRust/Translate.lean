@@ -947,7 +947,7 @@ theorem blockAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
       | callNe _ _ _ _ _ => rw [ht] at h; cases h
       | callVia _ _ _ _ _ _ => rw [ht] at h; cases h
       | vtableCall _ _ _ _ _ _ => rw [ht] at h; cases h
-      | callIndirect _ _ _ _ _ => rw [ht] at h; cases h
+      | callIndirect _ _ _ _ _ _ => rw [ht] at h; cases h
       | drop _ _ _ => rw [ht] at h; cases h
       | unsupported => rw [ht] at h; cases h
 
@@ -1849,7 +1849,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                             cases htm : bb.terminator with
                             | return_ => rfl
                             | unreachable | callNe _ _ _ | callVia _ _ _ _ _ _
-                            | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ => rfl
+                            | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ => rfl
                             | goto target =>
                               rw [htm] at hbb
                               dsimp only [translateTerm, mrTermWellFormed]

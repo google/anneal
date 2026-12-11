@@ -3888,7 +3888,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
     rw [Bool.or_true] at h_t
     cases h_t
   | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ =>
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ =>
     rw [h_term] at h_t; cases h_t
   | drop place target _ =>
     rw [h_term] at h_t

@@ -45,7 +45,7 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
     match *ty.kind() {
         ty::Bool | ty::Char | ty::Never | ty::Int(_) | ty::Uint(_) => Ok(()),
         ty::FnPtr(_, hdr)
-            if hdr.abi() == rustc_abi::ExternAbi::Rust && !hdr.c_variadic() =>
+            if extract::admitted_fn_ptr_abi(tcx, hdr.abi(), hdr.c_variadic()).is_ok() =>
         {
             extract::ty(tcx, ty).map(|_| ())
         }

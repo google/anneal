@@ -57,8 +57,10 @@ pub enum ExternAbi {
   `unwind = false`, `extern "system-unwind"` when `unwind = true`), admitted
   only on targets where it matches `.c`.
 
-This tag is pure boundary metadata: MIR transition semantics never branch on
-`Body.abi`. -/
+Recorded on `Body.abi` (for `bodyMatchesMirSignature`, `bodyCallAdmittedV2`,
+`bodyCallAdmittedTb`, and foreign-entry consumers) and mirrored by `CallAbi` on
+`TerminatorKind.callIndirect` for call-site vs callee ABI compatibility
+checking in `evalCallIndirectV2` / `evalCallIndirectTb`. -/
 inductive AbiKind where
   | rust
   | c (unwind : Bool)
@@ -70,6 +72,13 @@ noncomputable def AbiKind.beq : AbiKind → AbiKind → Bool
   | .c u1, .c u2 => u1 == u2
   | .system u1, .system u2 => u1 == u2
   | _, _ => false
+
+/-- Convert a call-site `CallAbi` tag (`TerminatorKind.callIndirect`) to
+`AbiKind`. -/
+noncomputable def CallAbi.toAbiKind : CallAbi → AbiKind
+  | .rust => .rust
+  | .c u => .c u
+  | .system u => .system u
 
 /-- A MIR basic block (`rustc_middle::mir::BasicBlockData` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`
@@ -155,9 +164,11 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
 - `abi` records the function's calling convention (`AbiKind`). Single-body unit
   test fixtures default `abi := .rust`; MIR producers (such as
   `anneal-rustc-capture`) MUST emit `abi` explicitly on every body. `Body.abi`
-  is metadata checked by `Trusted.Framework.bodyMatchesMirSignature` and
-  preserved for downstream foreign-entry consumers; it is never consulted by
-  small-step MIR evaluation.
+  is checked by `Trusted.Framework.bodyMatchesMirSignature`, gated on admitted
+  non-unwinding ABIs by `bodyCallAdmittedV2` / `bodyCallAdmittedTb`, and
+  compared against the call-site ABI by `evalCallIndirectV2` /
+  `evalCallIndirectTb` (faulting `.undefined` on Rust vs `C`/`system` ABI
+  mismatch).
 -/
 structure Body where
   argumentCount : Nat

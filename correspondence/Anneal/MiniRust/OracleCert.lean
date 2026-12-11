@@ -1933,7 +1933,7 @@ private theorem mrMachineWF_step (body : Body) (retMirTy : MirTy) (m : Machine)
                     cases hterm : bb.terminator with
                     | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _ | coreCall _ _ _ _ _
                     | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _
-                    | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
+                    | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ =>
                       rw [hterm] at htermAdm; cases htermAdm
                     | unreachable => exact stepWF_of_ub rfl
                     | goto target =>

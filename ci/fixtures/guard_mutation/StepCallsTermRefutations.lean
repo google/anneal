@@ -2886,11 +2886,17 @@ theorem refute_step_v2_ptr_slice_from_raw_parts_operand_guards :
   ⟨rfl, rfl, rfl⟩
 
 /-- Guards `step_v2_call_indirect_forged_scalar_ub`,
-`step_v2_call_indirect_sig_layout_mismatch_ub`, and
-`step_v2_call_indirect_non_rust_abi_ub`: `evalCallIndirectV2` faults
+`step_v2_call_indirect_sig_layout_mismatch_ub`,
+`step_v2_call_indirect_non_rust_abi_ub`,
+`step_v2_call_indirect_fn_ptr_abi_check`,
+`step_v2_call_indirect_unwinding_call_abi`, and
+`step_v2_body_call_admitted_rejects_unwinding_abi`: `evalCallIndirectV2` faults
 `.undefined` on forged integer fn pointers, on ABI/layout signature mismatches,
-and on non-Rust ABI callees, while failing closed `.unsupported` on
-same-layout distinct-type punning (`u32` vs `i32`). -/
+and on Rust <-> C/system ABI mismatches; admits matching `.c false` and
+`.system false` indirect calls; fails closed `.unsupported` on `C` <-> `system`,
+on unwinding call-site ABIs (even on forged scalars), on unwinding callee bodies
+in `bodyCallAdmittedV2`, and on same-layout distinct-type punning (`u32` vs
+`i32`). -/
 theorem refute_step_v2_call_indirect_guards :
     let u32Ty : MirTy := .int .i32 false
     let i32Ty : MirTy := .int .i32 true
@@ -2908,46 +2914,98 @@ theorem refute_step_v2_call_indirect_guards :
       identity := "guard_mutation::indirect_callee_c"
       abi := .c false
     }
+    let sysCallee : Body := {
+      argumentCount := 1
+      locals := [u32Ty, u32Ty]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::indirect_callee_sys"
+      abi := .system false
+    }
+    let cUnwindCallee : Body := { cCallee with
+      identity := "guard_mutation::indirect_callee_c_unwind"
+      abi := .c true
+    }
+    let sysUnwindCallee : Body := { sysCallee with
+      identity := "guard_mutation::indirect_callee_sys_unwind"
+      abi := .system true
+    }
     let caller : Body := {
       argumentCount := 2
       locals := [u32Ty, .fnPtr 1, u32Ty]
       basicBlocks := [{
         statements := []
         terminator :=
-          .callIndirect (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+          .callIndirect .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
       }]
       identity := "guard_mutation::indirect_caller"
     }
     let prog : Program := {
-      bodies := [rustCallee, cCallee, caller]
-      entryDefId := 2
+      bodies := [rustCallee, cCallee, sysCallee, caller]
+      entryDefId := 3
       pointerWidthBits := 64
       mirProfileVersion := 2
       scope := .crate
     }
     let frameForged : FrameState := {
-      defId := 2, blockIdx := 0, stmtIdx := 0
+      defId := 3, blockIdx := 0, stmtIdx := 0
       locals := [.immediate none,
                  .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)),
                  .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩))]
     }
+    let frameRustAbi : FrameState := {
+      defId := 3, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none,
+                 .immediate (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)),
+                 .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩))]
+    }
     let frameCAbi : FrameState := {
-      defId := 2, blockIdx := 0, stmtIdx := 0
+      defId := 3, blockIdx := 0, stmtIdx := 0
       locals := [.immediate none,
                  .immediate (some (.ptr ⟨some 0, UInt64.ofNat 2, .isize⟩)),
                  .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩))]
     }
+    let frameSysAbi : FrameState := {
+      defId := 3, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none,
+                 .immediate (some (.ptr ⟨some 0, UInt64.ofNat 3, .isize⟩)),
+                 .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 7⟩))]
+    }
     evalCallIndirectV2 prog caller frameForged [] MemoryState.empty ⟨[]⟩
-      (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
       .fault .undefined ∧
+    evalCallIndirectV2 prog caller frameForged [] MemoryState.empty ⟨[]⟩
+      (.c true) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .unsupported ∧
     evalCallIndirectV2 prog caller frameCAbi [] MemoryState.empty ⟨[]⟩
-      (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
       .fault .undefined ∧
+    evalCallIndirectV2 prog caller frameRustAbi [] MemoryState.empty ⟨[]⟩
+      (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectV2 prog caller frameSysAbi [] MemoryState.empty ⟨[]⟩
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectV2 prog caller frameRustAbi [] MemoryState.empty ⟨[]⟩
+      (.system false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectV2 prog caller frameSysAbi [] MemoryState.empty ⟨[]⟩
+      (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .unsupported ∧
+    (match evalCallIndirectV2 prog caller frameCAbi [] MemoryState.empty ⟨[]⟩
+        (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+     | .step s' => s'.frames.length = 2
+     | _ => False) ∧
+    (match evalCallIndirectV2 prog caller frameSysAbi [] MemoryState.empty ⟨[]⟩
+        (.system false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+     | .step s' => s'.frames.length = 2
+     | _ => False) ∧
+    bodyCallAdmittedV2 cUnwindCallee = false ∧
+    bodyCallAdmittedV2 sysUnwindCallee = false ∧
     fnPtrSigCheckV2 u32Ty u64Ty [(u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)] [u32Ty] =
       .error .undefined ∧
     fnPtrSigCheckV2 u32Ty i32Ty [(u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)] [u32Ty] =
       .error .unsupported :=
-  ⟨rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_unwind_resume_requires_cleanup_block`: `evalUnwindResumeV2`
 refuses `.unwindResume` when `bb.cleanup = false`. -/

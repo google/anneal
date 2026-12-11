@@ -3250,7 +3250,13 @@ impl Body {
                     check_normal_edge(block.cleanup, *target_block)?;
                     check_unwind(*unwind)?;
                 }
-                Terminator::CallIndirect { func, args, dst, target, unwind } => {
+                Terminator::CallIndirect { abi, func, args, dst, target, unwind } => {
+                    if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true })
+                    {
+                        return Err(format!(
+                            "CallIndirect with unwinding foreign ABI ({abi:?}) is unsupported"
+                        ));
+                    }
                     let func_ty = check_operand(&local_tys, func)?;
                     if !matches!(func_ty, Ty::FnPtr { .. }) {
                         return Err(format!(

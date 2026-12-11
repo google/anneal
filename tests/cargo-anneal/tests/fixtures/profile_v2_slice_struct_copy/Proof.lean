@@ -320,7 +320,7 @@ private theorem evalStepV2_term {p : Program} {frame : FrameState}
     (hNotCall :
       (match bb.terminator with
        | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
-      | .callIndirect _ _ _ _ _ => false
+      | .callIndirect _ _ _ _ _ _ => false
        | _ => true) = true) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       evalTerminatorV2 body bb frame mem cm p.panicStrategy

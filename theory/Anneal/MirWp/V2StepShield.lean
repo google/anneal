@@ -136,7 +136,7 @@ which `evalStepV2` executes by pushing a callee frame (`evalCallV2` or
 `evalCallViaV2`) rather than through `evalTerminatorV2`. -/
 @[expose] def isCallTerminatorV2 : TerminatorKind → Bool
   | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-  | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ => true
+  | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ => true
   | _ => false
 
 /-- A single-frame state positioned just past the last statement of a block
@@ -167,7 +167,7 @@ theorem evalStepV2_term {p : Program} {body : Body} {bb : BasicBlock}
   | callNe _ _ _ _ _ => intro hNotCall; cases hNotCall
   | callVia _ _ _ _ _ _ => intro hNotCall; cases hNotCall
   | vtableCall _ _ _ _ _ _ => intro hNotCall; cases hNotCall
-  | callIndirect _ _ _ _ _ => intro hNotCall; cases hNotCall
+  | callIndirect _ _ _ _ _ _ => intro hNotCall; cases hNotCall
   | _ => intro _; rfl
 
 /-- An `assign` to an unprojected local in an arbitrary frame `f`, split into
@@ -653,7 +653,7 @@ theorem evalStepV2_term_single {p : Program} {s : State} {frame : FrameState}
   | callNe _ _ _ _ _ => intro h; cases h
   | callVia _ _ _ _ _ _ => intro h; cases h
   | vtableCall _ _ _ _ _ _ => intro h; cases h
-  | callIndirect _ _ _ _ _ => intro h; cases h
+  | callIndirect _ _ _ _ _ _ => intro h; cases h
   | _ => intro _; rfl
 
 /-! ## Multi-Frame Steps, Calls, and Returns -/

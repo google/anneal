@@ -523,10 +523,75 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalCallIndirectTb retags callee parameters under fresh calleeFid FnEntry protector"
 anchor = """
-                                match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
-                                    1 paramTys argVals argTags p.vtables with"""
+                                  match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                                      1 paramTys argVals argTags p.vtables with"""
 replacement = """
-                                match (.ok (st2, argTags) : Except FaultKind (StateTb × List TbTagVal)) with"""
+                                  match (.ok (st2, argTags) : Except FaultKind (StateTb × List TbTagVal)) with"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_abi_mismatch_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb enforces fnPtrAbiCheckV2 between call-site ABI and calleeBody.abi"
+anchor = """
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                            (f :: rest).any (fun fr =>
+                              match getElem? p.bodies fr.frame.defId with
+                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.none => true)) then
+                        .fault .unsupported
+                      else
+                        match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
+                        | .error k => .fault k
+                        | .ok () =>"""
+replacement = """
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                            (f :: rest).any (fun fr =>
+                              match getElem? p.bodies fr.frame.defId with
+                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.none => true)) then
+                        .fault .unsupported
+                      else
+                        match (.ok () : Except FaultKind Unit) with
+                        | .error k => .fault k
+                        | .ok () =>"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_unwinding_call_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb rejects unwinding call-site ABIs fail-closed via abiAdmittedV2"
+anchor = """
+    if !abiAdmittedV2 abi.toAbiKind ||
+        !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 f.frame.locals (func :: args) ||"""
+replacement = """
+    if false ||
+        !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 f.frame.locals (func :: args) ||"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_body_call_admitted_rejects_unwinding_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedTb rejects callees with unwinding foreign ABIs (C-unwind / system-unwind)"
+anchor = """
+noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
+  !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&"""
+replacement = """
+noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
+  !callee.isExternal && !callee.basicBlocks.isEmpty &&"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_call_indirect_guards"
 needs_wf_helper = false

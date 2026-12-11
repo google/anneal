@@ -118,8 +118,8 @@ inductive RefTerminatorKind where
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
   | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List RefOperand)
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
-  | callIndirect (func : RefOperand) (args : List RefOperand) (dst : RefPlace)
-      (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callIndirect (abi : CallAbi) (func : RefOperand) (args : List RefOperand)
+      (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : RefPlace) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 
@@ -357,7 +357,7 @@ noncomputable def collectTerminator (acc : List MirTy) :
   | .call _ args dst _ _ | .coreCall _ args dst _ _ | .callNe _ args dst _ _
   | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
     collectPlace (args.foldl collectOperand acc) dst
-  | .callIndirect func args dst _ _ =>
+  | .callIndirect _ func args dst _ _ =>
     collectPlace (args.foldl collectOperand (collectOperand acc func)) dst
   | .sysrootCall op args dst _ _ =>
     collectPlace
@@ -484,8 +484,8 @@ noncomputable def encodeTerminator (ts : List MirTy) :
     .callVia via callee (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .vtableCall tid slot args dst t u =>
     .vtableCall tid slot (args.map (encodeOperand ts)) (encodePlace ts dst) t u
-  | .callIndirect func args dst t u =>
-    .callIndirect (encodeOperand ts func) (args.map (encodeOperand ts))
+  | .callIndirect abi func args dst t u =>
+    .callIndirect abi (encodeOperand ts func) (args.map (encodeOperand ts))
       (encodePlace ts dst) t u
   | .drop place t u => .drop (encodePlace ts place) t u
   | .unsupported => .unsupported
@@ -652,11 +652,11 @@ noncomputable def decodeTerminator (ts : List MirTy) :
   | .vtableCall tid slot args dst t u =>
     optMap2 (fun args' dst' => .vtableCall tid slot args' dst' t u)
       (mapOption (decodeOperand ts) args) (decodePlace ts dst)
-  | .callIndirect func args dst t u =>
+  | .callIndirect abi func args dst t u =>
     match decodeOperand ts func, mapOption (decodeOperand ts) args,
         decodePlace ts dst with
     | some func', some args', some dst' =>
-      some (.callIndirect func' args' dst' t u)
+      some (.callIndirect abi func' args' dst' t u)
     | _, _, _ => none
   | .drop place t u =>
     optMap (fun place' => .drop place' t u) (decodePlace ts place)

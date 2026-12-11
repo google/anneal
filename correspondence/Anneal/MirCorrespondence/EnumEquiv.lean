@@ -2885,7 +2885,7 @@ private theorem refAssertBbOk_eq {ts localTys : List MirTy}
       | some _ =>
         rw [h_a, h_d] at h_term_dec; injection h_term_dec with h
         dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
-  | callIndirect rfunc rargs rdst _ _ =>
+  | callIndirect _ rfunc rargs rdst _ _ =>
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator] at h_term_dec
     cases h_f : decodeOperand ts rfunc with

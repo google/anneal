@@ -349,7 +349,7 @@ fn resolve_callee_ref(
     }
 }
 
-fn admitted_abi_kind<'tcx>(
+pub(crate) fn admitted_abi_kind<'tcx>(
     tcx: TyCtxt<'tcx>,
     signature: ty::FnSig<'tcx>,
     allow_foreign: bool,
@@ -373,6 +373,35 @@ fn admitted_abi_kind<'tcx>(
             "ABI {other:?} is unsupported: only non-variadic Rust and \
              non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
              functions are admitted"
+        )),
+    }
+}
+
+/// Validate a function-pointer calling convention (`ExternAbi`) for
+/// reification, `UnsafeFnPointer` widening, pure `const` function pointers, and
+/// `Terminator::CallIndirect`. Admits non-variadic `extern "Rust"`,
+/// non-unwinding `extern "C"`, and Linux non-unwinding `extern "system"`;
+/// refuses `c_variadic`, unwinding foreign ABIs (`C-unwind`, `system-unwind`),
+/// and all exotic ABIs fail-closed.
+pub(crate) fn admitted_fn_ptr_abi<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    abi: ExternAbi,
+    c_variadic: bool,
+) -> Result<ir::AbiKind> {
+    if c_variadic {
+        return Err("C-variadic function pointers are unsupported".into());
+    }
+    match abi {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        other => Err(format!(
+            "fn-pointer ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) ABIs are admitted"
         )),
     }
 }

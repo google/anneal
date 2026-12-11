@@ -4039,7 +4039,7 @@ cleanup `.return_`, uninitialized `_0`, and unsupported terminators. -/
     | _ => none
   | .unreachable | .unwindResume | .assert _ _ _ _ _ | .call _ _ _ _ _
   | .coreCall _ _ _ _ _ | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ | .drop _ _ _
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ | .drop _ _ _
   | .unsupported => none
 
 /-- 1-step soundness of `stepTermAbs` against `MirSemantics.evalTerminator`. -/

@@ -2527,6 +2527,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                     },
                 ],
                 terminator: Terminator::CallIndirect {
+                    abi: AbiKind::Rust,
                     func: Operand::Copy { local: 4 },
                     args: vec![Operand::Copy { local: 1 }],
                     dst: 0,
@@ -2617,6 +2618,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
             Block {
                 statements: vec![],
                 terminator: Terminator::CallIndirect {
+                    abi: AbiKind::Rust,
                     func: Operand::Copy { local: 1 },
                     args: vec![],
                     dst: 0,
@@ -2640,7 +2642,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
     let bad_unsafe_cast = Body::try_new(
         1,
         false,
-        vec![unsafe_fn_ptr_ty.clone(), u32_ty],
+        vec![unsafe_fn_ptr_ty.clone(), u32_ty.clone()],
         vec![Block {
             statements: vec![Statement::Assign {
                 local: 0,
@@ -2657,4 +2659,73 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
     )
     .unwrap_err();
     assert!(bad_unsafe_cast.contains("FnPtr"), "{bad_unsafe_cast}");
+
+    // Valid: CallIndirect with non-unwinding `extern "C"` and `extern "system"`
+    // ABIs.
+    for (abi, name, expected_lean_abi) in [
+        (AbiKind::C { unwind: false }, "c_indirect", "(Trusted.MirAst.CallAbi.c false)"),
+        (
+            AbiKind::System { unwind: false },
+            "sys_indirect",
+            "(Trusted.MirAst.CallAbi.system false)",
+        ),
+    ] {
+        let ffi_caller = Body::try_new(
+            2,
+            false,
+            vec![u32_ty.clone(), fn_ptr_ty.clone(), u32_ty.clone()],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CallIndirect {
+                        abi,
+                        func: Operand::Copy { local: 1 },
+                        args: vec![Operand::Copy { local: 2 }],
+                        dst: 0,
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            format!("rust-path-v1::{name}"),
+        )
+        .unwrap();
+        let prog = Program::try_new(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            vec![ffi_caller],
+        )
+        .unwrap();
+        let lean = crate::lean::render(&prog);
+        assert!(lean.contains(expected_lean_abi), "{lean}");
+    }
+
+    // Invalid: CallIndirect with unwinding foreign ABIs (`C-unwind` /
+    // `system-unwind`) fails Body::try_new fail-closed.
+    for abi in [AbiKind::C { unwind: true }, AbiKind::System { unwind: true }] {
+        let err = Body::try_new(
+            2,
+            false,
+            vec![u32_ty.clone(), fn_ptr_ty.clone(), u32_ty.clone()],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CallIndirect {
+                        abi,
+                        func: Operand::Copy { local: 1 },
+                        args: vec![Operand::Copy { local: 2 }],
+                        dst: 0,
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "rust-path-v1::bad_unwinding_indirect".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("unwinding foreign ABI"), "{err}");
+    }
 }

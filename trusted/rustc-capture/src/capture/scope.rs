@@ -12,7 +12,6 @@ mod exclusion;
 mod exclusion_body;
 mod stubs;
 
-use rustc_abi::ExternAbi;
 use rustc_hir as hir;
 use rustc_hir::{
     LangItem,
@@ -314,6 +313,7 @@ pub(super) fn whole_crate_item(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
     has_body: bool,
+    allow_foreign_exports: bool,
     exclusion_index: &ExclusionIndex,
     stub_index: &StubIndex,
     crate_facts: &tripwires::CrateFacts<'_>,
@@ -395,9 +395,7 @@ pub(super) fn whole_crate_item(
             if sig.safety().is_unsafe() {
                 return Err("unsafe trait method declarations are unsupported".into());
             }
-            if sig.abi() != ExternAbi::Rust || sig.c_variadic() {
-                return Err("only non-variadic Rust ABI functions are admitted".into());
-            }
+            extract::admitted_abi_kind(tcx, sig, allow_foreign_exports)?;
             extract::codegen_attrs(tcx, def)?;
             check_non_callable_attrs(
                 tcx,
@@ -454,7 +452,15 @@ pub(super) fn whole_crate_item(
             if tcx.def_kind(parent) != DefKind::Struct {
                 return Err("whole-crate obligation is unsupported: Ctor".into());
             }
-            whole_crate_item(tcx, parent, false, exclusion_index, stub_index, crate_facts)
+            whole_crate_item(
+                tcx,
+                parent,
+                false,
+                allow_foreign_exports,
+                exclusion_index,
+                stub_index,
+                crate_facts,
+            )
         }
         other => Err(format!("whole-crate obligation is unsupported: {other:?}")),
     }

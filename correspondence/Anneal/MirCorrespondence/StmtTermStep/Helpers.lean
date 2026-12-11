@@ -435,7 +435,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
     · cases h_step
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ =>
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ =>
     cases h_step
   | assert cond expected _ target _ =>
     dsimp only [evalTerminator] at h_step

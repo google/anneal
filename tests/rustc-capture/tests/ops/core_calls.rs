@@ -17,9 +17,9 @@ use crate::common::*;
 fn unsupported_calls_fail_closed() {
     let bad_call_cases: &[(&str, &[u8], &str)] = &[
         (
-            "indirect_extern_c_fn_ptr_call",
-            b"pub fn selected(f: extern \"C\" fn(u16) -> u16, x: u16) -> u16 { f(x) }\n",
-            "non-Rust or variadic ABI",
+            "indirect_extern_c_unwind_fn_ptr_call",
+            b"pub fn selected(f: extern \"C-unwind\" fn(u16) -> u16, x: u16) -> u16 { f(x) }\n",
+            "fn-pointer ABI",
         ),
         (
             "external_non_whitelisted_core_call",

@@ -1014,7 +1014,7 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-  | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+  | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
     .fault .unsupported
 
 end Trusted.MirSemantics

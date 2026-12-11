@@ -2435,7 +2435,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
           | .error _ =>
             "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
-        | .callIndirect funcOp argOps dstPlace _ _ =>
+        | .callIndirect _ funcOp argOps dstPlace _ _ =>
           match evalCallArgs body.locals (funcOp :: argOps) frame.locals mem with
           | .ok _ =>
             if isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
@@ -2560,7 +2560,7 @@ def inspectStrictPreAction (prog : Program) (extCallees : List String) (st : Sta
               .unsupportedTerminator "vtableCall unsupported in StrictVerbatim"
             -- Fail closed: `callIndirect` dispatches dynamically through a
             -- function pointer, which the call-event bookkeeping does not model.
-            | .callIndirect _ _ _ _ _ =>
+            | .callIndirect _ _ _ _ _ _ =>
               .unsupportedTerminator "callIndirect unsupported in StrictVerbatim"
             | .return_ =>
               if callers.isEmpty then
@@ -3231,7 +3231,7 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
           -- Fail closed: `callIndirect` dispatches dynamically through a
           -- function pointer, which `PendingCall` bookkeeping does not model.
-          | .callIndirect _ _ _ _ _ =>
+          | .callIndirect _ _ _ _ _ _ =>
             finishJson "fault_unsupported" "null"
               "callIndirect unsupported in CompositionalITree"
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev

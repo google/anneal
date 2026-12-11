@@ -1457,6 +1457,8 @@ pub enum Terminator {
     },
     /// Indirect function-pointer call; captured, but not yet evaluated.
     CallIndirect {
+        #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
+        abi: AbiKind,
         func: Operand,
         args: Vec<Operand>,
         #[serde(rename = "dst", alias = "dst_local")]
@@ -1472,6 +1474,26 @@ pub enum Terminator {
         unwind: UnwindAction,
     },
     Unsupported,
+}
+
+/// Function calling-convention ABI tag matching `Trusted.MirAst.AbiKind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AbiKind {
+    #[default]
+    Rust,
+    C {
+        unwind: bool,
+    },
+    System {
+        unwind: bool,
+    },
+}
+
+impl AbiKind {
+    pub const fn is_rust(&self) -> bool {
+        matches!(self, Self::Rust)
+    }
 }
 
 fn is_false(value: &bool) -> bool {

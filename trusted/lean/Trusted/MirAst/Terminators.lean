@@ -563,6 +563,14 @@ inductive CallVia where
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)
 
+/-- Call-site calling-convention ABI tag on `TerminatorKind.callIndirect`,
+mirroring `Trusted.MirAst.AbiKind` (`Trusted.MirAst.Body`) so
+`Trusted.MirAst.Terminators` remains acyclic with `Trusted.MirAst.Body`. -/
+inductive CallAbi where
+  | rust
+  | c (unwind : Bool)
+  | system (unwind : Bool)
+
 /-- A MIR basic-block terminator (`rustc_middle::mir::TerminatorKind` in
 `compiler/rustc_middle/src/mir/syntax.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -642,14 +650,17 @@ Constructor correspondence:
   `TerminatorKind::Call` resolved to `rustc_middle::ty::InstanceKind::Virtual`
   at vtable slot `slotIdx` from `TyCtxt::vtable_entries`
   (`Trusted.MirSemantics.evalVtableCallV2`).
-- `.callIndirect func args dst target unwind` is an indirect call through a
-  `MirTy.fnPtr _` operand `func`, corresponding to `TerminatorKind::Call`
-  whose callee operand has type `TyKind::FnPtr` with `ExternAbi::Rust`
+- `.callIndirect abi func args dst target unwind` is an indirect call through a
+  `MirTy.fnPtr _` operand `func` with call-site calling convention `abi`,
+  corresponding to `TerminatorKind::Call` whose callee operand has type
+  `TyKind::FnPtr` with an admitted non-variadic non-unwinding ABI
+  (`ExternAbi::Rust`, `ExternAbi::C { unwind: false }`, or Linux
+  `ExternAbi::System { unwind: false }`)
   (`Trusted.MirSemantics.evalCallIndirectV2`, `evalCallIndirectTb`).
 - `.unsupported` represents all other `TerminatorKind` variants
-  (`UnwindTerminate`, other `Drop`s, non-Rust indirect or unverified external
-  `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
-  `InlineAsm`). -/
+  (`UnwindTerminate`, other `Drop`s, unadmitted-ABI indirect or unverified
+  external `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`,
+  `FalseUnwind`, and `InlineAsm`). -/
 inductive TerminatorKind where
   | goto (target : BasicBlockId)
   | switchInt (discr : Operand) (targets : SwitchTargets)
@@ -670,8 +681,8 @@ inductive TerminatorKind where
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List Operand)
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
-  | callIndirect (func : Operand) (args : List Operand) (dst : Place)
-      (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callIndirect (abi : CallAbi) (func : Operand) (args : List Operand)
+      (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 

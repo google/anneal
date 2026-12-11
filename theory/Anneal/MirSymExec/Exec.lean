@@ -107,7 +107,7 @@ theorem symTerminator_step {body : Body} {bb : BasicBlock}
         | dead => rw [hs] at h; cases h
         | immediate o => cases o <;> (rw [hs] at h; cases h)
   | unreachable | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
+  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _
   | coreCall _ _ _ _ _ | unsupported =>
     rw [hT] at h; cases h
   | switchInt d targets =>
@@ -235,7 +235,7 @@ theorem symTerminator_ret {body : Body} {bb : BasicBlock} {s : SymState}
             rw [hT, hCl, getElem?_symSlots, hs]
             rfl
   | goto _ | unreachable | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
+  | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _
   | coreCall _ _ _ _ _ | unsupported => rw [hT] at h; cases h
   | switchInt d targets =>
     rw [hT] at h
@@ -1419,7 +1419,7 @@ theorem symStepBranched_wf {body : Body} {pc : SymBool} {s : SymState}
           | goto _ | return_ | unreachable | unwindResume
           | assert _ _ _ _ _ | call _ _ _ _ _ | sysrootCall _ _ _ _ _
           | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-          | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _
+          | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _
           | unsupported =>
             rw [hT] at h
             cases hTerm : symTerminator body bb s with
@@ -1563,7 +1563,7 @@ theorem symStepBranched_sound {body : Body} {pc : SymBool} {s : SymState}
             exact ⟨(fun _ _ h => by cases h), (fun _ h => by cases h)⟩
           | goto _ | return_ | unreachable | unwindResume
           | assert _ _ _ _ _ | coreCall _ _ _ _ _
-          | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ | drop _ _ _ | unsupported =>
+          | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _ | drop _ _ _ | unsupported =>
             dsimp only
             cases hTerm : symTerminator body bb s with
             | stuck => exact ⟨(fun _ _ h => by cases h), (fun _ h => by cases h)⟩

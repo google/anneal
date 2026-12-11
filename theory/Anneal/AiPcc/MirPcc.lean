@@ -525,7 +525,7 @@ theorem checkMirCert_sound {body : Body} {entryEnv : MirAbsEnv}
   | .call _ _ _ target unwind | .coreCall _ _ _ target unwind
   | .sysrootCall _ _ _ target unwind | .callNe _ _ _ target unwind
   | .callVia _ _ _ _ target unwind | .vtableCall _ _ _ _ target unwind
-  | .callIndirect _ _ _ target unwind =>
+  | .callIndirect _ _ _ _ target unwind =>
     (match target with | some t => [t] | none => []) ++
       (match unwind with | .cleanup b => [b] | _ => [])
   | .drop _ target unwind =>
