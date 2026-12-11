@@ -1,0 +1,39 @@
+{
+  "topics": [
+    "cargo",
+    "cargo/unit-graph",
+    "cargo/jobserver",
+    "rustc",
+    "rustc/dep-info",
+    "build/isolation",
+    "security/confinement",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Cargo",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+        "version": "1.102.0-nightly (2026-11-06)"
+      }
+    },
+    {
+      "name": "rustc",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly (2026-11-11)"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

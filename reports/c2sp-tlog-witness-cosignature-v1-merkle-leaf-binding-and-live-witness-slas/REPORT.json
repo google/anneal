@@ -1,0 +1,75 @@
+{
+  "topics": [
+    "security",
+    "security/transparency-logs",
+    "security/c2sp-witness",
+    "security/anti-rollback",
+    "verification/supply-chain"
+  ],
+  "subjects": [
+    {
+      "name": "C2SP Specifications (signed-note, tlog-checkpoint, tlog-cosignature, tlog-witness, tlog-tiles)",
+      "identity": {
+        "repository": "C2SP/C2SP",
+        "revision": "036496465e60816d209d67dbf550e5f3d7c79d81"
+      }
+    },
+    {
+      "name": "Public Witness Network (log lists and witness tables)",
+      "identity": {
+        "repository": "transparency-dev/witness-network",
+        "revision": "ff8887b0788475758397aefea8b301badf4ee101"
+      }
+    },
+    {
+      "name": "transparency-dev/witness (Omniwitness C2SP witness implementation)",
+      "identity": {
+        "repository": "transparency-dev/witness",
+        "revision": "beb422d5c80ebdba7ec03e206876e2b02ac3d320"
+      }
+    },
+    {
+      "name": "FiloSottile/torchwood (litewitness C2SP witness implementation)",
+      "identity": {
+        "repository": "FiloSottile/torchwood",
+        "revision": "7ab3d248729f0251e1963f5b8fe916370588b87f"
+      }
+    },
+    {
+      "name": "transparency-dev/tessera (tiled transparency log library and posix-oneshot CLI)",
+      "identity": {
+        "repository": "transparency-dev/tessera",
+        "revision": "722a65d032beaa5b2e651bfaa0c5e5b8b718b9ed"
+      }
+    },
+    {
+      "name": "transparency-dev/formats (checkpoint parser)",
+      "identity": {
+        "repository": "transparency-dev/formats",
+        "revision": "4a88a62d5318533d9456deefd79a3b659dcd0c46"
+      }
+    },
+    {
+      "name": "sigstore/rekor-tiles (Rekor v2 client and witnessing documentation)",
+      "identity": {
+        "repository": "sigstore/rekor-tiles",
+        "revision": "aca2adee87034072a0cd25646fb5ef3bbd169284"
+      }
+    },
+    {
+      "name": "RFC 6962 Certificate Transparency Merkle Tree specification",
+      "identity": {
+        "specification": "IETF RFC 6962",
+        "section": "Section 2.1 (Merkle Hash Trees, Inclusion and Consistency Proofs)"
+      }
+    },
+    {
+      "name": "Sigsum production trust policy",
+      "identity": {
+        "policy": "sigsum-generic-2025-1",
+        "ecosystem": "Sigsum (Glasklar Teknik / Mullvad VPN)"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

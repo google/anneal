@@ -1,0 +1,45 @@
+{
+  "topics": [
+    "lean",
+    "lean/kernel",
+    "lean/elaboration",
+    "lean/export",
+    "verification",
+    "verification/spec-integrity",
+    "zerocopy",
+    "anneal"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "con-ron",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+      }
+    },
+    {
+      "name": "Anneal",
+      "identity": {
+        "repository": "google/anneal",
+        "revision": "05c55059cca9179c9baf5210f372acf58c834e87"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

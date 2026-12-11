@@ -1,0 +1,75 @@
+{
+  "observed_at": "2026-12-11",
+  "subjects": [
+    {
+      "identity": {
+        "repository": "sigstore/fulcio",
+        "revision": "a804507cf0b2b7fa39975465da034caf4a0d32e3"
+      },
+      "name": "Sigstore Fulcio OIDC-to-X.509 certificate issuer"
+    },
+    {
+      "identity": {
+        "repository": "actions/runner",
+        "revision": "75697f7df6b1104a47f8109b276e38f700fd921f"
+      },
+      "name": "GitHub Actions runner expression engine and worker"
+    },
+    {
+      "identity": {
+        "repository": "github/docs",
+        "revision": "2b3b3ae9e55425eb9eaf960293d7c094191e4d80"
+      },
+      "name": "GitHub Actions, Environments, OIDC, and GHEC Rulesets documentation and OpenAPI schemas"
+    },
+    {
+      "identity": {
+        "repository": "github-linguist/linguist",
+        "revision": "ebda35ed17a8c60935e25f0a9845507b1417e479"
+      },
+      "name": "GitHub Linguist gitattributes generated-diff override rules"
+    },
+    {
+      "identity": {
+        "repository": "actions/setup-go",
+        "revision": "888c4b184ffecb18d88e26907e4f9a6e1c1468c4"
+      },
+      "name": "actions/setup-go action manifest"
+    },
+    {
+      "identity": {
+        "repository": "actions/setup-node",
+        "revision": "c51defed3c66206641406608e98ae1bd1e8d327f"
+      },
+      "name": "actions/setup-node action manifest"
+    },
+    {
+      "identity": {
+        "repository": "actions/setup-python",
+        "revision": "bb5e5575e12eb054fcabfc659449102a2e4d0c9d"
+      },
+      "name": "actions/setup-python action manifest"
+    },
+    {
+      "identity": {
+        "repository": "actions-rust-lang/setup-rust-toolchain",
+        "revision": "a188e68d0fd2bd36ad51dccb2b07ba6e75105f30"
+      },
+      "name": "actions-rust-lang/setup-rust-toolchain action manifest"
+    },
+    {
+      "identity": {
+        "repository": "actions/checkout",
+        "revision": "f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a"
+      },
+      "name": "actions/checkout action manifest"
+    }
+  ],
+  "topics": [
+    "security",
+    "security/ci-cd",
+    "security/sigstore",
+    "tooling/github-actions",
+    "vcs/github"
+  ]
+}

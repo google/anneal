@@ -25525,6 +25525,81 @@
         "verification/concurrency"
       ]
     },
+    "c2sp-tlog-witness-cosignature-v1-merkle-leaf-binding-and-live-witness-slas": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "C2SP/C2SP",
+            "revision": "036496465e60816d209d67dbf550e5f3d7c79d81"
+          },
+          "name": "C2SP Specifications (signed-note, tlog-checkpoint, tlog-cosignature, tlog-witness, tlog-tiles)"
+        },
+        {
+          "identity": {
+            "repository": "transparency-dev/witness-network",
+            "revision": "ff8887b0788475758397aefea8b301badf4ee101"
+          },
+          "name": "Public Witness Network (log lists and witness tables)"
+        },
+        {
+          "identity": {
+            "repository": "transparency-dev/witness",
+            "revision": "beb422d5c80ebdba7ec03e206876e2b02ac3d320"
+          },
+          "name": "transparency-dev/witness (Omniwitness C2SP witness implementation)"
+        },
+        {
+          "identity": {
+            "repository": "FiloSottile/torchwood",
+            "revision": "7ab3d248729f0251e1963f5b8fe916370588b87f"
+          },
+          "name": "FiloSottile/torchwood (litewitness C2SP witness implementation)"
+        },
+        {
+          "identity": {
+            "repository": "transparency-dev/tessera",
+            "revision": "722a65d032beaa5b2e651bfaa0c5e5b8b718b9ed"
+          },
+          "name": "transparency-dev/tessera (tiled transparency log library and posix-oneshot CLI)"
+        },
+        {
+          "identity": {
+            "repository": "transparency-dev/formats",
+            "revision": "4a88a62d5318533d9456deefd79a3b659dcd0c46"
+          },
+          "name": "transparency-dev/formats (checkpoint parser)"
+        },
+        {
+          "identity": {
+            "repository": "sigstore/rekor-tiles",
+            "revision": "aca2adee87034072a0cd25646fb5ef3bbd169284"
+          },
+          "name": "sigstore/rekor-tiles (Rekor v2 client and witnessing documentation)"
+        },
+        {
+          "identity": {
+            "section": "Section 2.1 (Merkle Hash Trees, Inclusion and Consistency Proofs)",
+            "specification": "IETF RFC 6962"
+          },
+          "name": "RFC 6962 Certificate Transparency Merkle Tree specification"
+        },
+        {
+          "identity": {
+            "ecosystem": "Sigsum (Glasklar Teknik / Mullvad VPN)",
+            "policy": "sigsum-generic-2025-1"
+          },
+          "name": "Sigsum production trust policy"
+        }
+      ],
+      "topics": [
+        "security",
+        "security/transparency-logs",
+        "security/c2sp-witness",
+        "security/anti-rollback",
+        "verification/supply-chain"
+      ]
+    },
     "c37118-synchrophasor-rocof-dnp3-select-operate-and-zone3-mho-encroachment": {
       "observed_at": "2026-11-19",
       "subjects": [
@@ -26557,6 +26632,126 @@
         "smt/alethe",
         "smt/sat/lrat",
         "lean/kernel-reduction"
+      ]
+    },
+    "cargo-1102-complete-config-manifest-schema-and-rustc-file-io-profile-flag-matrix": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "version": "1.102.0-nightly (2026-11-06)"
+          },
+          "name": "Cargo"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly (2026-11-11)"
+          },
+          "name": "rustc"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/configuration",
+        "cargo/manifest-schema",
+        "rustc",
+        "rustc/cli-flags",
+        "build/isolation",
+        "security/confinement"
+      ]
+    },
+    "cargo-1102-multi-crate-capture-topology-shootout-env-dep-and-jobserver-fds": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "version": "1.102.0-nightly (2026-11-06)"
+          },
+          "name": "Cargo"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly (2026-11-11)"
+          },
+          "name": "rustc"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/unit-graph",
+        "cargo/jobserver",
+        "rustc",
+        "rustc/dep-info",
+        "build/isolation",
+        "security/confinement",
+        "zerocopy"
+      ]
+    },
+    "cargo-1102-multicrate-cfg-test-feature-unification-and-fileloader-diagnostic-leak": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "commit_date": "2026-11-11",
+            "llvm_version": "23.1.5",
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Rust compiler (rustc 1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "commit_date": "2026-11-06",
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Cargo (1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy"
+        },
+        {
+          "identity": {
+            "kernel_release": "7.1.6",
+            "landlock_abi": "9",
+            "system": "linux-kernel"
+          },
+          "name": "Linux Landlock LSM (ABI v3+)"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/feature-unification",
+        "cargo/workspaces",
+        "rustc",
+        "rustc/file-loader",
+        "rustc/mir",
+        "security/isolation",
+        "systems/landlock",
+        "zerocopy"
       ]
     },
     "cargo-anneal-receipt-inspect-and-terminal-sanitization-rfc": {
@@ -53707,6 +53902,81 @@
         "tooling/ci"
       ]
     },
+    "github-actions-tag-vs-main-fulcio-oids-yaml-bypasses-and-org-required-workflows": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "sigstore/fulcio",
+            "revision": "a804507cf0b2b7fa39975465da034caf4a0d32e3"
+          },
+          "name": "Sigstore Fulcio OIDC-to-X.509 certificate issuer"
+        },
+        {
+          "identity": {
+            "repository": "actions/runner",
+            "revision": "75697f7df6b1104a47f8109b276e38f700fd921f"
+          },
+          "name": "GitHub Actions runner expression engine and worker"
+        },
+        {
+          "identity": {
+            "repository": "github/docs",
+            "revision": "2b3b3ae9e55425eb9eaf960293d7c094191e4d80"
+          },
+          "name": "GitHub Actions, Environments, OIDC, and GHEC Rulesets documentation and OpenAPI schemas"
+        },
+        {
+          "identity": {
+            "repository": "github-linguist/linguist",
+            "revision": "ebda35ed17a8c60935e25f0a9845507b1417e479"
+          },
+          "name": "GitHub Linguist gitattributes generated-diff override rules"
+        },
+        {
+          "identity": {
+            "repository": "actions/setup-go",
+            "revision": "888c4b184ffecb18d88e26907e4f9a6e1c1468c4"
+          },
+          "name": "actions/setup-go action manifest"
+        },
+        {
+          "identity": {
+            "repository": "actions/setup-node",
+            "revision": "c51defed3c66206641406608e98ae1bd1e8d327f"
+          },
+          "name": "actions/setup-node action manifest"
+        },
+        {
+          "identity": {
+            "repository": "actions/setup-python",
+            "revision": "bb5e5575e12eb054fcabfc659449102a2e4d0c9d"
+          },
+          "name": "actions/setup-python action manifest"
+        },
+        {
+          "identity": {
+            "repository": "actions-rust-lang/setup-rust-toolchain",
+            "revision": "a188e68d0fd2bd36ad51dccb2b07ba6e75105f30"
+          },
+          "name": "actions-rust-lang/setup-rust-toolchain action manifest"
+        },
+        {
+          "identity": {
+            "repository": "actions/checkout",
+            "revision": "f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a"
+          },
+          "name": "actions/checkout action manifest"
+        }
+      ],
+      "topics": [
+        "security",
+        "security/ci-cd",
+        "security/sigstore",
+        "tooling/github-actions",
+        "vcs/github"
+      ]
+    },
     "github-branch-level-tcb-isolation-vs-multi-repo-split": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -69406,6 +69676,64 @@
         "security"
       ]
     },
+    "lean4-v435-con-ron-deriving-ord-pins-and-zerocopy-19-cone-matrix": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0 toolchain (lean, leanexport 3.1.0, leanchecker, con-ron, nanoda_bin)"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "5045d0056413266e57c625dcd7c365b10e377c52",
+            "version": "v4.34.1"
+          },
+          "name": "Lean 4 v4.34.1 toolchain (pinned zerocopy verification baseline)"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/con-ron",
+            "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+          },
+          "name": "con-ron (Lean v4.35.0 bundled revision)"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/con-ron",
+            "revision": "cc268a983e189e86385df0c671c4c494a9bf8eb8"
+          },
+          "name": "con-ron (upstream master)"
+        },
+        {
+          "identity": {
+            "repository": "ammkrn/nanoda_lib",
+            "revision": "3a2407216ee84a75f9e1aead6803d0578be06ae7",
+            "version": "0.4.19"
+          },
+          "name": "nanoda_lib / nanoda_bin (Lean v4.35.0 bundled external checker)"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "google/zerocopy (19 Anneal proof units under zerocopy/proofs/)"
+        }
+      ],
+      "topics": [
+        "lean",
+        "lean/external-checkers",
+        "lean/kernel",
+        "verification/con-ron",
+        "zerocopy/verification"
+      ]
+    },
     "lean4-v435-con-ron-vs-nanoda-completeness-soundness-and-adversarial-export-audit": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -69522,6 +69850,51 @@
         "build/startup-hashing",
         "anneal",
         "zerocopy"
+      ]
+    },
+    "lean4-v435-matcher-folding-canonical-printer-and-init51-typeclass-closure": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/con-ron",
+            "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+          },
+          "name": "con-ron"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+          },
+          "name": "zerocopy"
+        },
+        {
+          "identity": {
+            "repository": "google/anneal",
+            "revision": "05c55059cca9179c9baf5210f372acf58c834e87"
+          },
+          "name": "Anneal"
+        }
+      ],
+      "topics": [
+        "lean",
+        "lean/kernel",
+        "lean/elaboration",
+        "lean/export",
+        "verification",
+        "verification/spec-integrity",
+        "zerocopy",
+        "anneal"
       ]
     },
     "lean4-v435-mode-b-elaboration-canonical-printer-and-sysroot-floor": {
@@ -71165,6 +71538,67 @@
         "security/kernel-isolation"
       ]
     },
+    "linux-landlock-refer-socketpair-disconnect-nested-seccomp-subreaper-and-proc-ns": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "architecture": "x86_64",
+            "repository": "torvalds/linux",
+            "version": "7.1.6"
+          },
+          "name": "Linux kernel (Landlock ABI v6-v9, seccomp-bpf, AF_UNIX, memfd sealing, user/pid/net/mount namespaces)"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc nightly compiler and bundled rust-lld"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Cargo package manager"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 toolchain (lean, leanexport 3.1.0, bundled con-ron, ld.lld)"
+        },
+        {
+          "identity": {
+            "binutils_version": "2.47",
+            "gcc_version": "15.2.0"
+          },
+          "name": "GNU C compiler and binutils ar"
+        },
+        {
+          "identity": {
+            "oci_runtime": "crun",
+            "repository": "containers/podman",
+            "version": "5.8.6"
+          },
+          "name": "Podman rootless OCI container runtime (crun)"
+        }
+      ],
+      "topics": [
+        "systems/linux-landlock",
+        "systems/seccomp",
+        "systems/ipc",
+        "systems/linux-namespaces",
+        "build/sandboxing",
+        "security/confinement",
+        "rust/process-isolation"
+      ]
+    },
     "linux-pi-futex-requeue-races-robust-lists-and-adaptive-parking-locks": {
       "observed_at": "2026-11-19",
       "subjects": [
@@ -71295,6 +71729,66 @@
         "rust/process-spawning",
         "lean/runtime-syscalls",
         "zerocopy"
+      ]
+    },
+    "linux-static-pie-glibc-gc-sections-vs-musl-and-elf64-rlib-audit-baseline": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "llvm_version": "23.1.5",
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d",
+            "version": "1.102.0-nightly"
+          },
+          "name": "cargo"
+        },
+        {
+          "identity": {
+            "project": "glibc",
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "2.43"
+          },
+          "name": "GNU C Library (glibc)"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "target": "x86_64-unknown-linux-musl"
+          },
+          "name": "musl libc (rust-std-x86_64-unknown-linux-musl)"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+          },
+          "name": "zerocopy"
+        },
+        {
+          "identity": {
+            "architecture": "x86_64",
+            "kernel": "Linux",
+            "version": "7.1.6"
+          },
+          "name": "Linux kernel (x86_64)"
+        }
+      ],
+      "topics": [
+        "rust/static-linking",
+        "rust/musl",
+        "rustc/linking",
+        "systems/elf",
+        "security/binary-audit"
       ]
     },
     "live-kernel-hot-patching-klp-quiescence-ksplice-and-rtos-state-transfer": {
@@ -83349,6 +83843,96 @@
         "verification/hyperproperties",
         "verification/information-flow",
         "verification/refinement"
+      ]
+    },
+    "oci-reproducible-minimal-rootfs-builders-and-multitool-verdict-envelope-algebra": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "opencontainers/image-spec",
+            "revision": "4feed4a6674e59d301b9294f187ac46acb2de99f"
+          },
+          "name": "OCI Image Format Specification (layers, whiteouts, manifests, image index)"
+        },
+        {
+          "identity": {
+            "repository": "chainguard-dev/apko",
+            "revision": "33c390cf04987c19356704d4ad77f07389f6d43b"
+          },
+          "name": "Chainguard apko (APK-based declarative OCI image builder)"
+        },
+        {
+          "identity": {
+            "repository": "wolfi-dev/os",
+            "revision": "d796d4557108edf0a55477bb6b4485ca6d24dd07"
+          },
+          "name": "Wolfi OS package repository"
+        },
+        {
+          "identity": {
+            "repository": "NixOS/nixpkgs",
+            "revision": "2821416bd7c9fdb2a38b0023c1a7e483dbbaced2"
+          },
+          "name": "NixOS/nixpkgs dockerTools (buildLayeredImage)"
+        },
+        {
+          "identity": {
+            "repository": "nlewo/nix2container",
+            "revision": "42d1df94f001a9416ef08be7b305144074aca9d2"
+          },
+          "name": "nix2container"
+        },
+        {
+          "identity": {
+            "gzip": "1.14",
+            "podman": "5.8.6",
+            "rustc": "1.102.0-nightly (3ef0c22cd 2026-11-11)",
+            "tar": "GNU tar 1.35",
+            "zstd": "1.5.7"
+          },
+          "name": "Local OCI/compression toolchain (GNU tar, zstd, gzip, podman, rustc)"
+        },
+        {
+          "identity": {
+            "repository": "ufmg-smite/carcara",
+            "revision": "7043482ea0335e4146a13449e264299fbb904e8b",
+            "version": "1.1.0"
+          },
+          "name": "Carcara (Rust Alethe SMT proof checker)"
+        },
+        {
+          "identity": {
+            "repository": "tanyongkiam/cake_lpr",
+            "revision": "033aad53d1733bd4b8ca41cf6f1b5fb5d84f8de2",
+            "version": "cake_lpr/v1.0.0"
+          },
+          "name": "cake_lpr (CakeML-verified SAT LRAT/LPR proof checker)"
+        },
+        {
+          "identity": {
+            "local_cli_version": "0.67.0",
+            "repository": "model-checking/kani",
+            "revision": "d79d5fba1ddb5f6eabb5831a670755aeb873e2a3"
+          },
+          "name": "Kani Rust Verifier (CBMC bounded model checker)"
+        },
+        {
+          "identity": {
+            "repository": "AliveToolkit/alive2",
+            "revision": "2ea3344b5eab7370898189810814732bd6990e9b"
+          },
+          "name": "Alive2 (LLVM IR translation validator / alive-tv)"
+        }
+      ],
+      "topics": [
+        "build",
+        "build/oci-reproducibility",
+        "security/outer-gate",
+        "verification/verdict-algebra",
+        "verification/multi-tool",
+        "smt",
+        "llvm"
       ]
     },
     "oci-seccomp-setsid-pid1-reproducible-images-musl-and-runner-commands": {
@@ -102819,6 +103403,48 @@
         "llvm/vectorization"
       ]
     },
+    "rust-mir-partial-correctness-eval-vacuity-panic-unwind-and-reachability-witnesses": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 toolchain"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/con-ron",
+            "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+          },
+          "name": "con-ron external Lean 4 kernel checker"
+        },
+        {
+          "identity": {
+            "repository": "google/anneal",
+            "revision": "17a3eb3c84649d1aefaef29e72c012361132d709"
+          },
+          "name": "Anneal MIR verification framework"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy crate and committed Anneal specifications"
+        }
+      ],
+      "topics": [
+        "verification/anti-vacuity",
+        "verification/semantics",
+        "lean/kernel",
+        "rust/mir",
+        "zerocopy/verification"
+      ]
+    },
     "rust-mutable-borrow-lifting-prophecies-backward-functions-and-lenses": {
       "observed_at": "2026-11-19",
       "subjects": [
@@ -105867,6 +106493,107 @@
         "verification/separation-logic",
         "rust/unsafe",
         "verification/program-logics"
+      ]
+    },
+    "rustc-1102-offline-20-rlib-sysroot-rebuild-reproducibility-and-cross-targets": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "commit_date": "2026-11-11",
+            "llvm_version": "23.1.5",
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Rust compiler (rustc 1.102.0-nightly, 2026-11-11)"
+        },
+        {
+          "identity": {
+            "commit_date": "2026-11-06",
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Cargo (1.102.0-nightly, 2026-11-06)"
+        },
+        {
+          "identity": {
+            "commit_date": "2026-11-24",
+            "llvm_version": "23.1.6",
+            "repository": "rust-lang/rust",
+            "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Rust compiler (rustc 1.102.0-nightly, 2026-11-24)"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy"
+        }
+      ],
+      "topics": [
+        "rustc",
+        "rustc/sysroot",
+        "rustc/mir",
+        "rustc/reproducibility",
+        "rustc/cross-targets",
+        "cargo",
+        "build/reproducibility",
+        "zerocopy"
+      ]
+    },
+    "rustc-1102-oop-proc-macro-dispatcher-economics-and-wasm-maturity": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly (2026-11-11)"
+          },
+          "name": "rustc and libproc_macro bridge"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust-analyzer",
+            "revision": "271bcc0ad9d89541511fbd9288e8a613b53bafc5"
+          },
+          "name": "rust-analyzer proc-macro-srv and proc-macro-api"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "zerocopy-derive 0.8.66"
+          },
+          "name": "zerocopy-derive procedural macro crate"
+        },
+        {
+          "identity": {
+            "repository": "serde-rs/serde",
+            "revision": "0233d417233589e5429d6235cacdb93d738d543a"
+          },
+          "name": "serde_derive procedural macro crate"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rustc-dev-guide",
+            "revision": "00d8eb91ab16098af51f0c2aa38e6d0cd065e4d5"
+          },
+          "name": "Rust Compiler Development Guide bootstrap documentation"
+        }
+      ],
+      "topics": [
+        "compilers/bootstrap",
+        "rust/proc-macros",
+        "rustc",
+        "rustc/proc-macros",
+        "security/sandboxing"
       ]
     },
     "rustc-1102-sysroot-options-envdep-buildstd-and-mir-completeness": {

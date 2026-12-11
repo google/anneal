@@ -1,0 +1,90 @@
+{
+  "topics": [
+    "build",
+    "build/oci-reproducibility",
+    "security/outer-gate",
+    "verification/verdict-algebra",
+    "verification/multi-tool",
+    "smt",
+    "llvm"
+  ],
+  "subjects": [
+    {
+      "name": "OCI Image Format Specification (layers, whiteouts, manifests, image index)",
+      "identity": {
+        "repository": "opencontainers/image-spec",
+        "revision": "4feed4a6674e59d301b9294f187ac46acb2de99f"
+      }
+    },
+    {
+      "name": "Chainguard apko (APK-based declarative OCI image builder)",
+      "identity": {
+        "repository": "chainguard-dev/apko",
+        "revision": "33c390cf04987c19356704d4ad77f07389f6d43b"
+      }
+    },
+    {
+      "name": "Wolfi OS package repository",
+      "identity": {
+        "repository": "wolfi-dev/os",
+        "revision": "d796d4557108edf0a55477bb6b4485ca6d24dd07"
+      }
+    },
+    {
+      "name": "NixOS/nixpkgs dockerTools (buildLayeredImage)",
+      "identity": {
+        "repository": "NixOS/nixpkgs",
+        "revision": "2821416bd7c9fdb2a38b0023c1a7e483dbbaced2"
+      }
+    },
+    {
+      "name": "nix2container",
+      "identity": {
+        "repository": "nlewo/nix2container",
+        "revision": "42d1df94f001a9416ef08be7b305144074aca9d2"
+      }
+    },
+    {
+      "name": "Local OCI/compression toolchain (GNU tar, zstd, gzip, podman, rustc)",
+      "identity": {
+        "tar": "GNU tar 1.35",
+        "zstd": "1.5.7",
+        "gzip": "1.14",
+        "podman": "5.8.6",
+        "rustc": "1.102.0-nightly (3ef0c22cd 2026-11-11)"
+      }
+    },
+    {
+      "name": "Carcara (Rust Alethe SMT proof checker)",
+      "identity": {
+        "repository": "ufmg-smite/carcara",
+        "revision": "7043482ea0335e4146a13449e264299fbb904e8b",
+        "version": "1.1.0"
+      }
+    },
+    {
+      "name": "cake_lpr (CakeML-verified SAT LRAT/LPR proof checker)",
+      "identity": {
+        "repository": "tanyongkiam/cake_lpr",
+        "revision": "033aad53d1733bd4b8ca41cf6f1b5fb5d84f8de2",
+        "version": "cake_lpr/v1.0.0"
+      }
+    },
+    {
+      "name": "Kani Rust Verifier (CBMC bounded model checker)",
+      "identity": {
+        "repository": "model-checking/kani",
+        "revision": "d79d5fba1ddb5f6eabb5831a670755aeb873e2a3",
+        "local_cli_version": "0.67.0"
+      }
+    },
+    {
+      "name": "Alive2 (LLVM IR translation validator / alive-tv)",
+      "identity": {
+        "repository": "AliveToolkit/alive2",
+        "revision": "2ea3344b5eab7370898189810814732bd6990e9b"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

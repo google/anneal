@@ -1,0 +1,60 @@
+{
+  "topics": [
+    "rust/static-linking",
+    "rust/musl",
+    "rustc/linking",
+    "systems/elf",
+    "security/binary-audit"
+  ],
+  "subjects": [
+    {
+      "name": "rustc",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly",
+        "llvm_version": "23.1.5"
+      }
+    },
+    {
+      "name": "cargo",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "c07ac2c4d",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "GNU C Library (glibc)",
+      "identity": {
+        "project": "glibc",
+        "version": "2.43",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "musl libc (rust-std-x86_64-unknown-linux-musl)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "target": "x86_64-unknown-linux-musl"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+      }
+    },
+    {
+      "name": "Linux kernel (x86_64)",
+      "identity": {
+        "kernel": "Linux",
+        "version": "7.1.6",
+        "architecture": "x86_64"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

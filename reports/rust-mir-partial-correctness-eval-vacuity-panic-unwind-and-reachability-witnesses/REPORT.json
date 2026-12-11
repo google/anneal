@@ -1,0 +1,42 @@
+{
+  "topics": [
+    "verification/anti-vacuity",
+    "verification/semantics",
+    "lean/kernel",
+    "rust/mir",
+    "zerocopy/verification"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 toolchain",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "con-ron external Lean 4 kernel checker",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+      }
+    },
+    {
+      "name": "Anneal MIR verification framework",
+      "identity": {
+        "repository": "google/anneal",
+        "revision": "17a3eb3c84649d1aefaef29e72c012361132d709"
+      }
+    },
+    {
+      "name": "zerocopy crate and committed Anneal specifications",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

@@ -1,0 +1,58 @@
+{
+  "topics": [
+    "lean",
+    "lean/external-checkers",
+    "lean/kernel",
+    "verification/con-ron",
+    "zerocopy/verification"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 v4.35.0 toolchain (lean, leanexport 3.1.0, leanchecker, con-ron, nanoda_bin)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "Lean 4 v4.34.1 toolchain (pinned zerocopy verification baseline)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "5045d0056413266e57c625dcd7c365b10e377c52",
+        "version": "v4.34.1"
+      }
+    },
+    {
+      "name": "con-ron (Lean v4.35.0 bundled revision)",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+      }
+    },
+    {
+      "name": "con-ron (upstream master)",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "cc268a983e189e86385df0c671c4c494a9bf8eb8"
+      }
+    },
+    {
+      "name": "nanoda_lib / nanoda_bin (Lean v4.35.0 bundled external checker)",
+      "identity": {
+        "repository": "ammkrn/nanoda_lib",
+        "revision": "3a2407216ee84a75f9e1aead6803d0578be06ae7",
+        "version": "0.4.19"
+      }
+    },
+    {
+      "name": "google/zerocopy (19 Anneal proof units under zerocopy/proofs/)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
