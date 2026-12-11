@@ -3105,4 +3105,586 @@ theorem V2_C6_danglingLocalRef_lockstep :
     exact True.intro)
   exact ⟨h_ref.1, h_ref.2.2.1, h_ref.2.1⟩
 
+/-- Underflow canary program calling
+`CoreCallOp.usizeUncheckedSub(2usize, 5)`. -/
+noncomputable def progV2_usizeUncheckedSubUb : Program :=
+  let usizeTy := MirTy.int .isize false
+  mkV2Prog {
+    identity := "v2_usize_unchecked_sub_ub"
+    argumentCount := 0
+    locals := [usizeTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .coreCall .usizeUncheckedSub
+          [.constant ⟨usizeTy, .scalar (BitVec.ofNat 128 2)⟩,
+           .constant ⟨usizeTy, .scalar (BitVec.ofNat 128 5)⟩]
+          ⟨0, []⟩ (some 1) .continue_ },
+      { statements := []
+        terminator := .return_ }
+    ]
+  }
+
+/-- Entry query for `progV2_usizeUncheckedSubUb`. -/
+noncomputable def queryV2_usizeUncheckedSubUb : Query := {
+  args := []
+  callerMem := ⟨[]⟩
+}
+
+private theorem eStateM_wrap_bind_err {ε σ α β γ : Type}
+    (W : EStateM ε σ β → EStateM ε σ β)
+    (hW : ∀ act s err s', act s = .error err s' → W act s = .error err s')
+    {X : EStateM ε σ α} {K2 : α → EStateM ε σ β} {K : β → EStateM ε σ γ}
+    {s s' : σ} {err : ε} {R : EStateM.Result ε σ γ}
+    (h : X s = .error err s') (hErr : EStateM.Result.error err s' = R) :
+    EStateM.bind (W (EStateM.bind X K2)) K s = R := by
+  have h4 : EStateM.bind X K2 s = .error err s' := by
+    dsimp only [EStateM.bind]; rw [h]
+  dsimp only [EStateM.bind]
+  rw [hW _ _ _ _ h4]
+  exact hErr
+
+private theorem step_term_hooks_err_v2 {P L E M C V : Type}
+    (hooks : Miri.Interpreter.StepHooks P L E M C V) (c : C)
+    (st stMid st' : Miri.Interpreter.StepState P L E M)
+    (frame : Miri.Interpreter.Frame P L E)
+    (bbId : BasicBlockId) (sIdx : Nat) (block : Miri.MIR.BasicBlock)
+    (err : Miri.Interpreter.StepError)
+    (h_cf : st.stack.currentFrame? = some frame)
+    (h_loc : frame.location = .mir ⟨bbId, sIdx⟩)
+    (h_bb : frame.body.basicBlocks[bbId]? = some block)
+    (h_st : block.statements[sIdx]? = none)
+    (h_bt : hooks.beforeTerminator c st = (stMid, .ok ()))
+    (h_term : hooks.terminator c block.terminator stMid = (st', .error err)) :
+    Miri.Interpreter.Step.step hooks c st = (st', .error err) := by
+  cases hooks with
+  | mk f1 f2 f3 f4 f5 f6 f7 f8 beforeTerminator terminator =>
+    dsimp only at h_bt h_term
+    dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure,
+      Pure.pure]
+    rw [h_cf]; dsimp only; rw [h_loc]; dsimp only; rw [h_bb]; dsimp only
+    rw [h_st]; dsimp only; rw [h_bt]; dsimp only; rw [h_term]
+    rfl
+
+private theorem execStep_term_err_v2 (rp : RefProg) (st stMid st' : RefMiriState)
+    (frame : Miri.Interpreter.Frame Miri.Memory.Provenance
+      Miri.Interpreter.LocalLayout Miri.Interpreter.MachineHooks.FrameExtra)
+    (bbId : BasicBlockId) (sIdx : Nat) (block : Miri.MIR.BasicBlock)
+    (err : Miri.Interpreter.StepError)
+    (h_pmd : st.machine.pendingMoveDeinit = false)
+    (h_fr : st.stack.frames = Array.mk [frame])
+    (h_loc : frame.location = .mir ⟨bbId, sIdx⟩)
+    (h_bb : frame.body.basicBlocks[bbId]? = some block)
+    (h_st : block.statements[sIdx]? = none)
+    (h_bt : (Miri.Interpreter.ExecutionMachine.stepHooks
+      (refExecutionConfigV2 rp) refLimitsV2).beforeTerminator 0 st =
+      (stMid, .ok ()))
+    (h_term : (Miri.Interpreter.ExecutionMachine.stepHooks
+      (refExecutionConfigV2 rp) refLimitsV2).terminator 0 block.terminator
+      stMid = (st', .error err)) :
+    Miri.Interpreter.ExecutionMachine.step (refExecutionConfigV2 rp)
+        refLimitsV2 0 st =
+      ({ st' with machine := { st'.machine with pendingMoveDeinit := false } },
+        .error err) := by
+  have h_cf := stack_currentFrame_single_v2 st frame h_fr
+  dsimp only [Miri.Interpreter.ExecutionMachine.step]
+  rw [refState_with_pmd_false st h_pmd]
+  rw [step_term_hooks_err_v2 _ 0 st stMid st' frame bbId sIdx block err
+    h_cf h_loc h_bb h_st h_bt h_term]
+
+private theorem evalOperand_const_v2 (rp : RefProg) (st : RefMiriState)
+    (path : Miri.Interpreter.OperandPath) (c : Miri.MIR.ConstOperand)
+    (res : Miri.Interpreter.OpTy Miri.Memory.Provenance)
+    (h_pmd : st.machine.pendingMoveDeinit = false)
+    (h_c : refEvalConstOperandV2 rp.types c st = .ok res st) :
+    (Miri.Interpreter.ExecutionMachine.callHooks
+      (refExecCfgV2 rp) refLimitsV2).evalOperandAt 0 path (.Constant c) st =
+      .ok res st := by
+  dsimp only [Miri.Interpreter.ExecutionMachine.callHooks,
+    Miri.Interpreter.ExecutionCalls.make,
+    Miri.Interpreter.OperandMachine.evalOperandAt,
+    bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure]
+  rw [refStepCfgV2_eq]
+  rw [opHooks_deinitMovedPlace_v2, ite_true_eq, eStateM_bind_ok (show
+    (modify (fun s : RefMiriState =>
+      { s with machine := { s.machine with pendingMoveDeinit := false } }) :
+      EStateM Miri.Interpreter.StepError RefMiriState Unit) st = .ok () st
+    from by
+      dsimp only [modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet]
+      rw [refState_with_pmd_false st h_pmd])]
+  rw [opHooks_constantAt_v2, h_c]
+  dsimp only
+  rw [ite_true_eq, eStateM_bind_ok (show
+    (modify (fun s : RefMiriState =>
+      { s with machine := { s.machine with pendingMoveDeinit := false } }) :
+      EStateM Miri.Interpreter.StepError RefMiriState Unit) st = .ok () st
+    from by
+      dsimp only [modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet]
+      rw [refState_with_pmd_false st h_pmd])]
+  rfl
+
+private noncomputable abbrev usSubRp : RefProg :=
+  encodeProg progV2_usizeUncheckedSubUb
+
+private noncomputable abbrev usSubCalls :=
+  Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 usSubRp) refLimitsV2
+
+private def usSubResMatch {S A : Type}
+    (motive : EStateM.Result Miri.Interpreter.StepError S A → Type)
+    (x : EStateM.Result Miri.Interpreter.StepError S A)
+    (h1 : ∀ (val : A) (s' : S), motive (.ok val s'))
+    (h2 : ∀ (err : Miri.Interpreter.StepError) (s' : S),
+      motive (.error err s')) : motive x :=
+  match x with
+  | .ok val s' => h1 val s'
+  | .error err s' => h2 err s'
+
+private theorem usSub_initFnCall_foreign_err_v2 (rp : RefProg) (st : RefMiriState)
+    (n defId : Nat) (abi : Miri.ABI.FnAbi Miri.MIR.TyId)
+    (op0 op1 : Miri.Interpreter.OpTy Miri.Memory.Provenance)
+    (dest : Miri.Interpreter.RuntimeStackPlace Miri.Memory.Provenance)
+    (ret : Option Nat) (unwind : Miri.MIR.UnwindAction)
+    (err : Miri.Interpreter.StepError)
+    (h_fi : (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+        refLimitsV2).isForeignItem ⟨.Item defId, Array.empty⟩ = EStateM.pure true)
+    (h_find : (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+        refLimitsV2).findMirOrEvalFn 0 ⟨.Item defId, Array.empty⟩ abi
+        (Array.mk [.Copy op0, .Copy op1]) dest ret
+        (if !abi.canUnwind then .Unreachable else unwind) st = .error err st) :
+    Miri.Interpreter.Call.initFnCall
+        (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp) refLimitsV2)
+        0 (n + 1)
+        ⟨.Instance ⟨.Item defId, Array.empty⟩, (), some abi,
+          Array.mk [.Copy op0, .Copy op1], false, dest, ret, unwind,
+          Array.empty⟩ st = .error err st := by
+  let calls := Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp) refLimitsV2
+  have h_dm : calls.deinitMovedPlace = true := rfl
+  have h_step : Miri.Interpreter.Call.initFnCallStep calls 0
+      ⟨.Instance ⟨.Item defId, Array.empty⟩, (), some abi,
+        Array.mk [.Copy op0, .Copy op1], false, dest, ret, unwind,
+        Array.empty⟩ st = .error err st := by
+    unfold Miri.Interpreter.Call.initFnCallStep
+    dsimp only [bind, Bind.bind, pure, Pure.pure]
+    have h_uw : Option.any (fun a => !calls.abiCanUnwind a) (some abi) =
+        !abi.canUnwind := rfl
+    rw [h_uw]
+    have h_mat : Miri.Interpreter.Call.materializeAndDeinitArgs calls 0
+        (Array.mk [.Copy op0, .Copy op1]) =
+        EStateM.pure (Array.mk [.Copy op0, .Copy op1], Array.empty) := by
+      funext s'
+      unfold Miri.Interpreter.Call.materializeAndDeinitArgs
+      simp only [← Array.any_toList]
+      rfl
+    rw [eStateM_bind_pure_fn, h_dm]
+    simp only [ite_true]
+    rw [h_fi, eStateM_bind_pure_fn]
+    simp only [ite_true]
+    rw [h_mat]
+    refine eStateM_apply_bind _ _
+      (Array.mk [(Miri.Interpreter.FnArg.Copy op0),
+        (Miri.Interpreter.FnArg.Copy op1)], Array.empty) st st ?_ ?_
+    · rfl
+    dsimp only
+    refine eStateM_wrap_bind_err _ (fun act s err' s' hh => ?_) h_find rfl
+    · change usSubResMatch
+        (fun _ => EStateM.Result Miri.Interpreter.StepError RefMiriState Unit)
+        (act s) (fun val s1 => EStateM.Result.ok val s1)
+        (fun e1 s1 =>
+          match Miri.Interpreter.Call.deallocateTempArgs calls 0
+              (Array.empty ++ Array.empty) s1 with
+          | .ok () s2 => .error e1 s2
+          | .error _ s2 => .error e1 s2) = .error err' s'
+      dsimp only [usSubResMatch]
+      rw [hh]
+      dsimp only
+      rw [Miri.Interpreter.Call.deallocateTempArgs]
+      rw [show (Array.empty ++ Array.empty :
+          Array (Miri.Memory.Pointer (Option Miri.Memory.Provenance))) =
+          Array.empty from rfl]
+      simp only [← Array.forIn_toList]
+      rfl
+  change EStateM.bind (Miri.Interpreter.Call.initFnCallStep calls 0 _) _ st = _
+  exact eStateM_bind_err h_step
+
+private theorem usSub_findMirOrEvalFn_foreign_err_v2 (rp : RefProg) (st : RefMiriState)
+    (defId : Nat) (abi : Miri.ABI.FnAbi Miri.MIR.TyId)
+    (op0 op1 : Miri.Interpreter.OpTy Miri.Memory.Provenance)
+    (dest : Miri.Interpreter.RuntimeStackPlace Miri.Memory.Provenance)
+    (ret : Option Nat) (unwind : Miri.MIR.UnwindAction)
+    (sym : String) (err : Miri.Interpreter.StepError)
+    (h_fi : (refExecutionConfigV2 rp).calls.dispatch.isForeignItem
+        ⟨.Item defId, Array.empty⟩ st = .ok true st)
+    (h_sym : (refExecutionConfigV2 rp).calls.dispatch.symbolName
+        ⟨.Item defId, Array.empty⟩ st = .ok sym st)
+    (h_emu : Miri.Interpreter.ForeignItems.emulate (refForeignHooksV2 rp.types)
+        sym abi (Array.mk [op0, op1]) dest.toRuntimePlace ret unwind st =
+      .error err st) :
+    (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+        refLimitsV2).findMirOrEvalFn 0 ⟨.Item defId, Array.empty⟩ abi
+        (Array.mk [.Copy op0, .Copy op1]) dest ret unwind st =
+      .error err st := by
+  change Miri.Interpreter.CallDispatchMachine.findMirOrEvalFn
+      (refExecutionConfigV2 rp).calls.dispatch 0 ⟨.Item defId, Array.empty⟩ abi
+      (Array.mk [.Copy op0, .Copy op1]) dest ret unwind st = .error err st
+  unfold Miri.Interpreter.CallDispatchMachine.findMirOrEvalFn
+  dsimp only [bind, Bind.bind, pure, Pure.pure]
+  rw [eStateM_bind_ok h_fi, ite_true_eq]
+  change EStateM.bind ((refExecutionConfigV2 rp).calls.dispatch.symbolName _) _ st = _
+  rw [eStateM_bind_ok h_sym]
+  rw [show (refExecutionConfigV2 rp).calls.dispatch.foreign =
+      some (EStateM.pure (refForeignHooksV2 rp.types)) from rfl]
+  dsimp only
+  have h_fs : ∀ {A : Type} (a : Miri.Interpreter.MachineHooks.M Unit RefUser A),
+      (refExecutionConfigV2 rp).calls.dispatch.foreignScope a = a := fun _ => rfl
+  rw [h_fs]
+  rw [eStateM_bind_pure_fn]
+  rw [show (Array.mk [.Copy op0, .Copy op1]).map Miri.Interpreter.FnArg.copyFnArg =
+      Array.mk [op0, op1] from by rw [List.map_toArray]; rfl]
+  first
+  | exact h_emu
+  | exact eStateM_bind_err h_emu
+
+private noncomputable def usSubCleanupMirror
+    {P S C E Other Extern FnABI ArgABI A : Type}
+    (calls : Miri.Interpreter.CallHooks P S C E Other Extern FnABI ArgABI) (c : C)
+    (tempAllocs : Array (Miri.Memory.Pointer (Option P)))
+    (action : Miri.Interpreter.CallM S A) : Miri.Interpreter.CallM S A := fun s =>
+  match action s with
+  | .ok val s' => .ok val s'
+  | .error err s' =>
+    match Miri.Interpreter.Call.deallocateTempArgs calls c tempAllocs s' with
+    | .ok () s'' => .error err s''
+    | .error _ s'' => .error err s''
+
+private theorem usSubCleanupMirror_ok
+    {P S C E Other Extern FnABI ArgABI A : Type}
+    (calls : Miri.Interpreter.CallHooks P S C E Other Extern FnABI ArgABI) (c : C)
+    (tempAllocs : Array (Miri.Memory.Pointer (Option P)))
+    (action : Miri.Interpreter.CallM S A) (s s' : S) (val : A)
+    (h_act : action s = .ok val s') :
+    usSubCleanupMirror calls c tempAllocs action s = .ok val s' := by
+  dsimp only [usSubCleanupMirror]
+  rw [h_act]
+
+private noncomputable def usSubCalleeLoop
+    (calls : Miri.Interpreter.CallHooks Miri.Memory.Provenance
+      (Miri.Interpreter.MachineHooks.State Unit RefUser) Choice
+      Miri.Interpreter.MachineHooks.FrameExtra Unit Unit
+      (Miri.ABI.FnAbi Miri.MIR.TyId) (Miri.ABI.ArgAbi Miri.MIR.TyId))
+    (c : Choice) (argsArr : Array Miri.MIR.SpannedOperand)
+    (range : List Nat)
+    (acc : Array (Miri.Interpreter.FnArg Miri.Memory.Provenance)) :
+    Miri.Interpreter.CallM (Miri.Interpreter.MachineHooks.State Unit RefUser)
+      (Array (Miri.Memory.Pointer (Option Miri.Memory.Provenance)) ×
+        Array (Miri.Interpreter.FnArg Miri.Memory.Provenance)) :=
+  forIn range ((List.toArray [] : Array (Miri.Memory.Pointer (Option Miri.Memory.Provenance))), acc)
+    (fun index __s =>
+      match argsArr[index]? with
+      | some arg =>
+        EStateM.bind
+          (usSubCleanupMirror calls c __s.fst
+            (Miri.Interpreter.Call.evalFnCallArgumentAt calls c arg.operand true
+              (Miri.Interpreter.OperandPath.argument index)))
+          fun fnArg =>
+          match fnArg with
+          | .InPlace _ (some { op := .indirect tmpMplace, layout := _ }) =>
+            pure (ForInStep.yield (__s.fst.push tmpMplace.ptr, __s.snd.push fnArg))
+          | .InPlace _ _ =>
+            pure (ForInStep.yield (__s.fst, __s.snd.push fnArg))
+          | .Copy _ =>
+            pure (ForInStep.yield (__s.fst, __s.snd.push fnArg))
+      | none =>
+        EStateM.bind
+          (usSubCleanupMirror calls c __s.fst
+            (throw (Miri.Interpreter.StepError.invalidProgram "missing source call argument") :
+              Miri.Interpreter.CallM (Miri.Interpreter.MachineHooks.State Unit RefUser) Unit))
+          fun _ =>
+        pure (ForInStep.yield (__s.fst, __s.snd)))
+
+private theorem usSub_evalCallTerm2_err_v2 (rp : RefProg) (st : RefMiriState)
+    (term : Miri.MIR.Terminator) (defId idx : Nat)
+    (frame : Miri.Interpreter.Frame Miri.Memory.Provenance
+      Miri.Interpreter.LocalLayout Miri.Interpreter.MachineHooks.FrameExtra)
+    (fnC c0 c1 : Miri.MIR.ConstOperand) (dest : Miri.MIR.Place)
+    (op0 op1 : Miri.Interpreter.OpTy Miri.Memory.Provenance)
+    (abi : Miri.ABI.FnAbi Miri.MIR.TyId)
+    (destStack : Miri.Interpreter.RuntimeStackPlace Miri.Memory.Provenance)
+    (ret : Option Nat) (unwind : Miri.MIR.UnwindAction)
+    (err : Miri.Interpreter.StepError)
+    (h_kind : term.kind = .Call (.Constant fnC)
+      (Array.mk [⟨⟨0⟩, .Constant c0⟩, ⟨⟨0⟩, .Constant c1⟩]) dest ret unwind
+      .Normal ⟨0⟩)
+    (h_fidx : (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+        refLimitsV2).frameIndex st = .ok idx st)
+    (h_gf : (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+        refLimitsV2).getFrame st = .ok frame st)
+    (h_ep : (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+        refLimitsV2).evalPlace 0 dest false st = .ok destStack st)
+    (h_ecal : Miri.Interpreter.Call.evalCalleeAndArgs
+        (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+          refLimitsV2) 0 (.Constant fnC)
+        (Array.mk [⟨⟨0⟩, .Constant c0⟩, ⟨⟨0⟩, .Constant c1⟩]) dest st =
+      .ok ⟨.Instance ⟨.Item defId, Array.empty⟩,
+        Array.mk [.Copy op0, .Copy op1], (), some abi, false, Array.empty⟩ st)
+    (h_ic : Miri.Interpreter.Call.initFnCall
+        (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+          refLimitsV2) 0 16
+        ⟨.Instance ⟨.Item defId, Array.empty⟩, (), some abi,
+          Array.mk [.Copy op0, .Copy op1], false, destStack, ret,
+          (if abi.canUnwind then unwind else .Unreachable), Array.empty⟩ st =
+      .error err st) :
+    Miri.Interpreter.Call.evalCallTerminator
+        (Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp)
+          refLimitsV2) 0 16 term st = .error err st := by
+  let calls := Miri.Interpreter.ExecutionMachine.callHooks (refExecCfgV2 rp) refLimitsV2
+  unfold Miri.Interpreter.Call.evalCallTerminator
+  dsimp only [bind, Bind.bind, pure, Pure.pure]
+  rw [h_kind]
+  dsimp only
+  change EStateM.bind calls.frameIndex _ st = _
+  rw [eStateM_bind_ok h_fidx]
+  change EStateM.bind calls.getFrame _ st = _
+  rw [eStateM_bind_ok h_gf]
+  change EStateM.bind (calls.evalPlace 0 dest false) _ st = _
+  rw [eStateM_bind_ok h_ep]
+  change EStateM.bind (Miri.Interpreter.Call.evalCalleeAndArgs calls 0 _ _ _) _ st = _
+  rw [eStateM_bind_ok h_ecal]
+  have h_uw : Option.any calls.abiCanUnwind (some abi) = abi.canUnwind := rfl
+  rw [h_uw]
+  exact eStateM_bind_err h_ic
+
+/-- Underflow in `CoreCallOp.usizeUncheckedSub` (`2usize.unchecked_sub(5)`)
+faults with `.undefined` in `evalStepV2` and with `.ub` (`undefinedBehavior`)
+in `ProfileV2RefMachine`. -/
+theorem V2_usizeUncheckedSub_lockstep :
+    ReachesResultV2 progV2_usizeUncheckedSubUb queryV2_usizeUncheckedSubUb
+        (.fault .undefined) ∧
+    ¬ ReachesResultV2 progV2_usizeUncheckedSubUb queryV2_usizeUncheckedSubUb
+        (.fault .unsupported) ∧
+    ¬ WellFormedV2 progV2_usizeUncheckedSubUb queryV2_usizeUncheckedSubUb ∧
+    (∃ ms, RefReachesOutcomeV2 (encodeProg progV2_usizeUncheckedSubUb)
+        queryV2_usizeUncheckedSubUb ms .ub) ∧
+    (∀ ms, ¬ RefReachesOutcomeV2 (encodeProg progV2_usizeUncheckedSubUb)
+        queryV2_usizeUncheckedSubUb ms .blocked) ∧
+    ¬ RefWellFormedV2 (encodeProg progV2_usizeUncheckedSubUb)
+        queryV2_usizeUncheckedSubUb := by
+  let ⟨h_f, h_excl, _, _, h_nwf⟩ :=
+    fault_and_exclusive_of_execFaultV2 (p := progV2_usizeUncheckedSubUb)
+      (q := queryV2_usizeUncheckedSubUb) (fuel := 2) (expected := .undefined) rfl
+  refine ⟨h_f, h_excl .unsupported (fun h => FaultKind.noConfusion h), h_nwf, ?_⟩
+  let rp := usSubRp
+  let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
+  let usizeTy := MirTy.int .isize false
+  let usizeLay := refLocalLayoutForTyV2 rp.types usizeTy
+  let ⟨rawRet, h_raw, _, _, _, _, _, _, _, _, _, _⟩ :=
+    refTryNew_spec_v2 (Miri.ABI.Size.ofBytes 8) ⟨3⟩ 8 rfl rfl
+  let mem0 : RefMiriMem :=
+    ({ (Miri.Memory.MemoryState.empty : RefMiriMem) with
+        nextAllocId := 2
+        live := Array.mk [(retAllocIdV2, ⟨.stack, rawRet.withExtra
+          (Miri.TreeBorrows.BorrowTree.new Miri.Memory.BorTag.one
+            (Miri.ABI.Size.ofBytes 8))⟩)] }).setIssuedIds
+      (Array.mk [retAllocIdV2])
+  let frame0 := mkRefMiriFrameV2 rp.types 0 rbody 0 0
+    [⟨.live (.immediate .uninit), some usizeLay⟩]
+    ⟨retMemPlaceV2, usizeLay⟩
+  let m0 := mkRefMiriState frame0 mem0 refInitControl ⟨[]⟩
+  have h_icm : refInitCallerMemoryV2 rp.types ⟨[]⟩ usizeTy =
+      .ok (mem0, ⟨retMemPlaceV2, usizeLay⟩) := by
+    dsimp only [refInitCallerMemoryV2, refOwnLayoutFitsU64V2, Bool.not_true,
+      ite_false]
+    rw [show usizeLay.layout.size = Miri.ABI.Size.ofBytes 8 from rfl,
+      show usizeLay.layout.align.abi = (⟨3⟩ : Miri.ABI.Align) from rfl, h_raw]
+    rfl
+  have h_init : ∀ ms : Nat, initRefStateV2 rp queryV2_usizeUncheckedSubUb ms =
+      .ok { miri := m0, retTy := usizeTy, retPlace := ⟨retMemPlaceV2, usizeLay⟩,
+            stepsExecuted := 0, maxSteps := ms } := fun ms =>
+    initRefStateV2_ok_v2 rp queryV2_usizeUncheckedSubUb ms rbody
+      [usizeTy] usizeTy mem0 mem0 ⟨retMemPlaceV2, usizeLay⟩
+      [⟨.live (.immediate .uninit), some usizeLay⟩]
+      rfl rfl rfl rfl rfl rfl rfl rfl h_icm rfl rfl rfl
+  let stMid : RefMiriState := { m0 with
+    machine := { m0.machine with
+      user := { m0.machine.user with control := advanceRefControl refInitControl } } }
+  have h_bt := beforeTerminator_initCtrl_v2 rp m0 rfl rfl
+  let calls := usSubCalls
+  let block := toMiriBasicBlockV2 rp.types
+    (@GetElem.getElem _ Nat _ _ _ rbody.basicBlocks 0 (by decide))
+  let msg := "usize::unchecked_sub underflow"
+  let sc2 : Miri.Memory.Scalar Miri.Memory.Provenance :=
+    .fromScalarInt (miriScalar .isize 2)
+  let sc5 : Miri.Memory.Scalar Miri.Memory.Provenance :=
+    .fromScalarInt (miriScalar .isize 5)
+  let op0 : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
+    ⟨.immediate (.scalar sc2), usizeLay⟩
+  let op1 : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
+    ⟨.immediate (.scalar sc5), usizeLay⟩
+  let destStack : Miri.Interpreter.RuntimeStackPlace Miri.Memory.Provenance :=
+    .frameLocal 0 0 none usizeLay frame0.localsIdentity
+  let destPlace := destStack.toRuntimePlace
+  let argAbi : Miri.ABI.ArgAbi Miri.MIR.TyId :=
+    ⟨usizeLay, .Direct Miri.ABI.ArgAttributes.new⟩
+  let abiSub : Miri.ABI.FnAbi Miri.MIR.TyId :=
+    ⟨Array.mk [argAbi, argAbi], argAbi, false, 2, .Rust, false⟩
+  have h_emu : Miri.Interpreter.ForeignItems.emulate
+      (refForeignHooksV2 rp.types) "__anneal_core_usize_unchecked_sub" abiSub
+      (Array.mk [op0, op1]) destPlace (some 1) .Unreachable stMid =
+      .error (.undefinedBehavior msg) stMid := by
+    unfold Miri.Interpreter.ForeignItems.emulate
+      Miri.Interpreter.ForeignItems.inner
+    simp only [← Array.contains_toList]
+    rfl
+  have h_call_err : Miri.Interpreter.Call.evalCallTerminator calls 0
+      refLimitsV2.callDispatch block.terminator stMid =
+      .error (.undefinedBehavior msg) stMid := by
+    let fnC : Miri.MIR.ConstOperand :=
+      ⟨⟨0⟩, none, .Val .ZeroSized (refCoreCallTyBase rp.types + 3)⟩
+    let c0 : Miri.MIR.ConstOperand :=
+      ⟨⟨0⟩, none, .Val (.Scalar (.Int 2 16)) (canonicalTyId rp.types 0)⟩
+    let c1 : Miri.MIR.ConstOperand :=
+      ⟨⟨0⟩, none, .Val (.Scalar (.Int 5 16)) (canonicalTyId rp.types 0)⟩
+    have h_fn_op : calls.evalOperandAt 0 (.instruction "function") (.Constant fnC)
+        stMid = .ok ⟨.immediate .uninit,
+          ⟨refCoreCallTyBase rp.types + 3, refUnitLayoutDataV2⟩⟩ stMid :=
+      evalOperand_const_v2 rp stMid (.instruction "function") fnC _ rfl rfl
+    have h_arg0 : calls.evalOperandAt 0 (.argument 0) (.Constant c0) stMid =
+        .ok op0 stMid := by
+      refine evalOperand_const_v2 rp stMid (.argument 0) c0 op0 rfl ?_
+      exact refEvalConst_int_v2 rp.types stMid .isize false 2 0
+        (miriScalar .isize (BitVec.ofNat 128 2)) rfl
+        (by rw [tryFromUInt_eq_miriScalar .isize]; rfl)
+    have h_arg1 : calls.evalOperandAt 0 (.argument 1) (.Constant c1) stMid =
+        .ok op1 stMid := by
+      refine evalOperand_const_v2 rp stMid (.argument 1) c1 op1 rfl ?_
+      exact refEvalConst_int_v2 rp.types stMid .isize false 5 0
+        (miriScalar .isize (BitVec.ofNat 128 5)) rfl
+        (by rw [tryFromUInt_eq_miriScalar .isize]; rfl)
+    have h_ecal : Miri.Interpreter.Call.evalCalleeAndArgs calls 0
+        (.Constant fnC)
+        (Array.mk [⟨⟨0⟩, .Constant c0⟩, ⟨⟨0⟩, .Constant c1⟩])
+        ⟨0, Array.empty⟩ stMid =
+      .ok ⟨.Instance ⟨.Item 3, Array.empty⟩,
+        Array.mk [.Copy op0, .Copy op1], (), some abiSub, false,
+        Array.empty⟩ stMid := by
+      have h_dm : calls.deinitMovedPlace = true := rfl
+      have h_el0 : (Array.mk [⟨⟨0⟩, Miri.MIR.Operand.Constant c0⟩,
+          ⟨⟨0⟩, Miri.MIR.Operand.Constant c1⟩] :
+          Array Miri.MIR.SpannedOperand)[0]? =
+          some ⟨⟨0⟩, .Constant c0⟩ := rfl
+      have h_el1 : (Array.mk [⟨⟨0⟩, Miri.MIR.Operand.Constant c0⟩,
+          ⟨⟨0⟩, Miri.MIR.Operand.Constant c1⟩] :
+          Array Miri.MIR.SpannedOperand)[1]? =
+          some ⟨⟨0⟩, .Constant c1⟩ := rfl
+      unfold Miri.Interpreter.Call.evalCalleeAndArgs
+        Miri.Interpreter.Call.moveDefinitelyDisjoint
+      dsimp only [bind, Bind.bind, pure, Pure.pure]
+      simp only [← Array.any_toList, ← Array.contains_toList]
+      rw [h_dm]
+      simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.and_false,
+        ite_false_eq]
+      change EStateM.bind (calls.evalOperandAt 0 (.instruction "function")
+        (.Constant fnC)) _ stMid = _
+      rw [eStateM_bind_ok h_fn_op, Std.Legacy.Range.forIn_eq_forIn_range']
+      rw [show (Array.mk [⟨⟨0⟩, .Constant c0⟩, ⟨⟨0⟩, .Constant c1⟩] :
+          Array Miri.MIR.SpannedOperand).size = 2 from rfl]
+      dsimp only [Std.Legacy.Range.size]
+      rw [show HDiv.hDiv (2 - 0 + 1 - 1) 1 = 2 from rfl,
+        show List.range' 0 2 1 = [0, 1] from rfl]
+      change EStateM.bind (usSubCalleeLoop calls 0
+          (Array.mk [⟨⟨0⟩, .Constant c0⟩, ⟨⟨0⟩, .Constant c1⟩]) [0, 1]
+          (List.toArray [])) _ stMid = _
+      dsimp only [usSubCalleeLoop, forIn, forIn', List.forIn', List.forIn'.loop,
+        bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure]
+      rw [h_el0]
+      dsimp only
+      have h_cl0 : usSubCleanupMirror calls 0 (List.toArray [])
+          (Miri.Interpreter.Call.evalFnCallArgumentAt calls 0
+            (Miri.MIR.Operand.Constant c0) true
+            (Miri.Interpreter.OperandPath.argument 0)) stMid =
+          .ok (.Copy op0) stMid := by
+        refine usSubCleanupMirror_ok calls 0 (List.toArray []) _ stMid stMid _ ?_
+        dsimp only [Miri.Interpreter.Call.evalFnCallArgumentAt,
+          bind, Bind.bind, pure, Pure.pure]
+        rw [eStateM_bind_ok h_arg0]
+        rfl
+      rw [eStateM_bind_ok h_cl0]
+      dsimp only [EStateM.pure]
+      rw [h_el1]
+      dsimp only
+      have h_cl1 : usSubCleanupMirror calls 0 (List.toArray [])
+          (Miri.Interpreter.Call.evalFnCallArgumentAt calls 0
+            (Miri.MIR.Operand.Constant c1) true
+            (Miri.Interpreter.OperandPath.argument 1)) stMid =
+          .ok (.Copy op1) stMid := by
+        refine usSubCleanupMirror_ok calls 0 (List.toArray []) _ stMid stMid _ ?_
+        dsimp only [Miri.Interpreter.Call.evalFnCallArgumentAt,
+          bind, Bind.bind, pure, Pure.pure]
+        rw [eStateM_bind_ok h_arg1]
+        rfl
+      dsimp only [EStateM.bind]
+      rw [h_cl1]
+      rfl
+    have h_fi : calls.isForeignItem ⟨.Item 3, Array.empty⟩ = EStateM.pure true := by
+      funext s'; rfl
+    have h_find : calls.findMirOrEvalFn 0 ⟨.Item 3, Array.empty⟩ abiSub
+        (Array.mk [.Copy op0, .Copy op1]) destStack (some 1)
+        (if !abiSub.canUnwind then .Unreachable else
+          (if abiSub.canUnwind then .Continue else .Unreachable)) stMid =
+        .error (.undefinedBehavior msg) stMid :=
+      usSub_findMirOrEvalFn_foreign_err_v2 rp stMid 3 abiSub op0 op1 destStack
+        (some 1) (if !abiSub.canUnwind then .Unreachable else
+          (if abiSub.canUnwind then .Continue else .Unreachable))
+        "__anneal_core_usize_unchecked_sub" (.undefinedBehavior msg) rfl rfl
+        h_emu
+    have h_init_call := usSub_initFnCall_foreign_err_v2 rp stMid 15 3 abiSub
+      op0 op1 destStack (some 1) (if abiSub.canUnwind then .Continue else .Unreachable)
+      (.undefinedBehavior msg) h_fi h_find
+    rw [show refLimitsV2.callDispatch = 16 from rfl]
+    exact usSub_evalCallTerm2_err_v2 rp stMid block.terminator 3 0
+      frame0 fnC c0 c1 ⟨0, Array.empty⟩
+      op0 op1 abiSub destStack (some 1) .Continue (.undefinedBehavior msg)
+      rfl rfl rfl rfl h_ecal h_init_call
+  have h_term : (Miri.Interpreter.ExecutionMachine.stepHooks
+      (refExecutionConfigV2 rp) refLimitsV2).terminator 0 block.terminator
+      stMid = (stMid, .error (.undefinedBehavior msg)) := by
+    have h_run : Miri.Interpreter.MachineHooks.run
+        (Miri.Interpreter.Call.evalCallTerminator calls 0
+          refLimitsV2.callDispatch block.terminator) stMid =
+        (stMid, .error (.undefinedBehavior msg)) := by
+      dsimp only [Miri.Interpreter.MachineHooks.run, Miri.Interpreter.Call.run]
+      rw [h_call_err]
+    change (match Miri.Interpreter.MachineHooks.run
+        (Miri.Interpreter.Call.evalCallTerminator calls 0
+          refLimitsV2.callDispatch block.terminator) stMid with
+      | (state, result) =>
+        match result with
+        | Except.error error => (state, Except.error error)
+        | Except.ok () =>
+          if ((some 1).isSome &&
+              state.stack.frames.size == stMid.stack.frames.size &&
+              state.stack.currentFrame?.map Miri.Interpreter.Frame.location ==
+                stMid.stack.currentFrame?.map Miri.Interpreter.Frame.location) =
+              true then
+            (state, Except.error (Miri.Interpreter.StepError.invalidProgram
+              "evaluating this call made no progress"))
+          else (state, Except.ok ())) = _
+    rw [h_run]
+  have h_s : Miri.Interpreter.ExecutionMachine.step (refExecutionConfigV2 rp)
+      refLimitsV2 0 m0 = (stMid, .error (.undefinedBehavior msg)) := by
+    have h_raw_step := execStep_term_err_v2 rp m0 stMid stMid frame0 0 0 block
+      (.undefinedBehavior msg) rfl rfl rfl rfl rfl h_bt h_term
+    rw [refState_with_pmd_false stMid rfl] at h_raw_step
+    exact h_raw_step
+  have h_exec : refCoreExecV2 rp usizeTy ⟨retMemPlaceV2, usizeLay⟩ (fun _ => False)
+      True False 1 m0 := by
+    dsimp only [refCoreExecV2]
+    change (match evalRefCoreV2 rp usizeTy ⟨retMemPlaceV2, usizeLay⟩ m0 with
+      | .running miri' => refCoreExecV2 rp usizeTy ⟨retMemPlaceV2, usizeLay⟩
+          (fun _ => False) True False 0 miri'
+      | .returned _ => False | .ub => True | .blocked => False)
+    dsimp only [evalRefCoreV2]
+    rw [h_s]
+    exact True.intro
+  let ⟨h1, h2, h3, _, _⟩ := ref_ub_of_coreExec h_init h_exec
+  exact ⟨h1, h3, h2⟩
+
 end Anneal.MirCorrespondence
