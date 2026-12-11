@@ -26790,6 +26790,55 @@
         "verification"
       ]
     },
+    "cargo-package-rewrites-install-locked-and-env-ldpreload": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "cargo_sha256": "84d55d77232a921da96bcf2e1f78532ef5c5221803aae4448d9e220d48ebd808",
+            "repository": "rust-lang/cargo",
+            "revision": "3acc79c0c841844675bc53a605922dbfc441e750",
+            "version": "1.100.0"
+          },
+          "name": "Cargo 1.100.0"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+            "rustc_sha256": "5073422953727c9427a76b7fce03aa9404da46315e5a1e4965389512a41e8db0",
+            "version": "1.100.0"
+          },
+          "name": "rustc 1.100.0"
+        },
+        {
+          "identity": {
+            "cargo_sha256": "52959e2876ba1c6329a37407179f14bdb06175698585a78fc8c8d1e4c5bfcd5e",
+            "repository": "rust-lang/cargo",
+            "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "version": "1.102.0-nightly"
+          },
+          "name": "Cargo 1.102.0-nightly"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "rustc_sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc 1.102.0-nightly"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/config",
+        "cargo/install",
+        "cargo/package",
+        "rustc",
+        "security"
+      ]
+    },
     "cargo-phase1-out-dir-landlock-trampoline-and-procmacro-isolation": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -69106,6 +69155,59 @@
         "lean/external-checkers",
         "lean/module-system",
         "verification/tcb"
+      ]
+    },
+    "lean4-v435-16prim-checker-matrix-and-prelude-closures": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "lean_sha256": "bf8d54e4714cc4b03d3f6bb34c83b7202b87e49c8bfcbff6895c085bb90ceb38",
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0"
+        },
+        {
+          "identity": {
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec",
+            "toolchain": "leanprover/lean4:v4.35.0"
+          },
+          "name": "con-ron (Lean v4.35.0 toolchain)"
+        },
+        {
+          "identity": {
+            "sha256": "cbf13950fc4a48f635a0beceeb5ed32dd82568b870cfd081b6391c1f2cf02ba5",
+            "toolchain": "leanprover/lean4:v4.35.0",
+            "version": "0.4.19"
+          },
+          "name": "nanoda_bin 0.4.19 (Lean v4.35.0 toolchain)"
+        },
+        {
+          "identity": {
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "sha256": "baaec030a70c78562ced2c75866ab0d2410e81ce680b835179ed16570ad5ef97",
+            "toolchain": "leanprover/lean4:v4.35.0"
+          },
+          "name": "lean4lean (Lean v4.35.0 toolchain)"
+        },
+        {
+          "identity": {
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "sha256": "ca74d1e9a856149ed05acb600d8931a574dd9f465745beeaf93e3de7b7cbe274",
+            "toolchain": "leanprover/lean4:v4.35.0"
+          },
+          "name": "leanchecker-paranoid (Lean v4.35.0 toolchain)"
+        }
+      ],
+      "topics": [
+        "lean",
+        "lean/external-checkers",
+        "lean/lean4",
+        "security",
+        "verification"
       ]
     },
     "lean4-v435-comparator-peeled-anti-vacuity-unicode-and-typeclass-audit": {
