@@ -1,0 +1,56 @@
+{
+  "topics": [
+    "rustc",
+    "rustc/mir",
+    "cargo",
+    "cargo/security",
+    "lean",
+    "lean/kernel",
+    "lean/export",
+    "vcs",
+    "security/supply-chain",
+    "security/confinement",
+    "verification/tcb",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustc and cargo nightly-2026-11-25 (1.102.0-nightly)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "Lean 4 v4.35.0, leanexport 3.1.0, con-ron, and nanoda_bin 0.4.19",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "4.35.0"
+      }
+    },
+    {
+      "name": "Git 2.56.1",
+      "identity": {
+        "repository": "git/git",
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "GNU tar 1.35, Python 3.13.18 tarfile, and libzstd 1.5.7",
+      "identity": {
+        "artifact": "tar-1.35+python-3.13.18+libzstd-1.5.7",
+        "version": "tar 1.35 / Python 3.13.18 / libzstd 1.5.7"
+      }
+    },
+    {
+      "name": "google/zerocopy 0.8.66",
+      "identity": {
+        "repository": "google/zerocopy",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
