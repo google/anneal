@@ -1286,10 +1286,10 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
         // (`ir::UnwindAction`, without the upstream terminate reason) rather
         // than a fixed `continue_`.
         Terminator::Assert { cond, expected, msg, target, unwind } => format!(
-            "(Trusted.MirAst.TerminatorKind.assert {} {expected} {} {target} Trusted.MirAst.UnwindAction.{})",
+            "(Trusted.MirAst.TerminatorKind.assert {} {expected} {} {target} {})",
             operand_at(tys, cond, indent + 2),
             assert_kind(*msg),
-            unwind.lean_name(),
+            unwind.lean_expr(),
         ),
         Terminator::CoreCall { op, args, dst, target, unwind } => {
             let target_str = match target {
@@ -1298,20 +1298,21 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
             };
             format!(
                 "(Trusted.MirAst.TerminatorKind.coreCall {} {} {} \
-                 {target_str} Trusted.MirAst.UnwindAction.{})",
+                 {target_str} {})",
                 core_call_op(tys, op, indent + 2),
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 place_at(tys, dst, indent + 2),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
         Terminator::Drop { place, target, unwind } => format!(
-            "(Trusted.MirAst.TerminatorKind.drop {} {target} Trusted.MirAst.UnwindAction.{})",
+            "(Trusted.MirAst.TerminatorKind.drop {} {target} {})",
             place_at(tys, place, indent + 2),
-            unwind.lean_name(),
+            unwind.lean_expr(),
         ),
         Terminator::Ret => "Trusted.MirAst.TerminatorKind.return_".into(),
         Terminator::Unreachable => "Trusted.MirAst.TerminatorKind.unreachable".into(),
+        Terminator::UnwindResume => "Trusted.MirAst.TerminatorKind.unwindResume".into(),
         Terminator::Unsupported => "Trusted.MirAst.TerminatorKind.unsupported".into(),
         Terminator::Call { callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
@@ -1321,10 +1322,10 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
         Terminator::CallNe { eq_callee, args, dst, target, unwind } => {
@@ -1335,10 +1336,10 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
         Terminator::CallVia { via, callee, args, dst, target, unwind } => {
@@ -1361,10 +1362,10 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
         Terminator::VtableCall { trait_id, slot_idx, args, dst, target, unwind } => {
@@ -1376,10 +1377,10 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
         Terminator::CallIndirect { func, args, dst, target, unwind } => {
@@ -1390,11 +1391,11 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 operand_at(tys, func, indent + 2),
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
         Terminator::SysrootCall { op, args, dst, target, unwind } => {
@@ -1405,13 +1406,13 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 sysroot_num_kind(op.kind),
                 op.ty.width.lean_name(),
                 op.ty.signed,
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
     }
@@ -1474,10 +1475,11 @@ fn block_at(tys: &TyDefs, block: &ir::Block, block_indent: usize) -> String {
         "({{\n\
          {bf_pad}statements := {},\n\
          {bf_pad}terminator := {},\n\
-         {bf_pad}cleanup := false\n\
+         {bf_pad}cleanup := {}\n\
          {bc_pad}}} : Trusted.MirAst.BasicBlock)",
         list_pretty(&block.statements, bf_col, |v, i| statement_at(tys, v, i)),
-        terminator_at(tys, &block.terminator, bf_col)
+        terminator_at(tys, &block.terminator, bf_col),
+        block.cleanup
     )
 }
 
@@ -1961,7 +1963,7 @@ mod tests {
             0,
             false,
             vec![Ty::Unit, node.clone(), outer, node],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::f".into(),
         )
         .unwrap();
@@ -2014,6 +2016,7 @@ mod tests {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::unit_fn".into(),
         )
@@ -2070,6 +2073,7 @@ mod tests {
                     vec![Block {
                         statements: vec![Statement::Nop; if i == 0 { 70 } else { 0 }],
                         terminator: Terminator::Ret,
+                        cleanup: false,
                     }],
                     format!("rust-path-v1::fn_{i}"),
                 )
@@ -2095,9 +2099,9 @@ mod tests {
 
     fn goto_chain(identity: &str, len: u32) -> Body {
         let mut blocks: Vec<Block> = (1..len)
-            .map(|next| Block { statements: vec![], terminator: Terminator::Goto { block: next } })
+            .map(|next| Block { statements: vec![], terminator: Terminator::Goto { block: next }, cleanup: false })
             .collect();
-        blocks.push(Block { statements: vec![], terminator: Terminator::Ret });
+        blocks.push(Block { statements: vec![], terminator: Terminator::Ret, cleanup: false });
         Body::try_new(0, false, vec![Ty::Unit], blocks, identity.into()).unwrap()
     }
 
@@ -2212,8 +2216,9 @@ mod tests {
                         targets,
                         otherwise: 1,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             format!("rust-path-v1::{}", "f".repeat(86)),
         )
@@ -2226,7 +2231,7 @@ mod tests {
                     0,
                     false,
                     vec![Ty::Unit],
-                    vec![Block { statements: vec![], terminator: Terminator::Ret }],
+                    vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
                     format!("rust-path-v1::fn_{i}"),
                 )
                 .unwrap(),
@@ -2296,8 +2301,9 @@ mod tests {
                         targets: vec![(0, 1), (1, 1)],
                         otherwise: 1,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "rust-path-v1::multi_block_secret_fn".into(),
         )
@@ -2306,7 +2312,7 @@ mod tests {
             0,
             false,
             vec![Ty::Unit],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::helper_fn".into(),
         )
         .unwrap();
@@ -2349,7 +2355,7 @@ mod tests {
             0,
             false,
             vec![Ty::Never],
-            vec![Block { statements: vec![], terminator: Terminator::Unsupported }],
+            vec![Block { statements: vec![], terminator: Terminator::Unsupported, cleanup: false }],
             "rust-path-v1::div_call".into(),
         )
         .unwrap();
@@ -2373,6 +2379,7 @@ mod tests {
             vec![Block {
                 statements: vec![Statement::PlaceMention { local: 1 }, Statement::Nop],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::place_mention_nop".into(),
         )
@@ -2398,6 +2405,7 @@ mod tests {
                     value: Rvalue::Use { operand: Operand::Copy { local: 1 }, with_retag: false },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::portable".into(),
         )
@@ -2431,6 +2439,7 @@ mod tests {
                     place: Place { local: 1, projection: vec![PlaceElem::Deref] },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::place_mention_place".into(),
         )

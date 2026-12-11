@@ -11,20 +11,24 @@
 guard_id = "extract_unwind_action_cleanup_requires_erased_target"
 target_file = "trusted/rustc-capture/src/extract/drops.rs"
 mode = "unit"
-description = "unwind_action refuses UnwindAction::Cleanup unless the target is a validated erased cleanup block"
+description = "unwind_action refuses UnwindAction::Cleanup unless mode admits the validated cleanup target"
 anchor = """
-        mir::UnwindAction::Cleanup(target) => {
-            if erased_cleanup_blocks.is_some_and(|blocks| {
-                blocks.get(target.as_usize()).copied().unwrap_or(false)
-            }) {
+        mir::UnwindAction::Cleanup(target) => match mode {
+            UnwindMode::EraseDeadCleanup(blocks)
+                if blocks.get(target.as_usize()).copied().unwrap_or(false) =>
+            {
                 Ok(ir::UnwindAction::Unreachable)
-            } else {
-                Err(format!("cleanup unwinds on {what} are unsupported"))
             }
-        }"""
+            UnwindMode::LiveCleanup(blocks)
+                if blocks.get(target.as_usize()).copied().unwrap_or(false) =>
+            {
+                Ok(ir::UnwindAction::Cleanup { block: target.as_u32() })
+            }
+            _ => Err(format!("cleanup unwinds on {what} are unsupported")),
+        },"""
 replacement = """
         mir::UnwindAction::Cleanup(_) => {
-            let _ = (what, erased_cleanup_blocks);
+            let _ = (what, mode);
             Ok(ir::UnwindAction::Unreachable)
         }"""
 unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_variants_and_refuse_others"
@@ -35,10 +39,18 @@ target_file = "trusted/rustc-capture/src/extract/drops.rs"
 mode = "unit"
 description = "validate_dead_cleanup_blocks refuses a cleanup entry block bb0"
 anchor = """
+pub(crate) fn validate_dead_cleanup_blocks(
+    basic_blocks: &IndexSlice<mir::BasicBlock, mir::BasicBlockData<'_>>,
+) -> Result<Vec<bool>> {
+    let cleanup_blocks: Vec<bool> = basic_blocks.iter().map(|block| block.is_cleanup).collect();
     if cleanup_blocks.first().copied().unwrap_or(false) {
         return Err("cleanup entry block bb0 is unsupported".into());
     }"""
 replacement = """
+pub(crate) fn validate_dead_cleanup_blocks(
+    basic_blocks: &IndexSlice<mir::BasicBlock, mir::BasicBlockData<'_>>,
+) -> Result<Vec<bool>> {
+    let cleanup_blocks: Vec<bool> = basic_blocks.iter().map(|block| block.is_cleanup).collect();
     if false && cleanup_blocks.first().copied().unwrap_or(false) {
         return Err("cleanup entry block bb0 is unsupported".into());
     }"""
@@ -85,30 +97,50 @@ replacement = """
 unit_test_name = "extract::tests::lower_validated_drop_terminator_preserves_needs_drop_and_elides_noop"
 
 [[guards]]
-guard_id = "extract_drop_user_dtor_requires_panic_abort"
+guard_id = "extract_validate_unwind_cleanup_rejects_boundary_crossing"
 target_file = "trusted/rustc-capture/src/extract/drops.rs"
 mode = "unit"
-description = "elaborate_drop refuses live user Drop glue under -Cpanic=unwind before descending into fields"
+description = "validate_unwind_cleanup_blocks refuses normal edges crossing the cleanup boundary"
 anchor = """
-    // Any live user `Drop` impl requires `-Cpanic=abort` (`T2-20c`: unwind).
-    if drop_tree_has_user_dtor(tcx, typing_env, t, &mut Vec::new())?
-        && tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort
-    {
-        return Err(format!(
-            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
-        ));
-    }"""
+        if dst_cleanup != src_cleanup {
+            return Err(format!(
+                "normal control-flow edge from {src:?} (cleanup={src_cleanup}) to {target:?} \\
+                 (cleanup={dst_cleanup}) crosses the cleanup boundary"
+            ));
+        }"""
 replacement = """
-    // Any live user `Drop` impl requires `-Cpanic=abort` (`T2-20c`: unwind).
-    if false
-        && drop_tree_has_user_dtor(tcx, typing_env, t, &mut Vec::new())?
-        && tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort
-    {
-        return Err(format!(
-            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
-        ));
-    }"""
-unit_test_name = "extract::tests::user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges"
+        if false && dst_cleanup != src_cleanup {
+            return Err(format!(
+                "normal control-flow edge from {src:?} (cleanup={src_cleanup}) to {target:?} \\
+                 (cleanup={dst_cleanup}) crosses the cleanup boundary"
+            ));
+        }"""
+unit_test_name = "extract::tests::validate_unwind_cleanup_blocks_enforces_boundary_invariants"
+
+[[guards]]
+guard_id = "extract_validate_unwind_cleanup_rejects_unwind_resume_outside_cleanup"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "validate_unwind_cleanup_blocks refuses UnwindResume/UnwindTerminate in non-cleanup blocks"
+anchor = """
+            mir::TerminatorKind::UnwindResume | mir::TerminatorKind::UnwindTerminate(_) => {
+                if !data.is_cleanup {
+                    return Err(format!(
+                        "{:?} terminator in non-cleanup block {bb:?} is unsupported",
+                        term.kind
+                    ));
+                }
+            }"""
+replacement = """
+            mir::TerminatorKind::UnwindResume | mir::TerminatorKind::UnwindTerminate(_) => {
+                if false && !data.is_cleanup {
+                    return Err(format!(
+                        "{:?} terminator in non-cleanup block {bb:?} is unsupported",
+                        term.kind
+                    ));
+                }
+            }"""
+unit_test_name = "extract::tests::validate_unwind_cleanup_blocks_enforces_boundary_invariants"
 
 [[guards]]
 guard_id = "extract_drop_reject_vec_box_with_user_dtor"

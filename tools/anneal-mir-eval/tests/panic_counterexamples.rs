@@ -328,11 +328,39 @@ fn assert_parity_matches_ring0_abort_and_fail_closed_matrix() {
                 tr.outcome
             );
         }
-        // Fail closed on local panic handler, unwind, or cleanup block.
+        // Under `-Cpanic=unwind`, `Continue` unwinds, `Terminate` aborts, and
+        // `Unreachable` faults UB.
+        let p_uw_cont = mk_prog(msg, PanicStrategy::Unwind, false, false, UnwindAction::Continue);
+        assert!(
+            matches!(
+                eval_body_with_config(&p_uw_cont, 0, &[], 32, &cfg).outcome,
+                Outcome::Returned(TerminalOut::Unwound { .. })
+            ),
+            "{msg:?} under Unwind+Continue expected Unwound"
+        );
+        let p_uw_term = mk_prog(msg, PanicStrategy::Unwind, false, false, UnwindAction::Terminate);
+        assert!(
+            matches!(
+                eval_body_with_config(&p_uw_term, 0, &[], 32, &cfg).outcome,
+                Outcome::Aborted { .. }
+            ),
+            "{msg:?} under Unwind+Terminate expected Aborted"
+        );
+        let p_uw_ub = mk_prog(msg, PanicStrategy::Unwind, false, false, UnwindAction::Unreachable);
+        assert!(
+            matches!(
+                eval_body_with_config(&p_uw_ub, 0, &[], 32, &cfg).outcome,
+                Outcome::Fault(ref f) if f.kind == FaultKind::Undefined
+            ),
+            "{msg:?} under Unwind+Unreachable expected Undefined"
+        );
+        // Fail closed on local panic handler or cleanup under `-Cpanic=abort`
+        // (or cleanup targeting a non-cleanup block).
         for bad in [
             mk_prog(msg, PanicStrategy::Abort, true, false, UnwindAction::Continue),
-            mk_prog(msg, PanicStrategy::Unwind, false, false, UnwindAction::Continue),
+            mk_prog(msg, PanicStrategy::Unwind, true, false, UnwindAction::Continue),
             mk_prog(msg, PanicStrategy::Abort, false, false, UnwindAction::Cleanup { block: 1 }),
+            mk_prog(msg, PanicStrategy::Unwind, false, false, UnwindAction::Cleanup { block: 1 }),
         ] {
             let tr = eval_body_with_config(&bad, 0, &[], 32, &cfg);
             assert!(
@@ -415,7 +443,8 @@ fn option_unwrap_and_checked_arith_abort_parity() {
     let ab = eval_body_with_config(&prog, 0, &[Val::u8(200), Val::u8(100)], 64, &cfg);
     assert!(matches!(ab.outcome, Outcome::Aborted { .. }), "got {:?}", ab.outcome);
 
-    // Local panic handler or unwind strategy stays fail-closed Unsupported.
+    // Local panic handler stays fail-closed Unsupported; unwind strategy
+    // with `UnwindAction::Continue` terminates as `TerminalOut::Unwound`.
     let mut local_ph = prog.clone();
     local_ph.has_local_panic_handler = true;
     assert!(matches!(
@@ -426,7 +455,7 @@ fn option_unwrap_and_checked_arith_abort_parity() {
     unwind_prog.panic = PanicStrategy::Unwind;
     assert!(matches!(
         eval_body_with_config(&unwind_prog, 0, &[Val::u8(200), Val::u8(100)], 64, &cfg).outcome,
-        Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported
+        Outcome::Returned(TerminalOut::Unwound { .. })
     ));
 
     // Dead destination local on panicking OptionUnwrap(None) faults UB before

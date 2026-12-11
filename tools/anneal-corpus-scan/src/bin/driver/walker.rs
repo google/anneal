@@ -304,7 +304,7 @@ fn check_drop_ty<'tcx>(
                     return None;
                 }
                 let has_dtor = adt.has_dtor(tcx);
-                if has_dtor && (inside_heap || !panic_abort) {
+                if has_dtor && inside_heap {
                     return None;
                 }
                 if adt.variants().iter().all(|v| v.fields.is_empty()) {
@@ -337,7 +337,7 @@ fn check_drop_ty<'tcx>(
                 return None;
             }
             let has_dtor = adt.has_dtor(tcx);
-            if has_dtor && (inside_heap || !panic_abort) {
+            if has_dtor && inside_heap {
                 return None;
             }
             visiting.push(adt.did());
@@ -394,6 +394,8 @@ struct BodyWalker<'a, 'tcx> {
     rec: &'a mut RawFunctionInput,
     promoted_box: &'a BTreeSet<mir::Local>,
     promoted: BTreeSet<mir::Local>,
+    admit_rust_cleanup: bool,
+    live_unwind_cleanup: bool,
 }
 
 impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
@@ -410,9 +412,12 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         self.uop(class, id, sp);
     }
 
-    fn chk_unwind(&mut self, u: mir::UnwindAction) {
-        if matches!(u, mir::UnwindAction::Cleanup(_)) {
-            self.blk("term_unwind_and_cleanup_blocks");
+    fn chk_unwind(&mut self, u: mir::UnwindAction, foreign_call: bool) {
+        if let mir::UnwindAction::Cleanup(target) = u {
+            let valid_target = self.body.basic_blocks.get(target).is_some_and(|bb| bb.is_cleanup);
+            if foreign_call || !self.admit_rust_cleanup || !valid_target {
+                self.blk("term_unwind_and_cleanup_blocks");
+            }
         }
     }
 
@@ -1485,20 +1490,21 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         }
     }
 
-    fn term(&mut self, term: &mir::Terminator<'tcx>) {
+    fn term(&mut self, term: &mir::Terminator<'tcx>, in_cleanup: bool) {
         use mir::TerminatorKind as TK;
         let sp = term.source_info.span;
         match &term.kind {
-            TK::Goto { .. }
-            | TK::FalseEdge { .. }
-            | TK::FalseUnwind { .. }
-            | TK::Return
-            | TK::Unreachable => {}
+            TK::Goto { .. } | TK::FalseEdge { .. } | TK::FalseUnwind { .. } | TK::Unreachable => {}
+            TK::Return => {
+                if in_cleanup {
+                    self.blk("term_unwind_and_cleanup_blocks");
+                }
+            }
             TK::SwitchInt { discr, .. } => self.operand(discr, sp),
             TK::Assert { cond, msg, unwind, .. } => {
                 use mir::{AssertKind as AK, BinOp as BO};
                 self.operand(cond, sp);
-                self.chk_unwind(*unwind);
+                self.chk_unwind(*unwind, false);
                 match &**msg {
                     AK::BoundsCheck { .. }
                     | AK::OverflowNeg(_)
@@ -1511,6 +1517,13 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 }
             }
             TK::Call { func, args, destination, unwind, call_source, .. } => {
+                let foreign_call = match func {
+                    mir::Operand::Constant(c) => match *c.const_.ty().kind() {
+                        ty::FnDef(did, _) => self.tcx.is_foreign_item(did),
+                        _ => false,
+                    },
+                    _ => false,
+                };
                 match func {
                     mir::Operand::Copy(p) => self.place(p, sp, Role::Read),
                     mir::Operand::Move(p) => self.place(p, sp, Role::Move),
@@ -1520,7 +1533,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 for a in args {
                     self.operand(&a.node, sp);
                 }
-                self.chk_unwind(*unwind);
+                self.chk_unwind(*unwind, foreign_call);
                 if matches!(call_source, mir::CallSource::Use) {
                     self.blk("term_call_source_use");
                 }
@@ -1528,7 +1541,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             }
             TK::Drop { place, unwind, drop, async_fut, .. } => {
                 self.place(place, sp, Role::Write);
-                self.chk_unwind(*unwind);
+                self.chk_unwind(*unwind, false);
                 if drop.is_some() || async_fut.is_some() || !self.drop_glue_ok(place) {
                     self.blk("term_drop_user_impl_manually_drop_async");
                 }
@@ -1536,7 +1549,11 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
             TK::TailCall { .. } => {
                 self.blk("term_tail_call_false_edge_false_unwind");
             }
-            TK::UnwindResume | TK::UnwindTerminate(_) => self.blk("term_unwind_and_cleanup_blocks"),
+            TK::UnwindResume | TK::UnwindTerminate(_) => {
+                if !(in_cleanup && self.live_unwind_cleanup) {
+                    self.blk("term_unwind_and_cleanup_blocks");
+                }
+            }
             TK::Yield { .. } | TK::CoroutineDrop => self.blk("term_yield_coroutine_drop"),
             TK::InlineAsm { .. } => self.fail(UnsafeCls::InlineAsm, "term_inline_asm", sp),
             #[allow(unreachable_patterns)]
@@ -2006,9 +2023,14 @@ pub(super) fn walk_body<'tcx>(
     exempt: &classify::ExemptPtrLocals,
 ) {
     let tenv = TypingEnv::post_analysis(tcx, def.to_def_id());
+    let abi_is_rust = matches!(tcx.def_kind(def), rustc_hir::def::DefKind::Closure)
+        || tcx.fn_sig(def).instantiate_identity().skip_binder().abi() == rustc_abi::ExternAbi::Rust;
+    let live_unwind_cleanup = abi_is_rust && tcx.sess.panic_strategy().unwinds();
+    let elide_dead_cleanup =
+        abi_is_rust && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;
     let mut ps = PromoScan { tcx, body, tenv, promoted: BTreeSet::new() };
     for (bb, data) in body.basic_blocks.iter_enumerated() {
-        if !data.is_cleanup {
+        if !data.is_cleanup || live_unwind_cleanup {
             ps.visit_basic_block_data(bb, data);
         }
     }
@@ -2019,11 +2041,18 @@ pub(super) fn walk_body<'tcx>(
         rec,
         promoted_box: &exempt.promoted_box,
         promoted: ps.promoted,
+        admit_rust_cleanup: abi_is_rust,
+        live_unwind_cleanup,
     };
-    for bb in body.basic_blocks.iter() {
+    for (idx, bb) in body.basic_blocks.iter_enumerated() {
         if bb.is_cleanup {
-            w.blk("term_unwind_and_cleanup_blocks");
-            continue;
+            if idx == mir::START_BLOCK || !abi_is_rust {
+                w.blk("term_unwind_and_cleanup_blocks");
+                continue;
+            }
+            if elide_dead_cleanup {
+                continue;
+            }
         }
         for st in &bb.statements {
             ctx.add(tcx, w.rec, st.source_info.span);
@@ -2031,7 +2060,7 @@ pub(super) fn walk_body<'tcx>(
         }
         if let Some(term) = &bb.terminator {
             ctx.add(tcx, w.rec, term.source_info.span);
-            w.term(term);
+            w.term(term, bb.is_cleanup);
         }
     }
 }

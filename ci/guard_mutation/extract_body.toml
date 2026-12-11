@@ -11,20 +11,17 @@
 guard_id = "extract_reject_cleanup_block"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "body_inner cleanup-block refusal (diagnostic-precedence pin)"
+description = "body_inner non-Rust ABI cleanup-block refusal (diagnostic-precedence pin)"
 anchor = '''
         if let Some((id, _)) = body
             .basic_blocks
             .iter_enumerated()
             .find(|(_, block)| block.is_cleanup)
         {
-            if !abi.is_rust() {
-                return Err(format!(
-                    "cleanup block {id:?} is unsupported: export has a local with drop glue; \
-                     `Drop::drop` may unwind, so rustc emits cleanup blocks"
-                ));
-            }
-            return Err(format!("cleanup block {id:?} is unsupported"));
+            return Err(format!(
+                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
+            ));
         }'''
 replacement = "        let _ = &body.basic_blocks;"
 negative_source = """
@@ -35,11 +32,12 @@ impl Drop for Guard {
     fn drop(&mut self) {}
 }
 pub fn callee() {}
-pub fn selected() {
+pub extern "C" fn selected() {
     let _guard = Guard { _x: 0 };
     callee();
 }
 """
+allow_foreign_exports = true
 expected_baseline_diagnostic = "cleanup block bb"
 expected_fallback_diagnostic = "with a Drop impl are unsupported: Guard"
 allow_downstream_fallback = true
@@ -197,24 +195,27 @@ allow_unstable_features = ["register_tool"]
 guard_id = "extract_cleanup_elision_requires_panic_abort"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "body_inner dead cleanup-block elision requires -Cpanic=abort (fails closed under -Cpanic=unwind)"
+description = "body_inner dead cleanup-block elision requires -Cpanic=abort (under -Cpanic=unwind cleanup blocks stay live rather than erased)"
 anchor = """
     let elide_dead_cleanup_blocks =
         abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;"""
 replacement = """
     let elide_dead_cleanup_blocks = abi.is_rust();"""
 negative_source = """
-extern crate alloc;
-unsafe extern "C-unwind" { fn foreign_may_unwind() -> !; }
-pub fn selected(flag: bool, x: u32) -> u32 {
-    let _v = alloc::vec::Vec::<u8>::new();
-    if flag {
-        unsafe { foreign_may_unwind() }
+pub struct Guard(pub u8);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe { core::arch::asm!("nop", options(nomem, nostack)); }
     }
-    x
+}
+pub fn callee() {}
+pub fn selected() -> Guard {
+    let g = Guard(0);
+    callee();
+    g
 }
 """
-expected_baseline_diagnostic = "cleanup block bb"
+expected_baseline_diagnostic = "unsupported terminator"
 
 [[guards]]
 guard_id = "extract_cleanup_elision_requires_rust_abi"

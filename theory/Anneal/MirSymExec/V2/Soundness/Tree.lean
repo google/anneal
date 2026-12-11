@@ -96,8 +96,8 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
-         evalCorePanicAbort p.panicStrategy unwind
-           (extractCallerMemory cm m) p.hasLocalPanicHandler
+         evalSingleFrameUnwindPanicV2 body { frameV2 defId b i l with locals := l1 }
+           m cm p.panicStrategy unwind p.hasLocalPanicHandler
        | .ok resVal mem2 =>
          match writePlaceV2 body.locals l1 mem2 ⟨dstLid, []⟩ dstTy resVal with
          | .error k => .fault k

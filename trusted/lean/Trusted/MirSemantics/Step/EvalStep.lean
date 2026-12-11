@@ -439,12 +439,12 @@ noncomputable def evalStepTbWith (p : Program) (progMeta : TbProgramMeta)
             | .return_ =>
               match rest with
               | [] =>
-                evalTerminatorTb bMeta body bb f rest s p.panicStrategy
+                evalTerminatorTb p bMeta body bb f rest s p.panicStrategy
                   p.hasLocalPanicHandler p.overflowChecks
               | caller :: callersRest =>
                 evalReturnToCallerTb progMeta p body bb f caller callersRest s
             | _ =>
-              evalTerminatorTb bMeta body bb f rest s p.panicStrategy
+              evalTerminatorTb p bMeta body bb f rest s p.panicStrategy
                 p.hasLocalPanicHandler p.overflowChecks
           else .fault .unsupported
   | [] => .fault .unsupported

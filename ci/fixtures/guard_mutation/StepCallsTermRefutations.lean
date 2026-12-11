@@ -1139,8 +1139,9 @@ noncomputable def unwrapNoneFrame : FrameState := {
 
 /-- Guard `step_v2_core_call_panic_dispatch`: a returning `core` call that
 panics (`Option::unwrap` on `None`) aborts under `--panic abort` without a
-local panic handler, but stays `.fault .unsupported` under `--panic unwind`,
-with a crate-local `#[panic_handler]`, or on a `.cleanup` unwind edge. -/
+local panic handler, unwinds (`.done (.unwound _)`) under `--panic unwind` on
+`.continue_`, and stays `.fault .unsupported` with a crate-local
+`#[panic_handler]` or on a `.cleanup` unwind edge under `--panic abort`. -/
 theorem refute_step_v2_core_call_panic_dispatch :
     let cleanupBb : BasicBlock := {
       statements := []
@@ -1158,7 +1159,7 @@ theorem refute_step_v2_core_call_panic_dispatch :
         | _ => false) &&
        (match evalTerminatorV2 unwrapNoneBody bb unwrapNoneFrame
            MemoryState.empty ⟨[]⟩ .unwind false with
-        | .fault .unsupported => true
+        | .done (.unwound _) => true
         | _ => false) &&
        (match evalTerminatorV2 unwrapNoneBody bb unwrapNoneFrame
            MemoryState.empty ⟨[]⟩ .abort true with
@@ -2568,9 +2569,15 @@ theorem canary_step_v2_sysroot_call_signed_narrow_and_refusals :
     (match run u64Ty ⟨.wrappingAdd, .i64, false⟩ (some 1) true
         (.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩)
         (.scalar ⟨.i64, false, BitVec.ofNat 128 2⟩) with
-     | .fault .unsupported => True
+     | .step s =>
+       match s.frames with
+       | [f] =>
+         f.blockIdx = 1 ∧
+           Trusted.MirSemantics.getElem? f.locals 0 =
+             some (.immediate (some (.scalar ⟨.i64, false, BitVec.ofNat 128 3⟩)))
+       | _ => False
      | _ => False) :=
-  ⟨trivial, trivial, ⟨rfl, rfl⟩, trivial, trivial⟩
+  ⟨trivial, trivial, ⟨rfl, rfl⟩, trivial, ⟨rfl, rfl⟩⟩
 
 /-- Canary: dropping the same non-empty `Vec<u8>` local twice never frees its
 buffer twice; the second drop faults with `.unsupported` on the deinitialized
@@ -2941,5 +2948,182 @@ theorem refute_step_v2_call_indirect_guards :
     fnPtrSigCheckV2 u32Ty i32Ty [(u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)] [u32Ty] =
       .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_unwind_resume_requires_cleanup_block`: `evalUnwindResumeV2`
+refuses `.unwindResume` when `bb.cleanup = false`. -/
+theorem refute_step_v2_unwind_resume_requires_cleanup_block :
+    let bb : BasicBlock := { statements := [], terminator := .unwindResume, cleanup := false }
+    let prog : Program := {
+      scope := .unit
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      bodies := [{ argumentCount := 0, locals := [.unit], basicBlocks := [bb] }]
+    }
+    let frame : FrameState := { defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none] }
+    evalUnwindResumeV2 prog bb frame [] MemoryState.empty ⟨[]⟩ = .fault .unsupported :=
+  rfl
+
+/-- Guard `step_v2_propagate_unwind_target_requires_cleanup`:
+`propagateUnwindV2` refuses a `.cleanup tgt` edge whose target basic block has
+`cleanup = false`. -/
+theorem refute_step_v2_propagate_unwind_target_requires_cleanup :
+    let callerBody : Body := {
+      argumentCount := 0
+      locals := [.unit, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [] ⟨1, []⟩ (some 1) (.cleanup 1)
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false }
+      ]
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      bodies := [callerBody]
+    }
+    let callerFrame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none, .immediate none]
+    }
+    propagateUnwindV2 prog MemoryState.empty ⟨[]⟩ [callerFrame] = .fault .unsupported :=
+  rfl
+
+/-- Guard `step_v2_propagate_unwind_unreachable_is_ub`: `propagateUnwindV2`
+faults `.fault .undefined` when unwinding into a caller with
+`UnwindAction.unreachable`. -/
+theorem refute_step_v2_propagate_unwind_unreachable_is_ub :
+    let callerBody : Body := {
+      argumentCount := 0
+      locals := [.unit, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [] ⟨1, []⟩ (some 1) .unreachable
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false }
+      ]
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      bodies := [callerBody]
+    }
+    let callerFrame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0, locals := [.immediate none, .immediate none]
+    }
+    propagateUnwindV2 prog MemoryState.empty ⟨[]⟩ [callerFrame] = .fault .undefined :=
+  rfl
+
+private noncomputable def gmExecTb :
+    Nat → Program → TbProgramMeta → StateTb → Option (StepResult StateTb TerminalOut)
+  | 0, _, _, _ => none
+  | n + 1, p, pm, s =>
+    match evalStepTbWith p pm 0 s with
+    | .step s' => gmExecTb n p pm s'
+    | other => some other
+
+/-- Guard `step_v2_tb_unwind_resume_releases_protector`: `evalUnwindResumeTb`
+must release the callee's `FnEntry` protector via `tbExitFrameAndClean` so that
+caller cleanup writing through an aliased raw pointer succeeds (`.unwound`)
+instead of hitting Tree Borrows protector UB. -/
+theorem refute_step_v2_tb_unwind_resume_releases_protector :
+    let u8Ty : MirTy := .int .i8 false
+    let refMutU8 : MirTy := .ref .mut u8Ty
+    let rawMutU8 : MirTy := .rawPtr .mut u8Ty
+    let initAlloc : Allocation := {
+      allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 0 none], live := true
+    }
+    let callerBody : Body := {
+      argumentCount := 1
+      locals := [.unit, rawMutU8, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [.copy ⟨1, []⟩] ⟨2, []⟩ (some 1) (.cleanup 2)
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false },
+        { statements := [
+            .assign ⟨1, [.deref]⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 7)⟩))
+          ]
+          terminator := .unwindResume
+          cleanup := true }
+      ]
+      identity := "guard_mutation::tb_unwind_caller"
+    }
+    let calleeBody : Body := {
+      argumentCount := 2
+      locals := [.unit, refMutU8, rawMutU8]
+      basicBlocks := [
+        { statements := [], terminator := .unwindResume, cleanup := true }
+      ]
+      identity := "guard_mutation::tb_unwind_callee"
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      entryDefId := 0
+      bodies := [callerBody, calleeBody]
+    }
+    let sCallee : StateTb := {
+      frames := [
+        { frameId := 2
+          frame := {
+            defId := 1, blockIdx := 0, stmtIdx := 0,
+            locals := [
+              .immediate none,
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩))
+            ]
+          }
+          localTags := [.none, .ptrTag (some 2), .ptrTag (some 1)] },
+        { frameId := 1
+          frame := {
+            defId := 0, blockIdx := 0, stmtIdx := 0,
+            locals := [
+              .immediate none,
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+              .immediate none
+            ]
+          }
+          localTags := [.none, .ptrTag (some 1), .none] }
+      ]
+      nextFrameId := 3
+      nextTag := 3
+      tbState := {
+        frames := [{ frameId := 2, protectedTags := [(1, 2)] }, { frameId := 1, protectedTags := [] }]
+        allocTrees := [{
+          allocId := 1
+          tree := [
+            { tag := 1, parent := none, children := [2] },
+            { tag := 2, parent := some 1, children := [] }
+          ]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+              { tag := 2, loc := { perm := .unique, accessed := true, sifa := .none } }
+            ]
+          }]
+        }]
+      }
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[initAlloc]⟩
+      mem := { nextAllocId := 2, allocations := [initAlloc] }
+    }
+    (match gmExecTb 5 prog { bodyMeta := [] } sCallee with
+     | some (.done (.unwound cm')) => cm'.allocations.map (·.bytes)
+     | _ => []) = [[.init 7 none]] :=
+  rfl
 
 end GuardMutation

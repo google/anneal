@@ -1586,13 +1586,17 @@ impl MachineState {
                     self.frames[0].stmt_idx = 0;
                     StepOutcome::Stepped { summary: format!("assert_ok(->bb{target})") }
                 } else {
-                    eval_assert_failure(
+                    self.eval_assert_failure_v2(
+                        body,
                         *msg,
                         program.panic,
                         *unwind,
                         program.has_local_panic_handler,
                         program.overflow_checks,
-                        next_mem.extract_caller_memory(&self.caller_mem),
+                        next_locals,
+                        next_moved,
+                        next_move_bytes,
+                        next_mem,
                     )
                 }
             }
@@ -1654,11 +1658,15 @@ impl MachineState {
                 ) {
                     Ok(CoreCallValue::Returned(v)) => v,
                     Ok(CoreCallValue::Panicked(reason)) => {
-                        return eval_core_panic_abort_with_reason(
+                        return self.eval_unwind_panic_v2(
+                            body,
                             program.panic,
                             *unwind,
                             program.has_local_panic_handler,
-                            next_mem.extract_caller_memory(&self.caller_mem),
+                            next_locals,
+                            next_moved,
+                            next_move_bytes,
+                            next_mem,
                             reason,
                         );
                     }
@@ -1743,15 +1751,34 @@ impl MachineState {
                 if let Err(err) = validate_panic_abort_args(&next_mem, &typed_args, config.endian) {
                     return StepOutcome::Fault(err);
                 }
-                eval_core_panic_abort(
+                self.eval_unwind_panic_v2(
+                    body,
                     program.panic,
                     *unwind,
                     program.has_local_panic_handler,
-                    next_mem.extract_caller_memory(&self.caller_mem),
+                    next_locals,
+                    next_moved,
+                    next_move_bytes,
+                    next_mem,
+                    "panicAbort",
                 )
             }
+            Terminator::UnwindResume => {
+                if !bb.cleanup {
+                    return StepOutcome::Fault(FaultDetail::unsupported(
+                        "UnwindResume in non-cleanup block is unsupported",
+                    ));
+                }
+                if program.panic != PanicStrategy::Unwind {
+                    return StepOutcome::Fault(FaultDetail::unsupported(
+                        "UnwindResume requires -Cpanic=unwind",
+                    ));
+                }
+                StepOutcome::Done(TerminalOut::Unwound {
+                    caller_mem: self.mem.extract_caller_memory(&self.caller_mem),
+                })
+            }
             Terminator::CoreCall { target: None, .. }
-            | Terminator::UnwindResume
             | Terminator::Call { .. }
             | Terminator::SysrootCall { .. }
             | Terminator::CallNe { .. }
@@ -1761,6 +1788,129 @@ impl MachineState {
             | Terminator::Unsupported => {
                 StepOutcome::Fault(FaultDetail::unsupported("unmodeled Profile v2 MIR terminator"))
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_unwind_panic_v2(
+        &mut self,
+        body: &Body,
+        panic: PanicStrategy,
+        unwind: UnwindAction,
+        has_local_panic_handler: bool,
+        next_locals: Vec<LocalSlot>,
+        next_moved: BTreeSet<u32>,
+        next_move_bytes: BTreeSet<(u64, u64)>,
+        next_mem: MemoryState,
+        context: &str,
+    ) -> StepOutcome {
+        if has_local_panic_handler {
+            return StepOutcome::Fault(FaultDetail::unsupported(format!(
+                "{context} with a crate-local #[panic_handler] is unsupported"
+            )));
+        }
+        match (panic, unwind) {
+            (
+                PanicStrategy::Abort,
+                UnwindAction::Continue | UnwindAction::Unreachable | UnwindAction::Terminate,
+            ) => StepOutcome::Aborted {
+                caller_mem: next_mem.extract_caller_memory(&self.caller_mem),
+            },
+            (PanicStrategy::Abort, UnwindAction::Cleanup { .. }) => {
+                StepOutcome::Fault(FaultDetail::unsupported(format!(
+                    "{context} under -Cpanic=abort cannot enter UnwindAction::Cleanup"
+                )))
+            }
+            (PanicStrategy::Unwind, UnwindAction::Terminate) => StepOutcome::Aborted {
+                caller_mem: next_mem.extract_caller_memory(&self.caller_mem),
+            },
+            (PanicStrategy::Unwind, UnwindAction::Unreachable) => StepOutcome::Fault(
+                FaultDetail::undefined(format!("{context} unwound into UnwindAction::Unreachable")),
+            ),
+            (PanicStrategy::Unwind, UnwindAction::Continue) => {
+                StepOutcome::Done(TerminalOut::Unwound {
+                    caller_mem: next_mem.extract_caller_memory(&self.caller_mem),
+                })
+            }
+            (PanicStrategy::Unwind, UnwindAction::Cleanup { block }) => {
+                match body.blocks.get(block as usize) {
+                    Some(target_bb) if target_bb.cleanup => {
+                        self.frames[0].locals = next_locals;
+                        self.moved_locals_per_frame[0] = next_moved;
+                        self.move_deinit_bytes = next_move_bytes;
+                        self.mem = next_mem;
+                        self.frames[0].block_idx = block as usize;
+                        self.frames[0].stmt_idx = 0;
+                        StepOutcome::Stepped { summary: format!("unwind_cleanup(->bb{block})") }
+                    }
+                    _ => StepOutcome::Fault(FaultDetail::unsupported(format!(
+                        "{context} UnwindAction::Cleanup target bb{block} is missing or not a \
+                         cleanup block"
+                    ))),
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_assert_failure_v2(
+        &mut self,
+        body: &Body,
+        msg: AssertKind,
+        panic: PanicStrategy,
+        unwind: UnwindAction,
+        has_local_panic_handler: bool,
+        overflow_checks: bool,
+        next_locals: Vec<LocalSlot>,
+        next_moved: BTreeSet<u32>,
+        next_move_bytes: BTreeSet<(u64, u64)>,
+        next_mem: MemoryState,
+    ) -> StepOutcome {
+        match msg {
+            AssertKind::MisalignedPtrDeref | AssertKind::NullPtrDeref => {
+                StepOutcome::Fault(FaultDetail::unsupported(format!(
+                    "pointer-dereference assert panic ({msg:?}) is unsupported in Profile v2"
+                )))
+            }
+            AssertKind::BoundsCheck
+            | AssertKind::Overflow { op: BinOp::Div | BinOp::Rem }
+            | AssertKind::DivByZero
+            | AssertKind::RemByZero => self.eval_unwind_panic_v2(
+                body,
+                panic,
+                unwind,
+                has_local_panic_handler,
+                next_locals,
+                next_moved,
+                next_move_bytes,
+                next_mem,
+                &format!("panicking Assert ({msg:?})"),
+            ),
+            AssertKind::Overflow {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr,
+            }
+            | AssertKind::OverflowNeg => {
+                if !overflow_checks {
+                    StepOutcome::Fault(FaultDetail::unsupported(format!(
+                        "optional overflow Assert ({msg:?}) requires overflow_checks=true"
+                    )))
+                } else {
+                    self.eval_unwind_panic_v2(
+                        body,
+                        panic,
+                        unwind,
+                        has_local_panic_handler,
+                        next_locals,
+                        next_moved,
+                        next_move_bytes,
+                        next_mem,
+                        &format!("panicking Assert ({msg:?})"),
+                    )
+                }
+            }
+            other => StepOutcome::Fault(FaultDetail::unsupported(format!(
+                "panicking Assert ({other:?}) is unsupported in Profile v2"
+            ))),
         }
     }
 }
@@ -5267,103 +5417,6 @@ fn validate_panic_abort_args(
         return Err(FaultDetail::unsupported("panicAbort message is not valid UTF-8"));
     }
     Ok(())
-}
-
-/// Abort rule for diverging `core::panicking::{panic, panic_nounwind}` and safe
-/// unconditional `core` contract panics, matching
-/// `Trusted.MirSemantics.evalCorePanicAbort`: abort only under `-Cpanic=abort`
-/// without a crate-local `#[panic_handler]` and a non-cleanup unwind action;
-/// otherwise fail closed.
-fn eval_core_panic_abort(
-    panic: PanicStrategy,
-    unwind: UnwindAction,
-    has_local_panic_handler: bool,
-    caller_mem: CallerMemory,
-) -> StepOutcome {
-    eval_core_panic_abort_with_reason(
-        panic,
-        unwind,
-        has_local_panic_handler,
-        caller_mem,
-        "panicAbort",
-    )
-}
-
-fn eval_core_panic_abort_with_reason(
-    panic: PanicStrategy,
-    unwind: UnwindAction,
-    has_local_panic_handler: bool,
-    caller_mem: CallerMemory,
-    context: &str,
-) -> StepOutcome {
-    if has_local_panic_handler {
-        return StepOutcome::Fault(FaultDetail::unsupported(format!(
-            "{context} with a crate-local #[panic_handler] is unsupported"
-        )));
-    }
-    match (panic, unwind) {
-        (
-            PanicStrategy::Abort,
-            UnwindAction::Continue | UnwindAction::Unreachable | UnwindAction::Terminate,
-        ) => StepOutcome::Aborted { caller_mem },
-        _ => StepOutcome::Fault(FaultDetail::unsupported(format!(
-            "{context} requires -Cpanic=abort and a non-cleanup unwind action"
-        ))),
-    }
-}
-
-/// Failure rule for `Terminator::Assert`, matching
-/// `Trusted.MirSemantics.evalAssertFailure`: pointer-dereference check asserts
-/// (`MisalignedPtrDeref`, `NullPtrDeref`) fail closed as `Unsupported` (never
-/// `Undefined`), non-optional safe panics abort under `-Cpanic=abort` without
-/// a crate-local `#[panic_handler]` or cleanup unwind, and optional overflow
-/// checks additionally require `overflow_checks = true`.
-fn eval_assert_failure(
-    msg: AssertKind,
-    panic: PanicStrategy,
-    unwind: UnwindAction,
-    has_local_panic_handler: bool,
-    overflow_checks: bool,
-    caller_mem: CallerMemory,
-) -> StepOutcome {
-    match msg {
-        AssertKind::MisalignedPtrDeref | AssertKind::NullPtrDeref => {
-            StepOutcome::Fault(FaultDetail::unsupported(format!(
-                "pointer-dereference assert panic ({msg:?}) is unsupported in Profile v2"
-            )))
-        }
-        AssertKind::BoundsCheck
-        | AssertKind::Overflow { op: BinOp::Div | BinOp::Rem }
-        | AssertKind::DivByZero
-        | AssertKind::RemByZero => eval_core_panic_abort_with_reason(
-            panic,
-            unwind,
-            has_local_panic_handler,
-            caller_mem,
-            &format!("panicking Assert ({msg:?})"),
-        ),
-        AssertKind::Overflow {
-            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr,
-        }
-        | AssertKind::OverflowNeg => {
-            if !overflow_checks {
-                StepOutcome::Fault(FaultDetail::unsupported(format!(
-                    "optional overflow Assert ({msg:?}) requires overflow_checks=true"
-                )))
-            } else {
-                eval_core_panic_abort_with_reason(
-                    panic,
-                    unwind,
-                    has_local_panic_handler,
-                    caller_mem,
-                    &format!("panicking Assert ({msg:?})"),
-                )
-            }
-        }
-        other => StepOutcome::Fault(FaultDetail::unsupported(format!(
-            "panicking Assert ({other:?}) is unsupported in Profile v2"
-        ))),
-    }
 }
 
 fn eval_primitive_operand_v2(

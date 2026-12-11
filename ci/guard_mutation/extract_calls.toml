@@ -84,10 +84,13 @@ target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "returning foreign calls with live UnwindAction::Cleanup edges (such as extern \"C-unwind\") stay refused under -Cpanic=abort"
 anchor = """
-            let call_erased_cleanup =
-                erased_cleanup_blocks.filter(|_| !tcx.is_foreign_item(callee_did));"""
+            let call_unwind_mode = if tcx.is_foreign_item(callee_did) {
+                UnwindMode::RefuseCleanup
+            } else {
+                unwind_mode
+            };"""
 replacement = """
-            let call_erased_cleanup = erased_cleanup_blocks;"""
+            let call_unwind_mode = unwind_mode;"""
 negative_source = """
 #![feature(register_tool)]
 #![register_tool(anneal)]
@@ -209,3 +212,16 @@ anchor = """
 replacement = """
     if false && (tcx.sess.panic_strategy() != PanicStrategy::Abort || !admit_core_panicking_abort(tcx)) {"""
 unit_test_name = "extract::tests::sysroot_cell_map_split_lowers_and_refuses_fail_closed"
+
+[[guards]]
+guard_id = "extract_panic_nounwind_requires_panic_abort"
+target_file = "trusted/rustc-capture/src/extract/calls.rs"
+mode = "unit"
+description = "is_admitted_panicking_call_path keeps core::panicking::panic_nounwind refused under -Cpanic=unwind so its UnwindAction::Unreachable edge is never misclassified as UB"
+anchor = """
+        "core::panicking::panic_nounwind" => {
+            tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+        }"""
+replacement = """
+        "core::panicking::panic_nounwind" => true,"""
+unit_test_name = "extract::tests::panic_nounwind_is_refused_under_panic_unwind"

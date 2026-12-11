@@ -52,7 +52,7 @@ pub(crate) use generics::{
     untrimmed_visible_def_path,
 };
 pub(crate) use calls::compute_panic_format_erasure;
-pub(crate) use drops::validate_dead_cleanup_blocks;
+pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
 pub(crate) use types::ty_nested;
 pub use types::ty;
 
@@ -133,7 +133,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
     local_tys: Vec<ir::Ty>,
-    blocks: Vec<(Vec<ir::Statement>, RawTerminator)>,
+    blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
     identity: String,
     is_external: bool,
     abi: ir::AbiKind,
@@ -208,7 +208,7 @@ impl<'tcx> ExtractedBody<'tcx> {
         let blocks = self
             .blocks
             .into_iter()
-            .map(|(mut statements, terminator)| {
+            .map(|(mut statements, terminator, cleanup)| {
                 for stmt in &mut statements {
                     stmt.try_visit_fn_ptr_callees_mut(&mut |slot| {
                         *slot = *fn_ptr_body_indices.get(*slot).ok_or_else(|| {
@@ -308,6 +308,7 @@ impl<'tcx> ExtractedBody<'tcx> {
                 Ok(ir::Block {
                     statements,
                     terminator,
+                    cleanup,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -753,41 +754,44 @@ fn body_inner_in_mode<'tcx>(
     // do not supply) and keeping every other codegen attribute refused.
     codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
-    // branch to other unwind blocks." Under `-Cpanic=unwind` or on non-Rust
-    // ABIs (`!abi.is_rust()`), refuse every cleanup block before translating
-    // locals (preserving diagnostic precedence when a droppable local also has
-    // an unsupported type). Under `-Cpanic=abort` for Rust-ABI bodies
+    // branch to other unwind blocks." On non-Rust ABIs (`!abi.is_rust()`),
+    // refuse every cleanup block before translating locals (preserving
+    // diagnostic precedence when a droppable local also has an unsupported
+    // type). Under `-Cpanic=abort` for Rust-ABI bodies
     // (`PanicStrategy::Abort`), non-foreign Rust/sysroot calls, `Assert`s, and
-    // `Drop`s cannot unwind (`fn_can_unwind` returns `false`), so after
-    // verifying that no normal edge enters any cleanup block
-    // ([`drops::validate_dead_cleanup_blocks`]), cleanup blocks are erased to
-    // empty `Terminator::Unsupported` blocks while preserving all basic-block
-    // indices, and `UnwindAction::Cleanup(_)` edges targeting them lower to
-    // `ir::UnwindAction::Unreachable`.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1337-L1341
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/mod.rs#L821-L825
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/layout.rs#L1236-L1297
+    // `Drop`s cannot unwind, so after verifying that no normal edge enters any
+    // cleanup block ([`drops::validate_dead_cleanup_blocks`]), cleanup blocks
+    // are erased to empty `Terminator::Unsupported` (`cleanup: false`) blocks
+    // while preserving all basic-block indices, and `UnwindAction::Cleanup(_)`
+    // edges targeting them lower to `ir::UnwindAction::Unreachable`. Under
+    // `-Cpanic=unwind` for Rust-ABI bodies (`PanicStrategy::Unwind`), validate
+    // cleanup-boundary invariants ([`drops::validate_unwind_cleanup_blocks`])
+    // and capture cleanup blocks, `UnwindAction::Cleanup`, `UnwindResume`, and
+    // `UnwindTerminate` live into Profile v2.
     let elide_dead_cleanup_blocks =
         abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;
-    let erased_cleanup_blocks = if elide_dead_cleanup_blocks {
+    let cleanup_blocks_owned = if elide_dead_cleanup_blocks {
         Some(drops::validate_dead_cleanup_blocks(&body.basic_blocks)?)
+    } else if abi.is_rust() && tcx.sess.panic_strategy().unwinds() {
+        Some(drops::validate_unwind_cleanup_blocks(&body.basic_blocks)?)
     } else {
         if let Some((id, _)) = body
             .basic_blocks
             .iter_enumerated()
             .find(|(_, block)| block.is_cleanup)
         {
-            if !abi.is_rust() {
-                return Err(format!(
-                    "cleanup block {id:?} is unsupported: export has a local with drop glue; \
-                     `Drop::drop` may unwind, so rustc emits cleanup blocks"
-                ));
-            }
-            return Err(format!("cleanup block {id:?} is unsupported"));
+            return Err(format!(
+                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
+            ));
         }
         None
     };
-    let erased_cleanup_slice = erased_cleanup_blocks.as_deref();
+    let unwind_mode = match (elide_dead_cleanup_blocks, cleanup_blocks_owned.as_deref()) {
+        (true, Some(blocks)) => drops::UnwindMode::EraseDeadCleanup(blocks),
+        (false, Some(blocks)) => drops::UnwindMode::LiveCleanup(blocks),
+        _ => drops::UnwindMode::RefuseCleanup,
+    };
     // Preserve all compiler local indices and block indices, including unused
     // locals and unreachable blocks. The compiler places arguments "Starting
     // at local 1" and block references index its basic-block vector. Filtering
@@ -806,7 +810,7 @@ fn body_inner_in_mode<'tcx>(
     // leading to an admitted literal-message panic instead become empty
     // `PanicAbort` blocks, and the `!` locals they write keep type `!`.
     let panic_erasure =
-        compute_panic_format_erasure(tcx, typing_env, body, erased_cleanup_slice)?;
+        compute_panic_format_erasure(tcx, typing_env, body, unwind_mode)?;
     check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
     let mentioned = mentioned_locals(body, &panic_erasure);
     let mut local_tys = body
@@ -888,11 +892,17 @@ fn body_inner_in_mode<'tcx>(
         .basic_blocks
         .iter_enumerated()
         .map(|(id, block)| {
+            let block_cleanup = if elide_dead_cleanup_blocks {
+                false
+            } else {
+                block.is_cleanup
+            };
             if panic_erasure.erased_blocks[id.as_usize()] {
                 let abort = panic_erasure.abort_terminators[id.as_usize()].clone();
                 return Ok((
                     Vec::new(),
                     RawTerminator::Resolved(abort.unwrap_or(ir::Terminator::Unsupported)),
+                    block_cleanup,
                 ));
             }
             collect_block_callees(tcx, typing_env, body, block, &mut callees);
@@ -926,22 +936,24 @@ fn body_inner_in_mode<'tcx>(
                 tcx,
                 typing_env,
                 body,
+                id,
+                block_cleanup,
                 &term.kind,
                 &mut instances,
                 &mut fn_ptr_refs,
-                erased_cleanup_slice,
+                unwind_mode,
                 &mut closure_temps,
             )
             .map_err(|error| format!("{id:?} terminator: {error}"))?;
             // Untupled closure arguments and elaborated drop preludes are
             // emitted before the lowered terminator (`ClosureTemps`).
             statements.extend(closure_temps.take_prelude());
-            Ok((statements, terminator))
+            Ok((statements, terminator, block_cleanup))
         })
         .collect::<Result<Vec<_>>>()?;
     let (extra_tys, extra_raw_tys, extra_blocks) = closure_temps.into_parts();
     blocks.extend(extra_blocks);
-    for (_, term) in &blocks {
+    for (_, term, _) in &blocks {
         if let RawTerminator::LocalCall { callee, .. }
         | RawTerminator::LocalCallNe {
             eq_callee: CalleeRef::Local(callee),

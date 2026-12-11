@@ -671,7 +671,6 @@ private theorem evalStepV2_assert_abort_body0 (cm : CallerMemory) (mem : MemoryS
     rw [ite_prop_true rfl, ite_prop_true rfl]
     rfl
   | false =>
-    rw [ite_prop_false (fun h => nomatch h), ite_prop_false (fun h => nomatch h)]
     cases hMsg with
     | inl h => subst h; rfl
     | inr h => subst h; rfl

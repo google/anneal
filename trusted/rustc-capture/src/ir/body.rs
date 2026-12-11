@@ -17,7 +17,7 @@ use super::{
         refuse_overflow_pair_pointee,
     },
     terminators::{
-        AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, VTableDesc,
+        AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, UnwindAction, VTableDesc,
         check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
     },
     types::{
@@ -54,10 +54,16 @@ fn is_transparent_2_wrapper(wrapper: &Ty, inner: &Ty) -> bool {
         && sty.layout().align_log2 == inner_align
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Block {
     pub statements: Vec<Statement>,
     pub terminator: Terminator,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cleanup: bool,
 }
 
 impl Block {
@@ -131,6 +137,7 @@ pub(super) fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool 
         Terminator::Goto { .. }
         | Terminator::Ret
         | Terminator::Unreachable
+        | Terminator::UnwindResume
         | Terminator::Unsupported => false,
         Terminator::SwitchInt { operand, .. } => operand_mentions_local_v2(operand, lid),
         Terminator::Assert { cond, .. } => operand_mentions_local_v2(cond, lid),
@@ -877,6 +884,7 @@ impl Body {
                 Terminator::Goto { .. }
                 | Terminator::Ret
                 | Terminator::Unreachable
+                | Terminator::UnwindResume
                 | Terminator::Unsupported => {}
             }
         }
@@ -1839,11 +1847,34 @@ impl Body {
             Ok(())
         };
         let num_blocks = blocks.len();
+        if blocks[0].cleanup {
+            return Err("entry basic block bb0 must not be a cleanup block".into());
+        }
         let check_block = |target: u32| -> Result<(), String> {
             if (target as usize) >= num_blocks {
                 return Err(format!(
                     "target basic block {target} out of bounds for {num_blocks} blocks"
                 ));
+            }
+            Ok(())
+        };
+        let check_normal_edge = |src_cleanup: bool, target: u32| -> Result<(), String> {
+            check_block(target)?;
+            if blocks[target as usize].cleanup != src_cleanup {
+                return Err(format!(
+                    "normal control-flow edge crosses cleanup boundary to bb{target}"
+                ));
+            }
+            Ok(())
+        };
+        let check_unwind = |unwind: UnwindAction| -> Result<(), String> {
+            if let UnwindAction::Cleanup { block: tgt } = unwind {
+                check_block(tgt)?;
+                if !blocks[tgt as usize].cleanup {
+                    return Err(format!(
+                        "UnwindAction::Cleanup target bb{tgt} is not a cleanup block"
+                    ));
+                }
             }
             Ok(())
         };
@@ -1966,23 +1997,24 @@ impl Body {
                 }
             }
             match &block.terminator {
-                Terminator::Goto { block } => check_block(*block)?,
+                Terminator::Goto { block: tgt } => check_normal_edge(block.cleanup, *tgt)?,
                 Terminator::SwitchInt { operand, targets, otherwise } => {
                     let discr_ty = check_operand(&local_tys, operand)?;
                     check_switch_targets(&discr_ty, targets)?;
                     for &(_, target) in targets {
-                        check_block(target)?;
+                        check_normal_edge(block.cleanup, target)?;
                     }
-                    check_block(*otherwise)?;
+                    check_normal_edge(block.cleanup, *otherwise)?;
                 }
-                Terminator::Assert { cond, target, .. } => {
+                Terminator::Assert { cond, target, unwind, .. } => {
                     let cond_ty = check_operand(&local_tys, cond)?;
                     if cond_ty != Ty::Bool {
                         return Err(format!("Assert condition must be bool, got {cond_ty:?}"));
                     }
-                    check_block(*target)?;
+                    check_normal_edge(block.cleanup, *target)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::CoreCall { op, args, dst, target, unwind: _ } => {
+                Terminator::CoreCall { op, args, dst, target, unwind } => {
                     if !dst.projection.is_empty() {
                         return Err("CoreCall destination must be an unprojected local".into());
                     }
@@ -3141,7 +3173,9 @@ impl Body {
                     let is_diverging_panic = matches!(op, CoreCallOp::PanicAbort);
                     match (is_diverging_panic, target) {
                         (true, None) => {}
-                        (false, Some(target_block)) => check_block(*target_block)?,
+                        (false, Some(target_block)) => {
+                            check_normal_edge(block.cleanup, *target_block)?;
+                        }
                         (true, Some(_)) => {
                             return Err(format!(
                                 "diverging panic CoreCall {op:?} must not have a return target"
@@ -3153,9 +3187,10 @@ impl Body {
                             ));
                         }
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::Call { args, dst, target, .. }
-                | Terminator::CallNe { args, dst, target, .. } => {
+                Terminator::Call { args, dst, target, unwind, .. }
+                | Terminator::CallNe { args, dst, target, unwind, .. } => {
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
@@ -3185,10 +3220,11 @@ impl Body {
                         }
                     }
                     if let Some(target_block) = target {
-                        check_block(*target_block)?;
+                        check_normal_edge(block.cleanup, *target_block)?;
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::VtableCall { trait_id, args, dst, target, .. } => {
+                Terminator::VtableCall { trait_id, args, dst, target, unwind, .. } => {
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
@@ -3211,9 +3247,10 @@ impl Body {
                             "diverging VtableCall without return target is unsupported".into(),
                         );
                     };
-                    check_block(*target_block)?;
+                    check_normal_edge(block.cleanup, *target_block)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::CallIndirect { func, args, dst, target, .. } => {
+                Terminator::CallIndirect { func, args, dst, target, unwind } => {
                     let func_ty = check_operand(&local_tys, func)?;
                     if !matches!(func_ty, Ty::FnPtr { .. }) {
                         return Err(format!(
@@ -3233,9 +3270,10 @@ impl Body {
                             "diverging CallIndirect without return target is unsupported".into(),
                         );
                     };
-                    check_block(*target_block)?;
+                    check_normal_edge(block.cleanup, *target_block)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::CallVia { via, args, dst, target, .. } => {
+                Terminator::CallVia { via, args, dst, target, unwind, .. } => {
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
@@ -3321,10 +3359,11 @@ impl Body {
                         }
                     }
                     if let Some(target_block) = target {
-                        check_block(*target_block)?;
+                        check_normal_edge(block.cleanup, *target_block)?;
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::SysrootCall { op, args, dst, target, .. } => {
+                Terminator::SysrootCall { op, args, dst, target, unwind } => {
                     if args.len() != 2 {
                         return Err(format!(
                             "sysroot numeric call expects 2 arguments, got {}",
@@ -3350,10 +3389,11 @@ impl Body {
                     }
                     check_move_disjoint(args, *dst)?;
                     if let Some(target_block) = target {
-                        check_block(*target_block)?;
+                        check_normal_edge(block.cleanup, *target_block)?;
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::Drop { place, target, .. } => {
+                Terminator::Drop { place, target, unwind } => {
                     // `Trusted.MirSemantics.evalTerminatorV2` executes a
                     // `Drop` of an unprojected local; of `*r` or `*r` followed
                     // by field and (constant) index projections with
@@ -3456,9 +3496,22 @@ impl Body {
                                 .into());
                         }
                     }
-                    check_block(*target)?;
+                    check_normal_edge(block.cleanup, *target)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::Ret | Terminator::Unreachable | Terminator::Unsupported => {}
+                Terminator::Ret => {
+                    if block.cleanup {
+                        return Err("Return terminator in cleanup block is unsupported".into());
+                    }
+                }
+                Terminator::UnwindResume => {
+                    if !block.cleanup {
+                        return Err(
+                            "UnwindResume terminator outside cleanup block is unsupported".into(),
+                        );
+                    }
+                }
+                Terminator::Unreachable | Terminator::Unsupported => {}
             }
         }
         Ok(Self {
@@ -3597,6 +3650,9 @@ impl Body {
             return Some(format!("local _{idx} has Profile v2 type {ty:?}"));
         }
         for (bb, block) in self.blocks.iter().enumerate() {
+            if block.cleanup {
+                return Some(format!("bb{bb}: cleanup block"));
+            }
             for (idx, stmt) in block.statements.iter().enumerate() {
                 match stmt {
                     Statement::AssignPlace { .. } => {
@@ -3688,8 +3744,9 @@ impl Body {
                 // (`CanaryD17AssertPanicAbortClaim`); route to Profile v2 only
                 // when `cond` requires Profile v2 or `msg` is an optional
                 // arithmetic overflow assert outside Profile v1's domain.
-                Terminator::Assert { cond, msg, .. } => {
-                    if cond.is_profile_v2()
+                Terminator::Assert { cond, msg, unwind, .. } => {
+                    if matches!(unwind, UnwindAction::Cleanup { .. })
+                        || cond.is_profile_v2()
                         || !matches!(
                             msg,
                             AssertKind::DivByZero
@@ -3700,7 +3757,9 @@ impl Body {
                                 | AssertKind::NullPtrDeref
                         )
                     {
-                        return Some(format!("bb{bb} terminator: `Assert` ({msg:?}) on {cond:?}"));
+                        return Some(format!(
+                            "bb{bb} terminator: `Assert` ({msg:?}, {unwind:?}) on {cond:?}"
+                        ));
                     }
                 }
                 Terminator::CoreCall { op, .. } => {
@@ -3725,15 +3784,23 @@ impl Body {
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
+                Terminator::UnwindResume => {
+                    return Some(format!("bb{bb} terminator: `UnwindResume`"));
+                }
                 // Intra-crate calls and `core::num` sysroot calls are admitted
-                // in both profiles. A `Call` whose callee is an `unsafe fn`
-                // selects Profile v2 in
+                // in both profiles unless they carry a cleanup unwind edge. A
+                // `Call` whose callee is an `unsafe fn` selects Profile v2 in
                 // `Program::try_new_with_options_mode_and_vtables`, where the
                 // callee body executes and call-site safety preconditions are
                 // discharged.
-                Terminator::Call { .. }
-                | Terminator::SysrootCall { .. }
-                | Terminator::Goto { .. }
+                Terminator::Call { unwind, .. } | Terminator::SysrootCall { unwind, .. } => {
+                    if matches!(unwind, UnwindAction::Cleanup { .. }) {
+                        return Some(format!(
+                            "bb{bb} terminator: call with `UnwindAction::Cleanup`"
+                        ));
+                    }
+                }
+                Terminator::Goto { .. }
                 | Terminator::Ret
                 | Terminator::Unreachable
                 | Terminator::Unsupported => {}
@@ -4095,6 +4162,7 @@ impl Body {
                 Terminator::Goto { .. }
                 | Terminator::Ret
                 | Terminator::Unreachable
+                | Terminator::UnwindResume
                 | Terminator::Unsupported => {}
             }
         }

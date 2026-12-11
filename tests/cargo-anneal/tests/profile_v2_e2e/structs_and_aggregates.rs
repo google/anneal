@@ -77,8 +77,10 @@ pub(crate) fn rejects_profile_v2_structs_inverted_ne() {
     run_request(dir.path(), "structs-inverted-ne", &request).expect_proof_failed();
 }
 
-/// Capture refuses dropping a struct with a custom `Drop` impl under
-/// `-Cpanic=unwind` and refuses a generic struct in crate scope.
+/// Capture admits a concrete struct with a custom `Drop` impl under
+/// `-Cpanic=unwind` (`T2-20c` live unwind cleanup) — reaching Lean proof
+/// checking as Profile v2 instead of refusing `"cleanup block"` — and still
+/// refuses a generic struct in crate scope.
 pub(crate) fn refuses_profile_v2_structs_custom_drop_and_generic() {
     let (dir, request) = stage_structs_case(
         "pub struct Guard(pub u8);\n\
@@ -86,8 +88,27 @@ pub(crate) fn refuses_profile_v2_structs_custom_drop_and_generic() {
          pub fn drop_guard(_g: Guard) {}\n",
         STRUCTS_SPEC,
     );
-    run_request(dir.path(), "structs-custom-drop-refused", &request)
-        .expect_capture_refused("cleanup block");
+    // `T2-20c` admits custom `Drop` unwind cleanup blocks in Rust-ABI bodies
+    // under `-Cpanic=unwind`: capture succeeds as Profile v2 and reaches Lean
+    // proof checking (which rejects the unrelated `STRUCTS_PROOF`).
+    run_request(dir.path(), "structs-custom-drop-captured", &request).expect_proof_failed();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-structs-custom-drop-captured/capture/capture.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let bodies = capture_json["program"]["bodies"].as_array().unwrap();
+    assert!(
+        bodies.iter().any(|b| b["identity"].as_str().is_some_and(|s| s.ends_with("drop_guard"))),
+        "expected drop_guard body in capture.json: {capture_json}"
+    );
+    assert!(
+        bodies.iter().any(|b| b["identity"]
+            .as_str()
+            .is_some_and(|s| s.contains("Guard") && s.ends_with("::drop"))),
+        "expected Guard::drop body in capture.json: {capture_json}"
+    );
 
     fs::write(dir.path().join("rust/lib.rs"), "pub struct Wrap<T>(pub T);\n").unwrap();
     run_request(dir.path(), "structs-generic-refused", &request).expect_capture_refused("Wrap");

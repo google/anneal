@@ -6,8 +6,8 @@
   "lean_toolchain": "leanprover/lean4:v4.35.0",
   "total_constructs": 110,
   "status_counts": {
-    "SUPPORTED_END_TO_END": 66,
-    "FAIL_CLOSED_REFUSED": 39,
+    "SUPPORTED_END_TO_END": 67,
+    "FAIL_CLOSED_REFUSED": 38,
     "CAPTURED_ONLY_NO_SEMANTICS": 2,
     "UNMODELED_OUT_OF_SCOPE": 3
   },
@@ -20,8 +20,8 @@
   "correspondence_tier_counts": {
     "PROFILE_V1_UNIVERSAL_LOCKED": 20,
     "PROFILE_V2_CANARY_ONLY": 18,
-    "NO_CORRESPONDENCE_PROOF": 28,
-    "NOT_APPLICABLE": 44
+    "NO_CORRESPONDENCE_PROOF": 29,
+    "NOT_APPLICABLE": 43
   },
   "categories": {
     "scalars_control_flow": "Scalar primitives (bool, char, fixed/pointer ints, Ordering, OverflowPair, ()), arithmetic/bitwise/shift/comparison/cast operations, basic control flow (Goto, SwitchInt, Return, Unreachable, Assert), safe direct calls, and sysroot checked/wrapping arithmetic.",
@@ -919,21 +919,22 @@
     {
       "id": "term_unwind_and_cleanup_blocks",
       "mir_family": "TerminatorKind",
-      "variant": "UnwindResume / UnwindTerminate / UnwindAction::Cleanup / is_cleanup blocks",
+      "variant": "UnwindResume / UnwindTerminate / UnwindAction::Cleanup / is_cleanup blocks (Profile v2 & TB v3 under -Cpanic=unwind on Rust ABI; non-Rust ABI exports and foreign calls with live cleanup stay fail-closed)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "memory_refs_slices"
       ],
-      "status": "FAIL_CLOSED_REFUSED",
-      "admissible_for_coverage": false,
+      "status": "SUPPORTED_END_TO_END",
+      "admissible_for_coverage": true,
       "capture_lean_mismatch": false,
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
-      "correspondence_tier": "NOT_APPLICABLE",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/calls.rs#terminator; trusted/rustc-capture/src/extract/mod.rs#body_inner",
-      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Terminators.lean#TerminatorKind; trusted/lean/Trusted/MirSemantics/Step/V1Core.lean#evalTerminator; trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#evalTerminatorV2",
+      "correspondence_tier": "NO_CORRESPONDENCE_PROOF",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/calls.rs#terminator; trusted/rustc-capture/src/extract/drops.rs#unwind_action,validate_unwind_cleanup_blocks,elaborate_drop; trusted/rustc-capture/src/extract/mod.rs#body_inner_in_mode",
+      "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Terminators.lean#TerminatorKind,UnwindAction; trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean#evalUnwindPanicV2,evalUnwindResumeV2,evalUnwindPanicTb,evalUnwindResumeTb",
       "atomic_subcodes": [],
       "source_variants": [
+        "ir:Terminator::UnwindResume",
         "lean:TerminatorKind::unwindResume"
       ]
     },
@@ -2742,7 +2743,7 @@
       "ir:Rvalue": 22,
       "ir:Statement": 9,
       "ir:SysrootNumKind": 6,
-      "ir:Terminator": 14,
+      "ir:Terminator": 15,
       "ir:Ty": 33,
       "ir:UnOp": 3,
       "lean:BinOp": 26,
@@ -2755,8 +2756,8 @@
       "lean:TerminatorKind": 15,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 525,
-    "mapped_to_construct_count": 513,
+    "gated_variant_count": 526,
+    "mapped_to_construct_count": 514,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3269,6 +3270,7 @@
     "lean:TerminatorKind::sysrootCall": "term_call_sysroot_core_num",
     "lean:TerminatorKind::unreachable": "term_goto_return_unreachable",
     "lean:TerminatorKind::unsupported": "term_call_diverging_other_unsupported",
+    "ir:Terminator::UnwindResume": "term_unwind_and_cleanup_blocks",
     "lean:TerminatorKind::unwindResume": "term_unwind_and_cleanup_blocks",
     "lean:TerminatorKind::vtableCall": "trait_objects_and_vtables",
     "lean:UnOp::neg": "unop_not_neg",

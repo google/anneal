@@ -3848,8 +3848,9 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                   (match outcome with
                    | .fault k => MirSemantics.StepResult.fault k
                    | .panicked =>
-                     evalCorePanicAbort .unwind unwind
-                       (extractCallerMemory callerMem mem1) true
+                     evalSingleFrameUnwindPanicV2 body
+                       { frame with locals := locals1 } mem1 callerMem
+                       .unwind unwind true
                    | .ok resVal mem2 =>
                      match writePlaceV2 body.locals locals1 mem2 dst dstTy
                          resVal with
@@ -3862,7 +3863,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 cases outcome with
                 | fault k => cases h_eq
                 | panicked =>
-                  dsimp only [evalCorePanicAbort] at h_eq
+                  dsimp only [evalSingleFrameUnwindPanicV2] at h_eq
                   cases h_eq
                 | ok resVal mem2 =>
                   dsimp only at h_eq
@@ -3881,7 +3882,12 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
                   dsimp only at h_t
                   exact False.elim (h_live _ h_t)
-  | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _
+  | unwindResume =>
+    rw [h_term] at h_t
+    dsimp only at h_t
+    rw [Bool.or_true] at h_t
+    cases h_t
+  | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _
   | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ =>
     rw [h_term] at h_t; cases h_t
   | drop place target _ =>
@@ -4137,8 +4143,8 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
     | none => cases h_t
     | some tgt =>
       dsimp only at h_t
-      cases h_adm : callTargetAdmitted body bb (sysrootNumBody op) args dst
-          (some tgt) unw with
+      cases h_adm : sysrootCallTargetAdmittedV2 body (sysrootNumBody op) args dst
+          (some tgt) unw .unwind with
       | false => rw [h_adm] at h_t; cases h_t
       | true =>
         rw [h_adm] at h_t

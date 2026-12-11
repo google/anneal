@@ -501,8 +501,8 @@ fn over_aligned_enums_capture_as_adt_enum_with_exact_layout_and_drop_fails_close
     assert_eq!(ty["tag_repr"]["width"], "i8", "{ty}");
 
     // Inhabited overaligned enums with a custom `Drop` impl are admitted under
-    // `--panic=abort` (and refused under `-Cpanic=unwind`), while uninhabited
-    // enums with a custom `Drop` impl stay refused fail-closed.
+    // both `--panic=abort` and `-Cpanic=unwind`, while uninhabited enums with a
+    // custom `Drop` impl stay refused fail-closed.
     let drop_a4_src = b"#[repr(u8, align(4))]\npub enum DropA4 { X = 0, Y = 1 }\n\
         impl Drop for DropA4 { fn drop(&mut self) {} }\n\
         pub fn selected(x: DropA4) -> u8 { match x { DropA4::X => 0, DropA4::Y => 1 } }\n";
@@ -511,13 +511,8 @@ fn over_aligned_enums_capture_as_adt_enum_with_exact_layout_and_drop_fails_close
     assert!(out_abort.status.success(), "drop-overaligned-fieldless abort: {out_abort:?}");
     let drop_a4_unwind = Capture::new(drop_a4_src);
     let out_unwind = drop_a4_unwind.selected_command().output().unwrap();
-    assert_eq!(status(&out_unwind)["status"], "unsupported", "{out_unwind:?}");
-    assert_refused(
-        "drop-overaligned-fieldless-unwind",
-        &drop_a4_unwind,
-        &out_unwind,
-        "cleanup block",
-    );
+    assert!(out_unwind.status.success(), "drop-overaligned-fieldless unwind: {out_unwind:?}");
+    assert_eq!(status(&out_unwind)["status"], "captured", "{out_unwind:?}");
 
     let bad_empty = Capture::new(
         b"pub enum Empty {}\n\

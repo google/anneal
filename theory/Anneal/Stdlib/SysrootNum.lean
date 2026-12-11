@@ -1302,7 +1302,7 @@ theorem stdlib_sysrootNum_fault {body : Body} {bb : BasicBlock}
     (hArgs : evalArgOperandsV2 body.locals l (entryMemoryWithCaller cm) args =
       .ok ([(t1, v1), (t2, v2)], l1, m1))
     (hBin : evalBinOp (sysrootNumBinOp op.kind) v1 v2 = .error k)
-    (hClean : bb.cleanup = false := by rfl)
+    (_hClean : bb.cleanup = false := by rfl)
     (hUw : (fun
       | .cleanup _ => false
       | .continue_ => true
@@ -1334,14 +1334,13 @@ theorem stdlib_sysrootNum_fault {body : Body} {bb : BasicBlock}
   have hTyRefl :
       MirTy.beq (.int op.width op.signed) (.int op.width op.signed) = true :=
     mirTy_int_beq_refl op.width op.signed
-  have hAdm : callTargetAdmitted body bb (sysrootNumBody op) args dst
-      (some target) uw = true := by
-    unfold callTargetAdmitted
-    rw [hClean]
+  have hAdm : sysrootCallTargetAdmittedV2 body (sysrootNumBody op) args dst
+      (some target) uw (stdlibProg body).panicStrategy = true := by
+    unfold sysrootCallTargetAdmittedV2
     cases uw with
     | cleanup _ => cases hUw
     | continue_ | unreachable | terminate =>
-      dsimp only
+      dsimp only [stdlibProg, stdlibProgWith, callUnwindAllowedV2]
       rw [hTgt, hEmp, hMv,
         show (sysrootNumBody op).argumentCount = 2 from rfl, hArgLen]
       dsimp only [sysrootNumBody, List.length, Trusted.MirSemantics.getElem?]

@@ -225,12 +225,6 @@ fn profile_v2_captures_structs_index_projections_and_intra_crate_calls() {
 fn profile_v2_refuses_unsupported_structs_and_calls() {
     for (name, source, expected) in [
         (
-            "drop-struct-under-unwind",
-            "pub struct G(pub u8);\nimpl Drop for G { fn drop(&mut self) {} }\n\
-             pub fn selected(_g: G) {}\n",
-            "cleanup block",
-        ),
-        (
             "generic-struct-nested-ref-field",
             "pub struct W<'a, T: Copy>(pub &'a &'a T);\npub fn selected(w: W<'_, u8>) -> u8 { **w.0 }\n",
             "outside the Profile v2 owned data fragment",

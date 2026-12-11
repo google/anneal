@@ -78,7 +78,7 @@ theorem evalStepV2_term_frame {p : Program} {body : Body} {bb : BasicBlock}
     (hStmt : Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx =
       none)
     (hEnd : Nat.beq frame.stmtIdx bb.statements.length = true)
-    (hLocal : isFrameLocalTerminatorV2 bb.terminator = true) :
+    (hLocal : isFrameLocalTerminatorV2 p.panicStrategy bb.terminator = true) :
     evalStepV2 p (mkStateV2 (frame :: callers) cm m) =
       attachCallers callers (evalTerminatorV2 body bb frame m cm
         p.panicStrategy p.hasLocalPanicHandler p.overflowChecks) := by
@@ -93,9 +93,12 @@ theorem evalStepV2_term_frame {p : Program} {body : Body} {bb : BasicBlock}
   rw [hEnd]
   revert hLocal
   cases bb.terminator with
-  | goto _ | switchInt _ _ | unreachable | unwindResume
-  | assert _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | drop _ _ _ | unsupported => intro _; rfl
+  | goto _ | switchInt _ _ | unreachable | sysrootCall _ _ _ _ _
+  | drop _ _ _ | unsupported =>
+    intro _; cases callers <;> rfl
+  | assert _ _ _ _ uw | coreCall _ _ _ _ uw =>
+    cases p.panicStrategy <;> cases uw <;> cases callers <;>
+      first | (intro _; rfl) | (intro hLocal; cases hLocal)
   | _ => intro hLocal; cases hLocal
 
 /-- `jumpToBlock` of a frame above caller frames. -/
@@ -177,6 +180,19 @@ theorem WlpV2.assign_local {p : Program} {body : Body} {bb : BasicBlock}
 
 /-! ## Terminators -/
 
+/-- A single-frame core panic trap under `--panic abort` aborts or faults. -/
+theorem evalSingleFrameUnwindPanicV2_abort_cases (body : Body) (f : FrameState)
+    (m : MemoryState) (c : CallerMemory) (u : UnwindAction) (h : Bool) :
+    evalSingleFrameUnwindPanicV2 body f m c .abort u h =
+        .done (.aborted (extractCallerMemory c m)) ∨
+      ∃ k, evalSingleFrameUnwindPanicV2 body f m c .abort u h = .fault k := by
+  unfold evalSingleFrameUnwindPanicV2
+  cases h <;> first
+    | exact Or.inr ⟨_, rfl⟩
+    | (cases u <;> first
+        | exact Or.inl rfl
+        | exact Or.inr ⟨_, rfl⟩)
+
 /-- A core panic trap aborts or faults. -/
 theorem evalCorePanicAbort_cases (ps : PanicStrategy) (u : UnwindAction)
     (c : CallerMemory) (h : Bool) :
@@ -189,9 +205,9 @@ theorem evalCorePanicAbort_cases (ps : PanicStrategy) (u : UnwindAction)
         | exact Or.inl rfl
         | exact Or.inr ⟨_, rfl⟩)
 
-/-- `coreCall` with a continuation: for every successful argument
-evaluation, call evaluation, and destination write, the continuation at the
-target block. A contract panic that aborts must satisfy `post`. -/
+/-- `coreCall` with a continuation under `--panic abort`: for every successful
+argument evaluation, call evaluation, and destination write, the continuation
+at the target block. A contract panic that aborts must satisfy `post`. -/
 theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
     {frame : FrameState} {callers : List FrameState} {cm : CallerMemory}
     {m : MemoryState} {op : CoreCallOp} {args : List Operand} {dst : Place}
@@ -204,6 +220,7 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
       none)
     (hEnd : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hTerm : bb.terminator = .coreCall op args dst (some t) unwind)
+    (hPs : p.panicStrategy = .abort)
     (hProj : dst.projection.isEmpty = true)
     (hDstTy : Trusted.MirSemantics.getElem? body.locals dst.localId =
       some dstTy)
@@ -217,9 +234,9 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
         (mkStateV2 (frameAtHeadV2 frame t l2 :: callers) cm m3)) :
     WlpV2 p stop post (mkStateV2 (frame :: callers) cm m) := by
   refine WlpV2.of_step ?_
-  rw [evalStepV2_term_frame hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
+  rw [evalStepV2_term_frame hBody hBB hStmt hEnd (by rw [hTerm, hPs]; rfl)]
   unfold evalTerminatorV2
-  rw [hTerm]
+  rw [hTerm, hPs]
   dsimp only
   cases hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst
   · rw [hProj, show ((!true || !false) = true) from rfl, ite_bool_true rfl,
@@ -263,8 +280,8 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
               (match out with
                | .fault k => StepResult.fault k
                | .panicked =>
-                 evalCorePanicAbort p.panicStrategy unwind
-                   (extractCallerMemory cm r1.2.2) p.hasLocalPanicHandler
+                 evalSingleFrameUnwindPanicV2 body { frame with locals := r1.2.1 }
+                   r1.2.2 cm .abort unwind p.hasLocalPanicHandler
                | .ok resVal mem2 =>
                  match writePlaceV2 body.locals r1.2.1 mem2 dst dstTy resVal with
                  | .error k => .fault k
@@ -282,8 +299,9 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
             exact True.intro
           | panicked =>
             dsimp only
-            cases evalCorePanicAbort_cases p.panicStrategy unwind
-                (extractCallerMemory cm r1.2.2) p.hasLocalPanicHandler with
+            cases evalSingleFrameUnwindPanicV2_abort_cases body
+                { frame with locals := r1.2.1 } r1.2.2 cm unwind
+                p.hasLocalPanicHandler with
             | inl hP =>
               rw [hP, attachCallers_done]
               exact hAbort _
@@ -459,6 +477,7 @@ theorem WlpV2.assert {p : Program} {body : Body} {bb : BasicBlock}
       none)
     (hEnd : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hTerm : bb.terminator = .assert cond expected msg t unwind)
+    (hPs : p.panicStrategy = .abort)
     (hAbort : ∀ c, post (.aborted c))
     (hK : ∀ l1 m1,
       evalPrimitiveOperandV2 body.locals frame.locals m cond =
@@ -467,9 +486,9 @@ theorem WlpV2.assert {p : Program} {body : Body} {bb : BasicBlock}
         (mkStateV2 (frameAtHeadV2 frame t l1 :: callers) cm m1)) :
     WlpV2 p stop post (mkStateV2 (frame :: callers) cm m) := by
   refine WlpV2.of_step ?_
-  rw [evalStepV2_term_frame hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
+  rw [evalStepV2_term_frame hBody hBB hStmt hEnd (by rw [hTerm, hPs]; rfl)]
   unfold evalTerminatorV2
-  rw [hTerm]
+  rw [hTerm, hPs]
   dsimp only
   cases hC : evalPrimitiveOperandV2 body.locals frame.locals m cond with
   | error k =>
@@ -495,16 +514,22 @@ theorem WlpV2.assert {p : Program} {body : Body} {bb : BasicBlock}
             exact hK' hC
           | false =>
             rw [ite_bool_false rfl]
-            cases evalAssertFailure_cases msg p.panicStrategy unwind
-                (extractCallerMemory cm m1) p.hasLocalPanicHandler
-                p.overflowChecks with
-            | inl hA =>
-              rw [hA, attachCallers_done]
-              exact hAbort _
-            | inr hF =>
-              let ⟨k, hF⟩ := hF
-              rw [hF, attachCallers_fault]
+            cases assertMsgMayPanicV2 msg p.overflowChecks with
+            | false =>
+              rw [ite_bool_false rfl, attachCallers_fault]
               exact True.intro
+            | true =>
+              rw [ite_bool_true rfl]
+              cases evalSingleFrameUnwindPanicV2_abort_cases body
+                  { frame with locals := l1 } m1 cm unwind
+                  p.hasLocalPanicHandler with
+              | inl hA =>
+                rw [hA, attachCallers_done]
+                exact hAbort _
+              | inr hF =>
+                let ⟨k, hF⟩ := hF
+                rw [hF, attachCallers_fault]
+                exact True.intro
         | _ =>
           intro _
           dsimp only
@@ -645,9 +670,9 @@ theorem WlpV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
   refine WlpV2.of_step ?_
   rw [evalStepV2_callTerm hBody hBB hStmt hEnd hTerm]
   unfold evalCallV2
-  cases unwind with
-  | cleanup c => exact True.intro
-  | _ =>
+  cases callUnwindAllowedV2 p.panicStrategy unwind with
+  | false => exact True.intro
+  | true =>
     dsimp only
     cases moveDefinitelyDisjoint args dst with
     | false => exact True.intro

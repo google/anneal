@@ -905,13 +905,17 @@ pub(super) fn walk_call<'tcx>(
         let core_p = (Some(did.krate) == ctfe::sysroot_core_crate(tcx) && !did.is_local())
             .then(|| ctfe::core_or_alloc_def_path(tcx, did))
             .flatten();
-        let abort_ok = tcx.sess.panic_strategy() == PanicStrategy::Abort
-            && !tcx.lang_items().iter().any(|(li, d)| d.is_local() && li == LangItem::PanicImpl);
-        let panic_ok = abort_ok
-            && matches!(
-                core_p.as_deref(),
-                Some("core::panicking::panic" | "core::panicking::panic_nounwind")
-            )
+        let no_local_ph =
+            !tcx.lang_items().iter().any(|(li, d)| d.is_local() && li == LangItem::PanicImpl);
+        let path_ok = match core_p.as_deref() {
+            Some("core::panicking::panic") => true,
+            Some("core::panicking::panic_nounwind") => {
+                tcx.sess.panic_strategy() == PanicStrategy::Abort
+            }
+            _ => false,
+        };
+        let panic_ok = no_local_ph
+            && path_ok
             && gargs.is_empty()
             && args.len() == 1
             && dest.projection.is_empty()

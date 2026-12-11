@@ -50,7 +50,7 @@ use crate::{
         closures::{
             ClosureTemps, check_static_closure_def, erase, mentions_closure, plain_closure_def,
         },
-        drops::unwind_action,
+        drops::{UnwindMode, unwind_action},
         generics::{
             canonical_def_path, generic_call_instance, instance_slot, is_uninstantiated_callable,
         },
@@ -1148,7 +1148,7 @@ pub(in crate::extract) fn lower_cell_map_split_call<'tcx>(
     destination: mir::Place<'tcx>,
     target_bb: u32,
     unwind: mir::UnwindAction,
-    erased_cleanup_blocks: Option<&[bool]>,
+    unwind_mode: UnwindMode<'_>,
     instances: &mut Vec<ty::Instance<'tcx>>,
     temps: &mut ClosureTemps<'tcx>,
 ) -> Result<Option<RawTerminator>> {
@@ -1170,7 +1170,7 @@ pub(in crate::extract) fn lower_cell_map_split_call<'tcx>(
         ));
     }
     verify_sysroot_cell_map_split_mir(tcx, callee_did, is_mut)?;
-    let unwind_ir = unwind_action(unwind, "call", erased_cleanup_blocks)?;
+    let unwind_ir = unwind_action(unwind, "call", unwind_mode)?;
     let dst_local = local(&destination)?;
     if generic_args.len() != 5 || args.len() != 2 {
         return Err(format!("{label}: unexpected generic or value argument count"));

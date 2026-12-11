@@ -769,15 +769,33 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     assert!(!has(&get("bad_float_const_add").direct_blockers, cb));
     assert!(!has(&get("bad_drop_lending").direct_blockers, "crate_tainted_errors_and_mir_phase"));
     assert!(has(&get("bad_drop_lending").direct_blockers, "ty_floats"));
-    let uw = x.lib("pub fn bad_unwind(b: Box<u8>) -> u8 { *b }\n", &[]);
-    assert!(has(&uw.functions[0].direct_blockers, "term_unwind_and_cleanup_blocks"));
-    let uw_drop = x.lib(
-        "pub struct G(u8); impl Drop for G { fn drop(&mut self) {} } pub fn bad_drop_uw(_g: G) {}\n",
+    // Under `-Cpanic=unwind` (default), Rust-ABI cleanup blocks and local user
+    // `Drop` impls are admitted (`T2-20c`), while non-Rust ABI (`extern "C"`)
+    // functions with cleanup blocks stay blocked on
+    // `term_unwind_and_cleanup_blocks`.
+    let uw = x.lib(
+        "pub fn ok_unwind(b: Box<u8>) -> u8 { *b }\n\
+         pub extern \"C\" fn bad_c_unwind(b: Box<u8>) -> u8 { *b }\n",
         &[],
     );
-    let uw_drop_fn =
-        uw_drop.functions.iter().find(|f| f.def_path.ends_with("bad_drop_uw")).unwrap();
-    assert!(has(&uw_drop_fn.direct_blockers, db), "{:?}", uw_drop_fn.direct_blockers);
+    let ok_uw = uw.functions.iter().find(|f| f.def_path.ends_with("ok_unwind")).unwrap();
+    assert!(
+        !has(&ok_uw.direct_blockers, "term_unwind_and_cleanup_blocks"),
+        "{:?}",
+        ok_uw.direct_blockers
+    );
+    let bad_c_uw = uw.functions.iter().find(|f| f.def_path.ends_with("bad_c_unwind")).unwrap();
+    assert!(
+        has(&bad_c_uw.direct_blockers, "term_unwind_and_cleanup_blocks"),
+        "{:?}",
+        bad_c_uw.direct_blockers
+    );
+    let uw_drop = x.lib(
+        "pub struct G(u8); impl Drop for G { fn drop(&mut self) {} } pub fn ok_drop_uw(_g: G) {}\n",
+        &[],
+    );
+    let uw_drop_fn = uw_drop.functions.iter().find(|f| f.def_path.ends_with("ok_drop_uw")).unwrap();
+    assert!(!has(&uw_drop_fn.direct_blockers, db), "{:?}", uw_drop_fn.direct_blockers);
     let intr = "#![feature(core_intrinsics)]\n\
         pub unsafe fn off(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1isize) } }\n\
         pub unsafe fn off_u(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1usize) } }\n\
@@ -1365,8 +1383,15 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     );
     let rb = &rs.functions[0].direct_blockers;
     assert!(has(rb, "core_ptr_ops_unmodeled") && !has(rb, sb));
-    let uw = x.lib("pub fn p(x: u8) -> u8 { assert!(x != 0); x }\n", &[]);
-    assert!(has(&uw.functions[0].direct_blockers, "term_call_diverging_other_unsupported"));
+    let uw = x.lib(
+        "pub fn p_lit(x: u8) -> u8 { assert!(x != 0); x }\n\
+         pub fn p_fmt(x: u8) -> u8 { assert!(x != 0, \"x={x}\"); x }\n",
+        &[],
+    );
+    let p_lit = uw.functions.iter().find(|f| f.def_path.ends_with("p_lit")).unwrap();
+    let p_fmt = uw.functions.iter().find(|f| f.def_path.ends_with("p_fmt")).unwrap();
+    assert!(!has(&p_lit.direct_blockers, "term_call_diverging_other_unsupported"));
+    assert!(has(&p_fmt.direct_blockers, "term_call_diverging_other_unsupported"));
     let xtrait = x.lib(
         "#![feature(fn_traits, unboxed_closures)]\n\
          pub fn ok_fn_via_fnmut(x: u8, y: u8) -> u8 {\n\

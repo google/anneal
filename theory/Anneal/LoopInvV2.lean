@@ -495,10 +495,21 @@ theorem loopHeadV2_stateV2_iff {defId : DefId} {b : BasicBlockId}
 The frame-local terminators are listed explicitly; everything else (an
 intra-crate call, which pushes a frame, a `return`, which pops one or
 finishes, and any terminator kind added later) is not frame-local. -/
-@[expose] def isFrameLocalTerminatorV2 : TerminatorKind → Bool
-  | .goto _ | .switchInt _ _ | .unreachable | .unwindResume
-  | .assert _ _ _ _ _ | .coreCall _ _ _ _ _ | .sysrootCall _ _ _ _ _
-  | .drop _ _ _ | .unsupported => true
+@[expose] def unwindActionIsFrameLocalV2 (ps : PanicStrategy)
+    (uw : UnwindAction) : Bool :=
+  match ps with
+  | .abort => true
+  | .unwind =>
+    match uw with
+    | .continue_ => false
+    | .unreachable | .terminate | .cleanup _ => true
+
+@[expose] def isFrameLocalTerminatorV2 (ps : PanicStrategy := .abort) :
+    TerminatorKind → Bool
+  | .goto _ | .switchInt _ _ | .unreachable
+  | .sysrootCall _ _ _ _ _ | .drop _ _ _ | .unsupported => true
+  | .assert _ _ _ _ uw | .coreCall _ _ _ _ uw =>
+    unwindActionIsFrameLocalV2 ps uw
   | _ => false
 
 /-- The instruction at the active position of `frame` runs the frame alone: it
@@ -507,7 +518,7 @@ is a statement, or a terminator for which `isFrameLocalTerminatorV2` holds. -/
   ∀ body bb, activeFrameBody p frame = some body →
     Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb →
     Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx = none →
-    isFrameLocalTerminatorV2 bb.terminator = true
+    isFrameLocalTerminatorV2 p.panicStrategy bb.terminator = true
 
 /-- `attachCallers` of a step appends the caller frames. -/
 theorem attachCallers_step (callers : List FrameState) (s' : State) :
@@ -553,9 +564,10 @@ theorem evalStepV2_frame_lift {p : Program} {frame : FrameState}
           | true =>
             revert hT
             cases bb.terminator with
-            | goto _ | switchInt _ _ | unreachable | unwindResume
-            | assert _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
+            | goto _ | switchInt _ _ | unreachable | sysrootCall _ _ _ _ _
             | drop _ _ _ | unsupported => intro _; rfl
+            | assert _ _ _ _ uw | coreCall _ _ _ _ uw =>
+              cases p.panicStrategy <;> cases uw <;> first | (intro _; rfl) | (intro hT; cases hT)
             | _ => intro hT; cases hT
 
 /-- Frame lifting of a single step that continues. -/

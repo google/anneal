@@ -15,13 +15,71 @@ use rustc_span::def_id::DefId;
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::calls::{
-    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_global_allocator,
-    local_trait_impl_callee, sysroot_core_crate,
+    core_def_path, is_core_manually_drop_adt, local_trait_impl_callee, sysroot_core_crate,
 };
+#[cfg(test)]
+use super::calls::{core_or_alloc_def_path, is_global_allocator};
 use super::closures::ClosureTemps;
 use super::generics::{LocalCallTarget, instance_slot};
 use super::types::{current_aliasing_mode, ty};
 use super::{RawTerminator, Result};
+
+/// How [`unwind_action`] should handle `mir::UnwindAction::Cleanup(target)`.
+#[derive(Clone, Copy)]
+pub(crate) enum UnwindMode<'a> {
+    /// Refuse all `Cleanup(_)` edges (non-Rust ABIs, foreign calls).
+    RefuseCleanup,
+    /// Under `-Cpanic=abort` for Rust-ABI bodies, `Cleanup(target)` targeting
+    /// a validated dead cleanup block lowers to
+    /// `ir::UnwindAction::Unreachable`.
+    EraseDeadCleanup(&'a [bool]),
+    /// Under `-Cpanic=unwind` for Rust-ABI bodies, `Cleanup(target)` targeting
+    /// a validated cleanup block lowers to
+    /// `ir::UnwindAction::Cleanup { block }`.
+    LiveCleanup(&'a [bool]),
+}
+
+impl<'a> UnwindMode<'a> {
+    pub(super) fn erased_cleanup_blocks(self) -> Option<&'a [bool]> {
+        match self {
+            Self::EraseDeadCleanup(blocks) => Some(blocks),
+            Self::RefuseCleanup | Self::LiveCleanup(_) => None,
+        }
+    }
+}
+
+pub(super) fn map_unwind_terminate_reason(
+    reason: mir::UnwindTerminateReason,
+) -> ir::UnwindTerminateReason {
+    match reason {
+        mir::UnwindTerminateReason::Abi => ir::UnwindTerminateReason::Abi,
+        mir::UnwindTerminateReason::InCleanup => ir::UnwindTerminateReason::InCleanup,
+    }
+}
+
+/// Lower `mir::TerminatorKind::UnwindTerminate(reason)` (or an unwind-exit
+/// abort in a synthesized cleanup chain) without adding a new Lean AST
+/// constructor: an unconditionally failing `Assert` (`const false == true`)
+/// whose `unwind` edge is `UnwindAction::Terminate { reason }`.
+///
+/// Evaluates zero memory or aliasing operations, stays fail-closed under
+/// Profile v1 and crate-local `#[panic_handler]`, and aborts cleanly
+/// (`.done (.aborted callerMem)`) in both Profile v2 and Tree Borrows v3.
+pub(super) fn unwind_terminate_terminator(
+    self_block: u32,
+    reason: ir::UnwindTerminateReason,
+) -> ir::Terminator {
+    ir::Terminator::Assert {
+        cond: ir::Operand::Constant {
+            ty: ir::Ty::Bool,
+            lit: ir::ConstLit::Scalar { bits: 0 },
+        },
+        expected: true,
+        msg: ir::AssertKind::BoundsCheck,
+        target: self_block,
+        unwind: ir::UnwindAction::Terminate { reason },
+    }
+}
 
 /// Translate an `UnwindAction` into [`ir::UnwindAction`].
 ///
@@ -35,47 +93,136 @@ use super::{RawTerminator, Result};
 /// `InCleanup`) is preserved in the capture IR/JSON while
 /// `Trusted.MirAst.UnwindAction.terminate` has no reason field.
 ///
-/// Under `-Cpanic=unwind` or non-Rust ABIs (`erased_cleanup_blocks = None`),
+/// Under non-Rust ABIs or foreign calls (`UnwindMode::RefuseCleanup`),
 /// `Cleanup(_)` stays refused fail-closed. Under `-Cpanic=abort` for Rust-ABI
-/// bodies (`erased_cleanup_blocks = Some(cleanup_blocks)`), all admitted
-/// non-foreign Rust/sysroot calls, `Assert`s, and `Drop`s cannot unwind
-/// (`rustc_middle::ty::layout::fn_can_unwind` returns `false` when
-/// `!tcx.sess.panic_strategy().unwinds()` for non-foreign items and
-/// `AbortUnwindingCalls` rewrites non-unwinding terminators' cleanup actions
-/// to `UnwindAction::Unreachable`), so `Cleanup(target)` targeting an erased
-/// cleanup block lowers to `ir::UnwindAction::Unreachable`. Returning calls to
-/// foreign items (`tcx.is_foreign_item(callee_did)`) pass `None` so any live
-/// `Cleanup` edge on an unwinding foreign ABI (such as `extern "C-unwind"` or
-/// `extern "system-unwind"`) remains refused fail-closed, while any `Cleanup`
-/// edge whose target is not an erased cleanup block also remains refused.
+/// bodies (`UnwindMode::EraseDeadCleanup`), non-foreign Rust/sysroot calls,
+/// `Assert`s, and `Drop`s cannot unwind, so `Cleanup(target)` targeting an
+/// erased cleanup block lowers to `ir::UnwindAction::Unreachable`. Under
+/// `-Cpanic=unwind` for Rust-ABI bodies (`UnwindMode::LiveCleanup`),
+/// `Cleanup(target)` targeting a validated cleanup block lowers to
+/// `ir::UnwindAction::Cleanup { block }`. Any `Cleanup` edge whose target is
+/// not a validated cleanup block remains refused fail-closed.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/layout.rs#L1236-L1297
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/abort_unwinding_calls.rs#L116-L122
 pub(super) fn unwind_action(
     unwind: mir::UnwindAction,
     what: &str,
-    erased_cleanup_blocks: Option<&[bool]>,
+    mode: UnwindMode<'_>,
 ) -> Result<ir::UnwindAction> {
     match unwind {
         mir::UnwindAction::Continue => Ok(ir::UnwindAction::Continue),
         mir::UnwindAction::Unreachable => Ok(ir::UnwindAction::Unreachable),
-        mir::UnwindAction::Terminate(reason) => {
-            let reason = match reason {
-                mir::UnwindTerminateReason::Abi => ir::UnwindTerminateReason::Abi,
-                mir::UnwindTerminateReason::InCleanup => ir::UnwindTerminateReason::InCleanup,
-            };
-            Ok(ir::UnwindAction::Terminate { reason })
-        }
-        mir::UnwindAction::Cleanup(target) => {
-            if erased_cleanup_blocks.is_some_and(|blocks| {
-                blocks.get(target.as_usize()).copied().unwrap_or(false)
-            }) {
+        mir::UnwindAction::Terminate(reason) => Ok(ir::UnwindAction::Terminate {
+            reason: map_unwind_terminate_reason(reason),
+        }),
+        mir::UnwindAction::Cleanup(target) => match mode {
+            UnwindMode::EraseDeadCleanup(blocks)
+                if blocks.get(target.as_usize()).copied().unwrap_or(false) =>
+            {
                 Ok(ir::UnwindAction::Unreachable)
-            } else {
-                Err(format!("cleanup unwinds on {what} are unsupported"))
             }
+            UnwindMode::LiveCleanup(blocks)
+                if blocks.get(target.as_usize()).copied().unwrap_or(false) =>
+            {
+                Ok(ir::UnwindAction::Cleanup { block: target.as_u32() })
+            }
+            _ => Err(format!("cleanup unwinds on {what} are unsupported")),
+        },
+    }
+}
+
+/// Validate that every `block.is_cleanup` basic block in `basic_blocks`
+/// obeys Rust MIR's cleanup-boundary invariants for live `-Cpanic=unwind`
+/// capture: `START_BLOCK` (`bb0`) is non-cleanup, every normal edge preserves
+/// `is_cleanup`, `Return` appears only in non-cleanup blocks, and
+/// `UnwindResume` / `UnwindTerminate` appear only in cleanup blocks.
+pub(crate) fn validate_unwind_cleanup_blocks(
+    basic_blocks: &IndexSlice<mir::BasicBlock, mir::BasicBlockData<'_>>,
+) -> Result<Vec<bool>> {
+    let cleanup_blocks: Vec<bool> = basic_blocks.iter().map(|block| block.is_cleanup).collect();
+    if cleanup_blocks.first().copied().unwrap_or(false) {
+        return Err("cleanup entry block bb0 is unsupported".into());
+    }
+    let check_normal_target = |src: mir::BasicBlock,
+                               src_cleanup: bool,
+                               target: mir::BasicBlock|
+     -> Result<()> {
+        let Some(&dst_cleanup) = cleanup_blocks.get(target.as_usize()) else {
+            return Err(format!("out-of-range target block {target:?} from {src:?}"));
+        };
+        if dst_cleanup != src_cleanup {
+            return Err(format!(
+                "normal control-flow edge from {src:?} (cleanup={src_cleanup}) to {target:?} \
+                 (cleanup={dst_cleanup}) crosses the cleanup boundary"
+            ));
+        }
+        Ok(())
+    };
+    for (bb, data) in basic_blocks.iter_enumerated() {
+        let Some(term) = &data.terminator else {
+            continue;
+        };
+        match &term.kind {
+            mir::TerminatorKind::Goto { target }
+            | mir::TerminatorKind::Assert { target, .. }
+            | mir::TerminatorKind::FalseUnwind {
+                real_target: target,
+                ..
+            } => check_normal_target(bb, data.is_cleanup, *target)?,
+            mir::TerminatorKind::SwitchInt { targets, .. } => {
+                for target in targets.all_targets() {
+                    check_normal_target(bb, data.is_cleanup, *target)?;
+                }
+            }
+            mir::TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } => check_normal_target(bb, data.is_cleanup, *target)?,
+            mir::TerminatorKind::Drop { target, drop, .. } => {
+                check_normal_target(bb, data.is_cleanup, *target)?;
+                if let Some(drop_target) = drop {
+                    check_normal_target(bb, data.is_cleanup, *drop_target)?;
+                }
+            }
+            mir::TerminatorKind::Yield { resume, drop, .. } => {
+                check_normal_target(bb, data.is_cleanup, *resume)?;
+                if let Some(drop_target) = drop {
+                    check_normal_target(bb, data.is_cleanup, *drop_target)?;
+                }
+            }
+            mir::TerminatorKind::FalseEdge {
+                real_target,
+                imaginary_target,
+            } => {
+                check_normal_target(bb, data.is_cleanup, *real_target)?;
+                check_normal_target(bb, data.is_cleanup, *imaginary_target)?;
+            }
+            mir::TerminatorKind::InlineAsm { targets, .. } => {
+                for target in targets {
+                    check_normal_target(bb, data.is_cleanup, *target)?;
+                }
+            }
+            mir::TerminatorKind::Return => {
+                if data.is_cleanup {
+                    return Err(format!("Return terminator in cleanup block {bb:?} is unsupported"));
+                }
+            }
+            mir::TerminatorKind::UnwindResume | mir::TerminatorKind::UnwindTerminate(_) => {
+                if !data.is_cleanup {
+                    return Err(format!(
+                        "{:?} terminator in non-cleanup block {bb:?} is unsupported",
+                        term.kind
+                    ));
+                }
+            }
+            mir::TerminatorKind::Unreachable
+            | mir::TerminatorKind::CoroutineDrop
+            | mir::TerminatorKind::Call { target: None, .. }
+            | mir::TerminatorKind::TailCall { .. } => {}
         }
     }
+    Ok(cleanup_blocks)
 }
 
 /// Validate that every `block.is_cleanup` basic block in `basic_blocks` is
@@ -292,6 +439,7 @@ pub(super) fn model_needs_drop_ignoring_manually_drop<'tcx>(
 /// Whether `t` is the authenticated sysroot `alloc::vec::Vec<_, Global>` or
 /// `alloc::boxed::Box<_, Global>` whose own `Drop` impl Lean models natively
 /// via `dropVecV2`/`dropBoxV2`.
+#[cfg(test)]
 fn is_modeled_vec_or_box<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
     let ty::Adt(adt, args) = *t.kind() else {
         return false;
@@ -307,19 +455,14 @@ fn is_modeled_vec_or_box<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
 }
 
 /// Resolve the crate-local `<T as Drop>::drop` method of an ADT `adt` with
-/// `adt.has_dtor(tcx)`, requiring `-Cpanic=abort` and verifying that trait
-/// resolution agrees with `adt.destructor(tcx)`.
+/// `adt.has_dtor(tcx)` and verify that trait resolution agrees with
+/// `adt.destructor(tcx)`.
 fn local_user_drop_callee<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
     adt: ty::AdtDef<'tcx>,
 ) -> Result<LocalCallTarget<'tcx>> {
-    if tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort {
-        return Err(format!(
-            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
-        ));
-    }
     let destructor = adt
         .destructor(tcx)
         .ok_or_else(|| format!("missing destructor of a type with a Drop impl ({t:?})"))?;
@@ -572,92 +715,6 @@ pub(super) fn verify_sysroot_mem_drop_mir<'tcx>(
     Ok(())
 }
 
-/// Whether the live drop glue of `t` (skipping `!needs_drop` and
-/// `ManuallyDrop<U>`, and treating `Vec`/`Box` as modeled handles while still
-/// walking their element/pointee types) reaches any ADT with a `Drop` impl
-/// other than `Vec`/`Box`.
-pub(super) fn drop_tree_has_user_dtor<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typing_env: TypingEnv<'tcx>,
-    t: ty::Ty<'tcx>,
-    visiting: &mut Vec<ty::Ty<'tcx>>,
-) -> Result<bool> {
-    let t = tcx
-        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(t))
-        .map_err(|err| format!("unnormalizable type in drop check: {t:?} ({err:?})"))?;
-    if !t.needs_drop(tcx, typing_env) {
-        return Ok(false);
-    }
-    match *t.kind() {
-        ty::Bool
-        | ty::Char
-        | ty::Int(_)
-        | ty::Uint(_)
-        | ty::Float(_)
-        | ty::FnDef(..)
-        | ty::FnPtr(..)
-        | ty::Never
-        | ty::Ref(..)
-        | ty::RawPtr(..) => Ok(false),
-        ty::Tuple(fields) => {
-            for f in fields {
-                if drop_tree_has_user_dtor(tcx, typing_env, f, visiting)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        ty::Array(elem, len) => {
-            let n = len
-                .try_to_target_usize(tcx)
-                .ok_or_else(|| format!("unevaluated array length in drop check: {t:?}"))?;
-            if n == 0 {
-                Ok(false)
-            } else {
-                drop_tree_has_user_dtor(tcx, typing_env, elem, visiting)
-            }
-        }
-        ty::Slice(elem) => drop_tree_has_user_dtor(tcx, typing_env, elem, visiting),
-        ty::Adt(adt, args) => {
-            if adt.is_manually_drop() {
-                return Ok(false);
-            }
-            if visiting.contains(&t) {
-                return Ok(false);
-            }
-            if is_modeled_vec_or_box(tcx, t) {
-                let Some(inner) = args.first().and_then(|a| a.as_type()) else {
-                    return Err(format!("missing Vec/Box inner type in drop check: {t:?}"));
-                };
-                visiting.push(t);
-                let res = drop_tree_has_user_dtor(tcx, typing_env, inner, visiting);
-                visiting.pop();
-                return res;
-            }
-            if adt.has_dtor(tcx) {
-                return Ok(true);
-            }
-            visiting.push(t);
-            let mut found = false;
-            let res = adt.all_fields().try_for_each(|field| {
-                if found {
-                    return Ok(());
-                }
-                let fty = tcx
-                    .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
-                    .map_err(|err| format!("unnormalizable field of {t:?} in drop check: {err:?}"))?;
-                if drop_tree_has_user_dtor(tcx, typing_env, fty, visiting)? {
-                    found = true;
-                }
-                Ok(())
-            });
-            visiting.pop();
-            res.map(|()| found)
-        }
-        _ => Ok(false),
-    }
-}
-
 /// Whether `body` takes the address of `local` (via `Ref`, `AddressOf`, or
 /// `Reborrow`), so `local` is promoted to memory in `ir::Body` and cannot use
 /// immediate-slot `allowDowncastMove`.
@@ -717,17 +774,13 @@ fn elaborate_sysroot_borrow_ref_drop<'tcx>(
     is_mut: bool,
     target: u32,
     unwind: ir::UnwindAction,
+    in_cleanup: bool,
     temps: &mut ClosureTemps<'tcx>,
 ) -> Result<(Vec<ir::Statement>, RawTerminator)> {
     if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
         return Err(format!(
             "Drop of `{t:?}` requires experimental Profile v3 Tree Borrows \
              (--experimental-tree-borrows)"
-        ));
-    }
-    if tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort {
-        return Err(format!(
-            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
         ));
     }
     let destructor = adt
@@ -750,7 +803,7 @@ fn elaborate_sysroot_borrow_ref_drop<'tcx>(
     let old_local = temps.push_uninit(isize_ty.clone())?;
 
     let cell_place = place_with_field(&place, 0, cell_ref_model);
-    let bb_arith = temps.reserve_block()?;
+    let bb_arith = temps.reserve_block_with_cleanup(in_cleanup)?;
     let arith_op = if is_mut { ir::BinOp::Add } else { ir::BinOp::Sub };
     let arith_stmts = vec![ir::Statement::Assign {
         local: next_local,
@@ -773,7 +826,7 @@ fn elaborate_sysroot_borrow_ref_drop<'tcx>(
         target: Some(target),
         unwind,
     });
-    temps.set_block(bb_arith, arith_stmts, arith_term);
+    temps.set_block_with_cleanup(bb_arith, arith_stmts, arith_term, in_cleanup);
 
     let entry_stmts = vec![ir::Statement::Assign {
         local: cell_ref_local,
@@ -794,8 +847,37 @@ fn elaborate_sysroot_borrow_ref_drop<'tcx>(
 
 const MAX_DROP_ELAB_DEPTH: usize = 64;
 
+/// Return a `cleanup: true` basic block that finishes unwinding according to
+/// the outer `unwind` action of an elaborated composite drop.
+fn emit_unwind_exit_block<'tcx>(
+    unwind: ir::UnwindAction,
+    temps: &mut ClosureTemps<'tcx>,
+) -> Result<u32> {
+    match unwind {
+        ir::UnwindAction::Cleanup { block } => Ok(block),
+        ir::UnwindAction::Continue => {
+            temps.push_block_with_cleanup(Vec::new(), RawTerminator::Resolved(ir::Terminator::UnwindResume), true)
+        }
+        ir::UnwindAction::Unreachable => {
+            temps.push_block_with_cleanup(Vec::new(), RawTerminator::Resolved(ir::Terminator::Unreachable), true)
+        }
+        ir::UnwindAction::Terminate { reason } => {
+            let bb = temps.reserve_block_with_cleanup(true)?;
+            temps.set_block_with_cleanup(
+                bb,
+                Vec::new(),
+                RawTerminator::Resolved(unwind_terminate_terminator(bb, reason)),
+                true,
+            );
+            Ok(bb)
+        }
+    }
+}
+
 /// Elaborate the drop glue of `place: t` continuing to `target` with `unwind`,
-/// synthesizing helper basic blocks and temporaries in `temps` as needed.
+/// synthesizing helper basic blocks (with `cleanup = in_cleanup` on the normal
+/// path and `cleanup = true` on `-Cpanic=unwind` cleanup chains) and
+/// temporaries in `temps` as needed.
 ///
 /// Mirrors Rust's destructor rules and `rustc_mir_transform::elaborate_drop` /
 /// `shim::build_drop_shim`:
@@ -810,9 +892,10 @@ const MAX_DROP_ELAB_DEPTH: usize = 64;
 ///    `Discriminant` + `SwitchInt` over active variants): run own `Drop::drop`
 ///    first if `T: Drop`, then recursively drop live fields in declaration
 ///    order while skipping `!needs_drop` / `ManuallyDrop` fields.
-///
-/// Under `-Cpanic=unwind`, any live user `Drop` impl stays refused fail-closed;
-/// `UnwindAction::Cleanup` edges are rejected before reaching this function.
+/// 4. Under `-Cpanic=unwind`, multi-step composite drops synthesize the
+///    corresponding `cleanup: true` tail chain (`Terminate(InCleanup)`) ending
+///    at [`emit_unwind_exit_block`], matching `rustc`'s `build_drop_shim` so
+///    remaining fields/elements still drop if an earlier destructor panics.
 ///
 /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/destructors.md?plain=1#L7-L15
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/elaborate_drops.rs
@@ -825,6 +908,7 @@ pub(super) fn elaborate_drop<'tcx>(
     raw_ty: ty::Ty<'tcx>,
     target: u32,
     unwind: ir::UnwindAction,
+    in_cleanup: bool,
     instances: &mut Vec<ty::Instance<'tcx>>,
     temps: &mut ClosureTemps<'tcx>,
     depth: usize,
@@ -867,14 +951,10 @@ pub(super) fn elaborate_drop<'tcx>(
             RawTerminator::Resolved(ir::Terminator::Drop { place, target, unwind }),
         ));
     }
-    // Any live user `Drop` impl requires `-Cpanic=abort` (`T2-20c`: unwind).
-    if drop_tree_has_user_dtor(tcx, typing_env, t, &mut Vec::new())?
-        && tcx.sess.panic_strategy() != rustc_target::spec::PanicStrategy::Abort
-    {
-        return Err(format!(
-            "Drop of a type with a Drop impl ({t:?}) is unsupported under -Cpanic=unwind"
-        ));
-    }
+    let is_unwind = tcx.sess.panic_strategy().unwinds();
+    let terminate_in_cleanup = ir::UnwindAction::Terminate {
+        reason: ir::UnwindTerminateReason::InCleanup,
+    };
 
     match *t.kind() {
         ty::Tuple(fields) => {
@@ -909,10 +989,16 @@ pub(super) fn elaborate_drop<'tcx>(
                     "Drop of projected layout-less tuple ({t:?}) is unsupported"
                 ));
             }
-            let mut next_target = target;
-            for pos in (0..live_fields.len()).rev() {
-                let (idx, fty, f_model) = live_fields[pos].clone();
-                let (stmts, term) = if is_layout_struct {
+            let elaborate_tuple_field = |idx: usize,
+                                             fty: ty::Ty<'tcx>,
+                                             f_model: ir::Ty,
+                                             step_target: u32,
+                                             step_unwind: ir::UnwindAction,
+                                             step_cleanup: bool,
+                                             instances: &mut Vec<ty::Instance<'tcx>>,
+                                             temps: &mut ClosureTemps<'tcx>|
+             -> Result<(Vec<ir::Statement>, RawTerminator)> {
+                if is_layout_struct {
                     let fp = place_with_field(&place, idx, f_model);
                     elaborate_drop(
                         tcx,
@@ -920,12 +1006,13 @@ pub(super) fn elaborate_drop<'tcx>(
                         body,
                         fp,
                         fty,
-                        next_target,
-                        unwind,
+                        step_target,
+                        step_unwind,
+                        step_cleanup,
                         instances,
                         temps,
                         depth + 1,
-                    )?
+                    )
                 } else {
                     let tmp = temps.push_uninit_with_raw(f_model.clone(), Some(fty))?;
                     let fp = place_with_field(&place, idx, f_model);
@@ -942,19 +1029,58 @@ pub(super) fn elaborate_drop<'tcx>(
                         body,
                         ir::Place { local: tmp, projection: Vec::new() },
                         fty,
-                        next_target,
-                        unwind,
+                        step_target,
+                        step_unwind,
+                        step_cleanup,
                         instances,
                         temps,
                         depth + 1,
                     )?;
                     stmts.extend(inner_stmts);
-                    (stmts, inner_term)
+                    Ok((stmts, inner_term))
+                }
+            };
+            let mut uw_blocks = vec![0u32; live_fields.len()];
+            if is_unwind && live_fields.len() > 1 {
+                let mut uw_next = emit_unwind_exit_block(unwind, temps)?;
+                for pos in (1..live_fields.len()).rev() {
+                    let (idx, fty, f_model) = live_fields[pos].clone();
+                    let (stmts, term) = elaborate_tuple_field(
+                        idx,
+                        fty,
+                        f_model,
+                        uw_next,
+                        terminate_in_cleanup,
+                        true,
+                        instances,
+                        temps,
+                    )?;
+                    uw_next = temps.push_block_with_cleanup(stmts, term, true)?;
+                    uw_blocks[pos] = uw_next;
+                }
+            }
+            let mut next_target = target;
+            for pos in (0..live_fields.len()).rev() {
+                let (idx, fty, f_model) = live_fields[pos].clone();
+                let step_unwind = if is_unwind && pos + 1 < live_fields.len() {
+                    ir::UnwindAction::Cleanup { block: uw_blocks[pos + 1] }
+                } else {
+                    unwind
                 };
+                let (stmts, term) = elaborate_tuple_field(
+                    idx,
+                    fty,
+                    f_model,
+                    next_target,
+                    step_unwind,
+                    in_cleanup,
+                    instances,
+                    temps,
+                )?;
                 if pos == 0 {
                     return Ok((stmts, term));
                 }
-                next_target = temps.push_block(stmts, term)?;
+                next_target = temps.push_block_with_cleanup(stmts, term, in_cleanup)?;
             }
             unreachable!("live_fields is non-empty")
         }
@@ -971,11 +1097,11 @@ pub(super) fn elaborate_drop<'tcx>(
             let usize_ty = ir::Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
             let idx_local = temps.push_uninit(usize_ty.clone())?;
             let cond_local = temps.push_uninit(ir::Ty::Bool)?;
-            let bb_head = temps.reserve_block()?;
-            let bb_body = temps.reserve_block()?;
-            let bb_inc = temps.reserve_block()?;
+            let bb_head = temps.reserve_block_with_cleanup(in_cleanup)?;
+            let bb_body = temps.reserve_block_with_cleanup(in_cleanup)?;
+            let bb_inc = temps.reserve_block_with_cleanup(in_cleanup)?;
 
-            temps.set_block(
+            temps.set_block_with_cleanup(
                 bb_head,
                 vec![ir::Statement::Assign {
                     local: cond_local,
@@ -993,8 +1119,9 @@ pub(super) fn elaborate_drop<'tcx>(
                     targets: vec![(0, target)],
                     otherwise: bb_body,
                 }),
+                in_cleanup,
             );
-            temps.set_block(
+            temps.set_block_with_cleanup(
                 bb_inc,
                 vec![ir::Statement::Assign {
                     local: idx_local,
@@ -1008,11 +1135,73 @@ pub(super) fn elaborate_drop<'tcx>(
                     },
                 }],
                 RawTerminator::Resolved(ir::Terminator::Goto { block: bb_head }),
+                in_cleanup,
             );
 
             let mut elem_proj = place.projection.clone();
             elem_proj.push(ir::PlaceElem::Index { local: idx_local });
             let elem_place = ir::Place { local: place.local, projection: elem_proj };
+
+            let elem_unwind = if is_unwind && n > 1 {
+                let uw_exit = emit_unwind_exit_block(unwind, temps)?;
+                let bb_uw_inc = temps.reserve_block_with_cleanup(true)?;
+                let bb_uw_head = temps.reserve_block_with_cleanup(true)?;
+                let bb_uw_body = temps.reserve_block_with_cleanup(true)?;
+                temps.set_block_with_cleanup(
+                    bb_uw_inc,
+                    vec![ir::Statement::Assign {
+                        local: idx_local,
+                        value: ir::Rvalue::Binary {
+                            op: ir::BinOp::Add,
+                            left: ir::Operand::Copy { local: idx_local },
+                            right: ir::Operand::Constant {
+                                ty: usize_ty.clone(),
+                                lit: ir::ConstLit::Scalar { bits: 1 },
+                            },
+                        },
+                    }],
+                    RawTerminator::Resolved(ir::Terminator::Goto { block: bb_uw_head }),
+                    true,
+                );
+                temps.set_block_with_cleanup(
+                    bb_uw_head,
+                    vec![ir::Statement::Assign {
+                        local: cond_local,
+                        value: ir::Rvalue::Binary {
+                            op: ir::BinOp::Lt,
+                            left: ir::Operand::Copy { local: idx_local },
+                            right: ir::Operand::Constant {
+                                ty: usize_ty.clone(),
+                                lit: ir::ConstLit::Scalar { bits: u128::from(n) },
+                            },
+                        },
+                    }],
+                    RawTerminator::Resolved(ir::Terminator::SwitchInt {
+                        operand: ir::Operand::Move { local: cond_local },
+                        targets: vec![(0, uw_exit)],
+                        otherwise: bb_uw_body,
+                    }),
+                    true,
+                );
+                let (uw_body_stmts, uw_body_term) = elaborate_drop(
+                    tcx,
+                    typing_env,
+                    body,
+                    elem_place.clone(),
+                    elem,
+                    bb_uw_inc,
+                    terminate_in_cleanup,
+                    true,
+                    instances,
+                    temps,
+                    depth + 1,
+                )?;
+                temps.set_block_with_cleanup(bb_uw_body, uw_body_stmts, uw_body_term, true);
+                ir::UnwindAction::Cleanup { block: bb_uw_inc }
+            } else {
+                unwind
+            };
+
             let (body_stmts, body_term) = elaborate_drop(
                 tcx,
                 typing_env,
@@ -1020,12 +1209,13 @@ pub(super) fn elaborate_drop<'tcx>(
                 elem_place,
                 elem,
                 bb_inc,
-                unwind,
+                elem_unwind,
+                in_cleanup,
                 instances,
                 temps,
                 depth + 1,
             )?;
-            temps.set_block(bb_body, body_stmts, body_term);
+            temps.set_block_with_cleanup(bb_body, body_stmts, body_term, in_cleanup);
 
             let entry_stmts = vec![ir::Statement::Assign {
                 local: idx_local,
@@ -1049,12 +1239,14 @@ pub(super) fn elaborate_drop<'tcx>(
             if let Some(path) = core_def_path(tcx, adt.did()) {
                 if path == "core::cell::BorrowRef" {
                     return elaborate_sysroot_borrow_ref_drop(
-                        tcx, typing_env, place, t, adt, args, false, target, unwind, temps,
+                        tcx, typing_env, place, t, adt, args, false, target, unwind, in_cleanup,
+                        temps,
                     );
                 }
                 if path == "core::cell::BorrowRefMut" {
                     return elaborate_sysroot_borrow_ref_drop(
-                        tcx, typing_env, place, t, adt, args, true, target, unwind, temps,
+                        tcx, typing_env, place, t, adt, args, true, target, unwind, in_cleanup,
+                        temps,
                     );
                 }
             }
@@ -1093,9 +1285,13 @@ pub(super) fn elaborate_drop<'tcx>(
             }
 
             let has_own_dtor = adt.has_dtor(tcx);
-            let mut next_target = target;
-            if !live_fields.is_empty() {
-                for pos in (0..live_fields.len()).rev() {
+            let mut uw_blocks = vec![0u32; live_fields.len()];
+            let need_uw_chain = is_unwind
+                && (!live_fields.is_empty() && has_own_dtor || live_fields.len() > 1);
+            if need_uw_chain {
+                let mut uw_next = emit_unwind_exit_block(unwind, temps)?;
+                let uw_start = if has_own_dtor { 0 } else { 1 };
+                for pos in (uw_start..live_fields.len()).rev() {
                     let (idx, fty, f_model) = live_fields[pos].clone();
                     let fp = place_with_field(&place, idx, f_model);
                     let (stmts, term) = elaborate_drop(
@@ -1104,8 +1300,36 @@ pub(super) fn elaborate_drop<'tcx>(
                         body,
                         fp,
                         fty,
+                        uw_next,
+                        terminate_in_cleanup,
+                        true,
+                        instances,
+                        temps,
+                        depth + 1,
+                    )?;
+                    uw_next = temps.push_block_with_cleanup(stmts, term, true)?;
+                    uw_blocks[pos] = uw_next;
+                }
+            }
+            let mut next_target = target;
+            if !live_fields.is_empty() {
+                for pos in (0..live_fields.len()).rev() {
+                    let (idx, fty, f_model) = live_fields[pos].clone();
+                    let fp = place_with_field(&place, idx, f_model);
+                    let step_unwind = if is_unwind && pos + 1 < live_fields.len() {
+                        ir::UnwindAction::Cleanup { block: uw_blocks[pos + 1] }
+                    } else {
+                        unwind
+                    };
+                    let (stmts, term) = elaborate_drop(
+                        tcx,
+                        typing_env,
+                        body,
+                        fp,
+                        fty,
                         next_target,
-                        unwind,
+                        step_unwind,
+                        in_cleanup,
                         instances,
                         temps,
                         depth + 1,
@@ -1113,7 +1337,7 @@ pub(super) fn elaborate_drop<'tcx>(
                     if pos == 0 && !has_own_dtor {
                         return Ok((stmts, term));
                     }
-                    next_target = temps.push_block(stmts, term)?;
+                    next_target = temps.push_block_with_cleanup(stmts, term, in_cleanup)?;
                 }
             }
             if has_own_dtor {
@@ -1132,20 +1356,25 @@ pub(super) fn elaborate_drop<'tcx>(
                     value: ir::Rvalue::Ref { mutability: ir::Mutability::Mut, place },
                 }];
                 let args_ir = vec![ir::Operand::Move { local: receiver }];
+                let dtor_unwind = if is_unwind && !live_fields.is_empty() {
+                    ir::UnwindAction::Cleanup { block: uw_blocks[0] }
+                } else {
+                    unwind
+                };
                 let call_term = match callee {
                     LocalCallTarget::Def(callee) => RawTerminator::LocalCall {
                         callee,
                         args: args_ir,
                         dst,
                         target: Some(next_target),
-                        unwind,
+                        unwind: dtor_unwind,
                     },
                     LocalCallTarget::Instance(instance) => RawTerminator::InstanceCall {
                         slot: instance_slot(instances, instance),
                         args: args_ir,
                         dst,
                         target: Some(next_target),
-                        unwind,
+                        unwind: dtor_unwind,
                     },
                 };
                 return Ok((stmts, call_term));
@@ -1190,6 +1419,7 @@ pub(super) fn elaborate_drop<'tcx>(
             }
 
             let mut after_self_target = target;
+            let mut dtor_unwind = unwind;
             if !variant_drops.is_empty() {
                 if matches!(place.projection.first(), Some(ir::PlaceElem::Deref)) {
                     return Err(format!(
@@ -1226,77 +1456,165 @@ pub(super) fn elaborate_drop<'tcx>(
                     matches!(e, ir::PlaceElem::Field { .. } | ir::PlaceElem::Downcast { .. })
                 });
 
-                let mut switch_targets = Vec::with_capacity(variant_drops.len());
-                for (v_idx, discr_val, live_fields) in variant_drops {
-                    let total_variant_fields =
-                        adt.variant(VariantIdx::from_usize(v_idx)).fields.len();
-                    let mut v_next = target;
-                    for pos in (0..live_fields.len()).rev() {
-                        let (f_idx, fty, f_model) = live_fields[pos].clone();
-                        let vfp = place_with_variant_field(&place, v_idx, f_idx, f_model.clone());
-                        let is_pure_modeled =
-                            check_drop_glue_tree(tcx, typing_env, fty, &mut Vec::new()).is_ok();
-                        let move_out = !is_pure_modeled
-                            && ((can_move_single_field_root
-                                && total_variant_fields == 1
-                                && f_idx == 0)
-                                || can_move_nested_field_chain);
-                        let (stmts, term) = if move_out {
-                            let tmp = temps.push_uninit_with_raw(f_model, Some(fty))?;
-                            let mut stmts = vec![ir::Statement::Assign {
-                                local: tmp,
-                                value: ir::Rvalue::Use {
-                                    operand: ir::Operand::MovePlace { place: vfp },
-                                    with_retag: false,
-                                },
-                            }];
-                            let (inner_stmts, inner_term) = elaborate_drop(
-                                tcx,
-                                typing_env,
-                                body,
-                                ir::Place { local: tmp, projection: Vec::new() },
-                                fty,
-                                v_next,
-                                unwind,
-                                instances,
-                                temps,
-                                depth + 1,
-                            )?;
-                            stmts.extend(inner_stmts);
-                            (stmts, inner_term)
-                        } else {
-                            elaborate_drop(
-                                tcx,
-                                typing_env,
-                                body,
-                                vfp,
-                                fty,
-                                v_next,
-                                unwind,
-                                instances,
-                                temps,
-                                depth + 1,
-                            )?
-                        };
-                        v_next = temps.push_block(stmts, term)?;
-                    }
-                    switch_targets.push((discr_val, v_next));
-                }
+                let build_variant_switch =
+                    |sw_target: u32,
+                     sw_unwind: ir::UnwindAction,
+                     sw_cleanup: bool,
+                     sw_chain_unwind: bool,
+                     instances: &mut Vec<ty::Instance<'tcx>>,
+                     temps: &mut ClosureTemps<'tcx>|
+                     -> Result<(Vec<ir::Statement>, RawTerminator)> {
+                        let mut switch_targets = Vec::with_capacity(variant_drops.len());
+                        for (v_idx, discr_val, live_fields) in &variant_drops {
+                            let v_idx = *v_idx;
+                            let total_variant_fields =
+                                adt.variant(VariantIdx::from_usize(v_idx)).fields.len();
+                            let elaborate_vfield = |f_idx: usize,
+                                                    fty: ty::Ty<'tcx>,
+                                                    f_model: ir::Ty,
+                                                    step_target: u32,
+                                                    step_unwind: ir::UnwindAction,
+                                                    step_cleanup: bool,
+                                                    instances: &mut Vec<ty::Instance<'tcx>>,
+                                                    temps: &mut ClosureTemps<'tcx>|
+                             -> Result<(Vec<ir::Statement>, RawTerminator)> {
+                                let vfp =
+                                    place_with_variant_field(&place, v_idx, f_idx, f_model.clone());
+                                let is_pure_modeled = check_drop_glue_tree(
+                                    tcx,
+                                    typing_env,
+                                    fty,
+                                    &mut Vec::new(),
+                                )
+                                .is_ok();
+                                let move_out = !is_pure_modeled
+                                    && ((can_move_single_field_root
+                                        && total_variant_fields == 1
+                                        && f_idx == 0)
+                                        || can_move_nested_field_chain);
+                                if move_out {
+                                    let tmp = temps.push_uninit_with_raw(f_model, Some(fty))?;
+                                    let mut stmts = vec![ir::Statement::Assign {
+                                        local: tmp,
+                                        value: ir::Rvalue::Use {
+                                            operand: ir::Operand::MovePlace { place: vfp },
+                                            with_retag: false,
+                                        },
+                                    }];
+                                    let (inner_stmts, inner_term) = elaborate_drop(
+                                        tcx,
+                                        typing_env,
+                                        body,
+                                        ir::Place { local: tmp, projection: Vec::new() },
+                                        fty,
+                                        step_target,
+                                        step_unwind,
+                                        step_cleanup,
+                                        instances,
+                                        temps,
+                                        depth + 1,
+                                    )?;
+                                    stmts.extend(inner_stmts);
+                                    Ok((stmts, inner_term))
+                                } else {
+                                    elaborate_drop(
+                                        tcx,
+                                        typing_env,
+                                        body,
+                                        vfp,
+                                        fty,
+                                        step_target,
+                                        step_unwind,
+                                        step_cleanup,
+                                        instances,
+                                        temps,
+                                        depth + 1,
+                                    )
+                                }
+                            };
+                            let mut v_uw_blocks = vec![0u32; live_fields.len()];
+                            if sw_chain_unwind && live_fields.len() > 1 {
+                                let mut uw_next = emit_unwind_exit_block(sw_unwind, temps)?;
+                                for pos in (1..live_fields.len()).rev() {
+                                    let (f_idx, fty, f_model) = live_fields[pos].clone();
+                                    let (stmts, term) = elaborate_vfield(
+                                        f_idx,
+                                        fty,
+                                        f_model,
+                                        uw_next,
+                                        terminate_in_cleanup,
+                                        true,
+                                        instances,
+                                        temps,
+                                    )?;
+                                    uw_next =
+                                        temps.push_block_with_cleanup(stmts, term, true)?;
+                                    v_uw_blocks[pos] = uw_next;
+                                }
+                            }
+                            let mut v_next = sw_target;
+                            for pos in (0..live_fields.len()).rev() {
+                                let (f_idx, fty, f_model) = live_fields[pos].clone();
+                                let step_unwind = if sw_chain_unwind && pos + 1 < live_fields.len()
+                                {
+                                    ir::UnwindAction::Cleanup { block: v_uw_blocks[pos + 1] }
+                                } else {
+                                    sw_unwind
+                                };
+                                let (stmts, term) = elaborate_vfield(
+                                    f_idx,
+                                    fty,
+                                    f_model,
+                                    v_next,
+                                    step_unwind,
+                                    sw_cleanup,
+                                    instances,
+                                    temps,
+                                )?;
+                                v_next = temps.push_block_with_cleanup(stmts, term, sw_cleanup)?;
+                            }
+                            switch_targets.push((*discr_val, v_next));
+                        }
 
-                let discr_local = temps.push_uninit(ir::Ty::Int(discr_int_ty))?;
-                let switch_stmts = vec![ir::Statement::Assign {
-                    local: discr_local,
-                    value: ir::Rvalue::Discriminant { place: place.clone() },
-                }];
-                let switch_term = RawTerminator::Resolved(ir::Terminator::SwitchInt {
-                    operand: ir::Operand::Copy { local: discr_local },
-                    targets: switch_targets,
-                    otherwise: target,
-                });
+                        let discr_local = temps.push_uninit(ir::Ty::Int(discr_int_ty))?;
+                        let switch_stmts = vec![ir::Statement::Assign {
+                            local: discr_local,
+                            value: ir::Rvalue::Discriminant { place: place.clone() },
+                        }];
+                        let switch_term = RawTerminator::Resolved(ir::Terminator::SwitchInt {
+                            operand: ir::Operand::Copy { local: discr_local },
+                            targets: switch_targets,
+                            otherwise: sw_target,
+                        });
+                        Ok((switch_stmts, switch_term))
+                    };
+
+                let (switch_stmts, switch_term) = build_variant_switch(
+                    target,
+                    unwind,
+                    in_cleanup,
+                    is_unwind,
+                    instances,
+                    temps,
+                )?;
                 if !has_own_dtor {
                     return Ok((switch_stmts, switch_term));
                 }
-                after_self_target = temps.push_block(switch_stmts, switch_term)?;
+                after_self_target =
+                    temps.push_block_with_cleanup(switch_stmts, switch_term, in_cleanup)?;
+                if is_unwind {
+                    let uw_exit = emit_unwind_exit_block(unwind, temps)?;
+                    let (uw_sw_stmts, uw_sw_term) = build_variant_switch(
+                        uw_exit,
+                        terminate_in_cleanup,
+                        true,
+                        false,
+                        instances,
+                        temps,
+                    )?;
+                    let uw_sw_bb = temps.push_block_with_cleanup(uw_sw_stmts, uw_sw_term, true)?;
+                    dtor_unwind = ir::UnwindAction::Cleanup { block: uw_sw_bb };
+                }
             }
 
             if has_own_dtor {
@@ -1321,14 +1639,14 @@ pub(super) fn elaborate_drop<'tcx>(
                         args: args_ir,
                         dst,
                         target: Some(after_self_target),
-                        unwind,
+                        unwind: dtor_unwind,
                     },
                     LocalCallTarget::Instance(instance) => RawTerminator::InstanceCall {
                         slot: instance_slot(instances, instance),
                         args: args_ir,
                         dst,
                         target: Some(after_self_target),
-                        unwind,
+                        unwind: dtor_unwind,
                     },
                 };
                 return Ok((stmts, call_term));

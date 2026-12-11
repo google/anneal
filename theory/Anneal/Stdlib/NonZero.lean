@@ -1272,6 +1272,7 @@ private theorem stdlib_coreCall_fault {body : Body} {ps : PanicStrategy}
   dsimp only [stdlibState]
   rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
   rw [ite_bool_true hLen]
+  rw [hTerm]; dsimp only
   unfold evalTerminatorV2
   rw [hTerm]; dsimp only
   rw [ite_bool_false (by rw [hEmp, hAdm]; rfl), hDstTy]

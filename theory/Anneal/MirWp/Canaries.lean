@@ -901,67 +901,6 @@ private theorem divUsize_step_bb1_div
   dsimp only
   rw [hWr]
 
-private theorem divUsize_abort_of_zero {ps : PanicStrategy} {q : Query}
-    {a b : ScalarVal}
-    (hCM : validCallerMemory q.callerMem = true)
-    (hInit : initStateV2 (divUsizeProgV2 ps) q =
-      .ok ⟨[⟨0, 0, 0,
-          [.immediate none, .immediate (some (.scalar a)),
-            .immediate (some (.scalar b)), .immediate none],
-          none, none, none⟩],
-        q.callerMem, entryMemoryWithCaller q.callerMem⟩)
-    (hBW : b.width = .isize) (hBS : b.signed = false) (hBWf : b.wf = true)
-    (hZero : b.bits.toNat = 0) :
-    ∃ s1 : State,
-      StepV2 (divUsizeProgV2 ps)
-        ⟨[⟨0, 0, 0,
-            [.immediate none, .immediate (some (.scalar a)),
-              .immediate (some (.scalar b)), .immediate none],
-            none, none, none⟩],
-          q.callerMem, entryMemoryWithCaller q.callerMem⟩ (.step s1) ∧
-      StepV2 (divUsizeProgV2 ps) s1
-        (match ps with
-         | .abort => .done (.aborted q.callerMem)
-         | .unwind => .fault .unsupported) := by
-  have hBTr : truncateBits .isize b.bits = b.bits := by
-    unfold ScalarVal.wf at hBWf; rw [hBW] at hBWf; exact eq_of_beq hBWf
-  have hbEq : b = ⟨.isize, false, b.bits⟩ := by
-    cases b; subst hBW; subst hBS; rfl
-  have hOp : evalBinOp .eq (.scalar ⟨.isize, false, b.bits⟩)
-      (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩) = .ok (.bool true) := by
-    rw [divUsize_eq_evalBinOp b.bits hBTr, hZero]; rfl
-  refine ⟨⟨[⟨0, 0, 1,
-      [.immediate none, .immediate (some (.scalar a)),
-        .immediate (some (.scalar b)), .immediate (some (.bool true))],
-      none, none, none⟩],
-    q.callerMem, entryMemoryWithCaller q.callerMem⟩, ?_, ?_⟩
-  · have hSt0 := divUsize_step_bb0_eq ps a b q.callerMem true hbEq hOp
-    exact ⟨0, validChoiceV2_zero _ _, by
-      rw [evalStepV2Choice_eq_of_ne_unsupported 0 (by rw [hSt0]; intro h; cases h), hSt0]⟩
-  · refine ⟨0, validChoiceV2_zero _ _, ?_⟩
-    have hNoFmt : programHasNoFmtWriteStr (divUsizeProgV2 ps) = true := by
-      cases ps <;> rfl
-    rw [evalStepV2Choice_eq_of_noFmt hNoFmt]
-    unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
-      evalOperandToSlotV2 readPlaceV2
-    simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
-      isSupportedV2LocalTy, isPrimitiveReadableTy, evalAssertFailure,
-      activeFrameBody, attachCallers]
-    cases ps
-    · rfl
-    · dsimp only
-      rw [extractCallerMemory_entry q.callerMem hCM]
-
-/-- Pass-1 `SafeContractV2` and `EffectMaskV2` positive and negative non-vacuity
-canaries on a 2-argument `usize` division MIR body:
-1. `--panic abort` verifies `SafeContractV2` with `allowAbort := true` over all
-   `ValidEntryArgsV2` inputs;
-2. `--panic abort` verifies `EffectMaskV2.noAbort` when `behaviorPre` excludes
-   division by zero (`b != 0`);
-3. `--panic abort` rejects default fail-closed `SafeContractV2`
-   (`allowAbort := false`) when `behaviorPre := True` fails to exclude `b = 0`;
-4. `--panic unwind` rejects the panicking division body fail-closed even when
-   `allowAbort := true` because non-abort panics fault `.unsupported`. -/
 private theorem canary_natNotElem_false_of_mem {x : Nat} {xs : List Nat}
     (h : x ∈ xs) : natNotElem x xs = false := by
   induction h with
@@ -989,8 +928,9 @@ private theorem canary_calleeLive_nil_of_sub {ids f : List AllocId} :
       Bool.false_and]
     exact canary_calleeLive_nil_of_sub (fun b hb => h b (.tail _ hb))
 
-/-- Returning from an unmodified entry memory exposes no callee-created heap
-allocation, so the Profile v2 return memory is the extracted caller memory. -/
+/-- Returning or unwinding from an unmodified entry memory exposes no
+callee-created heap allocation, so the Profile v2 return memory is the
+extracted caller memory. -/
 private theorem canary_extractReturnMemoryV2_entry (cm : CallerMemory)
     (locals : List LocalSlot) :
     extractReturnMemoryV2 cm (entryMemoryWithCaller cm) locals =
@@ -1000,6 +940,71 @@ private theorem canary_extractReturnMemoryV2_entry (cm : CallerMemory)
       (l := (entryMemoryWithCaller cm).allocations)
       (fun _ ha => canary_mem_allocIdsOf (l := cm.allocations) ha),
     List.append_nil]
+
+private theorem divUsize_abort_of_zero {ps : PanicStrategy} {q : Query}
+    {a b : ScalarVal}
+    (hCM : validCallerMemory q.callerMem = true)
+    (hInit : initStateV2 (divUsizeProgV2 ps) q =
+      .ok ⟨[⟨0, 0, 0,
+          [.immediate none, .immediate (some (.scalar a)),
+            .immediate (some (.scalar b)), .immediate none],
+          none, none, none⟩],
+        q.callerMem, entryMemoryWithCaller q.callerMem⟩)
+    (hBW : b.width = .isize) (hBS : b.signed = false) (hBWf : b.wf = true)
+    (hZero : b.bits.toNat = 0) :
+    ∃ s1 : State,
+      StepV2 (divUsizeProgV2 ps)
+        ⟨[⟨0, 0, 0,
+            [.immediate none, .immediate (some (.scalar a)),
+              .immediate (some (.scalar b)), .immediate none],
+            none, none, none⟩],
+          q.callerMem, entryMemoryWithCaller q.callerMem⟩ (.step s1) ∧
+      StepV2 (divUsizeProgV2 ps) s1
+        (match ps with
+         | .abort => .done (.aborted q.callerMem)
+         | .unwind => .done (.unwound q.callerMem)) := by
+  have hBTr : truncateBits .isize b.bits = b.bits := by
+    unfold ScalarVal.wf at hBWf; rw [hBW] at hBWf; exact eq_of_beq hBWf
+  have hbEq : b = ⟨.isize, false, b.bits⟩ := by
+    cases b; subst hBW; subst hBS; rfl
+  have hOp : evalBinOp .eq (.scalar ⟨.isize, false, b.bits⟩)
+      (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩) = .ok (.bool true) := by
+    rw [divUsize_eq_evalBinOp b.bits hBTr, hZero]; rfl
+  refine ⟨⟨[⟨0, 0, 1,
+      [.immediate none, .immediate (some (.scalar a)),
+        .immediate (some (.scalar b)), .immediate (some (.bool true))],
+      none, none, none⟩],
+    q.callerMem, entryMemoryWithCaller q.callerMem⟩, ?_, ?_⟩
+  · have hSt0 := divUsize_step_bb0_eq ps a b q.callerMem true hbEq hOp
+    exact ⟨0, validChoiceV2_zero _ _, by
+      rw [evalStepV2Choice_eq_of_ne_unsupported 0 (by rw [hSt0]; intro h; cases h), hSt0]⟩
+  · refine ⟨0, validChoiceV2_zero _ _, ?_⟩
+    have hNoFmt : programHasNoFmtWriteStr (divUsizeProgV2 ps) = true := by
+      cases ps <;> rfl
+    rw [evalStepV2Choice_eq_of_noFmt hNoFmt]
+    unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
+      evalOperandToSlotV2 readPlaceV2
+    simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
+      isSupportedV2LocalTy, isPrimitiveReadableTy, assertMsgMayPanicV2,
+      evalSingleFrameUnwindPanicV2, activeFrameBody]
+    cases ps
+    · dsimp only [deallocateFrameLocalsV2, deallocateLocal]
+      rw [canary_extractReturnMemoryV2_entry,
+        extractCallerMemory_entry q.callerMem hCM]
+    · dsimp only
+      rw [extractCallerMemory_entry q.callerMem hCM]
+
+/-- Pass-1 `SafeContractV2` and `EffectMaskV2` positive and negative non-vacuity
+canaries on a 2-argument `usize` division MIR body:
+1. `--panic abort` verifies `SafeContractV2` with `allowAbort := true` over all
+   `ValidEntryArgsV2` inputs;
+2. `--panic abort` verifies `EffectMaskV2.noAbort` when `behaviorPre` excludes
+   division by zero (`b != 0`);
+3. `--panic abort` rejects default fail-closed `SafeContractV2`
+   (`allowAbort := false`) when `behaviorPre := True` fails to exclude `b = 0`;
+4. `--panic unwind` rejects the panicking division body fail-closed even when
+   `allowAbort := true` because `SafeContractV2` defaults `noUnwind := true`
+   and `postUnwind := False`, so `.unwound` violates the contract. -/
 
 theorem canary_safe_contract_v2_div_usize :
     BodySatisfiesSafeContractV2 (divUsizeProgV2 .abort) 0 divUsizeBodyV2
@@ -1052,8 +1057,8 @@ theorem canary_safe_contract_v2_div_usize :
           unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
             evalOperandToSlotV2 readPlaceV2
           simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
-            isSupportedV2LocalTy, isPrimitiveReadableTy, evalAssertFailure,
-            activeFrameBody, attachCallers,
+            isSupportedV2LocalTy, isPrimitiveReadableTy, assertMsgMayPanicV2,
+            evalSingleFrameUnwindPanicV2, activeFrameBody,
             extractCallerMemory_entry q.callerMem hCM]
         have hExec : execProgV2 (divUsizeProgV2 .abort) 2 q
             (fun o => o = .aborted q.callerMem) := by
@@ -1102,7 +1107,7 @@ theorem canary_safe_contract_v2_div_usize :
           evalOperandToSlotV2 readPlaceV2
         simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
           isSupportedV2LocalTy, isPrimitiveReadableTy, jumpToBlock,
-          activeFrameBody, attachCallers]
+          activeFrameBody]
       have hS3 := divUsize_step_bb1_div .abort a b q.callerMem haEq hbEq hDivOp hOutWf
       have hS4 : evalStepV2 (divUsizeProgV2 .abort)
           ⟨[⟨0, 1, 1,
@@ -1188,16 +1193,17 @@ theorem canary_safe_contract_v2_div_usize :
     let ⟨a, b, _, _, _, hBW, hBS, hBWf, hArgsEq, hCM, hInit0⟩ := divUsize_init_ok .unwind hV0
     cases hArgsEq
     let ⟨s1, hStep0, hStep1⟩ := divUsize_abort_of_zero hCM hInit0 hBW hBS hBWf rfl
-    have hFault : ReachesResultV2 (entryProgForBody (divUsizeProgV2 .unwind) 0) q0
-        (.fault .unsupported) := by
-      unfold ReachesResultV2
+    have hBeh : BehaviorV2 (entryProgForBody (divUsizeProgV2 .unwind) 0) q0
+        (.unwound q0.callerMem) := by
+      unfold BehaviorV2 ReachesResultV2
       change match initStateV2 (divUsizeProgV2 .unwind) q0 with
         | .error _ => False
         | .ok s₀ => ∃ s : State, ReachesV2 (divUsizeProgV2 .unwind) s₀ s ∧
-            StepV2 (divUsizeProgV2 .unwind) s (.fault .unsupported)
+            StepV2 (divUsizeProgV2 .unwind) s (.done (.unwound q0.callerMem))
       rw [hInit0]
       exact ⟨s1, ReachesV2.tail (ReachesV2.refl _) hStep0, hStep1⟩
-    exact (hSat.2.2 q0 hV0 trivial).1.2 .unsupported hFault
+    have hPost := (hSat.2.2 q0 hV0 trivial).2 (.unwound q0.callerMem) hBeh
+    exact hPost.2
 
 private theorem validEntryBool_eq_singleton {isU : Bool} {args : List Val}
     (h : ValidEntryArgs (canaryContractUnsafeGuardBody isU) args) :

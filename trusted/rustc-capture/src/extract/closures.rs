@@ -318,7 +318,7 @@ pub(super) struct ClosureTemps<'tcx> {
     raw_tys: Vec<Option<ty::Ty<'tcx>>>,
     prelude: Vec<ir::Statement>,
     first_block: usize,
-    extra_blocks: Vec<(Vec<ir::Statement>, RawTerminator)>,
+    extra_blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
 }
 
 impl<'tcx> ClosureTemps<'tcx> {
@@ -388,35 +388,62 @@ impl<'tcx> ClosureTemps<'tcx> {
 
     /// Reserve a new synthesized basic block appended after the compiler's
     /// basic blocks, returning its block index.
-    pub(super) fn reserve_block(&mut self) -> Result<u32> {
+    pub(super) fn reserve_block_with_cleanup(&mut self, cleanup: bool) -> Result<u32> {
         let id = u32::try_from(self.first_block + self.extra_blocks.len())
             .map_err(|_| "too many basic blocks for lowered drop glue".to_owned())?;
-        self.extra_blocks.push((Vec::new(), RawTerminator::Resolved(ir::Terminator::Unreachable)));
+        self.extra_blocks.push((
+            Vec::new(),
+            RawTerminator::Resolved(ir::Terminator::Unreachable),
+            cleanup,
+        ));
         Ok(id)
     }
 
+    pub(super) fn reserve_block(&mut self) -> Result<u32> {
+        self.reserve_block_with_cleanup(false)
+    }
+
     /// Populate a previously reserved synthesized basic block.
+    pub(super) fn set_block_with_cleanup(
+        &mut self,
+        block_id: u32,
+        stmts: Vec<ir::Statement>,
+        term: RawTerminator,
+        cleanup: bool,
+    ) {
+        let slot = (block_id as usize)
+            .checked_sub(self.first_block)
+            .expect("synthesized block id below first_block");
+        self.extra_blocks[slot] = (stmts, term, cleanup);
+    }
+
     pub(super) fn set_block(
         &mut self,
         block_id: u32,
         stmts: Vec<ir::Statement>,
         term: RawTerminator,
     ) {
-        let slot = (block_id as usize)
-            .checked_sub(self.first_block)
-            .expect("synthesized block id below first_block");
-        self.extra_blocks[slot] = (stmts, term);
+        self.set_block_with_cleanup(block_id, stmts, term, false);
     }
 
     /// Append a complete synthesized basic block and return its block index.
+    pub(super) fn push_block_with_cleanup(
+        &mut self,
+        stmts: Vec<ir::Statement>,
+        term: RawTerminator,
+        cleanup: bool,
+    ) -> Result<u32> {
+        let id = self.reserve_block_with_cleanup(cleanup)?;
+        self.set_block_with_cleanup(id, stmts, term, cleanup);
+        Ok(id)
+    }
+
     pub(super) fn push_block(
         &mut self,
         stmts: Vec<ir::Statement>,
         term: RawTerminator,
     ) -> Result<u32> {
-        let id = self.reserve_block()?;
-        self.set_block(id, stmts, term);
-        Ok(id)
+        self.push_block_with_cleanup(stmts, term, false)
     }
 
     /// Assignments to append to the block whose terminator was just lowered.
@@ -428,7 +455,8 @@ impl<'tcx> ClosureTemps<'tcx> {
     /// `rustc` types (for Tree Borrows metadata), and synthesized basic blocks.
     pub(super) fn into_parts(
         self,
-    ) -> (Vec<ir::Ty>, Vec<Option<ty::Ty<'tcx>>>, Vec<(Vec<ir::Statement>, RawTerminator)>) {
+    ) -> (Vec<ir::Ty>, Vec<Option<ty::Ty<'tcx>>>, Vec<(Vec<ir::Statement>, RawTerminator, bool)>)
+    {
         (self.tys, self.raw_tys, self.extra_blocks)
     }
 }

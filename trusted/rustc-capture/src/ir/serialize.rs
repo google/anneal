@@ -865,6 +865,7 @@ impl Manifest {
                     | Terminator::CallIndirect { .. }
                     | Terminator::Drop { .. }
                     | Terminator::Ret
+                    | Terminator::UnwindResume
                     | Terminator::Unreachable
                     | Terminator::Unsupported => continue,
                 };

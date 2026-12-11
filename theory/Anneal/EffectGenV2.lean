@@ -119,6 +119,7 @@ theorem WlpNextV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
       none)
     (hEnd : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hTerm : bb.terminator = .call callee args dst (some t) unwind)
+    (hPs : p.panicStrategy = .abort)
     (hK : ∀ dstTy calleeBody typedArgs locals1 mem1,
       Trusted.MirSemantics.getElem? body.locals dst.localId = some dstTy →
       Trusted.MirSemantics.getElem? p.bodies callee = some calleeBody →
@@ -131,6 +132,7 @@ theorem WlpNextV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
   unfold WlpNextV2
   rw [evalStepV2_callTerm hBody hBB hStmt hEnd hTerm]
   unfold evalCallV2
+  rw [hPs]
   cases unwind with
   | cleanup c => exact True.intro
   | _ =>
@@ -1361,10 +1363,11 @@ theorem plainCore_term {tg : LocalId → TagV2} {W : PtrVal → Prop}
     {u : UnwindAction} {hp : Bool} {op : CoreCallOp}
     {args : List Operand} {k : LocalId} {t : BasicBlockId}
     (hE : EnvOkV2 R W n0 bases cfg)
-    (hL : LInv tg W n0 bases f.locals) (hM : R m)
+    (hL : LInv tg W n0 bases f.locals) (hM : R m) (hPs : ps = .abort)
     (hOk : (PlainOpE op && args.all OpOkE && (tg k).isNone) = true) :
     EffLocalV2 tg W R n0 bases f cm
-      (if !(⟨k, []⟩ : Place).projection.isEmpty then .fault .unsupported
+      (if !(⟨k, []⟩ : Place).projection.isEmpty ||
+          !coreCallOperandsAdmittedV2 f.locals op args ⟨k, []⟩ then .fault .unsupported
       else
         match Trusted.MirSemantics.getElem? body.locals k with
         | none => .fault .unsupported
@@ -1379,7 +1382,8 @@ theorem plainCore_term {tg : LocalId → TagV2} {W : PtrVal → Prop}
               match execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
               | .fault e => .fault e
               | .panicked =>
-                evalCorePanicAbort ps u (extractCallerMemory cm mem1) hp
+                evalSingleFrameUnwindPanicV2 body { f with locals := locals1 }
+                  mem1 cm ps u hp
               | .ok resVal mem2 =>
                 match writePlaceV2 body.locals locals1 mem2 ⟨k, []⟩ dstTy
                     resVal with
@@ -1391,48 +1395,52 @@ theorem plainCore_term {tg : LocalId → TagV2} {W : PtrVal → Prop}
   have hAll := Anneal.InitLemmas.bool_and_right
     (Anneal.InitLemmas.bool_and_left hOk)
   have hK := Anneal.InitLemmas.bool_and_right hOk
-  cases Trusted.MirSemantics.getElem? body.locals k with
-  | none => exact True.intro
-  | some ty =>
-    dsimp only
-    cases hA : evalArgOperandsV2 body.locals f.locals m args with
-    | error e => exact True.intro
-    | ok r =>
-      cases r with
-      | mk ta r2 =>
-        cases r2 with
-        | mk la ma =>
-          let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
-          have hM1 := hE.step _ _ hM hS
-          dsimp only
-          cases Trusted.MirSemantics.getElem? la k with
-          | none => exact True.intro
-          | some slot =>
-            cases slot with
-            | dead => exact True.intro
-            | _ =>
-              dsimp only
-              cases hC : execCoreCallOpWithMemOutcome ma op ta ty with
-              | fault e => exact True.intro
-              | panicked =>
-                cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
-                | inl hAb => rw [hAb]; exact ⟨_, rfl⟩
-                | inr hF =>
-                  let ⟨fk, hfk⟩ := hF
-                  rw [hfk]
-                  exact True.intro
-              | ok v mb =>
-                have hmb := plainOp_mem hPl hC
-                subst hmb
+  cases coreCallOperandsAdmittedV2 f.locals op args ⟨k, []⟩ with
+  | false => exact True.intro
+  | true =>
+    cases Trusted.MirSemantics.getElem? body.locals k with
+    | none => exact True.intro
+    | some ty =>
+      dsimp only
+      cases hA : evalArgOperandsV2 body.locals f.locals m args with
+      | error e => exact True.intro
+      | ok r =>
+        cases r with
+        | mk ta r2 =>
+          cases r2 with
+          | mk la ma =>
+            let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
+            have hM1 := hE.step _ _ hM hS
+            dsimp only
+            cases Trusted.MirSemantics.getElem? la k with
+            | none => exact True.intro
+            | some slot =>
+              cases slot with
+              | dead => exact True.intro
+              | _ =>
                 dsimp only
-                cases hW : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
-                | error e => exact True.intro
-                | ok r4 =>
-                  cases r4 with
-                  | mk lc mc =>
-                    let ⟨hS2, hL2⟩ := writeLocalE hL1 (hE.fresh _ hM1).1
-                      (fun _ _ => tagPred_none hK) hW
-                    exact jump_eff (SameFrV2.refl f) hL2 (hE.step _ _ hM1 hS2)
+                cases hC : execCoreCallOpWithMemOutcome ma op ta ty with
+                | fault e => exact True.intro
+                | panicked =>
+                  cases evalSingleFrameUnwindPanicV2_abort_cases body
+                      { f with locals := la } ma cm u hp with
+                  | inl hAb => rw [hPs, hAb]; exact ⟨_, rfl⟩
+                  | inr hF =>
+                    let ⟨fk, hfk⟩ := hF
+                    rw [hPs, hfk]
+                    exact True.intro
+                | ok v mb =>
+                  have hmb := plainOp_mem hPl hC
+                  subst hmb
+                  dsimp only
+                  cases hW : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
+                  | error e => exact True.intro
+                  | ok r4 =>
+                    cases r4 with
+                    | mk lc mc =>
+                      let ⟨hS2, hL2⟩ := writeLocalE hL1 (hE.fresh _ hM1).1
+                        (fun _ _ => tagPred_none hK) hW
+                      exact jump_eff (SameFrV2.refl f) hL2 (hE.step _ _ hM1 hS2)
 
 /-- The first evaluated argument of `o1 :: os` carries `o1`'s tag. -/
 theorem argHead_tag {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
@@ -1459,11 +1467,12 @@ theorem vecIndexMut_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
     {u : UnwindAction} {hp : Bool} {o1 o2 : Operand}
     {k : LocalId} {t : BasicBlockId}
     (hE : EnvOkV2 R W n0 bases cfg)
-    (hL : LInv tg W n0 bases f.locals) (hM : R m)
+    (hL : LInv tg W n0 bases f.locals) (hM : R m) (hPs : ps = .abort)
     (hOk : (OpOkE o1 && OpOkE o2 && cfg.ix (opTag tg o1) && (tg k).isBuf &&
       TyOkE cfg body.locals k) = true) :
     EffLocalV2 tg W R n0 bases f cm
-      (if !(⟨k, []⟩ : Place).projection.isEmpty then .fault .unsupported
+      (if !(⟨k, []⟩ : Place).projection.isEmpty ||
+          !coreCallOperandsAdmittedV2 f.locals .vecIndexMut [o1, o2] ⟨k, []⟩ then .fault .unsupported
       else
         match Trusted.MirSemantics.getElem? body.locals k with
         | none => .fault .unsupported
@@ -1479,7 +1488,8 @@ theorem vecIndexMut_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
                   dstTy with
               | .fault e => .fault e
               | .panicked =>
-                evalCorePanicAbort ps u (extractCallerMemory cm mem1) hp
+                evalSingleFrameUnwindPanicV2 body { f with locals := locals1 }
+                  mem1 cm ps u hp
               | .ok resVal mem2 =>
                 match writePlaceV2 body.locals locals1 mem2 ⟨k, []⟩ dstTy
                     resVal with
@@ -1498,58 +1508,62 @@ theorem vecIndexMut_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
     change (OpOkE o1 && (OpOkE o2 && true)) = true
     rw [hO1, hO2]
     rfl
-  cases hk : Trusted.MirSemantics.getElem? body.locals k with
-  | none => exact True.intro
-  | some ty =>
-    have hTy : cfg.ixTy ty = true := by
-      revert hTyk
-      unfold TyOkE
-      rw [hk]
-      exact id
-    dsimp only
-    cases hA : evalArgOperandsV2 body.locals f.locals m [o1, o2] with
-    | error e => exact True.intro
-    | ok r =>
-      cases r with
-      | mk ta r2 =>
-        cases r2 with
-        | mk la ma =>
-          let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
-          have hM1 := hE.step _ _ hM hS
-          have hTa := argHead_tag hL (hE.fresh m hM).1 hO1 hA
-          dsimp only
-          cases Trusted.MirSemantics.getElem? la k with
-          | none => exact True.intro
-          | some slot =>
-            cases slot with
-            | dead => exact True.intro
-            | _ =>
-              dsimp only
-              cases hC : execCoreCallOpWithMemOutcome ma .vecIndexMut ta ty
-                with
-              | fault e => exact True.intro
-              | panicked =>
-                cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
-                | inl hAb => rw [hAb]; exact ⟨_, rfl⟩
-                | inr hF =>
-                  let ⟨fk, hfk⟩ := hF
-                  rw [hfk]
-                  exact True.intro
-              | ok v mb =>
-                have hmb := (vecIndexMut_any hC).1
-                subst hmb
-                have hW := hE.idx _ _ _ _ _ _ hIx hTy hM1 hTa hC
+  cases coreCallOperandsAdmittedV2 f.locals .vecIndexMut [o1, o2] ⟨k, []⟩ with
+  | false => exact True.intro
+  | true =>
+    cases hk : Trusted.MirSemantics.getElem? body.locals k with
+    | none => exact True.intro
+    | some ty =>
+      have hTy : cfg.ixTy ty = true := by
+        revert hTyk
+        unfold TyOkE
+        rw [hk]
+        exact id
+      dsimp only
+      cases hA : evalArgOperandsV2 body.locals f.locals m [o1, o2] with
+      | error e => exact True.intro
+      | ok r =>
+        cases r with
+        | mk ta r2 =>
+          cases r2 with
+          | mk la ma =>
+            let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
+            have hM1 := hE.step _ _ hM hS
+            have hTa := argHead_tag hL (hE.fresh m hM).1 hO1 hA
+            dsimp only
+            cases Trusted.MirSemantics.getElem? la k with
+            | none => exact True.intro
+            | some slot =>
+              cases slot with
+              | dead => exact True.intro
+              | _ =>
                 dsimp only
-                cases hWr : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
-                | error e => exact True.intro
-                | ok r4 =>
-                  cases r4 with
-                  | mk lc mc =>
-                    have hvT : ∀ q', v = .ptr q' →
-                        TagPred W n0 bases (tg k) q' :=
-                      fun q' hq' => tagPred_buf hBufk (hW q' hq')
-                    let ⟨hS2, hL2⟩ := writeLocalE hL1 (hE.fresh _ hM1).1 hvT hWr
-                    exact jump_eff (SameFrV2.refl f) hL2 (hE.step _ _ hM1 hS2)
+                cases hC : execCoreCallOpWithMemOutcome ma .vecIndexMut ta ty
+                  with
+                | fault e => exact True.intro
+                | panicked =>
+                  cases evalSingleFrameUnwindPanicV2_abort_cases body
+                      { f with locals := la } ma cm u hp with
+                  | inl hAb => rw [hPs, hAb]; exact ⟨_, rfl⟩
+                  | inr hF =>
+                    let ⟨fk, hfk⟩ := hF
+                    rw [hPs, hfk]
+                    exact True.intro
+                | ok v mb =>
+                  have hmb := (vecIndexMut_any hC).1
+                  subst hmb
+                  have hW := hE.idx _ _ _ _ _ _ hIx hTy hM1 hTa hC
+                  dsimp only
+                  cases hWr : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
+                  | error e => exact True.intro
+                  | ok r4 =>
+                    cases r4 with
+                    | mk lc mc =>
+                      have hvT : ∀ q', v = .ptr q' →
+                          TagPred W n0 bases (tg k) q' :=
+                        fun q' hq' => tagPred_buf hBufk (hW q' hq')
+                      let ⟨hS2, hL2⟩ := writeLocalE hL1 (hE.fresh _ hM1).1 hvT hWr
+                      exact jump_eff (SameFrV2.refl f) hL2 (hE.step _ _ hM1 hS2)
 
 theorem vecPush_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
     {R : MemoryState → Prop} {n0 : Nat} {bases : Nat → PtrVal}
@@ -1558,11 +1572,12 @@ theorem vecPush_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
     {u : UnwindAction} {hp : Bool} {o1 o2 : Operand}
     {k : LocalId} {t : BasicBlockId}
     (hE : EnvOkV2 R W n0 bases cfg)
-    (hL : LInv tg W n0 bases f.locals) (hM : R m)
+    (hL : LInv tg W n0 bases f.locals) (hM : R m) (hPs : ps = .abort)
     (hOk : (OpOkE o1 && OpOkE o2 && cfg.pu (opTag tg o1) && (tg k).isNone) =
       true) :
     EffLocalV2 tg W R n0 bases f cm
-      (if !(⟨k, []⟩ : Place).projection.isEmpty then .fault .unsupported
+      (if !(⟨k, []⟩ : Place).projection.isEmpty ||
+          !coreCallOperandsAdmittedV2 f.locals .vecPush [o1, o2] ⟨k, []⟩ then .fault .unsupported
       else
         match Trusted.MirSemantics.getElem? body.locals k with
         | none => .fault .unsupported
@@ -1578,7 +1593,8 @@ theorem vecPush_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
                   dstTy with
               | .fault e => .fault e
               | .panicked =>
-                evalCorePanicAbort ps u (extractCallerMemory cm mem1) hp
+                evalSingleFrameUnwindPanicV2 body { f with locals := locals1 }
+                  mem1 cm ps u hp
               | .ok resVal mem2 =>
                 match writePlaceV2 body.locals locals1 mem2 ⟨k, []⟩ dstTy
                     resVal with
@@ -1595,54 +1611,58 @@ theorem vecPush_core {tg : LocalId → TagV2} {W : PtrVal → Prop}
     change (OpOkE o1 && (OpOkE o2 && true)) = true
     rw [hO1, hO2]
     rfl
-  cases Trusted.MirSemantics.getElem? body.locals k with
-  | none => exact True.intro
-  | some ty =>
-    dsimp only
-    cases hA : evalArgOperandsV2 body.locals f.locals m [o1, o2] with
-    | error e => exact True.intro
-    | ok r =>
-      cases r with
-      | mk ta r2 =>
-        cases r2 with
-        | mk la ma =>
-          let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
-          have hM1 := hE.step _ _ hM hS
-          have hTa := argHead_tag hL (hE.fresh m hM).1 hO1 hA
-          dsimp only
-          cases Trusted.MirSemantics.getElem? la k with
-          | none => exact True.intro
-          | some slot =>
-            cases slot with
-            | dead => exact True.intro
-            | _ =>
-              dsimp only
-              cases hC : execCoreCallOpWithMemOutcome ma .vecPush ta ty with
-              | fault e => exact True.intro
-              | panicked =>
-                cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
-                | inl hAb => rw [hAb]; exact ⟨_, rfl⟩
-                | inr hF =>
-                  let ⟨fk, hfk⟩ := hF
-                  rw [hfk]
-                  exact True.intro
-              | ok v mb =>
-                have hM2 := hE.push _ _ _ _ _ _ hPu hM1 hTa hC
+  cases coreCallOperandsAdmittedV2 f.locals .vecPush [o1, o2] ⟨k, []⟩ with
+  | false => exact True.intro
+  | true =>
+    cases Trusted.MirSemantics.getElem? body.locals k with
+    | none => exact True.intro
+    | some ty =>
+      dsimp only
+      cases hA : evalArgOperandsV2 body.locals f.locals m [o1, o2] with
+      | error e => exact True.intro
+      | ok r =>
+        cases r with
+        | mk ta r2 =>
+          cases r2 with
+          | mk la ma =>
+            let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
+            have hM1 := hE.step _ _ hM hS
+            have hTa := argHead_tag hL (hE.fresh m hM).1 hO1 hA
+            dsimp only
+            cases Trusted.MirSemantics.getElem? la k with
+            | none => exact True.intro
+            | some slot =>
+              cases slot with
+              | dead => exact True.intro
+              | _ =>
                 dsimp only
-                cases hWr : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
-                | error e => exact True.intro
-                | ok r4 =>
-                  cases r4 with
-                  | mk lc mc =>
-                    let ⟨hS2, hL2⟩ := writeLocalE hL1 (hE.fresh _ hM2).1
-                      (fun _ _ => tagPred_none hK) hWr
-                    exact jump_eff (SameFrV2.refl f) hL2 (hE.step _ _ hM2 hS2)
+                cases hC : execCoreCallOpWithMemOutcome ma .vecPush ta ty with
+                | fault e => exact True.intro
+                | panicked =>
+                  cases evalSingleFrameUnwindPanicV2_abort_cases body
+                      { f with locals := la } ma cm u hp with
+                  | inl hAb => rw [hPs, hAb]; exact ⟨_, rfl⟩
+                  | inr hF =>
+                    let ⟨fk, hfk⟩ := hF
+                    rw [hPs, hfk]
+                    exact True.intro
+                | ok v mb =>
+                  have hM2 := hE.push _ _ _ _ _ _ hPu hM1 hTa hC
+                  dsimp only
+                  cases hWr : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
+                  | error e => exact True.intro
+                  | ok r4 =>
+                    cases r4 with
+                    | mk lc mc =>
+                      let ⟨hS2, hL2⟩ := writeLocalE hL1 (hE.fresh _ hM2).1
+                        (fun _ _ => tagPred_none hK) hWr
+                      exact jump_eff (SameFrV2.refl f) hL2 (hE.step _ _ hM2 hS2)
 
 theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     {R : MemoryState → Prop} {n0 : Nat} {bases : Nat → PtrVal}
     {cfg : OpCfgV2} {body : Body} {bb : BasicBlock}
     {f : FrameState} {m : MemoryState} {cm : CallerMemory}
-    {ps : PanicStrategy} {hp oc : Bool}
+    {ps : PanicStrategy} {hp oc : Bool} (hPs : ps = .abort)
     (hE : EnvOkV2 R W n0 bases cfg)
     (hL : LInv tg W n0 bases f.locals) (hM : R m)
     (hOk : TermOkE tg cfg body.locals bb.terminator = true) :
@@ -1683,13 +1703,16 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
             cases b == ex with
             | true => exact jump_eff (SameFrV2.refl f) hL1 hM1
             | false =>
-              cases evalAssertFailure_cases msg ps u
-                  (extractCallerMemory cm ma) hp oc with
-              | inl hA => rw [hA]; exact ⟨_, rfl⟩
-              | inr hF =>
-                let ⟨k, hk⟩ := hF
-                rw [hk]
-                exact True.intro
+              cases assertMsgMayPanicV2 msg oc with
+              | false => exact True.intro
+              | true =>
+                cases evalSingleFrameUnwindPanicV2_abort_cases body
+                    { f with locals := la } ma cm u hp with
+                | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
+                | inr hF =>
+                  let ⟨k, hk⟩ := hF
+                  rw [hPs, hk]
+                  exact True.intro
           | _ => exact True.intro
   | unreachable => intro _; exact True.intro
   | coreCall op args dst tgt u =>
@@ -1722,17 +1745,17 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                     cases r with
                     | mk ta r2 =>
                       cases r2 with
-                      | mk _ ma =>
+                      | mk la ma =>
                         dsimp only
                         cases validatePanicAbortArgs ma ta with
                         | error _ => exact True.intro
                         | ok _ =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
+                          cases evalSingleFrameUnwindPanicV2_abort_cases body
+                              { f with locals := la } ma cm u hp with
+                          | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
                           | inr hF =>
                             let ⟨k, hk⟩ := hF
-                            rw [hk]
+                            rw [hPs, hk]
                             exact True.intro
                 | indirect _ =>
                   dsimp only
@@ -1742,17 +1765,17 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                     cases r with
                     | mk ta r2 =>
                       cases r2 with
-                      | mk _ ma =>
+                      | mk la ma =>
                         dsimp only
                         cases validatePanicAbortArgs ma ta with
                         | error _ => exact True.intro
                         | ok _ =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
+                          cases evalSingleFrameUnwindPanicV2_abort_cases body
+                              { f with locals := la } ma cm u hp with
+                          | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
                           | inr hF =>
                             let ⟨k, hk⟩ := hF
-                            rw [hk]
+                            rw [hPs, hk]
                             exact True.intro
                 | _ => exact True.intro
             | _ => exact True.intro
@@ -1783,7 +1806,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                 | none => intro hOk; cases hOk
                 | some t =>
                   intro hOk
-                  exact vecIndexMut_core hE hL hM hOk
+                  exact vecIndexMut_core hE hL hM hPs hOk
     | vecPush =>
       cases args with
       | nil =>
@@ -1811,7 +1834,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                 | none => intro hOk; cases hOk
                 | some t =>
                   intro hOk
-                  exact vecPush_core hE hL hM hOk
+                  exact vecPush_core hE hL hM hPs hOk
     | memReplace _ | memSizeOfVal _ | memAlignOfVal _ | memSwap _ | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _
     | optionTake _ | optionUnwrap _ | tryBranchOption _
     | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _ | ptrWrappingAdd _ _
@@ -1861,7 +1884,7 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
           | none => intro hOk; cases hOk
           | some t =>
             intro hOk
-            exact plainCore_term hE hL hM hOk
+            exact plainCore_term hE hL hM hPs hOk
   | _ => intro hOk; cases hOk
 
 /-! ## Calls Through Summaries -/
@@ -2017,6 +2040,7 @@ theorem call_eff {p : Program} {tg : LocalId → TagV2}
     (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = none)
     (hEnd : Nat.beq f.stmtIdx bb.statements.length = true)
     (hTm : bb.terminator = .call c args ⟨k, []⟩ (some t) u)
+    (hPs : p.panicStrategy = .abort)
     (hOk : (args.all OpOkE && (tg k).isNone && CallOkE tg kd c args) =
       true) :
     WlpNextV2 p (EffNextV2 tg W R n0 bases f callers cm) AbortOnlyV2
@@ -2025,7 +2049,7 @@ theorem call_eff {p : Program} {tg : LocalId → TagV2}
   have hCk := Anneal.InitLemmas.bool_and_right hOk
   have hAll := Anneal.InitLemmas.bool_and_left h2
   have hK := Anneal.InitLemmas.bool_and_right h2
-  refine WlpNextV2.callTerm hBody hBB hStmt hEnd hTm ?_
+  refine WlpNextV2.callTerm hBody hBB hStmt hEnd hTm hPs ?_
   intro dstTy cb ta l1 m1 hDst hC hA
   let ⟨hS, hL1⟩ := argsEff hL (hE.fresh m hM).1 hAll hA
   have hM1 := hE.step _ _ hM hS
@@ -2061,6 +2085,7 @@ theorem eff_step {p : Program} {tg : LocalId → TagV2}
     {callers : List FrameState} {cm : CallerMemory} {m : MemoryState}
     (hB : ∀ body, activeFrameBody p f = some body →
       BodyOkE tg kd cfg body = true)
+    (hPs : p.panicStrategy = .abort)
     (hE : EnvOkV2 R W n0 bases cfg) (hKd : KdOkV2 p kd R W n0 bases)
     (hL : LInv tg W n0 bases f.locals) (hM : R m) :
     (∃ body bb, AtRetV2 p f body bb) ∨
@@ -2124,16 +2149,16 @@ theorem eff_step {p : Program} {tg : LocalId → TagV2}
                 | none => intro hT; cases hT
                 | some t =>
                   intro hT
-                  exact Or.inr (call_eff hE hKd hL hM hBd hBB hS hEn hTm hT)
+                  exact Or.inr (call_eff hE hKd hL hM hBd hBB hS hEn hTm hPs hT)
           | _ =>
             intro hT
             first
             | refine Or.inr (WlpNextV2.of_stop ?_)
-              have hLoc : isFrameLocalTerminatorV2 bb.terminator = true := by
-                rw [hTm]
+              have hLoc : isFrameLocalTerminatorV2 p.panicStrategy bb.terminator = true := by
+                rw [hTm, hPs]
                 rfl
               rw [evalStepV2_term_frame hBd hBB hS hEn hLoc]
-              exact attach_eff (termE hE hL hM (by rw [hTm]; exact hT))
+              exact attach_eff (termE hPs hE hL hM (by rw [hTm]; exact hT))
             | cases hT
 
 /-! ## Returns and the Summary Theorem -/
@@ -2270,6 +2295,7 @@ theorem effGen_summaryAt {p : Program} {callee : DefId}
     {tg : LocalId → TagV2} {kd : DefId → Option (List TagV2)}
     {cfg : OpCfgV2} {P : List Val → MemoryState → Prop}
     {Q : List Val → MemoryState → Val → MemoryState → Prop}
+    (hPs : p.panicStrategy = .abort)
     (hB : ∀ body, Trusted.MirSemantics.getElem? p.bodies callee =
       some body → BodyOkE tg kd cfg body = true)
     (hEntry : ∀ cb args m, Trusted.MirSemantics.getElem? p.bodies callee =
@@ -2297,7 +2323,7 @@ theorem effGen_summaryAt {p : Program} {callee : DefId}
       rw [hs.1, hs.2.1]
       exact id
     cases eff_step (callers := stack) (cm := cm') (m := m')
-        (fun b hb => hB b (hAB b hb)) hE hKd hL hM with
+        (fun b hb => hB b (hAB b hb)) hPs hE hKd hL hM with
     | inl hR =>
       let ⟨body, bb, hAt⟩ := hR
       have h0 : ∀ mp, Trusted.MirSemantics.getElem? f.locals 0 ≠
@@ -2472,13 +2498,14 @@ theorem envNone {m0 : MemoryState} :
 and no admitted memory operation writes no allocation that existed at
 entry. -/
 theorem effRO_summaryAt {p : Program} {callee : DefId}
+    (hPs : p.panicStrategy = .abort)
     (hB : ∀ body, Trusted.MirSemantics.getElem? p.bodies callee =
       some body → BodyOkE (fun _ => .none) (fun _ => none) cfgNone body =
         true) :
     CallSummaryAtV2 p callee (fun _ m => FreshV2 m)
       (fun _ m _ m' => FramedV2 (fun _ => False) m m' ∧ FreshV2 m' ∧
         m.nextAllocId ≤ m'.nextAllocId) AbortOnlyV2 := by
-  refine effGen_summaryAt hB ?_
+  refine effGen_summaryAt hPs hB ?_
   intro cb args m _ hF
   refine ⟨MemWV2 (fun _ => False) m, fun _ => False,
     fun _ => ⟨none, 0, .isize⟩, ⟨FramedV2.refl _ _, hF, Nat.le_refl _⟩,
@@ -2617,6 +2644,7 @@ theorem effBuf_summaryAt {p : Program} {callee : DefId}
     {tg : LocalId → TagV2} {kd : DefId → Option CallKindV2}
     {P : List Val → MemoryState → Prop}
     {W : List Val → MemoryState → AllocId → Prop}
+    (hPs : p.panicStrategy = .abort)
     (hB : ∀ body, Trusted.MirSemantics.getElem? p.bodies callee =
       some body → BodyOkE tg (kdOfKind kd) cfgBuf body = true)
     (hKd : ∀ c kk, kd c = some kk →
@@ -2630,7 +2658,7 @@ theorem effBuf_summaryAt {p : Program} {callee : DefId}
           ∀ b, vm.ptr.allocId = some b → W args m b) :
     CallSummaryAtV2 p callee P (fun args m _ m' => BufQE (W args m) m m')
       AbortOnlyV2 := by
-  refine effGen_summaryAt hB ?_
+  refine effGen_summaryAt hPs hB ?_
   intro cb args m hC hP
   let ⟨hF0, basePtr, hL0, hVec⟩ := hEntry cb args m hC hP
   have hE := envBuf hVec

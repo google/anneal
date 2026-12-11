@@ -1339,8 +1339,8 @@ private theorem term_local_assert {body : Body} {bb : BasicBlock}
     {f : FrameState} {m : MemoryState} {cm : CallerMemory}
     {ps : PanicStrategy} {hp oc : Bool} {o : Operand} {ex : Bool}
     {msg : AssertKind} {t : BasicBlockId} {u : UnwindAction}
-    (hTerm : bb.terminator = .assert o ex msg t u) (hN : NoIndV2 f.locals)
-    (hOk : OpOkV2 o = true) :
+    (hTerm : bb.terminator = .assert o ex msg t u) (hPs : ps = .abort)
+    (hN : NoIndV2 f.locals) (hOk : OpOkV2 o = true) :
     LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
   unfold evalTerminatorV2
   rw [hTerm]
@@ -1359,13 +1359,16 @@ private theorem term_local_assert {body : Body} {bb : BasicBlock}
           cases b == ex with
           | true => exact jump_local hP.1 (SameFrV2.refl f) hP.2
           | false =>
-            cases evalAssertFailure_cases msg ps u
-                (extractCallerMemory cm ma) hp oc with
-            | inl hA => rw [hA]; exact ⟨_, rfl⟩
-            | inr hF =>
-              let ⟨_, hk⟩ := hF
-              rw [hk]
-              exact True.intro
+            cases assertMsgMayPanicV2 msg oc with
+            | false => exact True.intro
+            | true =>
+              cases evalSingleFrameUnwindPanicV2_abort_cases body
+                  { f with locals := la } ma cm u hp with
+              | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
+              | inr hF =>
+                let ⟨_, hk⟩ := hF
+                rw [hPs, hk]
+                exact True.intro
         | _ => exact True.intro
 
 private theorem term_local_coreCall_sliceLen {body : Body} {bb : BasicBlock}
@@ -1373,87 +1376,95 @@ private theorem term_local_coreCall_sliceLen {body : Body} {bb : BasicBlock}
     {ps : PanicStrategy} {hp oc : Bool} {args : List Operand}
     {k : LocalId} {t : BasicBlockId} {u : UnwindAction}
     (hTerm : bb.terminator = .coreCall .sliceLen args ⟨k, []⟩ (some t) u)
+    (hPs : ps = .abort)
     (hN : NoIndV2 f.locals) (hOk : args.all OpOkV2 = true) :
     LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
   unfold evalTerminatorV2
   rw [hTerm]
   dsimp only
-  cases Trusted.MirSemantics.getElem? body.locals k with
-  | none => exact True.intro
-  | some ty =>
-    dsimp only
-    cases hE : evalArgOperandsV2 body.locals f.locals m args with
-    | error _ => exact True.intro
-    | ok r =>
-      cases r with
-      | mk ta r2 =>
-        cases r2 with
-        | mk la ma =>
-          have hP := evalArgOperandsV2_pure hN hOk hE
-          dsimp only
-          cases Trusted.MirSemantics.getElem? la k with
-          | none => exact True.intro
-          | some slot =>
-            cases slot with
-            | dead => exact True.intro
-            | _ =>
-              dsimp only
-              cases hC : execCoreCallOpWithMemOutcome ma .sliceLen ta ty with
-              | fault _ => exact True.intro
-              | panicked =>
-                cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
-                | inl hA => rw [hA]; exact ⟨_, rfl⟩
-                | inr hF =>
-                  let ⟨_, hfk⟩ := hF
-                  rw [hfk]
-                  exact True.intro
-              | ok v mb =>
-                have hmb := sliceLen_mem hC
+  cases coreCallOperandsAdmittedV2 f.locals .sliceLen args ⟨k, []⟩ with
+  | false => exact True.intro
+  | true =>
+    cases Trusted.MirSemantics.getElem? body.locals k with
+    | none => exact True.intro
+    | some ty =>
+      dsimp only
+      cases hE : evalArgOperandsV2 body.locals f.locals m args with
+      | error _ => exact True.intro
+      | ok r =>
+        cases r with
+        | mk ta r2 =>
+          cases r2 with
+          | mk la ma =>
+            have hP := evalArgOperandsV2_pure hN hOk hE
+            dsimp only
+            cases Trusted.MirSemantics.getElem? la k with
+            | none => exact True.intro
+            | some slot =>
+              cases slot with
+              | dead => exact True.intro
+              | _ =>
                 dsimp only
-                cases hW : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
-                | error _ => exact True.intro
-                | ok r4 =>
-                  cases r4 with
-                  | mk lc mc =>
-                    have hQ := writeLocal_pure hP.2 hW
-                    exact jump_local
-                      (hQ.1.trans (hmb.trans hP.1))
-                      (SameFrV2.refl f) hQ.2
+                cases hC : execCoreCallOpWithMemOutcome ma .sliceLen ta ty with
+                | fault _ => exact True.intro
+                | panicked =>
+                  cases evalSingleFrameUnwindPanicV2_abort_cases body
+                      { f with locals := la } ma cm u hp with
+                  | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
+                  | inr hF =>
+                    let ⟨_, hfk⟩ := hF
+                    rw [hPs, hfk]
+                    exact True.intro
+                | ok v mb =>
+                  have hmb := sliceLen_mem hC
+                  dsimp only
+                  cases hW : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
+                  | error _ => exact True.intro
+                  | ok r4 =>
+                    cases r4 with
+                    | mk lc mc =>
+                      have hQ := writeLocal_pure hP.2 hW
+                      exact jump_local
+                        (hQ.1.trans (hmb.trans hP.1))
+                        (SameFrV2.refl f) hQ.2
 
 private theorem term_local_panicAbort_args {body : Body} {f : FrameState}
     {m : MemoryState} {cm : CallerMemory} {ps : PanicStrategy} {hp : Bool}
-    {args : List Operand} {u : UnwindAction} :
+    {args : List Operand} {u : UnwindAction} (hPs : ps = .abort) :
     LocalNextV2 f cm m
       (match evalArgOperandsV2 body.locals f.locals m args with
         | .error k => .fault k
-        | .ok (typedArgs, _, mem1) =>
+        | .ok (typedArgs, locals1, mem1) =>
           match validatePanicAbortArgs mem1 typedArgs with
           | .error k => .fault k
           | .ok () =>
-            evalCorePanicAbort ps u (extractCallerMemory cm mem1) hp) := by
+            evalSingleFrameUnwindPanicV2 body { f with locals := locals1 }
+              mem1 cm ps u hp) := by
   cases evalArgOperandsV2 body.locals f.locals m args with
   | error _ => exact True.intro
   | ok r =>
     cases r with
     | mk ta r2 =>
       cases r2 with
-      | mk _ ma =>
+      | mk la ma =>
         dsimp only
         cases validatePanicAbortArgs ma ta with
         | error _ => exact True.intro
         | ok _ =>
-          cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
-          | inl hA => rw [hA]; exact ⟨_, rfl⟩
+          cases evalSingleFrameUnwindPanicV2_abort_cases body
+              { f with locals := la } ma cm u hp with
+          | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
           | inr hF =>
             let ⟨_, hk⟩ := hF
-            rw [hk]
+            rw [hPs, hk]
             exact True.intro
 
 private theorem term_local_coreCall_panicAbort {body : Body} {bb : BasicBlock}
     {f : FrameState} {m : MemoryState} {cm : CallerMemory}
     {ps : PanicStrategy} {hp oc : Bool} {args : List Operand}
     {dst : Place} {u : UnwindAction}
-    (hTerm : bb.terminator = .coreCall .panicAbort args dst none u) :
+    (hTerm : bb.terminator = .coreCall .panicAbort args dst none u)
+    (hPs : ps = .abort) :
     LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
   unfold evalTerminatorV2
   rw [hTerm]
@@ -1470,8 +1481,8 @@ private theorem term_local_coreCall_panicAbort {body : Body} {bb : BasicBlock}
         | none => exact True.intro
         | some slot =>
           cases slot with
-          | immediate _ => exact term_local_panicAbort_args
-          | indirect _ => exact term_local_panicAbort_args
+          | immediate _ => exact term_local_panicAbort_args hPs
+          | indirect _ => exact term_local_panicAbort_args hPs
           | _ => exact True.intro
       | _ => exact True.intro
 
@@ -1481,13 +1492,14 @@ private theorem term_local_coreCall {S : List Nat} {body : Body}
     {args : List Operand} {dst : Place} {tgt : Option BasicBlockId}
     {u : UnwindAction}
     (hTerm : bb.terminator = .coreCall op args dst tgt u)
+    (hPs : ps = .abort)
     (hN : NoIndV2 f.locals)
     (hOk : TermOkV2 S (.coreCall op args dst tgt u) = true) :
     LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
   cases op with
   | panicAbort =>
     cases tgt with
-    | none => exact term_local_coreCall_panicAbort hTerm
+    | none => exact term_local_coreCall_panicAbort hTerm hPs
     | some _ => cases dst with | mk _ projs => cases projs <;> cases hOk
   | sliceLen =>
     cases tgt with
@@ -1496,15 +1508,16 @@ private theorem term_local_coreCall {S : List Nat} {body : Body}
       cases dst with
       | mk _ projs =>
         cases projs with
-        | nil => exact term_local_coreCall_sliceLen hTerm hN hOk
+        | nil => exact term_local_coreCall_sliceLen hTerm hPs hN hOk
         | cons _ _ => cases hOk
   | _ => exact False.elim (Bool.noConfusion hOk)
 
 theorem term_local {S : List Nat} {body : Body} {bb : BasicBlock}
     {f : FrameState} {m : MemoryState} {cm : CallerMemory}
-    {ps : PanicStrategy} {hp oc : Bool} (hN : NoIndV2 f.locals)
+    {ps : PanicStrategy} {hp oc : Bool} (hPs : ps = .abort)
+    (hN : NoIndV2 f.locals)
     (hOk : TermOkV2 S bb.terminator = true)
-    (hLoc : isFrameLocalTerminatorV2 bb.terminator = true) :
+    (hLoc : isFrameLocalTerminatorV2 ps bb.terminator = true) :
     LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
   cases hT : bb.terminator with
   | goto t =>
@@ -1516,14 +1529,14 @@ theorem term_local {S : List Nat} {body : Body} {bb : BasicBlock}
     exact term_local_switchInt hT hN hOk
   | assert o ex msg t u =>
     rw [hT] at hOk
-    exact term_local_assert hT hN hOk
+    exact term_local_assert hT hPs hN hOk
   | unreachable =>
     unfold evalTerminatorV2
     rw [hT]
     exact True.intro
   | coreCall op args dst tgt u =>
     rw [hT] at hOk
-    exact term_local_coreCall hT hN hOk
+    exact term_local_coreCall hT hPs hN hOk
   | call _ _ _ _ _ => rw [hT] at hLoc; cases hLoc
   | callNe _ _ _ _ _ => rw [hT] at hLoc; cases hLoc
   | return_ => rw [hT] at hLoc; cases hLoc
@@ -1536,17 +1549,20 @@ theorem term_local {S : List Nat} {body : Body} {bb : BasicBlock}
   b.basicBlocks.all (fun bb =>
     bb.statements.all StmtOkV2 && TermOkV2 S bb.terminator)
 
-/-- Every body named in `S` is pure. -/
+/-- Every body named in `S` is pure, and the program runs under `.abort`. -/
 @[expose] def PureProgV2 (p : Program) (S : List Nat) : Prop :=
-  ∀ k, natListContains k S = true → ∀ body,
-    Trusted.MirSemantics.getElem? p.bodies k = some body →
-    PureBodyV2 S body = true
+  p.panicStrategy = .abort ∧
+    ∀ k, natListContains k S = true → ∀ body,
+      Trusted.MirSemantics.getElem? p.bodies k = some body →
+      PureBodyV2 S body = true
 
-/-- Executable check of `PureProgV2`: each body named in `S` is pure. -/
+/-- Executable check of `PureProgV2`: `.abort` strategy and each body named in
+`S` is pure. -/
 @[expose] noncomputable def PureProgB (p : Program) (S : List Nat) : Bool :=
-  S.all (fun k => match Trusted.MirSemantics.getElem? p.bodies k with
-    | some b => PureBodyV2 S b
-    | none => true)
+  (match p.panicStrategy with | .abort => true | .unwind => false) &&
+    S.all (fun k => match Trusted.MirSemantics.getElem? p.bodies k with
+      | some b => PureBodyV2 S b
+      | none => true)
 
 theorem natListContains_all {P : Nat → Bool} :
     ∀ {S : List Nat} {k : Nat}, S.all P = true →
@@ -1564,12 +1580,18 @@ theorem natListContains_all {P : Nat → Bool} :
 
 theorem pureProg_of_check {p : Program} {S : List Nat}
     (h : PureProgB p S = true) : PureProgV2 p S := by
-  intro k hk body hb
-  have hc : (match Trusted.MirSemantics.getElem? p.bodies k with
-      | some b => PureBodyV2 S b
-      | none => true) = true := natListContains_all h hk
-  rw [hb] at hc
-  exact hc
+  have hPsBool := Anneal.InitLemmas.bool_and_left h
+  have hBodies := Anneal.InitLemmas.bool_and_right h
+  refine ⟨?_, ?_⟩
+  · cases hPs : p.panicStrategy with
+    | abort => rfl
+    | unwind => rw [hPs] at hPsBool; cases hPsBool
+  · intro k hk body hb
+    have hc : (match Trusted.MirSemantics.getElem? p.bodies k with
+        | some b => PureBodyV2 S b
+        | none => true) = true := natListContains_all hBodies hk
+    rw [hb] at hc
+    exact hc
 
 /-- A frame running a pure body with no local in memory. -/
 @[expose] def FrOkV2 (p : Program) (S : List Nat) (f : FrameState) : Prop :=
@@ -1649,6 +1671,7 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
   cases tgt with
   | none => exact True.intro
   | some t =>
+    rw [hProg.1]
     cases u with
     | cleanup b => exact True.intro
     | _ =>
@@ -1694,7 +1717,7 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
                                 (calleeFrameV2 callee
                                   (initLocalsLoop cb (argValues ta) 0 cb.locals)
                                   dst t) :=
-                              ⟨fun b hb => hProg callee hIn b
+                              ⟨fun b hb => hProg.2 callee hIn b
                                 (hCB.symm.trans hb ▸ hCB),
                                 noInd_initLocals cb _ 0 cb.locals⟩
                             dsimp only
@@ -2031,12 +2054,12 @@ theorem pure_step {p : Program} {S : List Nat} {f : FrameState}
             intro hT
             first
             | refine Or.inr ?_
-              have hLoc : isFrameLocalTerminatorV2 bb.terminator = true := by
-                rw [hTm]
+              have hLoc : isFrameLocalTerminatorV2 p.panicStrategy bb.terminator = true := by
+                rw [hTm, hProg.1]
                 rfl
               rw [evalStepV2_term_frame hB hBB hS hE hLoc]
               exact attach_local
-                (term_local hF.2 (by rw [hTm]; exact hT) hLoc)
+                (term_local hProg.1 hF.2 (by rw [hTm]; exact hT) hLoc)
             | cases hT
 
 /-! ## Checkpoints -/
@@ -2381,7 +2404,7 @@ theorem pureCall_summary {p : Program} {S : List Nat} {callee : DefId}
           (hc g (List.Mem.head _)) (fun x hx => hc x (List.Mem.tail _ hx))
           hF0 hdef hsys hd ht))
   · exact ⟨rfl, rfl, [], _, rfl, nil_frOk,
-      ⟨fun b hb => hProg callee hIn b (hCB.symm.trans hb ▸ hCB),
+      ⟨fun b hb => hProg.2 callee hIn b (hCB.symm.trans hb ▸ hCB),
         noInd_initLocals cb args 0 cb.locals⟩, rfl, rfl, rfl, rfl⟩
 
 /-- `CalleeAtReturnV2` weakens in its result relation. -/

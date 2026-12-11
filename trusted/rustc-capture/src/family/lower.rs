@@ -1795,8 +1795,12 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
         None
     };
     let typing_env = TypingEnv::non_body_analysis(tcx, def_id);
+    let unwind_mode = erased_cleanup_blocks.as_deref().map_or(
+        crate::extract::UnwindMode::RefuseCleanup,
+        crate::extract::UnwindMode::EraseDeadCleanup,
+    );
     let panic_erasure =
-        compute_panic_format_erasure(tcx, typing_env, &body, erased_cleanup_blocks.as_deref())?;
+        compute_panic_format_erasure(tcx, typing_env, &body, unwind_mode)?;
     check_nested_mut_ref_copies(&body, &panic_erasure.erased_blocks)?;
 
     // Lower pure generic `required_consts` (`const { assert!(...) }`) into
@@ -2335,11 +2339,15 @@ pub fn extract_closed_gen_args<'tcx>(
     } else {
         None
     };
+    let mir_unwind_mode = erased_cleanup_blocks.as_deref().map_or(
+        crate::extract::UnwindMode::RefuseCleanup,
+        crate::extract::UnwindMode::EraseDeadCleanup,
+    );
     let mir_panic_erasure = compute_panic_format_erasure(
         tcx,
         non_body_env,
         &mir_body,
-        erased_cleanup_blocks.as_deref(),
+        mir_unwind_mode,
     )?;
     let mut mir_drop_tys = Vec::new();
     for (bb, data) in mir_body.basic_blocks.iter_enumerated() {

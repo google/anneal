@@ -14,7 +14,7 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
 use crate::ctfe;
 use crate::extract::Result;
-use crate::extract::drops::unwind_action;
+use crate::extract::drops::{UnwindMode, unwind_action};
 use crate::extract::places::place;
 use crate::extract::rvalues::operand;
 use crate::ir;
@@ -195,13 +195,15 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
-    erased_cleanup_blocks: Option<&[bool]>,
+    unwind_mode: UnwindMode<'_>,
 ) -> Result<PanicFormatErasure> {
     use mir::visit::Visitor;
     let block_count = body.basic_blocks.len();
     let mut erased_blocks = vec![false; block_count];
+    let erased_cleanup_blocks = unwind_mode.erased_cleanup_blocks();
     let is_erased_cleanup = |bb: mir::BasicBlock| {
-        erased_cleanup_blocks.is_some_and(|blocks| blocks.get(bb.as_usize()).copied().unwrap_or(false))
+        erased_cleanup_blocks
+            .is_some_and(|blocks| blocks.get(bb.as_usize()).copied().unwrap_or(false))
     };
 
     for (bb, data) in body.basic_blocks.iter_enumerated() {
@@ -227,7 +229,7 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
             continue;
         }
         check_call_source(*call_source)?;
-        if unwind_action(*unwind, "call", erased_cleanup_blocks).is_err()
+        if unwind_action(*unwind, "call", unwind_mode).is_err()
             || !destination.projection.is_empty()
         {
             continue;
@@ -272,7 +274,7 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
                     ..
                 } if erased_blocks[target.as_usize()] && is_panic_format_helper_call(tcx, func) => {
                     check_call_source(*call_source)?;
-                    unwind_action(*unwind, "call", erased_cleanup_blocks).is_ok()
+                    unwind_action(*unwind, "call", unwind_mode).is_ok()
                         && destination.projection.is_empty()
                         && destination.local.as_usize() > body.arg_count
                         && ctfe::check_diverging_call_no_location(tcx, typing_env, body, func, args)
@@ -348,7 +350,7 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
             tcx,
             typing_env,
             body,
-            erased_cleanup_blocks,
+            unwind_mode,
             &erased_blocks,
             &erased_locals,
         )?;
@@ -504,13 +506,16 @@ fn compute_panic_abort_lowering<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
-    erased_cleanup_blocks: Option<&[bool]>,
+    unwind_mode: UnwindMode<'_>,
     erased_blocks: &[bool],
     erased_locals: &[bool],
 ) -> Result<Vec<Option<ir::Terminator>>> {
     let block_count = body.basic_blocks.len();
+    let erased_cleanup_blocks = unwind_mode.erased_cleanup_blocks();
     let is_region_block = |bb: mir::BasicBlock| {
-        erased_blocks[bb.as_usize()] && !body.basic_blocks[bb].is_cleanup
+        erased_blocks[bb.as_usize()]
+            && !erased_cleanup_blocks
+                .is_some_and(|blocks| blocks.get(bb.as_usize()).copied().unwrap_or(false))
     };
     // For each erased non-cleanup block: its successor within the erased
     // region (`None` at a sink) and whether the block is admissible by itself.
@@ -605,7 +610,7 @@ fn compute_panic_abort_lowering<'tcx>(
         {
             continue;
         }
-        let Ok(unwind) = unwind_action(*unwind, "call", erased_cleanup_blocks) else {
+        let Ok(unwind) = unwind_action(*unwind, "call", unwind_mode) else {
             continue;
         };
         let in_region = |b: mir::BasicBlock| sinks[b.as_usize()] == Some(bb);

@@ -366,6 +366,7 @@ const TERMINATOR_EDGES: &[(&str, &[(&str, Edge)])] = &[
     ("ret", &[]),
     ("unreachable", &[]),
     ("unsupported", &[]),
+    ("unwind_resume", &[]),
 ];
 
 /// The successor blocks of a terminator.

@@ -378,7 +378,7 @@ theorem evalStepV2_sysrootNum_ok {p : Program} {body : Body} {bb : BasicBlock}
     (hBin : evalBinOp (sysrootNumBinOp op.kind) v1 v2 = .ok resVal)
     (hWr : writePlaceV2 body.locals l1 m1 dst (.int op.width op.signed)
       resVal = .ok (l2, m2))
-    (hClean : bb.cleanup = false := by rfl)
+    (_hClean : bb.cleanup = false := by rfl)
     (hUw : (fun
       | .cleanup _ => false
       | .continue_ => true
@@ -415,14 +415,13 @@ theorem evalStepV2_sysrootNum_ok {p : Program} {body : Body} {bb : BasicBlock}
   have hTyRefl :
       MirTy.beq (.int op.width op.signed) (.int op.width op.signed) = true :=
     mirTy_beq_refl _
-  have hAdm : callTargetAdmitted body bb (sysrootNumBody op) args dst
-      (some target) uw = true := by
-    unfold callTargetAdmitted
-    rw [hClean]
+  have hAdm : sysrootCallTargetAdmittedV2 body (sysrootNumBody op) args dst
+      (some target) uw p.panicStrategy = true := by
+    unfold sysrootCallTargetAdmittedV2
     cases uw with
     | cleanup _ => cases hUw
     | continue_ | unreachable | terminate =>
-      dsimp only
+      dsimp only [callUnwindAllowedV2]
       rw [hTgt, hEmp, hMv, show (sysrootNumBody op).argumentCount = 2 from rfl,
         hArgLen]
       dsimp only [sysrootNumBody, List.length, Trusted.MirSemantics.getElem?]
@@ -843,7 +842,7 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
   cases u with
   | cleanup _ => cases hU
   | continue_ | unreachable | terminate =>
-    dsimp only
+    dsimp only [callUnwindAllowedV2]
     rw [ite_bool_false (by rw [hMv]; rfl), ite_bool_false hInPlace,
       ite_bool_false hDstMem]
     rw [hDst, hCallee]
@@ -860,14 +859,16 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
         rw [hNoDyn, ite_bool_true (rfl : (!false) = true),
           ite_bool_true (rfl : (!false) = true), hRefs, hDisj]; rfl), hLocs]
 
-private theorem evalCorePanicAbort_ok {ps : PanicStrategy} {uw : UnwindAction}
-    {cm : CallerMemory} {hLocal : Bool}
+private theorem evalSingleFrameUnwindPanicV2_abort_ok {body : Body}
+    {frame : FrameState} {mem : MemoryState} {cm : CallerMemory}
+    {ps : PanicStrategy} {uw : UnwindAction} {hLocal : Bool}
     (hL : hLocal = false) (hPs : ps = .abort)
     (hUw : (fun
       | .cleanup _ => false
       | .continue_ | .unreachable | .terminate => true) uw = true) :
-    evalCorePanicAbort ps uw cm hLocal = .done (.aborted cm) := by
-  unfold evalCorePanicAbort
+    evalSingleFrameUnwindPanicV2 body frame mem cm ps uw hLocal =
+      .done (.aborted (extractCallerMemory cm mem)) := by
+  unfold evalSingleFrameUnwindPanicV2
   rw [ite_bool_false hL]
   subst hPs
   cases uw with
@@ -917,7 +918,8 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
-         evalCorePanicAbort ps uw (extractCallerMemory cm m1) hLocal
+         evalSingleFrameUnwindPanicV2 body { f with locals := locals1 } m1 cm
+           ps uw hLocal
        | .ok resVal mem2 =>
          match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
          | .error k => .fault k
@@ -982,11 +984,60 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
   dsimp only
   rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
   rw [ite_bool_true hLen, hTerm]
-  dsimp only
-  rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab]
   cases callers with
-  | nil => rfl
-  | cons _ _ => rfl
+  | nil =>
+    exact evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab
+  | cons caller rest =>
+    cases uw with
+    | unreachable | terminate | cleanup _ =>
+      dsimp only
+      rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab]
+      rfl
+    | continue_ =>
+      dsimp only
+      cases hPs : p.panicStrategy with
+      | abort =>
+        dsimp only
+        rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm hVTab]
+        rfl
+      | unwind =>
+        dsimp only
+        unfold evalUnwindableTermWithCallersV2
+        rw [hTerm, hPs]
+        dsimp only
+        rw [ite_bool_false (by rw [hEmp, hAdm]; rfl), hDstTy]
+        dsimp only
+        rw [hArgs]
+        dsimp only
+        let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hEmp hWr
+        rw [hSlot]
+        have hCont : ∀ (out : CoreCallOutcome),
+            out = .ok resVal m2 →
+            (match out with
+             | .fault k => StepResult.fault k
+             | .panicked =>
+               evalUnwindPanicV2 p body { f with locals := locals1 }
+                 (caller :: rest) m1 cm .continue_
+             | .ok resVal mem2 =>
+               match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+               | .error k => .fault k
+               | .ok (locals2, mem3) =>
+                 attachCallers (caller :: rest)
+                   (jumpToBlock { f with locals := locals2 } mem3 cm target)) =
+            .step (stackStateV2 ({ f with
+              blockIdx := target
+              stmtIdx := 0
+              locals := locals2 } :: caller :: rest) cm m3) := by
+          intro out hOut
+          rw [hOut]
+          dsimp only
+          rw [hWr]
+          rfl
+        cases slot with
+        | dead => exact False.elim (hNeDead rfl)
+        | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
+          dsimp only; apply hCont
+          cases op <;> first | exact hCall | exact hVTab.trans hCall
 
 /-- One non-allocating `.coreCall` step in the active frame above arbitrary
 callers (for `execCoreCallWithMemOutcome` when `execAllocCoreCallOutcome`
@@ -1064,53 +1115,51 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
   unfold evalStepV2
   dsimp only
   rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
-  rw [ite_bool_true hLen]
-  unfold evalTerminatorV2
-  rw [hTerm]; dsimp only
-  rw [ite_bool_false (by rw [hEmp, hAdm]; rfl), hDstTy]
-  dsimp only
-  rw [hArgs]
-  dsimp only
-  rw [hLive]
-  have hBody : ∀ (out : CoreCallOutcome),
-      out = .panicked →
-      (match out with
-       | .fault k => StepResult.fault k
-       | .panicked =>
-         evalCorePanicAbort p.panicStrategy uw
-           (extractCallerMemory cm m1) p.hasLocalPanicHandler
-       | .ok resVal mem2 =>
-         match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
-         | .error k => .fault k
-         | .ok (locals2, mem3) =>
-           jumpToBlock { f with locals := locals2 } mem3 cm target) =
+  rw [ite_bool_true hLen, hTerm]
+  have hSingle : evalTerminatorV2 body bb f m cm p.panicStrategy
+      p.hasLocalPanicHandler p.overflowChecks =
       .done (.aborted (extractCallerMemory cm m1)) := by
-    intro out hOut
-    rw [hOut]
+    unfold evalTerminatorV2
+    rw [hTerm]; dsimp only
+    rw [ite_bool_false (by rw [hEmp, hAdm]; rfl), hDstTy]
     dsimp only
-    exact evalCorePanicAbort_ok hLocal hPs hUw
-  cases slot with
-  | dead => exact False.elim (hNeDead rfl)
-  | immediate _ =>
+    rw [hArgs]
     dsimp only
-    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
-    · cases op <;> first | exact hPan | exact hVTab.trans hPan
-    · cases callers with | nil => rfl | cons _ _ => rfl
-  | indirect _ =>
+    rw [hLive]
+    have hB : ∀ (out : CoreCallOutcome),
+        out = .panicked →
+        (match out with
+         | .fault k => StepResult.fault k
+         | .panicked =>
+           evalSingleFrameUnwindPanicV2 body { f with locals := locals1 } m1 cm
+             p.panicStrategy uw p.hasLocalPanicHandler
+         | .ok resVal mem2 =>
+           match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+           | .error k => .fault k
+           | .ok (locals2, mem3) =>
+             jumpToBlock { f with locals := locals2 } mem3 cm target) =
+        .done (.aborted (extractCallerMemory cm m1)) := by
+      intro out hOut
+      rw [hOut]
+      dsimp only
+      exact evalSingleFrameUnwindPanicV2_abort_ok hLocal hPs hUw
+    cases slot with
+    | dead => exact False.elim (hNeDead rfl)
+    | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
+      dsimp only; apply hB
+      cases op <;> first | exact hPan | exact hVTab.trans hPan
+  cases callers with
+  | nil => exact hSingle
+  | cons _ _ =>
+    rw [hPs] at hSingle
+    rw [hPs]
     dsimp only
-    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
-    · cases op <;> first | exact hPan | exact hVTab.trans hPan
-    · cases callers with | nil => rfl | cons _ _ => rfl
-  | partialTuple _ =>
-    dsimp only
-    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
-    · cases op <;> first | exact hPan | exact hVTab.trans hPan
-    · cases callers with | nil => rfl | cons _ _ => rfl
-  | movedEnumDiscr _ =>
-    dsimp only
-    refine Eq.trans (congrArg (attachCallers callers) (hBody _ ?_)) ?_
-    · cases op <;> first | exact hPan | exact hVTab.trans hPan
-    · cases callers with | nil => rfl | cons _ _ => rfl
+    cases uw with
+    | cleanup _ => cases hUw
+    | continue_ | unreachable | terminate =>
+      dsimp only
+      rw [hSingle]
+      rfl
 
 /-- A diverging `.coreCall .panicAbort` step with valid `&str` message aborts
 cleanly under `--panic abort`. -/
@@ -1146,23 +1195,35 @@ theorem evalStepV2_coreCall_panicAbort_ok {p : Program} {body : Body}
   unfold evalStepV2
   dsimp only
   rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
-  rw [ite_bool_true hLen]
-  unfold evalTerminatorV2
-  rw [hTerm]; dsimp only
-  rw [ite_bool_false (by rw [hEmp]; rfl), hDstTy, hSlot]
-  cases slot with
-  | dead => cases hNotDead
-  | partialTuple _ | movedEnumDiscr _ => cases hNotDead
-  | immediate _ | indirect _ =>
+  rw [ite_bool_true hLen, hTerm]
+  have hSingle : evalTerminatorV2 body bb f m cm p.panicStrategy
+      p.hasLocalPanicHandler p.overflowChecks =
+      .done (.aborted (extractCallerMemory cm m1)) := by
+    unfold evalTerminatorV2
+    rw [hTerm]; dsimp only
+    rw [ite_bool_false (by rw [hEmp]; rfl), hDstTy, hSlot]
+    cases slot with
+    | dead => cases hNotDead
+    | partialTuple _ | movedEnumDiscr _ => cases hNotDead
+    | immediate _ | indirect _ =>
+      dsimp only
+      rw [hArgs]
+      dsimp only
+      rw [hVal]
+      dsimp only
+      exact evalSingleFrameUnwindPanicV2_abort_ok hLocal hPs hUw
+  cases callers with
+  | nil => exact hSingle
+  | cons _ _ =>
+    rw [hPs] at hSingle
+    rw [hPs]
     dsimp only
-    rw [hArgs]
-    dsimp only
-    rw [hVal]
-    dsimp only
-    rw [evalCorePanicAbort_ok hLocal hPs hUw]
-    cases callers with
-    | nil => rfl
-    | cons _ _ => rfl
+    cases uw with
+    | cleanup _ => cases hUw
+    | continue_ | unreachable | terminate =>
+      dsimp only
+      rw [hSingle]
+      rfl
 
 /-- A diverging `.coreCall .panicAbort` step with a constant `&'static str`
 `.rodataRef` message executed from `entryMemoryWithCaller cm` aborts cleanly
@@ -1545,7 +1606,7 @@ theorem evalCallViaV2_refPartialEq_ok {p : Program} {body calleeBody : Body}
   cases u with
   | cleanup _ => cases hU
   | continue_ | unreachable | terminate =>
-    dsimp only
+    dsimp only [callUnwindAllowedV2]
     rw [ite_bool_false (by rw [hMv]; rfl), ite_bool_false hInPlace,
       ite_bool_false hIndDst]
     rw [hDst, hCallee]
@@ -1682,7 +1743,7 @@ private theorem evalCallViaV2_boxClone_core {p : Program}
   cases u with
   | cleanup _ => cases hU
   | continue_ | unreachable | terminate =>
-    dsimp only
+    dsimp only [callUnwindAllowedV2]
     rw [ite_bool_false (by rw [hMv]; rfl), ite_bool_false hInPlace,
       ite_bool_false hIndDst]
     rw [hDst, hCallee]

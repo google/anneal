@@ -655,9 +655,10 @@ theorem targ_set {w : LocalId} {f : FrameState} {cm : CallerMemory}
 
 theorem term_set {w : LocalId} {body : Body} {bb : BasicBlock}
     {f : FrameState} {m : MemoryState} {cm : CallerMemory}
-    {ps : PanicStrategy} {hp oc : Bool} (hN : NoIndV2 f.locals)
+    {ps : PanicStrategy} {hp oc : Bool} (hPs : ps = .abort)
+    (hN : NoIndV2 f.locals)
     (hOk : TermOkW w bb.terminator = true)
-    (hLoc : isFrameLocalTerminatorV2 bb.terminator = true) :
+    (hLoc : isFrameLocalTerminatorV2 ps bb.terminator = true) :
     SetLocalV2 w f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
   unfold evalTerminatorV2
   revert hOk hLoc
@@ -697,13 +698,16 @@ theorem term_set {w : LocalId} {body : Body} {bb : BasicBlock}
             cases b == ex with
             | true => exact jump_set hP.1 (SameFrV2.refl f) hP.2 hK
             | false =>
-              cases evalAssertFailure_cases msg ps u
-                  (extractCallerMemory cm ma) hp oc with
-              | inl hA => rw [hA]; exact ⟨_, rfl⟩
-              | inr hF =>
-                let ⟨k, hk⟩ := hF
-                rw [hk]
-                exact True.intro
+              cases assertMsgMayPanicV2 msg oc with
+              | false => exact True.intro
+              | true =>
+                cases evalSingleFrameUnwindPanicV2_abort_cases body
+                    { f with locals := la } ma cm u hp with
+                | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
+                | inr hF =>
+                  let ⟨k, hk⟩ := hF
+                  rw [hPs, hk]
+                  exact True.intro
           | _ => exact True.intro
   | unreachable => intro _ _; exact True.intro
   | coreCall op args dst tgt u =>
@@ -734,17 +738,17 @@ theorem term_set {w : LocalId} {body : Body} {bb : BasicBlock}
                     cases r with
                     | mk ta r2 =>
                       cases r2 with
-                      | mk _ ma =>
+                      | mk la ma =>
                         dsimp only
                         cases validatePanicAbortArgs ma ta with
                         | error _ => exact True.intro
                         | ok _ =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
+                          cases evalSingleFrameUnwindPanicV2_abort_cases body
+                              { f with locals := la } ma cm u hp with
+                          | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
                           | inr hF =>
                             let ⟨k, hk⟩ := hF
-                            rw [hk]
+                            rw [hPs, hk]
                             exact True.intro
                 | indirect _ =>
                   dsimp only
@@ -754,17 +758,17 @@ theorem term_set {w : LocalId} {body : Body} {bb : BasicBlock}
                     cases r with
                     | mk ta r2 =>
                       cases r2 with
-                      | mk _ ma =>
+                      | mk la ma =>
                         dsimp only
                         cases validatePanicAbortArgs ma ta with
                         | error _ => exact True.intro
                         | ok _ =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
+                          cases evalSingleFrameUnwindPanicV2_abort_cases body
+                              { f with locals := la } ma cm u hp with
+                          | inl hA => rw [hPs, hA]; exact ⟨_, rfl⟩
                           | inr hF =>
                             let ⟨k, hk⟩ := hF
-                            rw [hk]
+                            rw [hPs, hk]
                             exact True.intro
                 | _ => exact True.intro
             | _ => exact True.intro
@@ -806,6 +810,7 @@ theorem attach_set {w : LocalId} {f : FrameState}
 
 theorem set_step {p : Program} {w : LocalId} {f : FrameState}
     {callers : List FrameState} {cm : CallerMemory} {m : MemoryState}
+    (hPs : p.panicStrategy = .abort)
     (hB : ∀ body, activeFrameBody p f = some body → SetBodyW w body = true)
     (hN : NoIndV2 f.locals) :
     (∃ body bb, AtRetV2 p f body bb) ∨
@@ -869,11 +874,11 @@ theorem set_step {p : Program} {w : LocalId} {f : FrameState}
             intro hT
             first
             | refine Or.inr ?_
-              have hLoc : isFrameLocalTerminatorV2 bb.terminator = true := by
-                rw [hTm]
+              have hLoc : isFrameLocalTerminatorV2 p.panicStrategy bb.terminator = true := by
+                rw [hTm, hPs]
                 rfl
               rw [evalStepV2_term_frame hBd hBB hS hE hLoc]
-              exact attach_set (term_set hN (by rw [hTm]; exact hT) hLoc)
+              exact attach_set (term_set hPs hN (by rw [hTm]; exact hT) hLoc)
             | cases hT
 
 /-! ## The Setter Summary -/
@@ -962,6 +967,7 @@ theorem top_set {p : Program} {callee : DefId} {w : LocalId}
 
 theorem setterCall_summaryAt {p : Program} {callee : DefId} {w : LocalId}
     {P : List Val → MemoryState → Prop}
+    (hPs : p.panicStrategy = .abort)
     (hB : ∀ body, Trusted.MirSemantics.getElem? p.bodies callee =
       some body → SetBodyW w body = true) :
     CallSummaryAtV2 p callee P (SetQ p callee w) AbortOnlyV2 := by
@@ -984,7 +990,7 @@ theorem setterCall_summaryAt {p : Program} {callee : DefId} {w : LocalId}
         unfold activeFrameBody
         rw [hs.1, hs.2.1]
         exact id
-      cases set_step (callers := stack) (cm := cm') (m := m')
+      cases set_step (callers := stack) (cm := cm') (m := m') hPs
           (fun body hb => hB body (hAB body hb)) hN with
       | inl hR =>
         let ⟨body, bb, hAt⟩ := hR

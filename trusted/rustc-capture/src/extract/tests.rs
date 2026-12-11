@@ -105,6 +105,7 @@ fn body_and_program_constructors_enforce_static_admission_and_unique_identities(
     let block = ir::Block {
         statements: vec![],
         terminator: ir::Terminator::Ret,
+        cleanup: false,
     };
     assert!(
         ir::Body::try_new(
@@ -134,6 +135,7 @@ fn body_and_program_constructors_enforce_static_admission_and_unique_identities(
             vec![ir::Block {
                 statements: vec![ir::Statement::StorageLive { local: 3 }],
                 terminator: ir::Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::oob_storage".into(),
         )
@@ -177,6 +179,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
         vec![ir::Block {
             statements: vec![ir::Statement::StorageDead { local: 0 }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::dead_ret".into(),
     )
@@ -199,6 +202,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::u8_overflow".into(),
     )
@@ -235,6 +239,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_overflow".into(),
     )
@@ -257,6 +262,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_bad_variant".into(),
     )
@@ -279,6 +285,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_neg_tag".into(),
     )
@@ -311,6 +318,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_zst".into(),
     )
@@ -345,6 +353,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::non_enum_discr".into(),
     )
@@ -415,11 +424,11 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
     }
 
     assert_eq!(
-        unwind_action(mir::UnwindAction::Continue, "call", None).unwrap(),
+        unwind_action(mir::UnwindAction::Continue, "call", UnwindMode::RefuseCleanup).unwrap(),
         ir::UnwindAction::Continue
     );
     assert_eq!(
-        unwind_action(mir::UnwindAction::Unreachable, "call", None).unwrap(),
+        unwind_action(mir::UnwindAction::Unreachable, "call", UnwindMode::RefuseCleanup).unwrap(),
         ir::UnwindAction::Unreachable
     );
     for (reason, expected) in [
@@ -433,45 +442,70 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
         ),
     ] {
         assert_eq!(
-            unwind_action(mir::UnwindAction::Terminate(reason), "assert", None).unwrap(),
+            unwind_action(
+                mir::UnwindAction::Terminate(reason),
+                "assert",
+                UnwindMode::RefuseCleanup,
+            )
+            .unwrap(),
             expected
         );
     }
-    let err = unwind_action(mir::UnwindAction::Cleanup(mir::START_BLOCK), "assert", None)
-        .unwrap_err();
+    let err = unwind_action(
+        mir::UnwindAction::Cleanup(mir::START_BLOCK),
+        "assert",
+        UnwindMode::RefuseCleanup,
+    )
+    .unwrap_err();
     assert!(err.contains("cleanup unwinds on assert are unsupported"), "{err}");
 
     // Under `-Cpanic=abort` Rust-ABI dead cleanup erasure
-    // (`Some(cleanup_blocks)`), `Cleanup(target)` lowers to `Unreachable` iff
-    // `target` is a validated erased cleanup block; non-cleanup or
-    // out-of-bounds targets stay refused.
+    // (`UnwindMode::EraseDeadCleanup`), `Cleanup(target)` lowers to
+    // `Unreachable` iff `target` is a validated erased cleanup block;
+    // under `-Cpanic=unwind` (`UnwindMode::LiveCleanup`), it lowers to
+    // `UnwindAction::Cleanup { block }`; non-cleanup or out-of-bounds
+    // targets stay refused in both modes.
     let cleanup_mask = [false, true];
     let bb1 = mir::BasicBlock::from_u32(1);
     let bb2 = mir::BasicBlock::from_u32(2);
     assert_eq!(
-        unwind_action(mir::UnwindAction::Cleanup(bb1), "call", Some(&cleanup_mask)).unwrap(),
+        unwind_action(
+            mir::UnwindAction::Cleanup(bb1),
+            "call",
+            UnwindMode::EraseDeadCleanup(&cleanup_mask),
+        )
+        .unwrap(),
         ir::UnwindAction::Unreachable
     );
-    let err_non_cleanup = unwind_action(
-        mir::UnwindAction::Cleanup(mir::START_BLOCK),
-        "call",
-        Some(&cleanup_mask),
-    )
-    .unwrap_err();
-    assert!(
-        err_non_cleanup.contains("cleanup unwinds on call are unsupported"),
-        "{err_non_cleanup}"
+    assert_eq!(
+        unwind_action(
+            mir::UnwindAction::Cleanup(bb1),
+            "call",
+            UnwindMode::LiveCleanup(&cleanup_mask),
+        )
+        .unwrap(),
+        ir::UnwindAction::Cleanup { block: 1 }
     );
-    let err_oob = unwind_action(
-        mir::UnwindAction::Cleanup(bb2),
-        "drop",
-        Some(&cleanup_mask),
-    )
-    .unwrap_err();
-    assert!(
-        err_oob.contains("cleanup unwinds on drop are unsupported"),
-        "{err_oob}"
-    );
+    for mode in [
+        UnwindMode::EraseDeadCleanup(&cleanup_mask),
+        UnwindMode::LiveCleanup(&cleanup_mask),
+    ] {
+        let err_non_cleanup = unwind_action(
+            mir::UnwindAction::Cleanup(mir::START_BLOCK),
+            "call",
+            mode,
+        )
+        .unwrap_err();
+        assert!(
+            err_non_cleanup.contains("cleanup unwinds on call are unsupported"),
+            "{err_non_cleanup}"
+        );
+        let err_oob = unwind_action(mir::UnwindAction::Cleanup(bb2), "drop", mode).unwrap_err();
+        assert!(
+            err_oob.contains("cleanup unwinds on drop are unsupported"),
+            "{err_oob}"
+        );
+    }
 
     for (mir_op, expected) in [
         (mir::BinOp::Shl, ir::BinOp::Shl),
@@ -932,10 +966,12 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 tcx,
                 typing_env,
                 &mir_body,
+                mir::START_BLOCK,
+                false,
                 &false_edge,
                 &mut instances,
                 &mut fn_ptr_refs,
-                None,
+                UnwindMode::RefuseCleanup,
                 &mut closure_temps,
             )
             .unwrap();
@@ -958,10 +994,12 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                     tcx,
                     typing_env,
                     &mir_body,
+                    mir::START_BLOCK,
+                    false,
                     &false_unwind,
                     &mut instances,
                     &mut fn_ptr_refs,
-                    None,
+                    UnwindMode::RefuseCleanup,
                     &mut closure_temps,
                 )
                 .unwrap();
@@ -980,10 +1018,12 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 tcx,
                 typing_env,
                 &mir_body,
+                mir::START_BLOCK,
+                false,
                 &tail_call,
                 &mut instances,
                 &mut fn_ptr_refs,
-                None,
+                UnwindMode::RefuseCleanup,
                 &mut closure_temps,
             )
             .unwrap_err();
@@ -1538,7 +1578,7 @@ fn lower_first_drop<'tcx>(
     super::Result<super::RawTerminator>,
     Vec<ir::Statement>,
     Vec<ir::Ty>,
-    Vec<(Vec<ir::Statement>, super::RawTerminator)>,
+    Vec<(Vec<ir::Statement>, super::RawTerminator, bool)>,
     usize,
 ) {
     let def = tcx
@@ -1547,14 +1587,23 @@ fn lower_first_drop<'tcx>(
         .find(|d| tcx.def_path_str(d.to_def_id()) == name)
         .unwrap_or_else(|| panic!("find {name}"));
     let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
-    let term = mir_body
+    let (bb_id, term) = mir_body
         .basic_blocks
-        .iter()
-        .filter(|block| !block.is_cleanup)
-        .filter_map(|block| block.terminator.as_ref())
-        .find(|term| matches!(term.kind, mir::TerminatorKind::Drop { .. }))
+        .iter_enumerated()
+        .filter(|(_, block)| !block.is_cleanup)
+        .filter_map(|(bb, block)| block.terminator.as_ref().map(|t| (bb, t)))
+        .find(|(_, term)| matches!(term.kind, mir::TerminatorKind::Drop { .. }))
         .unwrap_or_else(|| panic!("find Drop terminator in {name}"));
-    let erased = abort.then(|| validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap());
+    let cleanup_mask = if abort {
+        Some(validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap())
+    } else {
+        Some(super::drops::validate_unwind_cleanup_blocks(&mir_body.basic_blocks).unwrap())
+    };
+    let unwind_mode = match (abort, cleanup_mask.as_deref()) {
+        (true, Some(mask)) => UnwindMode::EraseDeadCleanup(mask),
+        (false, Some(mask)) => UnwindMode::LiveCleanup(mask),
+        _ => UnwindMode::RefuseCleanup,
+    };
     let locals = mir_body.local_decls.len();
     let blocks = mir_body.basic_blocks.len();
     let mut instances = Vec::new();
@@ -1564,10 +1613,12 @@ fn lower_first_drop<'tcx>(
         tcx,
         rustc_middle::ty::TypingEnv::fully_monomorphized(),
         &mir_body,
+        bb_id,
+        false,
         &term.kind,
         &mut instances,
         &mut fn_ptr_refs,
-        erased.as_deref(),
+        unwind_mode,
         &mut temps,
     );
     let prelude = temps.take_prelude();
@@ -1706,22 +1757,18 @@ fn user_drop_glue_lowers_to_the_drop_call_under_panic_abort() {
 }
 
 #[test]
-fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
+fn user_drop_glue_lowers_under_panic_unwind_and_refuses_invalid_cleanup_edges() {
     crate::family::lower::tests::run_unit_tcx("user_drop_glue_unwind", USER_DROP_SRC, |tcx| {
-        // Under `-Cpanic=unwind` (the default), `Drop::drop` may unwind.
-        let (lowered, prelude, tys, extra_blocks, _) = lower_first_drop(tcx, "drop_counter", false);
-        let err = lowered.expect_err("user Drop glue must fail closed under -Cpanic=unwind");
+        // Under `-Cpanic=unwind` (`T2-20c`), user `Drop::drop` lowers cleanly
+        // (including nested `Holder(Counter)`).
+        let (lowered, _prelude, _tys, extra_blocks, _) =
+            lower_first_drop(tcx, "drop_counter", false);
         assert!(
-            err.contains("-Cpanic=unwind") || err.contains("cleanup unwinds on drop"),
-            "unexpected error: {err}"
+            matches!(lowered, Ok(super::RawTerminator::LocalCall { .. })),
+            "expected LocalCall for Counter::drop under -Cpanic=unwind, got: {lowered:?}"
         );
-        assert!(
-            prelude.is_empty() && tys.is_empty() && extra_blocks.is_empty(),
-            "refusal must not append locals or blocks"
-        );
-        // Dropping a nested user-Drop struct (`Holder(Counter)`) with a
-        // non-cleanup unwind action must fail closed at `elaborate_drop`'s
-        // top-level `-Cpanic=unwind` guard before descending into `Counter`.
+        assert!(extra_blocks.is_empty(), "direct Counter::drop needs no extra blocks");
+
         let holder_def = tcx
             .hir_crate_items(())
             .definitions()
@@ -1742,24 +1789,27 @@ fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
             holder_body.local_decls.len(),
             holder_body.basic_blocks.len(),
         );
-        let holder_err = terminator(
+        let holder_ok = terminator(
             tcx,
             rustc_middle::ty::TypingEnv::fully_monomorphized(),
             &holder_body,
+            mir::START_BLOCK,
+            false,
             &holder_drop,
             &mut holder_instances,
             &mut holder_fn_ptr_refs,
-            None,
+            UnwindMode::RefuseCleanup,
             &mut holder_temps,
         )
-        .expect_err("nested user Drop glue must fail closed under -Cpanic=unwind");
+        .expect("nested user Drop glue should lower under -Cpanic=unwind");
         assert!(
-            holder_err.contains("(Holder)") && holder_err.contains("-Cpanic=unwind"),
-            "expected outer Holder refusal under -Cpanic=unwind, got: {holder_err}"
+            matches!(holder_ok, super::RawTerminator::LocalCall { .. }),
+            "expected LocalCall for Holder(Counter) drop, got: {holder_ok:?}"
         );
 
-        // A live `UnwindAction::Cleanup` edge stays refused before any drop
-        // glue is considered.
+        // A `UnwindAction::Cleanup` edge targeting a non-cleanup block (or
+        // under `UnwindMode::RefuseCleanup`) still fails closed before any
+        // drop glue is elaborated.
         let def = tcx
             .hir_crate_items(())
             .definitions()
@@ -1784,13 +1834,15 @@ fn user_drop_glue_fails_closed_under_panic_unwind_and_on_cleanup_edges() {
             tcx,
             rustc_middle::ty::TypingEnv::fully_monomorphized(),
             &mir_body,
+            mir::START_BLOCK,
+            false,
             &cleanup_drop,
             &mut instances,
             &mut fn_ptr_refs,
-            None,
+            UnwindMode::RefuseCleanup,
             &mut temps,
         )
-        .expect_err("Cleanup unwind edge on a user Drop must fail closed");
+        .expect_err("Cleanup unwind edge under RefuseCleanup must fail closed");
         assert!(err.contains("cleanup unwinds on drop are unsupported"), "unexpected error: {err}");
     });
 }
@@ -1865,10 +1917,12 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
                     tcx,
                     rustc_middle::ty::TypingEnv::fully_monomorphized(),
                     &mir_body,
+                    mir::START_BLOCK,
+                    false,
                     &call_term.kind,
                     &mut instances,
                     &mut fn_ptr_refs,
-                    Some(&erased),
+                    UnwindMode::EraseDeadCleanup(&erased),
                     &mut temps,
                 )
                 .expect("explicit core::mem::drop(Ref) should lower");
@@ -1942,10 +1996,12 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                     tcx,
                     rustc_middle::ty::TypingEnv::fully_monomorphized(),
                     &mir_body,
+                    mir::START_BLOCK,
+                    false,
                     &call_term,
                     &mut instances,
                     &mut fn_ptr_refs,
-                    None,
+                    UnwindMode::RefuseCleanup,
                     &mut temps,
                 )
                 .expect_err("Ref::map_split must fail closed in Profile v2");
@@ -1970,10 +2026,12 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                         tcx,
                         rustc_middle::ty::TypingEnv::fully_monomorphized(),
                         &mir_body,
+                        mir::START_BLOCK,
+                        false,
                         &call_term,
                         &mut instances,
                         &mut fn_ptr_refs,
-                        Some(&erased),
+                        UnwindMode::EraseDeadCleanup(&erased),
                         &mut temps,
                     )
                     .unwrap_or_else(|err| panic!("{name}: {err}"));
@@ -2044,15 +2102,104 @@ pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
                     tcx,
                     rustc_middle::ty::TypingEnv::fully_monomorphized(),
                     &mir_body,
+                    mir::START_BLOCK,
+                    false,
                     &call_term.kind,
                     &mut instances,
                     &mut fn_ptr_refs,
-                    None,
+                    UnwindMode::RefuseCleanup,
                     &mut temps,
                 )
                 .expect_err("Ref::map_split must fail closed under -Cpanic=unwind");
                 assert!(err.contains("-Cpanic=abort"), "unexpected error: {err}");
             });
+        },
+    );
+}
+
+#[test]
+fn validate_unwind_cleanup_blocks_enforces_boundary_invariants() {
+    use rustc_index::IndexVec;
+    use rustc_span::DUMMY_SP;
+
+    let src_info = mir::SourceInfo::outermost(DUMMY_SP);
+    let mk_block = |is_cleanup: bool, kind: mir::TerminatorKind<'static>| {
+        mir::BasicBlockData::new(
+            Some(mir::Terminator {
+                source_info: src_info,
+                kind,
+            }),
+            is_cleanup,
+        )
+    };
+
+    // Valid: bb0 (non-cleanup) -> Return; bb1 (cleanup) -> UnwindResume.
+    let mut valid = IndexVec::new();
+    valid.push(mk_block(false, mir::TerminatorKind::Return));
+    valid.push(mk_block(true, mir::TerminatorKind::UnwindResume));
+    assert_eq!(
+        super::drops::validate_unwind_cleanup_blocks(&valid).unwrap(),
+        vec![false, true]
+    );
+
+    // Invalid 1: normal edge from non-cleanup bb0 into cleanup bb1.
+    let mut cross = IndexVec::new();
+    cross.push(mk_block(
+        false,
+        mir::TerminatorKind::Goto {
+            target: mir::BasicBlock::from_u32(1),
+        },
+    ));
+    cross.push(mk_block(true, mir::TerminatorKind::UnwindResume));
+    let err = super::drops::validate_unwind_cleanup_blocks(&cross).unwrap_err();
+    assert!(err.contains("crosses the cleanup boundary"), "unexpected: {err}");
+
+    // Invalid 2: UnwindResume in a non-cleanup block.
+    let mut resume_non_cleanup = IndexVec::new();
+    resume_non_cleanup.push(mk_block(false, mir::TerminatorKind::UnwindResume));
+    let err = super::drops::validate_unwind_cleanup_blocks(&resume_non_cleanup).unwrap_err();
+    assert!(err.contains("in non-cleanup block"), "unexpected: {err}");
+
+    // Invalid 3: Return in a cleanup block.
+    let mut ret_in_cleanup = IndexVec::new();
+    ret_in_cleanup.push(mk_block(false, mir::TerminatorKind::Return));
+    ret_in_cleanup.push(mk_block(true, mir::TerminatorKind::Return));
+    let err = super::drops::validate_unwind_cleanup_blocks(&ret_in_cleanup).unwrap_err();
+    assert!(err.contains("Return terminator in cleanup block"), "unexpected: {err}");
+}
+
+#[test]
+fn panic_nounwind_is_refused_under_panic_unwind() {
+    crate::family::lower::tests::run_unit_tcx_with(
+        "panic_nounwind_unwind",
+        "pub fn dummy() {}",
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Unwind),
+        |tcx| {
+            assert!(
+                !super::calls::is_admitted_panicking_call_path(
+                    tcx,
+                    "core::panicking::panic_nounwind"
+                ),
+                "core::panicking::panic_nounwind must stay refused under -Cpanic=unwind"
+            );
+            assert!(
+                super::calls::is_admitted_panicking_call_path(tcx, "core::panicking::panic"),
+                "core::panicking::panic must be admitted under -Cpanic=unwind"
+            );
+        },
+    );
+    crate::family::lower::tests::run_unit_tcx_with(
+        "panic_nounwind_abort",
+        "pub fn dummy() {}",
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort),
+        |tcx| {
+            assert!(
+                super::calls::is_admitted_panicking_call_path(
+                    tcx,
+                    "core::panicking::panic_nounwind"
+                ),
+                "core::panicking::panic_nounwind must be admitted under -Cpanic=abort"
+            );
         },
     );
 }

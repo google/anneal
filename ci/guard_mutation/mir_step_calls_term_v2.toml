@@ -48,15 +48,19 @@ description = "evalTerminatorV2 .assert faults instead of continuing when an ove
 anchor = '''
         if b == expected then
           jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        else if assertMsgMayPanicV2 msg overflowChecks then
+          evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+            mem1 callerMem panicStrategy unwind hasLocalPanicHandler
         else
-          evalAssertFailure msg panicStrategy unwind
-            (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+          .fault .unsupported'''
 replacement = '''
         if true then
           jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        else if assertMsgMayPanicV2 msg overflowChecks then
+          evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+            mem1 callerMem panicStrategy unwind hasLocalPanicHandler
         else
-          evalAssertFailure msg panicStrategy unwind
-            (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+          .fault .unsupported'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_assert_failure_faults"
 
@@ -81,12 +85,14 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorV2 .assert abort preserves pre-abort caller memory mutations"
 anchor = '''
-        else
-          evalAssertFailure msg panicStrategy unwind
-            (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+        else if assertMsgMayPanicV2 msg overflowChecks then
+          evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+            mem1 callerMem panicStrategy unwind hasLocalPanicHandler'''
 replacement = '''
-        else
-          evalAssertFailure msg panicStrategy unwind callerMem hasLocalPanicHandler'''
+        else if assertMsgMayPanicV2 msg overflowChecks then
+          evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+            { mem1 with allocations := callerMem.allocations } callerMem
+            panicStrategy unwind hasLocalPanicHandler'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_assert_abort_extract_caller_mem"
 
@@ -96,16 +102,18 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorV2 .assert refuses non-bool condition operands with .fault .unsupported"
 anchor = '''
+        else if assertMsgMayPanicV2 msg overflowChecks then
+          evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+            mem1 callerMem panicStrategy unwind hasLocalPanicHandler
         else
-          evalAssertFailure msg panicStrategy unwind
-            (extractCallerMemory callerMem mem1) hasLocalPanicHandler
-            overflowChecks
+          .fault .unsupported
       | _ => .fault .unsupported'''
 replacement = '''
+        else if assertMsgMayPanicV2 msg overflowChecks then
+          evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+            mem1 callerMem panicStrategy unwind hasLocalPanicHandler
         else
-          evalAssertFailure msg panicStrategy unwind
-            (extractCallerMemory callerMem mem1) hasLocalPanicHandler
-            overflowChecks
+          .fault .unsupported
       | _ =>
         jumpToBlock { frame with locals := locals1 } mem1 callerMem target'''
 fixture_module = "StepCallsTermRefutations"
@@ -120,13 +128,15 @@ anchor = '''
           match validatePanicAbortArgs mem1 typedArgs with
           | .error k => .fault k
           | .ok () =>
-            evalCorePanicAbort panicStrategy unwind
-              (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+            evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+              mem1 callerMem panicStrategy unwind hasLocalPanicHandler'''
 replacement = '''
           match validatePanicAbortArgs mem1 typedArgs with
           | .error k => .fault k
           | .ok () =>
-            evalCorePanicAbort panicStrategy unwind callerMem hasLocalPanicHandler'''
+            evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+              { mem1 with allocations := callerMem.allocations } callerMem
+              panicStrategy unwind hasLocalPanicHandler'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_core_panic_abort_extract_caller_mem"
 
@@ -138,13 +148,15 @@ description = "evalTerminatorV2 .coreCall .panicAbort evaluates its &str argumen
 anchor = '''
         match evalArgOperandsV2 body.locals frame.locals mem args with
         | .error k => .fault k
-        | .ok (typedArgs, _, mem1) =>'''
+        | .ok (typedArgs, locals1, mem1) =>
+          match validatePanicAbortArgs mem1 typedArgs with'''
 replacement = '''
         match evalArgOperandsV2 body.locals frame.locals mem args with
         | .error _ =>
-          evalCorePanicAbort panicStrategy unwind
-            (extractCallerMemory callerMem mem) hasLocalPanicHandler
-        | .ok (typedArgs, _, mem1) =>'''
+          evalSingleFrameUnwindPanicV2 body frame mem callerMem
+            panicStrategy unwind hasLocalPanicHandler
+        | .ok (typedArgs, locals1, mem1) =>
+          match validatePanicAbortArgs mem1 typedArgs with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_core_panic_abort_eval_args"
 
@@ -400,11 +412,11 @@ needs_wf_helper = false
 guard_id = "step_v2_core_call_panic_dispatch"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "evalTerminatorV2 routes a returning core call panic through evalCorePanicAbort, so it stays .unsupported under --panic unwind"
+description = "evalTerminatorV2 routes a returning core call panic through evalSingleFrameUnwindPanicV2 (unwinding under --panic unwind, refusing local panic handlers and abort-mode cleanup)"
 anchor = '''
             | .panicked =>
-              evalCorePanicAbort panicStrategy unwind
-                (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+              evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+                mem1 callerMem panicStrategy unwind hasLocalPanicHandler'''
 replacement = '''
             | .panicked =>
               .done (.aborted (extractCallerMemory callerMem mem1))'''
@@ -419,12 +431,13 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorV2 reports post-call caller memory when a returning core call panic aborts"
 anchor = '''
             | .panicked =>
-              evalCorePanicAbort panicStrategy unwind
-                (extractCallerMemory callerMem mem1) hasLocalPanicHandler'''
+              evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+                mem1 callerMem panicStrategy unwind hasLocalPanicHandler'''
 replacement = '''
             | .panicked =>
-              evalCorePanicAbort panicStrategy unwind
-                callerMem hasLocalPanicHandler'''
+              evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+                { mem1 with allocations := callerMem.allocations } callerMem
+                panicStrategy unwind hasLocalPanicHandler'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_core_call_panic_caller_mem"
 needs_wf_helper = false
@@ -433,11 +446,11 @@ needs_wf_helper = false
 guard_id = "step_v2_sysroot_call_target_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "evalTerminatorV2 .sysrootCall enforces callTargetAdmitted (rejecting cleanup unwinds and move/dst aliasing)"
+description = "evalTerminatorV2 .sysrootCall enforces sysrootCallTargetAdmittedV2 (rejecting cleanup unwinds under -Cpanic=abort and move/dst aliasing)"
 anchor = '''
   | .sysrootCall op args dst (some target) unwind =>
-    if !callTargetAdmitted body bb (sysrootNumBody op) args dst
-        (some target) unwind then'''
+    if !sysrootCallTargetAdmittedV2 body (sysrootNumBody op) args dst
+        (some target) unwind panicStrategy then'''
 replacement = '''
   | .sysrootCall op args dst (some target) unwind =>
     if false then'''
@@ -1088,9 +1101,13 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "a returning `.coreCall` checks its operands with `coreCallOperandsAdmittedV2`"
 anchor = '''
+  | .coreCall op args dst (some target) unwind =>
+    if !dst.projection.isEmpty ||
         !coreCallOperandsAdmittedV2 frame.locals op args dst then
 '''
 replacement = '''
+  | .coreCall op args dst (some target) unwind =>
+    if !dst.projection.isEmpty ||
         false then
 '''
 fixture_module = "StepCallsTermRefutations"
@@ -1526,4 +1543,98 @@ replacement = """
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_indirect_guards"
 sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_unwind_resume_requires_cleanup_block"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalUnwindResumeV2 refuses TerminatorKind.unwindResume outside a cleanup block"
+anchor = '''
+noncomputable def evalUnwindResumeV2 (p : Program) (bb : BasicBlock)
+    (frame : FrameState) (callers : List FrameState) (mem : MemoryState)
+    (callerMem : CallerMemory) : StepResult State TerminalOut :=
+  if !bb.cleanup || p.hasLocalPanicHandler then'''
+replacement = '''
+noncomputable def evalUnwindResumeV2 (p : Program) (bb : BasicBlock)
+    (frame : FrameState) (callers : List FrameState) (mem : MemoryState)
+    (callerMem : CallerMemory) : StepResult State TerminalOut :=
+  if p.hasLocalPanicHandler then'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_unwind_resume_requires_cleanup_block"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_propagate_unwind_target_requires_cleanup"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "propagateUnwindV2 refuses .cleanup tgt when tgtBb.cleanup is false"
+anchor = '''
+              | .cleanup tgt =>
+                match getElem? callerBody.basicBlocks tgt with
+                | some tgtBb =>
+                  if tgtBb.cleanup then
+                    .step {
+                      frames :=
+                        { caller1 with blockIdx := tgt, stmtIdx := 0 } :: rest'''
+replacement = '''
+              | .cleanup tgt =>
+                match getElem? callerBody.basicBlocks tgt with
+                | some tgtBb =>
+                  if true then
+                    .step {
+                      frames :=
+                        { caller1 with blockIdx := tgt, stmtIdx := 0 } :: rest'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_propagate_unwind_target_requires_cleanup"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_propagate_unwind_unreachable_is_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "propagateUnwindV2 faults .undefined when unwinding across UnwindAction.unreachable"
+anchor = '''
+              | .terminate =>
+                if p.hasLocalPanicHandler then .fault .unsupported
+                else .done (.aborted (extractCallerMemory callerMem mem1))
+              | .unreachable => .fault .undefined'''
+replacement = '''
+              | .terminate =>
+                if p.hasLocalPanicHandler then .fault .unsupported
+                else .done (.aborted (extractCallerMemory callerMem mem1))
+              | .unreachable => .done (.aborted (extractCallerMemory callerMem mem1))'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_propagate_unwind_unreachable_is_ub"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_unwind_resume_releases_protector"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalUnwindResumeTb releases callee FnEntry protectors via tbExitFrameAndClean before propagating unwind to caller cleanup"
+anchor = '''
+noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
+    (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
+    StepResult StateTb TerminalOut :=
+  if !bb.cleanup || p.hasLocalPanicHandler then
+    .fault .unsupported
+  else
+    match p.panicStrategy with
+    | .abort => .fault .unsupported
+    | .unwind =>
+      match tbExitFrameAndClean st f.frameId f.frame.locals with'''
+replacement = '''
+noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
+    (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
+    StepResult StateTb TerminalOut :=
+  if !bb.cleanup || p.hasLocalPanicHandler then
+    .fault .unsupported
+  else
+    match p.panicStrategy with
+    | .abort => .fault .unsupported
+    | .unwind =>
+      match (Except.ok st : Except FaultKind StateTb) with'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_step_v2_tb_unwind_resume_releases_protector"
 needs_wf_helper = false

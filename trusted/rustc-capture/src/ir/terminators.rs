@@ -40,21 +40,21 @@ pub enum UnwindTerminateReason {
     InCleanup,
 }
 
-/// Unwind action of a captured `Assert` or returning call, matching the
-/// non-cleanup constructors of `Trusted.MirAst.UnwindAction` 1:1 while
-/// preserving rustc's `UnwindTerminateReason` in the capture IR/JSON.
+/// Unwind action of a captured `Assert`, `Drop`, or `Call`, matching the
+/// constructors of `Trusted.MirAst.UnwindAction` 1:1 while preserving rustc's
+/// `UnwindTerminateReason` in the capture IR/JSON.
 ///
 /// Upstream `UnwindAction::Continue` is "No action is to be taken. Continue
 /// unwinding.", `Unreachable` "Triggers undefined behavior if unwind
-/// happens.", and `Terminate(UnwindTerminateReason)` "Terminates the
-/// execution if unwind happens." `Cleanup(BasicBlock)` is refused at capture
-/// time and has no variant here.
+/// happens.", `Terminate(UnwindTerminateReason)` "Terminates the execution if
+/// unwind happens.", and `Cleanup(BasicBlock)` names "Cleanups to be done."
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnwindAction {
     Continue,
     Unreachable,
     Terminate { reason: UnwindTerminateReason },
+    Cleanup { block: u32 },
 }
 
 impl Serialize for UnwindAction {
@@ -69,17 +69,24 @@ impl Serialize for UnwindAction {
                 map.serialize_entry("reason", reason)?;
                 map.end()
             }
+            Self::Cleanup { block } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("kind", "cleanup")?;
+                map.serialize_entry("block", block)?;
+                map.end()
+            }
         }
     }
 }
 
 impl UnwindAction {
-    /// The `Trusted.MirAst.UnwindAction` constructor name.
-    pub const fn lean_name(self) -> &'static str {
+    /// The Lean expression representing this `Trusted.MirAst.UnwindAction`.
+    pub fn lean_expr(self) -> String {
         match self {
-            Self::Continue => "continue_",
-            Self::Unreachable => "unreachable",
-            Self::Terminate { .. } => "terminate",
+            Self::Continue => "Trusted.MirAst.UnwindAction.continue_".into(),
+            Self::Unreachable => "Trusted.MirAst.UnwindAction.unreachable".into(),
+            Self::Terminate { .. } => "Trusted.MirAst.UnwindAction.terminate".into(),
+            Self::Cleanup { block } => format!("(Trusted.MirAst.UnwindAction.cleanup {block})"),
         }
     }
 }
@@ -664,6 +671,7 @@ pub enum Terminator {
     },
     Ret,
     Unreachable,
+    UnwindResume,
     Unsupported,
 }
 
@@ -786,7 +794,11 @@ pub(super) fn check_call_via_callee(
 impl Terminator {
     pub(super) fn ast_nodes(&self) -> usize {
         match self {
-            Self::Goto { .. } | Self::Ret | Self::Unreachable | Self::Unsupported => 1,
+            Self::Goto { .. }
+            | Self::Ret
+            | Self::Unreachable
+            | Self::UnwindResume
+            | Self::Unsupported => 1,
             Self::SwitchInt { operand, targets, .. } => 2 + operand.ast_nodes() + targets.len(),
             Self::Assert { cond, .. } => 2 + cond.ast_nodes(),
             Self::CoreCall { op, args, dst, .. } => {
@@ -978,6 +990,7 @@ impl Terminator {
             | Self::Drop { .. }
             | Self::Ret
             | Self::Unreachable
+            | Self::UnwindResume
             | Self::Unsupported => Ok(()),
         }
     }
@@ -1006,6 +1019,7 @@ impl Terminator {
             | Self::Drop { .. }
             | Self::Ret
             | Self::Unreachable
+            | Self::UnwindResume
             | Self::Unsupported => {}
         }
     }

@@ -856,7 +856,7 @@ impl FamilyBody {
                     .map(|stmt| stmt.instantiate(&local_tys, args))
                     .collect::<Result<Vec<_>, _>>()?;
                 let terminator = blk.terminator.instantiate(args)?;
-                Ok(ir::Block { statements, terminator })
+                Ok(ir::Block { statements, terminator, cleanup: false })
             })
             .collect::<Result<Vec<_>, String>>()?;
 

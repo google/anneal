@@ -207,7 +207,7 @@ pub(super) fn mentioned_locals(body: &mir::Body<'_>, erasure: &PanicFormatErasur
 pub(super) fn promote_box_as_ref(
     arg_count: usize,
     local_tys: &mut [ir::Ty],
-    blocks: &mut [(Vec<ir::Statement>, RawTerminator)],
+    blocks: &mut [(Vec<ir::Statement>, RawTerminator, bool)],
 ) {
     fn operand_mentions_local(op: &ir::Operand, lid: u32) -> bool {
         match op {
@@ -295,7 +295,7 @@ pub(super) fn promote_box_as_ref(
         let mut saw_box_cast = false;
         let mut eligible = true;
 
-        'scan: for (statements, terminator) in blocks.iter() {
+        'scan: for (statements, terminator, _) in blocks.iter() {
             for stmt in statements {
                 match stmt {
                     ir::Statement::Assign { local, value } if *local == lid => match value {
@@ -387,6 +387,7 @@ pub(super) fn promote_box_as_ref(
                     ir::Terminator::Drop { place, .. } => place.local != lid,
                     ir::Terminator::Goto { .. }
                     | ir::Terminator::Ret
+                    | ir::Terminator::UnwindResume
                     | ir::Terminator::Unreachable
                     | ir::Terminator::Unsupported => true,
                 },
@@ -401,7 +402,7 @@ pub(super) fn promote_box_as_ref(
             let ref_ty =
                 ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee: pointee.clone() };
             *local_ty = ref_ty.clone();
-            for (statements, _) in blocks.iter_mut() {
+            for (statements, _, _) in blocks.iter_mut() {
                 for stmt in statements {
                     if let ir::Statement::Assign { local, value } = stmt
                         && *local == lid

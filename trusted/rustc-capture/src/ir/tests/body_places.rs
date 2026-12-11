@@ -78,6 +78,7 @@ fn body_try_new_checks_box_as_ref_cast_mutability() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "box_as_ref_ok".into(),
         )
@@ -98,6 +99,7 @@ fn body_try_new_checks_box_as_ref_cast_mutability() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "box_as_ref_mut_err".into(),
         )
@@ -461,6 +463,7 @@ fn binop_offset_and_unchecked_shift_type_checks() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::offset_usize_body".into(),
     )
@@ -507,6 +510,7 @@ fn body_try_new_rejects_mismatched_use_and_discriminant_destination_types() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::unit_into_u8".into(),
     )
@@ -523,6 +527,7 @@ fn body_try_new_rejects_mismatched_use_and_discriminant_destination_types() {
                 value: Rvalue::Use { operand: Operand::Copy { local: 1 }, with_retag: false },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::copy_mismatch".into(),
     )
@@ -543,6 +548,7 @@ fn body_try_new_rejects_mismatched_use_and_discriminant_destination_types() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::unit_into_unit".into(),
         )
@@ -566,6 +572,7 @@ fn body_try_new_rejects_mismatched_use_and_discriminant_destination_types() {
                 value: Rvalue::Discriminant { place: Place { local: 1, projection: vec![] } },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::discr_mismatch".into(),
     )
@@ -586,6 +593,7 @@ fn body_try_new_rejects_mismatched_use_and_discriminant_destination_types() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::zst_enum_ok".into(),
         )
@@ -621,6 +629,7 @@ fn body_try_new_checks_fieldless_enum_aggregates() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::make".into(),
         )
@@ -653,6 +662,7 @@ fn body_try_new_refuses_raw_borrow_mut_through_const_pointer() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::raw_borrow_through_const".into(),
         )
@@ -678,6 +688,7 @@ fn body_try_new_admits_only_local_field_chain_moves() {
                     value: Rvalue::Use { operand, with_retag: false },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::projected_move".into(),
         )
@@ -732,6 +743,7 @@ fn body_try_new_admits_only_local_field_chain_moves() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::promoted_opt_move".into(),
     )
@@ -876,6 +888,7 @@ fn body_try_new_enforces_operator_cast_discriminant_and_switch_typing() {
             vec![Block {
                 statements: vec![Statement::Assign { local: 0, value }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::stmt_check".into(),
         )
@@ -1055,6 +1068,7 @@ fn body_try_new_enforces_operator_cast_discriminant_and_switch_typing() {
                     targets,
                     otherwise: 0,
                 },
+                cleanup: false,
             }],
             "rust-path-v1::switch_check".into(),
         )
@@ -1099,6 +1113,7 @@ pub(super) fn check_place_mention_guard_checks_local_bounds_and_sizedness() {
         vec![Block {
             statements: vec![Statement::PlaceMention { local: 1 }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::place_mention_ok".into(),
     )
@@ -1116,6 +1131,7 @@ pub(super) fn check_place_mention_guard_checks_local_bounds_and_sizedness() {
         vec![Block {
             statements: vec![Statement::PlaceMention { local: 9 }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::place_mention_oob".into(),
     )
@@ -1136,6 +1152,7 @@ fn projected_place_mention_is_checked_as_a_read() {
                     place: Place { local: 1, projection },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::place_mention_place".into(),
         )
@@ -1197,6 +1214,7 @@ fn intrinsic_statements_validate_operands_and_types() {
                 cond: Operand::Copy { local: 1 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::assume_ok".into(),
     )
@@ -1215,6 +1233,7 @@ fn intrinsic_statements_validate_operands_and_types() {
                 cond: Operand::Copy { local: 1 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::assume_bad".into(),
     )
@@ -1234,6 +1253,7 @@ fn intrinsic_statements_validate_operands_and_types() {
                 count: Operand::Copy { local: 3 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::cno_ok".into(),
     )
@@ -1308,6 +1328,7 @@ fn intrinsic_statements_validate_operands_and_types() {
                     count: Operand::Copy { local: 3 },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             format!("rust-path-v1::cno_{label}"),
         )
@@ -1358,6 +1379,7 @@ fn body_collect_enum_ids_visits_locals_and_constant_operands() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_ids_body".into(),
     )
@@ -1384,8 +1406,9 @@ fn body_collect_enum_ids_visits_locals_and_constant_operands() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "rust-path-v1::size_of_enum_ids_body".into(),
     )
@@ -1398,7 +1421,7 @@ fn body_collect_enum_ids_visits_locals_and_constant_operands() {
         0,
         false,
         vec![Ty::Never],
-        vec![Block { statements: vec![], terminator: Terminator::Unsupported }],
+        vec![Block { statements: vec![], terminator: Terminator::Unsupported, cleanup: false }],
         "rust-path-v1::diverging_call".into(),
     )
     .unwrap();
@@ -1438,6 +1461,7 @@ fn constant_index_honors_from_end_matching_lean_semantics() {
                                 },
                             }],
                             terminator: Terminator::Ret,
+                            cleanup: false,
                         }],
                         "rust-path-v1::const_idx_bounds".into(),
                     );
@@ -1494,6 +1518,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::unsized_deref".into(),
     )
@@ -1518,8 +1543,9 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "rust-path-v1::unsized_ptr_add".into(),
     )
@@ -1548,6 +1574,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::non_opt_downcast".into(),
     )
@@ -1576,6 +1603,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::none_downcast".into(),
     )
@@ -1604,6 +1632,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_downcast_field".into(),
     )
@@ -1633,6 +1662,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             format!("rust-path-v1::range_field_{field_idx}"),
         );
@@ -1658,6 +1688,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_range_idx".into(),
     )
@@ -1683,6 +1714,7 @@ fn is_sized_and_place_projection_guards_cover_unsized_downcast_and_range() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_range_elem".into(),
     )
@@ -1878,6 +1910,7 @@ fn aggregate_tuple_unit_empty_and_arity_refusal() {
                 value: Rvalue::AggregateTuple { fields: vec![] },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::unit_agg".into(),
     )
@@ -1899,6 +1932,7 @@ fn aggregate_tuple_unit_empty_and_arity_refusal() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::unit_agg_bad_arity".into(),
     )
@@ -2072,6 +2106,7 @@ fn subslice_place_validation_and_bounds_refusal() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::arr_subslice_ok".into(),
     );
@@ -2095,6 +2130,7 @@ fn subslice_place_validation_and_bounds_refusal() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::arr_subslice_oob".into(),
     )
@@ -2120,6 +2156,7 @@ fn subslice_place_validation_and_bounds_refusal() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::slice_subslice_ok".into(),
     );
@@ -2144,6 +2181,7 @@ fn subslice_place_validation_and_bounds_refusal() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::slice_subslice_esc".into(),
     )
@@ -2168,6 +2206,7 @@ fn subslice_place_validation_and_bounds_refusal() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::scalar_subslice_bad".into(),
     )

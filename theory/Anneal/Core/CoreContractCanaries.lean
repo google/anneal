@@ -1325,7 +1325,7 @@ theorem canary_split_at_mut_disjoint_union_and_panic_abort :
       .fault .undefined ∧
     evalTerminatorV2 (splitBody .unreachable) (splitBb .unreachable)
       (mkFrame (.immediate none) 4) mMut cmInit .unwind false false =
-      .fault .unsupported ∧
+      .fault .undefined ∧
     evalTerminatorV2 (splitBody .unreachable) (splitBb .unreachable)
       (mkFrame (.immediate none) 4) mMut cmInit .abort true false =
       .fault .unsupported ∧
@@ -1969,6 +1969,374 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
         .fault .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## `-Cpanic=unwind` & TB v3 Protector Unwind Canaries (`T2-20c`) -/
+
+@[expose] noncomputable def unwindCanaryExecV2 :
+    Nat → Program → State → Option (StepResult State TerminalOut)
+  | 0, _, _ => none
+  | n + 1, p, s =>
+    match evalStepV2 p s with
+    | .step s' => unwindCanaryExecV2 n p s'
+    | other => some other
+
+@[expose] noncomputable def unwindCanaryExecTb :
+    Nat → Program → TbProgramMeta → StateTb → Option (StepResult StateTb TerminalOut)
+  | 0, _, _, _ => none
+  | n + 1, p, pm, s =>
+    match evalStepTbWith p pm 0 s with
+    | .step s' => unwindCanaryExecTb n p pm s'
+    | other => some other
+
+/-- Positive `-Cpanic=unwind` multi-frame cleanup canary in Profile v2:
+callee panics into its cleanup block (`*r = 5`), executes `.unwindResume` into
+caller's cleanup block (`*r = 9`), and completes with `.done (.unwound cm')`
+carrying `9`. -/
+theorem unwind_cleanup_v2_multiframe_canary :
+    let u8Ty : MirTy := .int .i8 false
+    let refMutU8 : MirTy := .ref .mut u8Ty
+    let initCm : CallerMemory := ⟨[{
+      allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 0 none], live := true
+    }]⟩
+    let callerBody : Body := {
+      argumentCount := 1
+      locals := [.unit, refMutU8, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [.copy ⟨1, []⟩] ⟨2, []⟩ (some 1) (.cleanup 2)
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false },
+        { statements := [
+            .assign ⟨1, [.deref]⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 9)⟩))
+          ]
+          terminator := .unwindResume
+          cleanup := true }
+      ]
+      identity := "canary::unwind_caller"
+    }
+    let calleeBody : Body := {
+      argumentCount := 1
+      locals := [.unit, refMutU8]
+      basicBlocks := [
+        { statements := []
+          terminator := .assert (.constant ⟨.bool, .scalar 0⟩) true .divByZero 0 (.cleanup 1)
+          cleanup := false },
+        { statements := [
+            .assign ⟨1, [.deref]⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 5)⟩))
+          ]
+          terminator := .unwindResume
+          cleanup := true }
+      ]
+      identity := "canary::unwind_callee"
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 2
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      entryDefId := 0
+      bodies := [callerBody, calleeBody]
+    }
+    let s0 : State := {
+      frames := [{
+        defId := 0, blockIdx := 0, stmtIdx := 0,
+        locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩)), .immediate none]
+      }]
+      callerMem := initCm
+      mem := { allocations := initCm.allocations, nextAllocId := 2 }
+    }
+    unwindCanaryExecV2 8 prog s0 =
+      some (.done (.unwound ⟨[{
+        allocId := 1, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 9 none], live := true
+      }]⟩)) :=
+  rfl
+
+/-- Negative `-Cpanic=unwind` canaries in Profile v2:
+1. Double-panic in callee cleanup (`unwind := .terminate`) aborts cleanly with
+   callee's pre-abort write (`5`), skipping caller cleanup.
+2. Unwinding across `unwind := .unreachable` faults `.fault .undefined`.
+3. `hasLocalPanicHandler := true` under `.unwind` stays `.fault .unsupported`.
+4. `TerminatorKind.unwindResume` in a non-cleanup block stays
+   `.fault .unsupported`. -/
+theorem unwind_cleanup_v2_negative_canaries :
+    let u8Ty : MirTy := .int .i8 false
+    let refMutU8 : MirTy := .ref .mut u8Ty
+    let initCm : CallerMemory := ⟨[{
+      allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 0 none], live := true
+    }]⟩
+    let mkState (d : DefId) (b : BasicBlockId) (callers : List FrameState) : State := {
+      frames := {
+        defId := d, blockIdx := b, stmtIdx := 0,
+        locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      } :: callers
+      callerMem := initCm
+      mem := { allocations := initCm.allocations, nextAllocId := 2 }
+    }
+    let callerUnreach : Body := {
+      argumentCount := 1
+      locals := [.unit, refMutU8, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [.copy ⟨1, []⟩] ⟨2, []⟩ (some 1) .unreachable
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false }
+      ]
+    }
+    let calleeDoublePanic : Body := {
+      argumentCount := 1
+      locals := [.unit, refMutU8]
+      basicBlocks := [
+        { statements := [
+            .assign ⟨1, [.deref]⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 5)⟩))
+          ]
+          terminator := .assert (.constant ⟨.bool, .scalar 0⟩) true .boundsCheck 0 .terminate
+          cleanup := true }
+      ]
+    }
+    let calleeResume : Body := {
+      argumentCount := 1
+      locals := [.unit, refMutU8]
+      basicBlocks := [
+        { statements := [], terminator := .unwindResume, cleanup := true }
+      ]
+    }
+    let callerFrame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0,
+      locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩)), .immediate none]
+    }
+    let progDouble : Program := {
+      scope := .crate, pointerWidthBits := 64, mirProfileVersion := 2,
+      panicStrategy := .unwind, hasLocalPanicHandler := false,
+      bodies := [callerUnreach, calleeDoublePanic]
+    }
+    let progUnreach : Program := {
+      scope := .crate, pointerWidthBits := 64, mirProfileVersion := 2,
+      panicStrategy := .unwind, hasLocalPanicHandler := false,
+      bodies := [callerUnreach, calleeResume]
+    }
+    let progLocalHandler : Program := {
+      progDouble with hasLocalPanicHandler := true
+    }
+    let nonCleanupBb : BasicBlock := {
+      statements := [], terminator := .unwindResume, cleanup := false
+    }
+    unwindCanaryExecV2 4 progDouble (mkState 1 0 [callerFrame]) =
+      some (.done (.aborted ⟨[{
+        allocId := 1, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 5 none], live := true
+      }]⟩)) ∧
+    evalStepV2 progUnreach (mkState 1 0 [callerFrame]) = .fault .undefined ∧
+    unwindCanaryExecV2 4 progLocalHandler (mkState 1 0 [callerFrame]) =
+      some (.fault .unsupported) ∧
+    evalUnwindResumeV2 progUnreach nonCleanupBb callerFrame []
+      MemoryState.empty ⟨[]⟩ = .fault .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Negative Tree Borrows v3 (`MirProfileV3Tb`) protector unwind canary:
+callee holds a protected `r : &mut u8` (`FnEntry` protector on `frameId = 2`,
+tag `2` child of root tag `1`) and writes through an aliased raw pointer
+`p : *mut u8` (tag `1`) inside its OWN cleanup block (`cleanup := true`, before
+`unwindResume`) -> `.fault .undefined`. -/
+theorem tb_v3_protector_held_in_callee_cleanup_ub_canary :
+    let u8Ty : MirTy := .int .i8 false
+    let refMutU8 : MirTy := .ref .mut u8Ty
+    let rawMutU8 : MirTy := .rawPtr .mut u8Ty
+    let initAlloc : Allocation := {
+      allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 0 none], live := true
+    }
+    let callerBody : Body := {
+      argumentCount := 1
+      locals := [.unit, rawMutU8, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [.copy ⟨1, []⟩] ⟨2, []⟩ (some 1) (.cleanup 2)
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false },
+        { statements := [], terminator := .unwindResume, cleanup := true }
+      ]
+      identity := "canary::tb_unwind_caller_ub"
+    }
+    let calleeWritesInOwnCleanup : Body := {
+      argumentCount := 2
+      locals := [.unit, refMutU8, rawMutU8]
+      basicBlocks := [
+        { statements := []
+          terminator := .assert (.constant ⟨.bool, .scalar 0⟩) true .divByZero 0 (.cleanup 1)
+          cleanup := false },
+        { statements := [
+            .assign ⟨2, [.deref]⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 3)⟩))
+          ]
+          terminator := .unwindResume
+          cleanup := true }
+      ]
+      identity := "canary::tb_callee_own_cleanup_ub"
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      entryDefId := 0
+      bodies := [callerBody, calleeWritesInOwnCleanup]
+    }
+    let sCallee : StateTb := {
+      frames := [
+        { frameId := 2
+          frame := {
+            defId := 1, blockIdx := 0, stmtIdx := 0,
+            locals := [
+              .immediate none,
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩))
+            ]
+          }
+          localTags := [.none, .ptrTag (some 2), .ptrTag (some 1)] },
+        { frameId := 1
+          frame := {
+            defId := 0, blockIdx := 0, stmtIdx := 0,
+            locals := [
+              .immediate none,
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+              .immediate none
+            ]
+          }
+          localTags := [.none, .ptrTag (some 1), .none] }
+      ]
+      nextFrameId := 3
+      nextTag := 3
+      tbState := {
+        frames := [{ frameId := 2, protectedTags := [(1, 2)] }, { frameId := 1, protectedTags := [] }]
+        allocTrees := [{
+          allocId := 1
+          tree := [
+            { tag := 1, parent := none, children := [2] },
+            { tag := 2, parent := some 1, children := [] }
+          ]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+              { tag := 2, loc := { perm := .unique, accessed := true, sifa := .none } }
+            ]
+          }]
+        }]
+      }
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[initAlloc]⟩
+      mem := { nextAllocId := 2, allocations := [initAlloc] }
+    }
+    unwindCanaryExecTb 4 prog { bodyMeta := [] } sCallee = some (.fault .undefined) :=
+  rfl
+
+/-- Positive Tree Borrows v3 (`MirProfileV3Tb`) protector unwind canary:
+callee unwinds out of its frame via `unwindResume` (releasing `frameId = 2`'s
+`FnEntry` protector on tag `2` via `tbExitFrameAndClean`), then caller's
+cleanup block writes `7 : u8` through `p : *mut u8` (tag `1`) -> `.done
+(.unwound cm')` carrying `7`. -/
+theorem tb_v3_protector_released_on_unwind_resume_canary :
+    let u8Ty : MirTy := .int .i8 false
+    let refMutU8 : MirTy := .ref .mut u8Ty
+    let rawMutU8 : MirTy := .rawPtr .mut u8Ty
+    let initAlloc : Allocation := {
+      allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 0 none], live := true
+    }
+    let callerBody : Body := {
+      argumentCount := 1
+      locals := [.unit, rawMutU8, .unit]
+      basicBlocks := [
+        { statements := []
+          terminator := .call 1 [.copy ⟨1, []⟩] ⟨2, []⟩ (some 1) (.cleanup 2)
+          cleanup := false },
+        { statements := [], terminator := .return_, cleanup := false },
+        { statements := [
+            .assign ⟨1, [.deref]⟩ (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 7)⟩))
+          ]
+          terminator := .unwindResume
+          cleanup := true }
+      ]
+      identity := "canary::tb_unwind_caller_ok"
+    }
+    let calleeReleasesProtector : Body := {
+      argumentCount := 2
+      locals := [.unit, refMutU8, rawMutU8]
+      basicBlocks := [
+        { statements := []
+          terminator := .assert (.constant ⟨.bool, .scalar 0⟩) true .divByZero 0 (.cleanup 1)
+          cleanup := false },
+        { statements := [], terminator := .unwindResume, cleanup := true }
+      ]
+      identity := "canary::tb_callee_releases_protector"
+    }
+    let prog : Program := {
+      scope := .crate
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      panicStrategy := .unwind
+      hasLocalPanicHandler := false
+      entryDefId := 0
+      bodies := [callerBody, calleeReleasesProtector]
+    }
+    let sCallee : StateTb := {
+      frames := [
+        { frameId := 2
+          frame := {
+            defId := 1, blockIdx := 0, stmtIdx := 0,
+            locals := [
+              .immediate none,
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩))
+            ]
+          }
+          localTags := [.none, .ptrTag (some 2), .ptrTag (some 1)] },
+        { frameId := 1
+          frame := {
+            defId := 0, blockIdx := 0, stmtIdx := 0,
+            locals := [
+              .immediate none,
+              .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+              .immediate none
+            ]
+          }
+          localTags := [.none, .ptrTag (some 1), .none] }
+      ]
+      nextFrameId := 3
+      nextTag := 3
+      tbState := {
+        frames := [{ frameId := 2, protectedTags := [(1, 2)] }, { frameId := 1, protectedTags := [] }]
+        allocTrees := [{
+          allocId := 1
+          tree := [
+            { tag := 1, parent := none, children := [2] },
+            { tag := 2, parent := some 1, children := [] }
+          ]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+              { tag := 2, loc := { perm := .unique, accessed := true, sifa := .none } }
+            ]
+          }]
+        }]
+      }
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[initAlloc]⟩
+      mem := { nextAllocId := 2, allocations := [initAlloc] }
+    }
+    unwindCanaryExecTb 6 prog { bodyMeta := [] } sCallee =
+      some (.done (.unwound ⟨[{
+        allocId := 1, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 7 none], live := true
+      }]⟩)) :=
+  rfl
 
 end Anneal.Core
 

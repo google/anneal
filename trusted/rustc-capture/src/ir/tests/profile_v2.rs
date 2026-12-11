@@ -154,6 +154,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast".into(),
     );
@@ -177,6 +178,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::dangling_downcast".into(),
     )
@@ -210,6 +212,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast_through_ref".into(),
     );
@@ -227,6 +230,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast_write_through_ref".into(),
     )
@@ -266,6 +270,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast_in_slice_element".into(),
     )
@@ -353,6 +358,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_ok".into(),
     )
@@ -373,6 +379,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_bad_dst".into(),
     )
@@ -396,6 +403,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_bad_end".into(),
     )
@@ -419,6 +427,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_bad_start".into(),
     )
@@ -444,6 +453,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::opt_discr_ok".into(),
     )
@@ -465,6 +475,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::opt_discr_bad".into(),
     )
@@ -493,10 +504,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::ovf_ok".into(),
@@ -522,10 +535,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::ovf_bad_rhs".into(),
@@ -551,10 +566,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::ovf_bad_dst".into(),
@@ -581,10 +598,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::mem_replace_ok".into(),
@@ -609,10 +628,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::mem_replace_bad_src".into(),
@@ -651,10 +672,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::mem_replace_vec".into(),
@@ -685,6 +708,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::v1_callee".into(),
     )
@@ -703,10 +727,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::v1_caller".into(),
@@ -729,10 +755,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::sysroot_caller".into(),
@@ -782,6 +810,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
             vec![Block {
                 statements: vec![Statement::Assign { local: 0, value }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::agg_opt_check".into(),
         )
@@ -879,10 +908,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::core_call_check".into(),
@@ -1341,6 +1372,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::bad_deref_read".into(),
         )
@@ -1372,6 +1404,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_deref_write".into(),
     )
@@ -1437,6 +1470,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::downcast_read".into(),
         );
@@ -1470,6 +1504,7 @@ fn profile_v2_trigger_unary_follows_operand_profile() {
                     value: Rvalue::Unary { op, operand },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::unary_profile_routing".into(),
         )
@@ -1536,7 +1571,7 @@ fn external_stub_body_validates_signature_and_selects_profile_v2() {
         0,
         false,
         vec![Ty::Unit],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::portable".into(),
     )
     .unwrap();
@@ -1670,6 +1705,7 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
             },
         ],
         terminator: Terminator::Ret,
+        cleanup: false,
     }];
     // Default Profile v2 refuses mixed ref+raw locals
     assert!(Body::try_new_with_mode(
@@ -1797,6 +1833,7 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
         vec![Block {
             statements: vec![],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "test::tb_heap_raw_mix".into(),
         BTreeSet::new(),
@@ -1834,7 +1871,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
         1,
         false,
         vec![Ty::Unit, dyn_ref_ty.clone()],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::dyn_passthrough".into(),
     )
     .unwrap();
@@ -1867,8 +1904,9 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "rust-path-v1::dyn_vtable_call".into(),
     )
@@ -1899,7 +1937,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                 pointee: Box::new(u32_ty.clone()),
             },
         ],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::impl_u32_f".into(),
         BTreeSet::new(),
         AbiKind::Rust,
@@ -1921,7 +1959,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
         1,
         false,
         vec![Ty::Unit, dyn_meta_ty],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::dyn_meta_missing".into(),
         BTreeSet::new(),
         AbiKind::Rust,
@@ -1959,8 +1997,9 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "rust-path-v1::dyn_vtable_call_ok".into(),
         BTreeSet::new(),
@@ -2011,7 +2050,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                     pointee: Box::new(Ty::DynTrait { trait_id: 0 }),
                 },
             ],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::uninhabited_dyn".into(),
             BTreeSet::new(),
             AbiKind::Rust,
@@ -2056,6 +2095,7 @@ fn call_to_unsafe_callee_selects_profile_v2() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::callee".into(),
         )
@@ -2075,10 +2115,12 @@ fn call_to_unsafe_callee_selects_profile_v2() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::caller".into(),
@@ -2157,10 +2199,12 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
                 target: Some(1),
                 unwind: UnwindAction::Continue,
             },
+            cleanup: false,
         },
         Block {
             statements: vec![],
             terminator: Terminator::Ret,
+            cleanup: false,
         },
     ];
     // Profile v2 rejects UnsafeCell CoreCallOps.
@@ -2225,6 +2269,7 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "test::v2_plain".into(),
         BTreeSet::new(),
@@ -2289,10 +2334,12 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
                 target: Some(1),
                 unwind: UnwindAction::Continue,
             },
+            cleanup: false,
         },
         Block {
             statements: vec![],
             terminator: Terminator::Ret,
+            cleanup: false,
         },
     ];
     assert!(Body::try_new_with_mode(
@@ -2357,6 +2404,7 @@ fn tree_borrows_v3_admits_intrinsics_in_mixed_ref_and_raw_ptr_body() {
             },
         ],
         terminator: Terminator::Ret,
+        cleanup: false,
     }];
 
     assert!(Body::try_new_with_mode(
@@ -2419,6 +2467,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::indirect_callee".into(),
     )
@@ -2484,10 +2533,12 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::indirect_caller".into(),
@@ -2518,6 +2569,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::oob_reify".into(),
     )
@@ -2549,6 +2601,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_const_fnptr".into(),
     )
@@ -2570,10 +2623,12 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::bad_call_indirect_callee".into(),
@@ -2596,6 +2651,7 @@ fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_unsafe_fn_ptr_cast".into(),
     )

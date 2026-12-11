@@ -551,6 +551,7 @@ fn validate_constant_checks_all_ty_and_lit_combinations() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::direct_downcast_assign".into(),
         )

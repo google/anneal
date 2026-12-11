@@ -109,24 +109,20 @@ pub(crate) fn verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_
     fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
     run_request(dir.path(), "alloc-missing-cap-bound", &request).expect_proof_failed();
 
-    // Negative 8: restore valid `Spec.lean`, omit `"panic": "abort"`
-    // (`--panic unwind` default), and confirm fail-closed capture rejection.
+    // Positive 8: restore valid `Spec.lean`, omit `"panic": "abort"`
+    // (`--panic unwind` default), and confirm `T2-20c` admits and verifies the
+    // `Vec`/`Box` cleanup blocks under `-Cpanic=unwind` as Profile v2.
     fs::write(lean_dir.join("Spec.lean"), ALLOC_SPEC).unwrap();
     let mut unwind_request = request.clone();
     unwind_request["compilation"].as_object_mut().unwrap().remove("panic");
-    let unwind = run_request(dir.path(), "alloc-unwind-rejected", &unwind_request);
-    assert!(
-        !unwind.output.status.success(),
-        "alloc-unwind-rejected must fail closed:\n{:?}\nstderr:\n{}",
-        unwind.receipt,
-        String::from_utf8_lossy(&unwind.output.stderr)
-    );
-    let VerifyReceipt::Failed(failure) = &unwind.receipt else {
-        panic!("alloc-unwind-rejected must fail closed: {:?}", unwind.receipt);
-    };
-    assert_eq!(failure.schema_version, 3, "{failure:?}");
-    assert_ne!(failure.status, "crate_verified", "{failure:?}");
-    assert_eq!(failure.phase, "capture", "{failure:?}");
+    let unwind = run_request(dir.path(), "alloc-unwind-ok", &unwind_request);
+    unwind.expect_ok("crate_verified");
+    let unwind_capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-alloc-unwind-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(unwind_capture_json["program"]["mir_profile_version"], 2, "{unwind_capture_json}");
+    assert_eq!(unwind_capture_json["program"]["panic"], "unwind", "{unwind_capture_json}");
 
     // Negative 9: a function mixing `&[u8]` / `&Box<u64>` with a genuine
     // `*const u64` raw pointer still fails closed in capture.
