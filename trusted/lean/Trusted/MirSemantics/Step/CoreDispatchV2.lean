@@ -1199,14 +1199,27 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .scalarClone _ | .vecNew _
   | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
-  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
+  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
+  | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
+  | .unsafeCellGetMut _ | .unsafeCellIntoInner _
+  | .atomicNew _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
+  | .spinLoop | .resultIsOk _ _ | .resultIsErr _ _ =>
     execCoreContractOpOutcome m op args dstTy
   | .panicAbort
-  | .unsafeCellNew _
-  | .unsafeCellGet _
-  | .unsafeCellRawGet _
-  | .unsafeCellGetMut _
-  | .unsafeCellIntoInner _
+  | .atomicLoad _
+  | .atomicStore _
+  | .atomicSwap _
+  | .atomicCompareExchange _
+  | .atomicCompareExchangeWeak _
+  | .atomicFetchAdd _
+  | .atomicFetchSub _
+  | .atomicFetchAnd _
+  | .atomicFetchOr _
+  | .atomicFetchXor _
+  | .atomicFetchMax _
+  | .atomicFetchMin _
+  | .atomicFence
+  | .atomicCompilerFence
   | .cellNew _
   | .cellAsPtr _
   | .cellGet _

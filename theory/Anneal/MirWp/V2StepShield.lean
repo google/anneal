@@ -137,7 +137,9 @@ which `evalStepV2` executes by pushing a callee frame (`evalCallV2` or
 @[expose] def isCallTerminatorV2 : TerminatorKind → Bool
   | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
   | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ => true
-  | _ => false
+  | .goto _ | .switchInt _ _ | .return_ | .unreachable | .unwindResume
+  | .assert _ _ _ _ _ | .coreCall _ _ _ _ _ | .sysrootCall _ _ _ _ _
+  | .drop _ _ _ | .unsupported => false
 
 /-- A single-frame state positioned just past the last statement of a block
 whose terminator is not a call steps by the block's terminator. -/

@@ -328,6 +328,9 @@ theorem layoutOfArrayV2_aligned :
       dsimp only
       exact (nat_beq_iff _ 0).mp
         (bool_and_right (bool_and_left hCond))
+  | unsafeCell inner | atomic inner =>
+    unfold layoutOfArrayV2 at h
+    exact layoutOfArrayV2_aligned h
   | box pt =>
     unfold layoutOfArrayV2 at h
     cases hU : isUnsizedTy pt <;>
@@ -441,6 +444,8 @@ theorem layoutOfTyV2_aligned {ty : MirTy} {lay : LayoutData}
             rw [nat_add_mod_self_left, hDiv]
     | struct_ _ _ | union_ _ _ | recAdt _ _ | adtEnum _ _ =>
       dsimp only at h; exact layoutOfArrayV2_aligned h
+    | unsafeCell _ | atomic _ =>
+      dsimp only at h; exact layoutOfTyV2_aligned h
     | recSelf _ => dsimp only at h; cases h
     | _ =>
       dsimp only at h; exact layoutOfPtrOrRangeV2_aligned h

@@ -17,12 +17,16 @@ anchor = """
         match self {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
+            Self::UnsafeCell { inner } => inner.is_supported_v2_data(),
+            Self::Atomic { inner } => inner.is_atomic_data_elem_v2(),
             Self::OverflowPair(_) => false,"""
 replacement = """
     pub fn is_supported_v2_data(&self) -> bool {
         match self {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
+            Self::UnsafeCell { inner } => inner.is_supported_v2_data(),
+            Self::Atomic { inner } => inner.is_atomic_data_elem_v2(),
             Self::OverflowPair(_) => true,"""
 negative_source = """
 pub fn selected(_p: &(u8, bool)) -> u64 { 0 }

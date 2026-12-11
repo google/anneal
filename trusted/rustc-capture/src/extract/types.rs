@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Result,
-    atomic::raw_ptr_pointee_ty,
+    atomic::{is_core_atomic, raw_ptr_pointee_ty},
     calls::{
         CoreRange, core_def_path, core_or_alloc_def_path, core_range, is_core_manually_drop_adt,
         is_core_option, is_global_allocator, top_level_non_null_ty,
@@ -57,7 +57,7 @@ pub(in crate::extract) fn current_aliasing_mode() -> ir::AliasingMode {
 
 /// Run `f` with [`current_aliasing_mode`] set to `mode`, restoring the
 /// previous mode on normal return or unwind.
-pub(in crate::extract) fn with_aliasing_mode<R>(
+pub(crate) fn with_aliasing_mode<R>(
     mode: ir::AliasingMode,
     f: impl FnOnce() -> R,
 ) -> R {
@@ -648,11 +648,15 @@ pub(super) fn ty_in<'tcx>(
                 rustc_ast::Mutability::Not => ir::Mutability::Shared,
                 rustc_ast::Mutability::Mut => ir::Mutability::Mut,
             };
-            // An atomic is admitted only here, as a raw-pointer pointee.
-            Ok(ir::Ty::RawPtr {
-                mutability,
-                pointee: Box::new(raw_ptr_pointee_ty(tcx, pointee, visiting)?),
-            })
+            // Under `--concurrent`, `Atomic<T>` and `UnsafeCell<T>` are
+            // first-class types everywhere; in sequential modes an atomic is
+            // admitted only here, as an opaque raw-pointer pointee.
+            let pointee_ty = if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 {
+                ty_in(tcx, pointee, visiting)?
+            } else {
+                raw_ptr_pointee_ty(tcx, pointee, visiting)?
+            };
+            Ok(ir::Ty::RawPtr { mutability, pointee: Box::new(pointee_ty) })
         }
         ty::Slice(elem) => {
             let elem_ty = ty_in(tcx, elem, visiting)?;
@@ -750,6 +754,88 @@ pub(super) fn ty_in<'tcx>(
                 && tcx.is_lang_item(adt.did(), rustc_hir::LangItem::OrderingEnum) =>
         {
             Ok(ir::Ty::Ordering)
+        }
+        // `core::sync::atomic::Ordering`, `core::cell::UnsafeCell<T>`, and
+        // `core::sync::atomic::Atomic<T>` are admitted as first-class Profile
+        // v2 types only under `--concurrent` (`AliasingMode::ConcurrentV2`).
+        ty::Adt(adt, args)
+            if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2
+                && args.is_empty()
+                && adt.is_enum()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::sync::atomic::Ordering") =>
+        {
+            let ety = fieldless_enum_ty(tcx, t, adt, std_adt_id(t))?.as_sysroot();
+            if ety.discriminants() != [0, 1, 2, 3, 4] {
+                return Err(format!(
+                    "unexpected core::sync::atomic::Ordering discriminants: {:?}",
+                    ety.discriminants()
+                ));
+            }
+            Ok(ir::Ty::Enum(ety))
+        }
+        ty::Adt(adt, args)
+            if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2
+                && args.len() == 1
+                && adt.is_struct()
+                && is_sysroot_unsafe_cell(tcx, t) =>
+        {
+            if !adt.repr().transparent() {
+                return Err(format!("UnsafeCell is not #[repr(transparent)]: {t:?}"));
+            }
+            let Some(inner_raw) = args[0].as_type() else {
+                return Err(format!("unsupported UnsafeCell type argument: {t:?}"));
+            };
+            let inner = ty_in(tcx, inner_raw, visiting)?;
+            if !inner.is_sized() {
+                return Err(format!("unsized UnsafeCell inner type is unsupported: {t:?}"));
+            }
+            let Some((size, align_log2)) = inner.v2_layout() else {
+                return Err(format!("UnsafeCell inner type lacks Profile v2 layout: {t:?}"));
+            };
+            let typing_env = TypingEnv::fully_monomorphized();
+            let layout = tcx
+                .layout_of(typing_env.as_query_input(t))
+                .map_err(|err| format!("failed to compute layout for {t:?}: {err}"))?;
+            if layout.is_unsized()
+                || layout.size.bytes() != size as u64
+                || layout.align.abi.bytes().trailing_zeros() != align_log2
+            {
+                return Err(format!(
+                    "UnsafeCell layout disagrees with inner {inner:?}: {t:?}"
+                ));
+            }
+            Ok(ir::Ty::UnsafeCell { inner: Box::new(inner) })
+        }
+        ty::Adt(adt, args)
+            if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2
+                && args.len() == 1
+                && adt.is_struct()
+                && is_core_atomic(tcx, t) =>
+        {
+            let Some(inner_raw) = args[0].as_type() else {
+                return Err(format!("unsupported Atomic type argument: {t:?}"));
+            };
+            let inner = ty_in(tcx, inner_raw, visiting)?;
+            if !inner.is_atomic_elem_v2() {
+                return Err(format!("unsupported Atomic element type {inner:?}: {t:?}"));
+            }
+            let Some((size, align_log2)) = inner.v2_layout() else {
+                return Err(format!("Atomic inner type lacks Profile v2 layout: {t:?}"));
+            };
+            let typing_env = TypingEnv::fully_monomorphized();
+            let layout = tcx
+                .layout_of(typing_env.as_query_input(t))
+                .map_err(|err| format!("failed to compute layout for {t:?}: {err}"))?;
+            if layout.is_unsized()
+                || layout.size.bytes() != size as u64
+                || layout.align.abi.bytes().trailing_zeros() != align_log2
+            {
+                return Err(format!(
+                    "Atomic layout disagrees with inner {inner:?}: {t:?}"
+                ));
+            }
+            Ok(ir::Ty::Atomic { inner: Box::new(inner) })
         }
         // `core::cell::UnsafeCell<T>` (`#[lang = "unsafe_cell"]`,
         // `#[repr(transparent)]`) and `core::cell::Cell<T>`
@@ -2093,7 +2179,7 @@ pub(super) fn adt_enum_ty<'tcx>(
 ) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
     if t.has_unsafe_fields()
-        || (current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
+        || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
             && !t.is_freeze(tcx, typing_env))
     {
         return Err(format!("interior-mutable or unsafe-field enums are unsupported: {t:?}"));
@@ -2639,7 +2725,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
     // `Drop::drop` impls under `-Cpanic=abort` and refuses them under
     // `-Cpanic=unwind`).
     if t.has_unsafe_fields()
-        || (current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
+        || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
             && !t.is_freeze(tcx, typing_env))
     {
         return Err(format!("interior-mutable or unsafe-field structs are unsupported: {t:?}"));

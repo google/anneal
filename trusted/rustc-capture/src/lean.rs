@@ -328,6 +328,12 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         Ty::Option { elem } => {
             format!("(Trusted.MirAst.MirTy.option {})", ty_at(tys, elem, indent))
         }
+        Ty::UnsafeCell { inner } => {
+            format!("(Trusted.MirAst.MirTy.unsafeCell {})", ty_at(tys, inner, indent))
+        }
+        Ty::Atomic { inner } => {
+            format!("(Trusted.MirAst.MirTy.atomic {})", ty_at(tys, inner, indent))
+        }
         Ty::RecAdt { id, defn } => {
             let rhs = format!("(Trusted.MirAst.MirTy.recAdt {id} {})", ty_at(tys, defn, 2));
             tys.intern(rhs)
@@ -1202,6 +1208,73 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::CellIntoInner { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.cellIntoInner {})", ty_at(tys, inner, indent))
         }
+        CoreCallOp::AtomicNew { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicNew {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicLoad { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicLoad {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicStore { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicStore {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicSwap { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicSwap {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicCompareExchange { inner } => {
+            format!(
+                "(Trusted.MirAst.CoreCallOp.atomicCompareExchange {})",
+                ty_at(tys, inner, indent)
+            )
+        }
+        CoreCallOp::AtomicCompareExchangeWeak { inner } => {
+            format!(
+                "(Trusted.MirAst.CoreCallOp.atomicCompareExchangeWeak {})",
+                ty_at(tys, inner, indent)
+            )
+        }
+        CoreCallOp::AtomicFetchAdd { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchAdd {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchSub { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchSub {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchAnd { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchAnd {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchOr { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchOr {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchXor { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchXor {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchMax { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchMax {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchMin { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchMin {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicAsPtr { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicAsPtr {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicGetMut { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicGetMut {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicIntoInner { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicIntoInner {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFence => "Trusted.MirAst.CoreCallOp.atomicFence".into(),
+        CoreCallOp::AtomicCompilerFence => "Trusted.MirAst.CoreCallOp.atomicCompilerFence".into(),
+        CoreCallOp::SpinLoop => "Trusted.MirAst.CoreCallOp.spinLoop".into(),
+        CoreCallOp::ResultIsOk { ok_ty, err_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.resultIsOk {} {})",
+            ty_at(tys, ok_ty, indent),
+            ty_at(tys, err_ty, indent)
+        ),
+        CoreCallOp::ResultIsErr { ok_ty, err_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.resultIsErr {} {})",
+            ty_at(tys, ok_ty, indent),
+            ty_at(tys, err_ty, indent)
+        ),
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

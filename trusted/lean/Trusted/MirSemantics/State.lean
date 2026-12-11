@@ -754,6 +754,8 @@ mutual
     | .struct_ _ fs | .adtEnum _ fs => tyListHasRefV2 fs
     | .union_ _ fs => tyListHasRefV2 fs
     | .recAdt _ defn => tyHasRefV2 defn
+    | .unsafeCell p => tyHasRefV2 p
+    | .atomic _ => false
     | .vec _ => true
     -- A back edge is under a `Box` or `Vec` of its binder, already counted.
     | .bool

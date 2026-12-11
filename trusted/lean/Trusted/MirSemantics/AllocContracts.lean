@@ -903,7 +903,8 @@ mutual
     | .adtEnum _ vs => tyNeedsDropV2List vs
     | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
     | .slice elem | .option elem | .rangeTo elem | .rangeFrom elem
-    | .range elem => tyNeedsDropV2 elem
+    | .range elem | .unsafeCell elem => tyNeedsDropV2 elem
+    | .atomic _ => false
     | .bool
     | .int _ _
     | .nonZero _ _
@@ -1104,6 +1105,7 @@ mutual
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueRecV2 heapRec self m inner v
     | .adtEnum _ vs, .adtVal i p => dropGlueRecNthV2 heapRec self m vs i p
+    | .unsafeCell inner, v => dropGlueRecV2 heapRec self m inner v
     | .array elem n, .array vs =>
       if !tyNeedsDropV2 (.array elem n) then
         .ok m
@@ -1202,6 +1204,7 @@ mutual
         dropValsV2 (fun m' v' => dropGlueV2 m' elem v') m vs
     | .recAdt j defn, v =>
       dropGlueFuelV2 (m.allocations.length + 2) m (.recAdt j defn) v
+    | .unsafeCell inner, v => dropGlueV2 m inner v
     | ty, _ => if tyNeedsDropV2 ty then .error .unsupported else .ok m
 
   /-- Drop the fields `vs : ts` in order (`dropGlueV2`). A length mismatch

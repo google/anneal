@@ -697,6 +697,7 @@ mutual
     | .int w _ | .nonZero w _ => .scalar (intLayout w).alignLog2
     | .float w => .scalar (intLayout w.bitsWidth).alignLog2
     | .fnPtr _ => .scalar 3
+    | .unsafeCell inner | .atomic inner => copyReprOfTyV2 inner
     | .char => .scalar 2
     | .enum ety =>
       if !enumAdmitted ety then

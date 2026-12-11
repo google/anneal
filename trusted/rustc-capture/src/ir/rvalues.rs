@@ -731,12 +731,15 @@ pub(super) fn refuse_overflow_pair_pointee(pointee: &Ty, what: &str) -> Result<(
 /// Aliasing validation mode for MIR capture (`NoAliasingV2` is the default
 /// Profile v2 fail-closed mode; `TreeBorrowsV3` is opt-in experimental
 /// Profile v3 permitting mixed ref/raw-pointer locals, `*const -> *mut` casts,
-/// `&*raw`, and `&raw *ref` for `MirProfileV3Tb`).
+/// `&*raw`, and `&raw *ref` for `MirProfileV3Tb`; `ConcurrentV2` is opt-in
+/// Profile v2 weak-memory concurrent mode permitting `UnsafeCell<T>`,
+/// `Atomic<T>`, `Ordering`, and confined raw pointers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AliasingMode {
     #[default]
     NoAliasingV2,
     TreeBorrowsV3,
+    ConcurrentV2,
 }
 
 /// Return `true` when `src_field` may be coerced to `dst_field` inside a
@@ -876,7 +879,7 @@ pub(super) fn check_cast_types_for_mode(
             CastKind::PtrToPtr,
             Ty::RawPtr { mutability: Mutability::Shared, .. },
             Ty::RawPtr { mutability: Mutability::Mut, .. },
-        ) if mode == AliasingMode::NoAliasingV2 => Err(format!(
+        ) if mode != AliasingMode::TreeBorrowsV3 => Err(format!(
             "PtrToPtr cast from {src_ty:?} to {cast_ty:?} is unsupported: \
              Profile v2 models no aliasing rules, so it refuses `*const T` to \
              `*mut T` casts, which could write to an immutable binding"

@@ -69,15 +69,6 @@ noncomputable def listSet {α : Type} : List α → Nat → α → List α
   | _ :: xs, 0, val => val :: xs
   | x :: xs, n + 1, val => x :: listSet xs n val
 
-/-- Atomic memory ordering corresponding to `core::sync::atomic::Ordering`. -/
-inductive AtomicOrdering where
-  | relaxed | release | acquire | acqRel | seqCst
-
-noncomputable def AtomicOrdering.beq : AtomicOrdering → AtomicOrdering → Bool
-  | .relaxed, .relaxed | .release, .release | .acquire, .acquire
-  | .acqRel, .acqRel | .seqCst, .seqCst => true
-  | _, _ => false
-
 /-- Kind of atomic synchronization operation. -/
 inductive AtomicOpKind where
   | load | store | rmw | fence
@@ -706,7 +697,7 @@ noncomputable def applyAtomicCasOrc11 (isWeak : Bool) (tid : ThreadId)
           | .error k => some (.error k)
           | .ok matched =>
             if matched && !spuriousFail then
-              match applyAtomicWriteRange tid true th.hbClocks.hbCur off sz ex0 with
+              match applyAtomicWriteRange tid true th.hbClocks.hbCur off sz ex2r with
               | .error k => some (.error k)
               | .ok (ex1w, reframedW) =>
                 let (ex2w, poolW) := prepareAtomicPool alloc ex1w reframedW off sz
@@ -770,6 +761,983 @@ inductive ConcReachesCore
       ConcReachesCore step s₁ s₂ →
       step s₂ (.step s₃) →
       ConcReachesCore step s₁ s₃
+
+/-! ## 6. Non-Atomic Memory Access Collection (`stepAccessesV2`) -/
+
+noncomputable def refValAccessesFold (f : Val → List MemAccess) :
+    List Val → List MemAccess
+  | [] => []
+  | v :: vs => f v ++ refValAccessesFold f vs
+
+mutual
+  /-- Non-atomic byte reads performed by `refsValidInMem m ty v`, stopping at
+  `.unsafeCell` and `.atomic` subtrees whose interior bytes are opaque. -/
+  noncomputable def refValAccesses (m : MemoryState) :
+      MirTy → Val → List MemAccess
+    | .ref _ (.slice elem), .slicePtr p len =>
+      if tyContainsUnsafeCellOrAtomic elem then []
+      else
+        match p.allocId, layoutOfTyV2 elem with
+        | some aid, some lay =>
+          [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+             size := len.toNat * lay.size }]
+        | _, _ => []
+    | .ref _ pt, .ptr p =>
+      if tyContainsUnsafeCellOrAtomic pt then []
+      else
+        match p.allocId, layoutOfTyV2 pt with
+        | some aid, some lay =>
+          [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+             size := lay.size }]
+        | _, _ => []
+    | .option inner, .optionVal (some iv) => refValAccesses m inner iv
+    | .tuple ts, .tuple vs => refValAccessesList m ts vs
+    | .struct_ _ ts, .tuple vs => refValAccessesList m ts vs
+    | .array elem _, .array vs => refValAccessesFold (refValAccesses m elem) vs
+    | .unsafeCell inner, v => refValAccesses m inner v
+    | _, _ => []
+
+  noncomputable def refValAccessesList (m : MemoryState) :
+      List MirTy → List Val → List MemAccess
+    | [], [] => []
+    | t :: ts, v :: vs => refValAccesses m t v ++ refValAccessesList m ts vs
+    | _, _ => []
+end
+
+noncomputable def localSlotReadAccess (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (id : LocalId) : List MemAccess :=
+  match Trusted.MirSemantics.getElem? bodyLocals id,
+        Trusted.MirSemantics.getElem? locals id with
+  | some ty, some (.indirect mp) =>
+    match layoutOfTyV2 ty with
+    | some lay =>
+      [{ kind := .read, allocId := mp.allocId, offset := mp.offset, size := lay.size }]
+    | none => []
+  | _, _ => []
+
+noncomputable def indexProjReadAccesses (bodyLocals : List MirTy)
+    (locals : List LocalSlot) : List ProjectionElem → List MemAccess
+  | [] => []
+  | .index id :: rest =>
+    localSlotReadAccess bodyLocals locals id ++
+      indexProjReadAccesses bodyLocals locals rest
+  | _ :: rest => indexProjReadAccesses bodyLocals locals rest
+
+noncomputable def loadSlotPtrVal (mem : MemoryState) (ty : MirTy) :
+    LocalSlot → Option Val
+  | .immediate optV => optV
+  | .indirect mp =>
+    match loadIndirectV2 mem ty mp with
+    | .ok optV => optV
+    | .error _ => none
+  | _ => none
+
+noncomputable def placeReadAccesses (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
+    List MemAccess :=
+  let idxReads := indexProjReadAccesses bodyLocals locals place.projection
+  let bodyReads :=
+    match Trusted.MirSemantics.getElem? bodyLocals place.localId,
+          Trusted.MirSemantics.getElem? locals place.localId with
+    | some baseTy, some slot =>
+      match place.projection with
+      | [] => localSlotReadAccess bodyLocals locals place.localId
+      | .deref :: rest =>
+        let ptrSlotRead := localSlotReadAccess bodyLocals locals place.localId
+        let targetRead :=
+          match baseTy, loadSlotPtrVal mem baseTy slot with
+          | .ref _ (.slice elem), some (.slicePtr p len)
+          | .rawPtr _ (.slice elem), some (.slicePtr p len) =>
+            match resolveIndexProjsV2 bodyLocals locals mem rest, p.allocId with
+            | .ok rest', some aid =>
+              match sliceElemAddrV2 mem elem p len.toNat rest' with
+              | .ok (leafTy, _, off) =>
+                match layoutOfTyV2 leafTy with
+                | some lay =>
+                  [{ kind := .read, allocId := aid, offset := off, size := lay.size }]
+                | none => []
+              | .error _ =>
+                match layoutOfTyV2 elem with
+                | some lay =>
+                  [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+                     size := lay.size }]
+                | none => []
+            | _, _ => []
+          | .ref _ pt, some (.ptr p)
+          | .rawPtr _ pt, some (.ptr p) =>
+            match resolveIndexProjsV2 bodyLocals locals mem rest, p.allocId with
+            | .ok [], some aid =>
+              match layoutOfTyV2 pt with
+              | some lay =>
+                [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+                   size := lay.size }]
+              | none => []
+            | .ok rest', some aid =>
+              match projectMemoryLayoutV2 pt rest' with
+              | .ok (leafTy, subOff) =>
+                match layoutOfTyV2 leafTy with
+                | some lay =>
+                  [{ kind := .read, allocId := aid
+                     offset := p.offsetBytes.toNat + subOff, size := lay.size }]
+                | none => []
+              | .error _ => []
+            | _, _ => []
+          | _, _ => []
+        ptrSlotRead ++ targetRead
+      | projs =>
+        match slot with
+        | .indirect mp =>
+          match resolveIndexProjsV2 bodyLocals locals mem projs with
+          | .ok projs' =>
+            match projectMemoryLayoutV2 baseTy projs' with
+            | .ok (leafTy, subOff) =>
+              match layoutOfTyV2 leafTy with
+              | some lay =>
+                [{ kind := .read, allocId := mp.allocId
+                   offset := mp.offset + subOff, size := lay.size }]
+              | none => []
+            | .error _ => []
+          | .error _ => []
+        | _ => []
+    | _, _ => []
+  idxReads ++ bodyReads
+
+noncomputable def operandReadAccesses (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) : Operand → List MemAccess
+  | .copy p | .move p => placeReadAccesses bodyLocals locals mem p
+  | .constant _ => []
+
+noncomputable def operandsReadAccesses (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) : List Operand → List MemAccess
+  | [] => []
+  | op :: ops =>
+    operandReadAccesses bodyLocals locals mem op ++
+      operandsReadAccesses bodyLocals locals mem ops
+
+noncomputable def destReadAndWriteAccesses (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dst : Place) (dstTy : MirTy) :
+    List MemAccess :=
+  let idxReads := indexProjReadAccesses bodyLocals locals dst.projection
+  let ptrReads :=
+    match dst.projection with
+    | .deref :: _ => localSlotReadAccess bodyLocals locals dst.localId
+    | _ => []
+  let writes :=
+    match resolvePlaceDestV2 bodyLocals locals mem dst dstTy with
+    | .error _ => []
+    | .ok (.local id) =>
+      match Trusted.MirSemantics.getElem? locals id, layoutOfTyV2 dstTy with
+      | some (.indirect mp), some lay =>
+        [{ kind := .write, allocId := mp.allocId, offset := mp.offset, size := lay.size }]
+      | _, _ => []
+    | .ok (.localProj id baseTy projs) =>
+      match Trusted.MirSemantics.getElem? locals id,
+            projectMemoryLayoutV2 baseTy projs with
+      | some (.indirect mp), .ok (leafTy, subOff) =>
+        match layoutOfTyV2 leafTy with
+        | some lay =>
+          [{ kind := .write, allocId := mp.allocId
+             offset := mp.offset + subOff, size := lay.size }]
+        | none => []
+      | _, _ => []
+    | .ok (.indirectProj leafTy mp subOff)
+    | .ok (.indirectProjAt leafTy mp subOff _) =>
+      match layoutOfTyV2 leafTy with
+      | some lay =>
+        [{ kind := .write, allocId := mp.allocId
+           offset := mp.offset + subOff, size := lay.size }]
+      | none => []
+    | .ok (.deref _ lay pv) =>
+      match pv.allocId with
+      | some aid =>
+        [{ kind := .write, allocId := aid, offset := pv.offsetBytes.toNat
+           size := lay.size }]
+      | none => []
+    | .ok (.derefProjected _ _ leafTy subOff pv)
+    | .ok (.derefProjectedAt _ _ leafTy subOff _ pv) =>
+      match pv.allocId, layoutOfTyV2 leafTy with
+      | some aid, some lay =>
+        [{ kind := .write, allocId := aid
+           offset := pv.offsetBytes.toNat + subOff, size := lay.size }]
+      | _, _ => []
+    | .ok (.derefSlice leafTy aid off)
+    | .ok (.derefSliceAt leafTy aid off _) =>
+      match layoutOfTyV2 leafTy with
+      | some lay => [{ kind := .write, allocId := aid, offset := off, size := lay.size }]
+      | none => []
+  idxReads ++ ptrReads ++ writes
+
+noncomputable def rvalueReadAccesses (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy) (rv : Rvalue) :
+    List MemAccess :=
+  match rv with
+  | .use op => operandReadAccesses bodyLocals locals mem op
+  | .useRetag op =>
+    let baseReads := operandReadAccesses bodyLocals locals mem op
+    let retagReads :=
+      match evalOperandToSlotV2 bodyLocals locals mem op with
+      | .ok (ty, some v, _, _) => refValAccesses mem ty v
+      | _ => []
+    baseReads ++ retagReads
+  | .binaryOp _ lhs rhs =>
+    operandReadAccesses bodyLocals locals mem lhs ++
+      operandReadAccesses bodyLocals locals mem rhs
+  | .unaryOp .ptrMetadata op =>
+    let baseReads := operandReadAccesses bodyLocals locals mem op
+    let metaReads :=
+      match evalOperandToSlotV2 bodyLocals locals mem op with
+      | .ok (ty, some v, _, _) => refValAccesses mem ty v
+      | _ => []
+    baseReads ++ metaReads
+  | .unaryOp _ op => operandReadAccesses bodyLocals locals mem op
+  | .cast .unsize op _ =>
+    let baseReads := operandReadAccesses bodyLocals locals mem op
+    let refReads :=
+      match evalOperandToSlotV2 bodyLocals locals mem op with
+      | .ok (ty, some v, _, _) => refValAccesses mem ty v
+      | _ => []
+    baseReads ++ refReads
+  | .cast _ op _ | .reifyFnPtr _ op _ =>
+    operandReadAccesses bodyLocals locals mem op
+  | .discriminant p => placeReadAccesses bodyLocals locals mem p
+  | .ref reqMut p =>
+    let baseReads :=
+      match p.projection with
+      | .deref :: _ =>
+        localSlotReadAccess bodyLocals locals p.localId ++
+          indexProjReadAccesses bodyLocals locals p.projection
+      | projs => indexProjReadAccesses bodyLocals locals projs
+    let refReads :=
+      match evalRefRvalueV2 bodyLocals locals mem dstTy reqMut p with
+      | .ok (v, _, mem1) => refValAccesses mem1 dstTy v
+      | .error _ => []
+    baseReads ++ refReads
+  | .addressOf _ p | .fakeAddressOf p =>
+    match p.projection with
+    | .deref :: _ =>
+      localSlotReadAccess bodyLocals locals p.localId ++
+        indexProjReadAccesses bodyLocals locals p.projection
+    | projs => indexProjReadAccesses bodyLocals locals projs
+  | .aggregateTuple fs | .aggregateArray _ fs | .aggregateStruct _ fs
+  | .aggregateAdtEnum _ _ fs => operandsReadAccesses bodyLocals locals mem fs
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op =>
+    operandReadAccesses bodyLocals locals mem op
+  | .aggregateRange _ s e | .aggregateRawPtr _ _ s e =>
+    operandReadAccesses bodyLocals locals mem s ++
+      operandReadAccesses bodyLocals locals mem e
+  | .aggregateOption _ _ (some op) => operandReadAccesses bodyLocals locals mem op
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => []
+
+noncomputable def deallocateLocalAccess (mem : MemoryState) :
+    LocalSlot → List MemAccess
+  | .indirect mp =>
+    match findAllocation mp.allocId mem.allocations with
+    | some a =>
+      [{ kind := .dealloc, allocId := mp.allocId, offset := 0
+         size := a.bytes.length }]
+    | none => []
+  | _ => []
+
+noncomputable def deallocateFrameAccesses (mem : MemoryState) :
+    List LocalSlot → List MemAccess
+  | [] => []
+  | s :: rest => deallocateLocalAccess mem s ++ deallocateFrameAccesses mem rest
+
+/-- Whether `op` is a synchronizing atomic operation executed by
+`evalAtomicConcCallV2` rather than `evalNonAtomicConcStepV2`. -/
+noncomputable def isAtomicCoreOp : CoreCallOp → Bool
+  | .atomicLoad _ | .atomicStore _ | .atomicSwap _
+  | .atomicCompareExchange _ | .atomicCompareExchangeWeak _
+  | .atomicFetchAdd _ | .atomicFetchSub _ | .atomicFetchAnd _
+  | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
+  | .atomicFetchMin _ | .atomicFence | .atomicCompilerFence => true
+  | _ => false
+
+noncomputable def argRefValAccesses (mem : MemoryState) :
+    List (MirTy × Val) → List MemAccess
+  | [] => []
+  | (ty, v) :: rest => refValAccesses mem ty v ++ argRefValAccesses mem rest
+
+noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
+    (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
+  match op, argVals with
+  | .unsafeCellNew _, _ | .unsafeCellIntoInner _, _
+  | .unsafeCellGet _, _ | .unsafeCellRawGet _, _
+  | .atomicNew _, _ | .atomicIntoInner _, _
+  | .atomicAsPtr _, _ | .spinLoop, _
+  | .defaultVal _, _ | .unitPartialEq _, _ | .scalarClone _, _
+  | .numIsMultipleOf _ _, _ | .numNextMultipleOf _ _, _ | .numDivCeil _ _, _
+  | .numCheckedAdd _ _, _ | .numCheckedMul _ _, _ | .numCheckedSub _ _, _
+  | .numCheckedShl _ _, _ | .numSaturatingAdd _ _, _ | .numSaturatingSub _ _, _
+  | .numSaturatingMul _ _, _ | .numWrappingShl _ _, _ | .numWrappingShr _ _, _
+  | .numRotateLeft _ _, _ | .numRotateRight _ _, _
+  | .numLeadingZeros _ _, _ | .numCountOnes _ _, _
+  | .numTrailingZeros _ _, _ | .numCountZeros _ _, _
+  | .numSwapBytes _ _, _ | .numReverseBits _ _, _
+  | .numToLe _ _, _ | .numFromLe _ _, _ | .numToBe _ _, _ | .numFromBe _ _, _
+  | .numNextPowerOfTwo _ _, _ | .numIsPowerOfTwo _, _
+  | .nonZeroGet _ _, _ | .nonZeroNew _ _, _ | .nonZeroNewUnchecked _ _, _
+  | .numOverflowingAdd _ _, _ | .numOverflowingSub _ _, _
+  | .numOverflowingMul _ _, _
+  | .cmpMin _ _, _ | .cmpMax _ _, _ | .cmpClamp _ _, _
+  | .usizeUncheckedSub, _ | .memSizeOf _, _ | .memZeroed _, _
+  | .intToLeBytes _ _, _ | .intFromLeBytes _ _, _
+  | .intToBeBytes _ _, _ | .intFromBeBytes _ _, _
+  | .intToNeBytes _ _, _ | .intFromNeBytes _ _, _
+  | .arrayEq _ _, _ | .partialEqNe _, _ | .ptrCast _, _
+  | .ptrNull _ _, _ | .ptrIsNull _ _, _ | .ptrIsAligned _ _, _
+  | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _
+  | .manuallyDropNew _, _ | .manuallyDropIntoInner _, _
+  | .optionUnwrap _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
+  | .tryBranchResult _ _, _ | .fromResidualResult _ _, _
+  | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
+    .ok []
+  | .unsafeCellGetMut inner, [(.ref .mut (.unsafeCell _), .ptr p)]
+  | .atomicGetMut inner, [(.ref .mut (.atomic _), .ptr p)] =>
+    if tyContainsUnsafeCellOrAtomic inner then .ok []
+    else
+      match p.allocId, layoutOfTyV2 inner with
+      | some aid, some lay =>
+        .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+               size := lay.size }]
+      | _, _ => .ok []
+  | .resultIsOk _ _, [(.ref _ ty, .ptr p)]
+  | .resultIsErr _ _, [(.ref _ ty, .ptr p)]
+  | .optionIsSome _, [(.ref _ ty, .ptr p)]
+  | .optionIsNone _, [(.ref _ ty, .ptr p)] =>
+    match p.allocId, layoutOfTyV2 ty with
+    | some aid, some lay =>
+      .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+             size := lay.size }]
+    | _, _ => .ok []
+  | .memReplace ty, [(.ref _ _, .ptr p), _]
+  | .optionTake ty, [(.ref _ _, .ptr p)] =>
+    match p.allocId, layoutOfTyV2 ty with
+    | some aid, some lay =>
+      .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+             size := lay.size },
+           { kind := .write, allocId := aid, offset := p.offsetBytes.toNat
+             size := lay.size }]
+    | _, _ => .ok []
+  | .ptrRead _ ty, [(.rawPtr _ _, .ptr p)]
+  | .ptrReadUnaligned _ ty, [(.rawPtr _ _, .ptr p)] =>
+    match p.allocId, layoutOfTyV2 ty with
+    | some aid, some lay =>
+      .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
+             size := lay.size }]
+    | _, _ => .ok []
+  | .ptrWrite ty, [(.rawPtr _ _, .ptr p), _]
+  | .ptrWriteUnaligned ty, [(.rawPtr _ _, .ptr p), _] =>
+    match p.allocId, layoutOfTyV2 ty with
+    | some aid, some lay =>
+      .ok [{ kind := .write, allocId := aid, offset := p.offsetBytes.toNat
+             size := lay.size }]
+    | _, _ => .ok []
+  | .sliceLen, _ | .sliceGetUncheckedRangeTo, _ | .sliceGetUncheckedRangeFrom, _
+  | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
+  | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
+  | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
+  | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
+  | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
+  | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>
+    .ok (argRefValAccesses mem argVals)
+  | _, _ => .error .unsupported
+
+noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState)
+    (callerFrames : List FrameState) (mem : MemoryState) :
+    Except FaultKind (List MemAccess) :=
+  match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
+  | none => .error .unsupported
+  | some bb =>
+    match Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx with
+    | some .nop => .ok []
+    | some (.storageLive id) | some (.storageDead id) =>
+      match Trusted.MirSemantics.getElem? frame.locals id with
+      | some slot => .ok (deallocateLocalAccess mem slot)
+      | none => .error .unsupported
+    | some (.assign dst rvalue) =>
+      match placeStaticTyV2 body.locals dst with
+      | none => .error .unsupported
+      | some dstTy =>
+        .ok (rvalueReadAccesses body.locals frame.locals mem dstTy rvalue ++
+             destReadAndWriteAccesses body.locals frame.locals mem dst dstTy)
+    | some (.placeMention place) =>
+      .ok (indexProjReadAccesses body.locals frame.locals place.projection ++
+        match place.projection with
+        | .deref :: _ => localSlotReadAccess body.locals frame.locals place.localId
+        | _ => [])
+    | some (.intrinsicAssume cond) =>
+      .ok (operandReadAccesses body.locals frame.locals mem cond)
+    | some (.intrinsicCopyNonoverlapping _ _ _ _)
+    | some (.setDiscriminant _ _)
+    | some .unsupported => .error .unsupported
+    | none =>
+      if Nat.beq frame.stmtIdx bb.statements.length then
+        match bb.terminator with
+        | .goto _ | .unreachable | .unwindResume => .ok []
+        | .switchInt discr _ =>
+          .ok (operandReadAccesses body.locals frame.locals mem discr)
+        | .assert cond _ _ _ _ =>
+          .ok (operandReadAccesses body.locals frame.locals mem cond)
+        | .return_ =>
+          let retRead := localSlotReadAccess body.locals frame.locals 0
+          let refReads :=
+            match Trusted.MirSemantics.getElem? body.locals 0,
+                  Trusted.MirSemantics.getElem? frame.locals 0 with
+            | some retTy, some slot =>
+              match loadSlotPtrVal mem retTy slot with
+              | some v => refValAccesses mem retTy v
+              | none => []
+            | _, _ => []
+          let frameDeallocs := deallocateFrameAccesses mem frame.locals
+          let callerWrites :=
+            match callerFrames, frame.retDst? with
+            | caller :: _, some dst =>
+              match Trusted.MirSemantics.getElem? p.bodies caller.defId,
+                    Trusted.MirSemantics.getElem? body.locals 0 with
+              | some cBody, some retTy =>
+                destReadAndWriteAccesses cBody.locals caller.locals mem dst retTy
+              | _, _ => []
+            | _, _ => []
+          .ok (retRead ++ refReads ++ callerWrites ++ frameDeallocs)
+        | .call _ args dst _ _ | .sysrootCall _ args dst _ _
+        | .callNe _ args dst _ _ =>
+          let argReads := operandsReadAccesses body.locals frame.locals mem args
+          let refReads :=
+            match evalArgOperandsV2 body.locals frame.locals mem args with
+            | .ok (typedVals, _, mem1) => argRefValAccesses mem1 typedVals
+            | .error _ => []
+          let dstReads :=
+            match placeStaticTyV2 body.locals dst with
+            | some dstTy =>
+              destReadAndWriteAccesses body.locals frame.locals mem dst dstTy
+            | none => []
+          .ok (argReads ++ refReads ++ dstReads)
+        | .coreCall op args dst _ _ =>
+          let argReads := operandsReadAccesses body.locals frame.locals mem args
+          let opAccessesRes :=
+            match evalArgOperandsV2 body.locals frame.locals mem args with
+            | .ok (typedVals, _, mem1) => nonAtomicCoreOpAccesses mem1 op typedVals
+            | .error _ => .ok []
+          match opAccessesRes with
+          | .error k => .error k
+          | .ok opAccs =>
+            let dstAccs :=
+              match placeStaticTyV2 body.locals dst with
+              | some dstTy =>
+                destReadAndWriteAccesses body.locals frame.locals mem dst dstTy
+              | none => []
+            .ok (argReads ++ opAccs ++ dstAccs)
+        | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+        | .callIndirect _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+          .error .unsupported
+      else
+        .error .unsupported
+
+/-! ## 7. Concurrent Operational Stepping (`evalConcStepV2`, `T1b`) -/
+
+noncomputable def writeCallResultV2 (body : Body) (frame : FrameState)
+    (mem : MemoryState) (locals1 : List LocalSlot) (dst : Place) (val : Val)
+    (target : Option BasicBlockId) :
+    Except FaultKind (FrameState × MemoryState × List MemAccess) :=
+  match placeStaticTyV2 body.locals dst, target with
+  | some dstTy, some bbNext =>
+    if !Nat.blt bbNext body.basicBlocks.length then
+      .error .unsupported
+    else
+      match resolvePlaceDestV2 body.locals locals1 mem dst dstTy with
+      | .error k => .error k
+      | .ok dest =>
+        let accs := destReadAndWriteAccesses body.locals locals1 mem dst dstTy
+        match writePlaceDestV2 locals1 mem dest dstTy val with
+        | .error k => .error k
+        | .ok (locals2, mem2) =>
+          .ok ({ frame with blockIdx := bbNext, stmtIdx := 0, locals := locals2 },
+               mem2, accs)
+  | _, _ => .error .unsupported
+
+noncomputable def finishAtomicConcStepV2 (tid : ThreadId) (body : Body)
+    (frame : FrameState) (s : ConcurrentState) (th : ConcThreadState)
+    (locals1 : List LocalSlot) (argReadAccs : List MemAccess)
+    (dst : Place) (target : Option BasicBlockId) (retVal : Val)
+    (memPost : MemoryState) (extrasPost : List AllocConcExtra)
+    (thPost : ConcThreadState) : StepResult ConcurrentState TerminalOut :=
+  match applyMemAccesses tid th.hbClocks.hbCur argReadAccs extrasPost with
+  | .error k => .fault k
+  | .ok ex1 =>
+    match writeCallResultV2 body frame memPost locals1 dst retVal target with
+    | .error k => .fault k
+    | .ok (frame', memFinal, dstAccs) =>
+      match applyMemAccesses tid thPost.hbClocks.hbCur dstAccs ex1 with
+      | .error k => .fault k
+      | .ok ex2 =>
+        let thFinal := tickThreadHb { thPost with frames := frame' :: th.frames.drop 1 }
+        .step { s with
+          mem := memFinal
+          concExtras := syncExtrasWithMem memFinal ex2
+          threads := listSet s.threads tid thFinal }
+
+/-- Execute one atomic fetch-RMW (`fetch_{add,sub,and,or,xor,max,min}`) step
+via `applyAtomicRmwOrc11` (failing closed on `Ordering::SeqCst` until `T1c`). -/
+noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
+    (tid : ThreadId) (body : Body) (frame : FrameState) (s : ConcurrentState)
+    (th : ConcThreadState) (act : ConcThreadAction) (locals1 : List LocalSlot)
+    (mem1 : MemoryState) (argReadAccs : List MemAccess) (dst : Place)
+    (target : Option BasicBlockId) (inner argInner : MirTy) (p : PtrVal)
+    (rhsTy : MirTy) (rhsVal ordVal : Val) :
+    Option (StepResult ConcurrentState TerminalOut) :=
+  match inner, rhsVal, placeStaticTyV2 body.locals dst with
+  | .int w sgn, .scalar rhsSv, some dstTy =>
+    if !MirTy.beq inner argInner || !MirTy.beq rhsTy inner ||
+        !MirTy.beq dstTy inner then
+      some (.fault .unsupported)
+    else match decodeAtomicOrdV2 ordVal with
+    | .error k => some (.fault k)
+    | .ok ord =>
+      match refValidInMem mem1 .shared (.atomic inner) (.ptr p), p.allocId,
+            layoutOfTyV2 inner with
+      | .error k, _, _ => some (.fault k)
+      | .ok (), none, _ => some (.fault .undefined)
+      | .ok (), _, none => some (.fault .unsupported)
+      | .ok (), some aid, some lay =>
+        match act with
+        | .atomicSelect msgIdx _ toTs _ =>
+          let computeNext (bs : List AllocByte) : Except FaultKind (List AllocByte) :=
+            match decodeValV2 profileV2TargetEndian inner bs with
+            | .error k => .error k
+            | .ok none => .error .undefined
+            | .ok (some (.scalar curSv)) =>
+              match evalAtomicRmwIntVal rmwOp w sgn curSv rhsSv with
+              | .error k => .error k
+              | .ok nextSv =>
+                encodeValV2 profileV2TargetEndian inner (.scalar nextSv)
+            | .ok (some _) => .error .undefined
+          let s1 := { s with mem := mem1 }
+          match applyAtomicRmwOrc11 tid ord aid p.offsetBytes.toNat lay.size
+              msgIdx toTs computeNext s1 th with
+          | none => none
+          | some (.error k) => some (.fault k)
+          | some (.ok (oldBs, mem2, ex2, th')) =>
+            match decodeValV2 profileV2TargetEndian inner oldBs with
+            | .error k => some (.fault k)
+            | .ok none => some (.fault .undefined)
+            | .ok (some curVal) =>
+              some (finishAtomicConcStepV2 tid body frame s th locals1
+                argReadAccs dst target curVal mem2 ex2 th')
+        | _ => none
+  | _, _, _ => some (.fault .unsupported)
+
+/-- Execute one synchronizing `CoreCallOp` (`atomicLoad`, `atomicStore`,
+`atomicSwap`, `atomicCompareExchange`, `atomicCompareExchangeWeak`,
+`atomicFetch*`, `atomicFence`, `atomicCompilerFence`) via `T1a`'s `ORC11`
+primitives (`Ordering::SeqCst` fails closed `.unsupported` until `T1c`). -/
+noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
+    (frame : FrameState) (s : ConcurrentState) (th : ConcThreadState)
+    (act : ConcThreadAction) (op : CoreCallOp) (args : List Operand)
+    (dst : Place) (target : Option BasicBlockId) :
+    Option (StepResult ConcurrentState TerminalOut) :=
+  match evalArgOperandsV2 body.locals frame.locals s.mem args,
+        placeStaticTyV2 body.locals dst with
+  | .error k, _ => some (.fault k)
+  | .ok _, none => some (.fault .unsupported)
+  | .ok (argVals, locals1, mem1), some dstTy =>
+    let argReadAccs := operandsReadAccesses body.locals frame.locals s.mem args
+    let s1 := { s with mem := mem1 }
+    match op, argVals with
+    | .atomicFence, [(.enum _, ordVal)] =>
+      if !MirTy.beq dstTy .unit then some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match act with
+        | .stepNormal | .atomicSelect _ _ _ _ =>
+          match applyFenceOrc11 ord th with
+          | .error k => some (.fault k)
+          | .ok th' =>
+            some (finishAtomicConcStepV2 tid body frame s th locals1
+              argReadAccs dst target .unit mem1 s.concExtras th')
+    | .atomicCompilerFence, [(.enum _, ordVal)] =>
+      if !MirTy.beq dstTy .unit then some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match act with
+        | .stepNormal | .atomicSelect _ _ _ _ =>
+          match applyCompilerFenceOrc11 ord th with
+          | .error k => some (.fault k)
+          | .ok th' =>
+            some (finishAtomicConcStepV2 tid body frame s th locals1
+              argReadAccs dst target .unit mem1 s.concExtras th')
+    | .atomicLoad inner, [(.ref .shared (.atomic argInner), .ptr p), (.enum _, ordVal)] =>
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq dstTy inner then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match refValidInMem mem1 .shared (.atomic inner) (.ptr p), p.allocId,
+              layoutOfTyV2 inner with
+        | .error k, _, _ => some (.fault k)
+        | .ok (), none, _ => some (.fault .undefined)
+        | .ok (), _, none => some (.fault .unsupported)
+        | .ok (), some aid, some lay =>
+          match act with
+          | .atomicSelect msgIdx _ _ _ =>
+            match applyAtomicLoadOrc11 tid ord aid p.offsetBytes.toNat
+                lay.size msgIdx s1 th with
+            | none => none
+            | some (.error k) => some (.fault k)
+            | some (.ok (bs, ex2, th')) =>
+              match decodeValV2 profileV2TargetEndian inner bs with
+              | .error k => some (.fault k)
+              | .ok none => some (.fault .undefined)
+              | .ok (some v) =>
+                some (finishAtomicConcStepV2 tid body frame s th locals1
+                  argReadAccs dst target v mem1 ex2 th')
+          | _ => none
+    | .atomicStore inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (valTy, newVal), (.enum _, ordVal)] =>
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq valTy inner || !MirTy.beq dstTy .unit then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match refValidInMem mem1 .shared (.atomic inner) (.ptr p), p.allocId,
+              layoutOfTyV2 inner, encodeValV2 profileV2TargetEndian inner newVal with
+        | .error k, _, _, _ => some (.fault k)
+        | .ok (), none, _, _ => some (.fault .undefined)
+        | .ok (), _, none, _ => some (.fault .unsupported)
+        | _, _, _, .error k => some (.fault k)
+        | .ok (), some aid, some lay, .ok newBytes =>
+          match act with
+          | .atomicSelect _ fromTs toTs _ =>
+            match applyAtomicStoreOrc11 tid ord aid p.offsetBytes.toNat
+                lay.size fromTs toTs newBytes s1 th with
+            | none => none
+            | some (.error k) => some (.fault k)
+            | some (.ok (mem2, ex2, th')) =>
+              some (finishAtomicConcStepV2 tid body frame s th locals1
+                argReadAccs dst target .unit mem2 ex2 th')
+          | _ => none
+    | .atomicSwap inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (valTy, newVal), (.enum _, ordVal)] =>
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq valTy inner || !MirTy.beq dstTy inner then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match refValidInMem mem1 .shared (.atomic inner) (.ptr p), p.allocId,
+              layoutOfTyV2 inner, encodeValV2 profileV2TargetEndian inner newVal with
+        | .error k, _, _, _ => some (.fault k)
+        | .ok (), none, _, _ => some (.fault .undefined)
+        | .ok (), _, none, _ => some (.fault .unsupported)
+        | _, _, _, .error k => some (.fault k)
+        | .ok (), some aid, some lay, .ok newBytes =>
+          match act with
+          | .atomicSelect msgIdx _ toTs _ =>
+            match applyAtomicRmwOrc11 tid ord aid p.offsetBytes.toNat lay.size
+                msgIdx toTs (fun _ => .ok newBytes) s1 th with
+            | none => none
+            | some (.error k) => some (.fault k)
+            | some (.ok (oldBs, mem2, ex2, th')) =>
+              match decodeValV2 profileV2TargetEndian inner oldBs with
+              | .error k => some (.fault k)
+              | .ok none => some (.fault .undefined)
+              | .ok (some curVal) =>
+                some (finishAtomicConcStepV2 tid body frame s th locals1
+                  argReadAccs dst target curVal mem2 ex2 th')
+          | _ => none
+    | .atomicCompareExchange inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (expTy, expVal),
+         (newTy, newVal), (.enum _, succVal), (.enum _, failVal)]
+    | .atomicCompareExchangeWeak inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (expTy, expVal),
+         (newTy, newVal), (.enum _, succVal), (.enum _, failVal)] =>
+      let isWeak := match op with | .atomicCompareExchangeWeak _ => true | _ => false
+      let dstResultOk := match dstTy with
+        | .adtEnum _ vs => adtResultShapeV2 inner inner vs
+        | _ => false
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq expTy inner || !MirTy.beq newTy inner || !dstResultOk then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 succVal, decodeAtomicOrdV2 failVal with
+      | .error k, _ => some (.fault k)
+      | _, .error k => some (.fault k)
+      | .ok succOrd, .ok failOrd =>
+        match refValidInMem mem1 .shared (.atomic inner) (.ptr p), p.allocId,
+              layoutOfTyV2 inner, encodeValV2 profileV2TargetEndian inner newVal with
+        | .error k, _, _, _ => some (.fault k)
+        | .ok (), none, _, _ => some (.fault .undefined)
+        | .ok (), _, none, _ => some (.fault .unsupported)
+        | _, _, _, .error k => some (.fault k)
+        | .ok (), some aid, some lay, .ok newBytes =>
+          match act with
+          | .atomicSelect msgIdx _ toTs spuriousFail =>
+            let bytesMatch (bs : List AllocByte) : Except FaultKind Bool :=
+              match decodeValV2 profileV2TargetEndian inner bs with
+              | .error k => .error k
+              | .ok none => .error .undefined
+              | .ok (some curVal) =>
+                match atomicValsEqual curVal expVal with
+                | none => .error .unsupported
+                | some matched => .ok matched
+            match applyAtomicCasOrc11 isWeak tid succOrd failOrd aid
+                p.offsetBytes.toNat lay.size msgIdx toTs spuriousFail
+                bytesMatch newBytes s1 th with
+            | none => none
+            | some (.error k) => some (.fault k)
+            | some (.ok (succeeded, oldBs, mem2, ex2, th')) =>
+              match decodeValV2 profileV2TargetEndian inner oldBs with
+              | .error k => some (.fault k)
+              | .ok none => some (.fault .undefined)
+              | .ok (some curVal) =>
+                let retVal : Val :=
+                  if succeeded then .adtVal 0 (.tuple [curVal])
+                  else .adtVal 1 (.tuple [curVal])
+                some (finishAtomicConcStepV2 tid body frame s th locals1
+                  argReadAccs dst target retVal mem2 ex2 th')
+          | _ => none
+    | .atomicFetchAdd inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .add tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | .atomicFetchSub inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .sub tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | .atomicFetchAnd inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .bitAnd tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | .atomicFetchOr inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .bitOr tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | .atomicFetchXor inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .bitXor tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | .atomicFetchMax inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .max tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | .atomicFetchMin inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
+      evalAtomicFetchRmwConc .min tid body frame s th act locals1 mem1
+        argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
+    | _, _ => some (.fault .unsupported)
+
+/-- Check that all intra-body `& -> *` raw-pointer derivations stay confined to
+`CoreCallOp.{unsafeCellGet, atomicAsPtr}` without pointer-offset arithmetic,
+`intToPtr`, or size-widening `ptrToPtr` casts. -/
+noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    let stmtsOk := bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ rv =>
+        match rv with
+        | .binaryOp .offset _ _ => false
+        | .cast .intToPtr _ _ => false
+        | .cast .ptrToPtr opnd dstTy =>
+          match operandTy? body.locals opnd, dstTy with
+          | some (.rawPtr _ srcPt), .rawPtr _ dstPt =>
+            match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+            | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+            | _, _ => false
+          | _, _ => false
+        | .addressOf _ place =>
+          match Trusted.MirSemantics.getElem? body.locals place.localId with
+          | some rootTy => !tyHasRefV2 rootTy
+          | none => false
+        | _ => true
+      | _ => true)
+    let termOk :=
+      match bb.terminator with
+      | .coreCall (.ptrAdd _ _) _ _ _ _
+      | .coreCall (.ptrOffset _ _) _ _ _ _
+      | .coreCall (.ptrSub _ _) _ _ _ _
+      | .coreCall (.ptrWrappingOffset _ _) _ _ _ _
+      | .coreCall (.ptrWrappingAdd _ _) _ _ _ _
+      | .coreCall (.ptrWrappingSub _ _) _ _ _ _
+      | .coreCall (.ptrByteOffset _ _) _ _ _ _
+      | .coreCall (.ptrByteAdd _ _) _ _ _ _
+      | .coreCall (.ptrByteSub _ _) _ _ _ _
+      | .coreCall (.ptrWrappingByteOffset _ _) _ _ _ _
+      | .coreCall (.ptrWrappingByteAdd _ _) _ _ _ _
+      | .coreCall (.ptrWrappingByteSub _ _) _ _ _ _ => false
+      | _ => true
+    stmtsOk && termOk)
+
+/-- Closed-world callee admission predicate for concurrent MIR execution:
+permits `unsafe fn` callees (discharged jointly in closed-world traces) and
+replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`. -/
+noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
+  !callee.basicBlocks.isEmpty &&
+    Nat.blt callee.argumentCount callee.locals.length &&
+    storageAnnotationsInBounds callee &&
+    discriminantTypesValidV2 callee &&
+    castTypesValid callee &&
+    assertConditionTypesValid callee &&
+    callee.locals.all isSupportedV2LocalTy &&
+    rawPtrsConfinedToUnsafeCellV2 callee &&
+    !bodyHasNestedRefSignatureV2 callee &&
+    callee.locals.all (recTyWfV2 none)
+
+/-- Concurrent intra-crate `.call` transition matching `evalCallV2` while using
+closed-world `bodyCallConcurrentAdmittedV2` on the callee. -/
+noncomputable def evalConcDirectCallV2 (p : Program) (body : Body)
+    (bb : BasicBlock) (frame : FrameState) (callers : List FrameState)
+    (callerMem : CallerMemory) (mem : MemoryState) (callee : DefId)
+    (args : List Operand) (dst : Place) (target : Option BasicBlockId)
+    (unwind : UnwindAction) : StepResult State TerminalOut :=
+  let unwindOk := match unwind with | .cleanup _ => false | _ => true
+  if bb.cleanup || !unwindOk || !dst.projection.isEmpty ||
+      !moveDefinitelyDisjoint args dst then
+    .fault .unsupported
+  else
+    match Trusted.MirSemantics.getElem? body.locals dst.localId,
+          Trusted.MirSemantics.getElem? p.bodies callee with
+    | some dstTy, some calleeBody =>
+      if !bodyCallConcurrentAdmittedV2 calleeBody then
+        .fault .unsupported
+      else
+        let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
+        match Trusted.MirSemantics.getElem? calleeBody.locals 0, target with
+        | some retTy, some tgt =>
+          if !MirTy.beq dstTy retTy || !Nat.blt tgt body.basicBlocks.length then
+            .fault .unsupported
+          else
+            match evalArgOperandsV2 body.locals frame.locals mem args with
+            | .error k => .fault k
+            | .ok (typedArgs, locals1, mem1) =>
+              match Trusted.MirSemantics.getElem? locals1 dst.localId with
+              | none => .fault .unsupported
+              | some .dead => .fault .undefined
+              | some _ =>
+                let argVals := argValues typedArgs
+                if !typedArgsMatchV2 typedArgs paramTys ||
+                    !checkArgsMatchV2 argVals paramTys then
+                  .fault .unsupported
+                else if !refsValidInMemList mem1 paramTys argVals ||
+                    !spansPairwiseDisjoint (refAccessSpansList paramTys argVals) then
+                  .fault .undefined
+                else
+                  let calleeFrame : FrameState :=
+                    { defId := callee, blockIdx := 0, stmtIdx := 0
+                      locals := initLocalsLoop calleeBody argVals 0 calleeBody.locals
+                      retDst? := some dst, retTarget? := target }
+                  .step
+                    { frames := calleeFrame :: { frame with locals := locals1 } :: callers
+                      callerMem := callerMem, mem := mem1 }
+        | _, _ => .fault .unsupported
+    | _, _ => .fault .unsupported
+
+/-- Execute one non-atomic MIR step for thread `tid` via `evalStepV2` while
+enforcing symmetric `MemoryCellClocks` data-race checks. -/
+noncomputable def evalNonAtomicConcStepV2 (p : Program) (tid : ThreadId)
+    (s : ConcurrentState) (th : ConcThreadState) :
+    StepResult ConcurrentState TerminalOut :=
+  match th.frames with
+  | [] => .fault .unsupported
+  | frame :: restFrames =>
+    match Trusted.MirSemantics.getElem? p.bodies frame.defId with
+    | none => .fault .unsupported
+    | some body =>
+      let directCallInfo? :=
+        match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
+        | some bb =>
+          if Nat.beq frame.stmtIdx bb.statements.length then
+            match bb.terminator with
+            | .call callee args dst target unwind =>
+              some (bb, callee, args, dst, target, unwind)
+            | _ => none
+          else none
+        | none => none
+      match stepAccessesV2 p body frame restFrames s.mem with
+      | .error k => .fault k
+      | .ok accs =>
+        match applyMemAccesses tid th.hbClocks.hbCur accs s.concExtras with
+        | .error k => .fault k
+        | .ok ex1 =>
+          let seqRes :=
+            match directCallInfo? with
+            | some (bb, callee, args, dst, target, unwind) =>
+              evalConcDirectCallV2 p body bb frame restFrames s.callerMem
+                s.mem callee args dst target unwind
+            | none =>
+              evalStepV2 p { frames := th.frames, callerMem := s.callerMem
+                             mem := s.mem }
+          match seqRes with
+          | .fault k => .fault k
+          | .done out =>
+            let thDone := tickThreadHb { th with frames := [], status := .finished out }
+            .step { s with
+              concExtras := syncExtrasWithMem s.mem ex1
+              threads := listSet s.threads tid thDone }
+          | .step seqNext =>
+            let thNext := tickThreadHb { th with frames := seqNext.frames }
+            .step { s with
+              mem := seqNext.mem
+              callerMem := seqNext.callerMem
+              concExtras := syncExtrasWithMem seqNext.mem ex1
+              threads := listSet s.threads tid thNext }
+
+/-- Raw single-thread concurrent step attempt (`none` iff `c.action` is not
+enabled for `c.tid` at `s`). -/
+noncomputable def tryConcStepV2 (p : Program) (s : ConcurrentState)
+    (c : ConcChoice) : Option (StepResult ConcurrentState TerminalOut) :=
+  match listGet? s.threads c.tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .finished _ => none
+    | .active =>
+      match th.frames with
+      | [] => some (.fault .unsupported)
+      | frame :: _ =>
+        match Trusted.MirSemantics.getElem? p.bodies frame.defId with
+        | none => some (.fault .unsupported)
+        | some body =>
+          match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
+          | none => some (.fault .unsupported)
+          | some bb =>
+            if Nat.beq frame.stmtIdx bb.statements.length then
+              match bb.terminator with
+              | .coreCall op args dst target _ =>
+                if isAtomicCoreOp op then
+                  evalAtomicConcCallV2 c.tid body frame s th c.action op args
+                    dst target
+                else
+                  match c.action with
+                  | .stepNormal => some (evalNonAtomicConcStepV2 p c.tid s th)
+                  | _ => none
+              | _ =>
+                match c.action with
+                | .stepNormal => some (evalNonAtomicConcStepV2 p c.tid s th)
+                | _ => none
+            else
+              match c.action with
+              | .stepNormal => some (evalNonAtomicConcStepV2 p c.tid s th)
+              | _ => none
+
+/-- Totalized concurrent Profile v2 small-step evaluator (`evalConcChoiceCore`
+instantiated on `tryConcStepV2`). -/
+noncomputable def evalConcStepV2 (p : Program) (c : ConcChoice)
+    (s : ConcurrentState) : StepResult ConcurrentState TerminalOut :=
+  evalConcChoiceCore (tryConcStepV2 p) c s
+
+/-- Single-step concurrent Profile v2 relation with fail-closed stuck-thread
+check (`ConcStepCore (tryConcStepV2 p)`). -/
+def ConcStepV2 (p : Program) (s : ConcurrentState)
+    (res : StepResult ConcurrentState TerminalOut) : Prop :=
+  ConcStepCore (tryConcStepV2 p) s res
+
+/-- Reflexive-transitive closure of `ConcStepV2`. -/
+def ConcReachesV2 (p : Program) (s₁ s₂ : ConcurrentState) : Prop :=
+  ConcReachesCore (ConcStepV2 p) s₁ s₂
 
 end Trusted.Concurrency
 

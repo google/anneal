@@ -53,7 +53,7 @@ pub(crate) use generics::{
 };
 pub(crate) use calls::compute_panic_format_erasure;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
-pub(crate) use types::ty_nested;
+pub(crate) use types::{ty_nested, with_aliasing_mode};
 pub use types::ty;
 
 use calls::{collect_block_callees, terminator};
@@ -774,7 +774,9 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
     closures::check_closure_escapes(tcx, def, instance, body)?;
-    atomic::check_body(tcx, body)?;
+    if aliasing_mode != ir::AliasingMode::ConcurrentV2 {
+        atomic::check_body(tcx, body)?;
+    }
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.
     // Foreign-ABI export definitions additionally admit `#[no_mangle]` and
@@ -894,7 +896,9 @@ fn body_inner_in_mode<'tcx>(
         })
         .collect();
     match aliasing_mode {
-        ir::AliasingMode::NoAliasingV2 => ir::validate_local_ty_fragment(&promotable_view)?,
+        ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::ConcurrentV2 => {
+            ir::validate_local_ty_fragment(&promotable_view)?
+        }
         ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment(&promotable_view)?,
     }
     let mut local_callees = Vec::new();

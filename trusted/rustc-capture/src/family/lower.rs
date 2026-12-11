@@ -3627,7 +3627,9 @@ fn collect_synthetic_structs_in_ty<'a>(
         | ir::Ty::RangeTo { elem }
         | ir::Ty::RangeFrom { elem }
         | ir::Ty::Range { elem }
-        | ir::Ty::Option { elem } => {
+        | ir::Ty::Option { elem }
+        | ir::Ty::UnsafeCell { inner: elem }
+        | ir::Ty::Atomic { inner: elem } => {
             collect_synthetic_structs_in_ty(elem, out)?;
         }
         ir::Ty::Tuple { fields } => {

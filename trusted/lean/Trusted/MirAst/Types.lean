@@ -587,6 +587,13 @@ Constructor correspondence:
   byte buffers of length `layout.size` without provenance, so constructing a
   union from a narrow field preserves uninitialized tail bytes and reading a
   field decodes the prefix at that field's type.
+- `.unsafeCell inner` models `core::cell::UnsafeCell<T>` under concurrent
+  mode (`--concurrent`), with the exact layout and value representation of
+  `inner` while keeping interior bytes opaque behind `&T`/`&[T]` validation.
+- `.atomic inner` models `core::sync::atomic::Atomic<T>` under concurrent
+  mode (`--concurrent`), with the exact layout and value representation of
+  `inner` (`bool`, primitive integer, or sized `*mut U`) while keeping interior
+  bytes opaque behind `&T`/`&[T]` validation.
 - `.unsupported` represents all other `TyKind` variants (`f16`, `f128`,
   other `Adt`, `Foreign`, `Pat`, unmodeled `Dynamic`,
   `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
@@ -624,7 +631,27 @@ inductive MirTy where
   | simd (elem : SimdElemTy) (lanes : Nat) (alignLog2 : Nat)
   | fnDef (id : Nat)
   | fnPtr (id : Nat)
+  | unsafeCell (inner : MirTy)
+  | atomic (inner : MirTy)
   | unsupported
+
+/-- Atomic memory ordering (`core::sync::atomic::Ordering`), distinct from
+`core::cmp::Ordering` (`MirTy.ordering`). -/
+inductive AtomicOrdering where
+  | relaxed
+  | release
+  | acquire
+  | acqRel
+  | seqCst
+
+/-- Explicit structural equality on `AtomicOrdering`. -/
+noncomputable def AtomicOrdering.beq : AtomicOrdering → AtomicOrdering → Bool
+  | .relaxed, .relaxed => true
+  | .release, .release => true
+  | .acquire, .acquire => true
+  | .acqRel, .acqRel => true
+  | .seqCst, .seqCst => true
+  | _, _ => false
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
 (`.slice _`, `.str`, or `.dynTrait _`), which may appear behind `.ref` or
@@ -748,6 +775,8 @@ mutual
       SimdElemTy.beq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂
     | .fnDef i₁, .fnDef i₂ => Nat.beq i₁ i₂
     | .fnPtr i₁, .fnPtr i₂ => Nat.beq i₁ i₂
+    | .unsafeCell i₁, .unsafeCell i₂ => MirTy.beq i₁ i₂
+    | .atomic i₁, .atomic i₂ => MirTy.beq i₁ i₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

@@ -105,7 +105,7 @@ effective pointee address `SymValV2` and pointee type, returning
                         | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _
                         | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _
                         | .range _ | .option _ | .struct_ _ _ | .recAdt _ _
-                        | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ => none
+                        | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => none
                     | .deref => none
                     | .field _ _ => none
                     | .subslice _ _ _ => none
@@ -417,7 +417,7 @@ locals and `SymMemV2`. -/
           | .bool | .int _ _ | .unit | .never | .char | .ordering
           | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .array _ _
           | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
-          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
           | .adtEnum _ _ | .unsupported =>
             if !isUnsizedTy pt && symMirTyEq dstTy .unit then
               some (.conc .unit, slots1,
@@ -432,7 +432,7 @@ locals and `SymMemV2`. -/
           | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
           | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .array _ _
           | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
-          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+          | .option _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
           | .adtEnum _ _ | .unsupported =>
             if !isUnsizedTy pt && symMirTyEq dstTy .unit then
               some (.conc .unit, slots1, appendObs opObs [.checkVal sv srcTy])
@@ -440,7 +440,7 @@ locals and `SymMemV2`. -/
         | .bool | .int _ _ | .unit | .never | .char | .str
         | .ordering | .enum _ | .tuple _ | .slice _ | .array _ _ | .vec _
         | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-        | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+        | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
         | .unsupported => none
   | .binaryOp op lhs rhs =>
     if isNotOffsetBinOp op then

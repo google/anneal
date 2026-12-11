@@ -382,6 +382,7 @@ mutual
     | .vec elem => tyHasRawPtrV2 elem
     | .box pointee => tyHasRawPtrV2 pointee
     | .recAdt _ defn => tyHasRawPtrV2 defn
+    | .unsafeCell p | .atomic p => tyHasRawPtrV2 p
     -- A back edge stands for its enclosing binder, whose `defn` is scanned by
     -- the `.recAdt` arm.
     | .bool
@@ -424,6 +425,7 @@ mutual
     | .vec elem => tyHasRawPtrTb elem
     | .box pointee => tyHasRawPtrTb pointee
     | .recAdt _ defn => tyHasRawPtrTb defn
+    | .unsafeCell p | .atomic p => tyHasRawPtrTb p
     | .bool
     | .int _ _
     | .nonZero _ _
@@ -460,6 +462,8 @@ mutual
     | .rangeTo elem | .rangeFrom elem | .range elem => tyHasHeapHandleTb elem
     | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs => tyListHasHeapHandleTb fs
     | .recAdt _ defn => tyHasHeapHandleTb defn
+    | .unsafeCell p => tyHasHeapHandleTb p
+    | .atomic _ => false
     | .bool
     | .int _ _
     | .nonZero _ _

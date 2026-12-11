@@ -842,6 +842,17 @@ mod tests {
             ),
             (serde_json::json!({ "kind": "fn_def", "id": 19 }), "(MirTy.fnDef 19)"),
             (serde_json::json!({ "kind": "fn_ptr", "id": 23 }), "(MirTy.fnPtr 23)"),
+            (
+                serde_json::json!({ "kind": "unsafe_cell", "inner": { "kind": "bool" } }),
+                "(MirTy.unsafeCell MirTy.bool)",
+            ),
+            (
+                serde_json::json!({
+                    "kind": "atomic",
+                    "inner": { "kind": "int", "width": "i32", "signed": false },
+                }),
+                "(MirTy.atomic (MirTy.int IntWidth.i32 false))",
+            ),
         ];
         for (ty, expected) in cases.into_iter().chain(more) {
             assert_eq!(lean_ty(&ty).unwrap(), expected);
@@ -897,7 +908,7 @@ mod tests {
             // One value carrying every field any type kind reads.
             let ty = serde_json::json!({
                 "kind": kind, "width": "i8", "signed": true, "mutability": "shared",
-                "pointee": unit, "elem": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
+                "pointee": unit, "elem": unit, "inner": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
                 "trait_id": 0,
                 "variants": [unit],
                 "discr_width": "i8", "discr_signed": true,

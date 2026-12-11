@@ -762,7 +762,8 @@ private theorem refValid_rec_inv {m : MemoryState} {id : Nat} {defn : MirTy}
     (hAdm : isOwnedDataTyV2 (.recAdt id defn) = true)
     (hLay : layoutOfTyV2 (.recAdt id defn) = some lay)
     (hPos : Nat.blt 0 lay.size = true)
-    (hRef : refValidInMem m .shared (.recAdt id defn) (.ptr pv) = .ok ()) :
+    (hRef : refValidInMem m .shared (.recAdt id defn) (.ptr pv) = .ok ())
+    (hNoCell : tyContainsUnsafeCellOrAtomic (.recAdt id defn) = false := by rfl) :
     ∃ (aid : AllocId) (a : Allocation) (w : Val),
       pv.allocId = some aid ∧
       findAllocation aid m.allocations = some a ∧
@@ -797,6 +798,7 @@ private theorem refValid_rec_inv {m : MemoryState} {id : Nat} {defn : MirTy}
         rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
           !Mutability.beq a.mutability .mut) rfl] at hRef
         try dsimp only at hRef
+        rw [ib_false _ hNoCell] at hRef
         cases hDec : decodeValV2 profileV2TargetEndian defn
             ((a.bytes.drop pv.offsetBytes.toNat).take lay.size) with
         | error k =>

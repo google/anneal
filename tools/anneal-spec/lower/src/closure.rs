@@ -968,6 +968,15 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 .ok_or_else(|| "rec_self type missing `id`".to_string())?;
             Ok(format!(".recSelf {id}"))
         }
+        "unsafe_cell" => {
+            let inner =
+                v.get("inner").ok_or_else(|| "unsafe_cell type missing `inner`".to_string())?;
+            Ok(format!(".unsafeCell ({})", capture_ty_to_lean(inner)?))
+        }
+        "atomic" => {
+            let inner = v.get("inner").ok_or_else(|| "atomic type missing `inner`".to_string())?;
+            Ok(format!(".atomic ({})", capture_ty_to_lean(inner)?))
+        }
         other => Err(format!("unsupported captured MIR type kind `{other}`")),
     }
 }

@@ -194,6 +194,111 @@ fn try_manually_drop_core_call_op<'tcx>(
     Ok(None)
 }
 
+/// Classify sysroot `core::sync::atomic` operations, `core::hint::spin_loop`,
+/// and `core::result::Result::{is_ok, is_err}` into [`ir::CoreCallOp`].
+/// Atomic operations and fences are admitted only under `--concurrent`
+/// (`AliasingMode::ConcurrentV2`).
+fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let Some(path) = core_def_path(tcx, def_id) else {
+        return Ok(None);
+    };
+    let is_concurrent = current_aliasing_mode() == ir::AliasingMode::ConcurrentV2;
+    match path.as_str() {
+        "core::sync::atomic::fence" if is_concurrent && fn_args.is_empty() => {
+            return Ok(Some(ir::CoreCallOp::AtomicFence));
+        }
+        "core::sync::atomic::compiler_fence" if is_concurrent && fn_args.is_empty() => {
+            return Ok(Some(ir::CoreCallOp::AtomicCompilerFence));
+        }
+        "core::hint::spin_loop" if fn_args.is_empty() => {
+            return Ok(Some(ir::CoreCallOp::SpinLoop));
+        }
+        _ => {}
+    }
+    let Some(assoc) = tcx.opt_associated_item(def_id) else {
+        return Ok(None);
+    };
+    let Some(impl_did) = assoc.impl_container(tcx) else {
+        return Ok(None);
+    };
+    if tcx.impl_opt_trait_ref(impl_did).is_some()
+        || !tcx.generics_of(def_id).own_params.is_empty()
+    {
+        return Ok(None);
+    }
+    let raw_self = tcx.type_of(impl_did).instantiate(tcx, fn_args);
+    let self_ty = tcx
+        .try_normalize_erasing_regions(typing_env, raw_self)
+        .unwrap_or_else(|_| raw_self.skip_norm_wip());
+    let ty::Adt(adt, adt_args) = self_ty.kind() else {
+        return Ok(None);
+    };
+    let sym = assoc.name();
+    let name = sym.as_str();
+    if is_concurrent
+        && adt_args.len() == 1
+        && core_def_path(tcx, adt.did()).as_deref() == Some("core::sync::atomic::Atomic")
+    {
+        let inner_raw = adt_args.type_at(0);
+        let inner = ty(tcx, inner_raw)?;
+        if !inner.is_atomic_elem_v2() {
+            return Err(format!("unsupported Atomic element type {inner:?} in `{path}`"));
+        }
+        verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner, "inner")?;
+        verify_v2_layout_matches(tcx, typing_env, &path, self_ty, &inner, "Atomic self")?;
+        let op = match name {
+            "new" => ir::CoreCallOp::AtomicNew { inner },
+            "load" => ir::CoreCallOp::AtomicLoad { inner },
+            "store" => ir::CoreCallOp::AtomicStore { inner },
+            "swap" => ir::CoreCallOp::AtomicSwap { inner },
+            "compare_exchange" => ir::CoreCallOp::AtomicCompareExchange { inner },
+            "compare_exchange_weak" => ir::CoreCallOp::AtomicCompareExchangeWeak { inner },
+            "fetch_add" | "fetch_sub" | "fetch_and" | "fetch_or" | "fetch_xor" | "fetch_max"
+            | "fetch_min" => {
+                if !matches!(inner, ir::Ty::Int(_)) {
+                    return Err(format!(
+                        "unsupported non-integer Atomic RMW `{path}` on {inner:?}"
+                    ));
+                }
+                match name {
+                    "fetch_add" => ir::CoreCallOp::AtomicFetchAdd { inner },
+                    "fetch_sub" => ir::CoreCallOp::AtomicFetchSub { inner },
+                    "fetch_and" => ir::CoreCallOp::AtomicFetchAnd { inner },
+                    "fetch_or" => ir::CoreCallOp::AtomicFetchOr { inner },
+                    "fetch_xor" => ir::CoreCallOp::AtomicFetchXor { inner },
+                    "fetch_max" => ir::CoreCallOp::AtomicFetchMax { inner },
+                    "fetch_min" => ir::CoreCallOp::AtomicFetchMin { inner },
+                    _ => unreachable!(),
+                }
+            }
+            "as_ptr" => ir::CoreCallOp::AtomicAsPtr { inner },
+            "get_mut" => ir::CoreCallOp::AtomicGetMut { inner },
+            "into_inner" => ir::CoreCallOp::AtomicIntoInner { inner },
+            _ => return Ok(None),
+        };
+        return Ok(Some(op));
+    }
+    if adt_args.len() == 2
+        && core_def_path(tcx, adt.did()).as_deref() == Some("core::result::Result")
+        && matches!(name, "is_ok" | "is_err")
+    {
+        let ok_ty = ty(tcx, adt_args.type_at(0))?;
+        let err_ty = ty(tcx, adt_args.type_at(1))?;
+        let op = match name {
+            "is_ok" => ir::CoreCallOp::ResultIsOk { ok_ty, err_ty },
+            "is_err" => ir::CoreCallOp::ResultIsErr { ok_ty, err_ty },
+            _ => unreachable!(),
+        };
+        return Ok(Some(op));
+    }
+    Ok(None)
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -299,6 +404,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<ir::CoreCallOp> {
+    if let Some(op) =
+        try_verify_sysroot_concurrent_or_result_call(tcx, typing_env, def_id, fn_args)?
+    {
+        return Ok(op);
+    }
     if let Some(op) = try_verify_sysroot_default_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
@@ -1385,18 +1495,13 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         | "core::cell::UnsafeCell::<T>::get"
         | "core::cell::UnsafeCell::<T>::raw_get"
         | "core::cell::UnsafeCell::<T>::get_mut"
-        | "core::cell::UnsafeCell::<T>::into_inner"
-        | "core::cell::Cell::<T>::new"
-        | "core::cell::Cell::<T>::as_ptr"
-        | "core::cell::Cell::<T>::get"
-        | "core::cell::Cell::<T>::set"
-        | "core::cell::Cell::<T>::replace"
-        | "core::cell::Cell::<T>::get_mut"
-        | "core::cell::Cell::<T>::into_inner" => {
-            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+        | "core::cell::UnsafeCell::<T>::into_inner" => {
+            if !matches!(
+                current_aliasing_mode(),
+                ir::AliasingMode::TreeBorrowsV3 | ir::AliasingMode::ConcurrentV2
+            ) {
                 return Err(format!(
-                    "`{path}` requires experimental Profile v3 Tree Borrows \
-                     (--experimental-tree-borrows)"
+                    "`{path}` requires `--concurrent` or `--experimental-tree-borrows`"
                 ));
             }
             let inner_raw = fn_args
@@ -1420,6 +1525,32 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 "core::cell::UnsafeCell::<T>::into_inner" => {
                     Ok(ir::CoreCallOp::UnsafeCellIntoInner { inner })
                 }
+                _ => unreachable!(),
+            }
+        }
+        "core::cell::Cell::<T>::new"
+        | "core::cell::Cell::<T>::as_ptr"
+        | "core::cell::Cell::<T>::get"
+        | "core::cell::Cell::<T>::set"
+        | "core::cell::Cell::<T>::replace"
+        | "core::cell::Cell::<T>::get_mut"
+        | "core::cell::Cell::<T>::into_inner" => {
+            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+                return Err(format!(
+                    "`{path}` requires experimental Profile v3 Tree Borrows \
+                     (--experimental-tree-borrows)"
+                ));
+            }
+            let inner_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing inner type argument in {path}"))?;
+            let inner = ty(tcx, inner_raw)?;
+            if !inner.is_sized() {
+                return Err(format!("unsized inner type in `{path}` is unsupported: {inner_raw:?}"));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner, "inner")?;
+            match path.as_str() {
                 "core::cell::Cell::<T>::new" => Ok(ir::CoreCallOp::CellNew { inner }),
                 "core::cell::Cell::<T>::as_ptr" => Ok(ir::CoreCallOp::CellAsPtr { inner }),
                 "core::cell::Cell::<T>::get_mut" => Ok(ir::CoreCallOp::CellGetMut { inner }),

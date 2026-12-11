@@ -1861,6 +1861,27 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | unsafeCellRawGet _
     | unsafeCellGetMut _
     | unsafeCellIntoInner _
+    | atomicNew _
+    | atomicLoad _
+    | atomicStore _
+    | atomicSwap _
+    | atomicCompareExchange _
+    | atomicCompareExchangeWeak _
+    | atomicFetchAdd _
+    | atomicFetchSub _
+    | atomicFetchAnd _
+    | atomicFetchOr _
+    | atomicFetchXor _
+    | atomicFetchMax _
+    | atomicFetchMin _
+    | atomicAsPtr _
+    | atomicGetMut _
+    | atomicIntoInner _
+    | atomicFence
+    | atomicCompilerFence
+    | spinLoop
+    | resultIsOk _ _
+    | resultIsErr _ _
     | cellNew _
     | cellAsPtr _
     | cellGet _

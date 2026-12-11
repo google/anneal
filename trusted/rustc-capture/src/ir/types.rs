@@ -225,6 +225,10 @@ pub struct EnumTy {
     /// `Trusted.MirAst.EnumTy` either way.
     #[serde(skip)]
     pub(super) instance: Option<(String, u32)>,
+    /// Whether this enum is a crate-local definition (`true`) or a modeled
+    /// sysroot fieldless enum such as `core::sync::atomic::Ordering` (`false`).
+    #[serde(skip)]
+    pub(super) local: bool,
 }
 
 impl EnumTy {
@@ -276,7 +280,15 @@ impl EnumTy {
             tag_repr,
             discriminants,
             instance: None,
+            local: true,
         })
+    }
+
+    /// Mark this fieldless enum as a sysroot definition (not crate-local) so
+    /// nominal local-definition collision checks treat its key like a sysroot
+    /// payload enum.
+    pub fn as_sysroot(self) -> Self {
+        Self { local: false, ..self }
     }
 
     /// Mark this crate-local fieldless enum as the instantiation keyed by
@@ -1506,6 +1518,18 @@ pub enum Ty {
     DynTrait { trait_id: u32 },
     /// Symbolic vtable metadata pointer (`Trusted.MirAst.MirTy.dynMetadata`).
     DynMetadata { trait_id: u32 },
+    /// `core::cell::UnsafeCell<T>` under `--concurrent`
+    /// (`Trusted.MirAst.MirTy.unsafeCell`).
+    UnsafeCell {
+        #[serde(serialize_with = "serialize_boxed_ty")]
+        inner: Box<Ty>,
+    },
+    /// `core::sync::atomic::Atomic<T>` under `--concurrent`
+    /// (`Trusted.MirAst.MirTy.atomic`).
+    Atomic {
+        #[serde(serialize_with = "serialize_boxed_ty")]
+        inner: Box<Ty>,
+    },
 }
 
 impl Ty {
@@ -1549,6 +1573,8 @@ impl Ty {
             | Self::RangeFrom { .. }
             | Self::Range { .. } => true,
             Self::Option { elem } => elem.is_retag_noop(),
+            Self::UnsafeCell { inner } => inner.is_retag_noop(),
+            Self::Atomic { .. } => true,
             Self::Ref { .. } | Self::Box { .. } => false,
             // A recursive struct owns a `Box` or `Vec` of itself; `RecSelf`
             // only occurs under one.
@@ -1585,6 +1611,7 @@ impl Ty {
         match self {
             Self::Slice { .. } | Self::Str | Self::DynTrait { .. } | Self::FmtFormatter => false,
             Self::Array { elem, .. } => elem.is_sized(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.is_sized(),
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_sized),
             Self::Union(uty) => uty.fields().iter().all(Self::is_sized),
@@ -1630,6 +1657,33 @@ impl Ty {
         )
     }
 
+    /// Whether this type is an admitted atomic element type (`bool`, primitive
+    /// integer, or raw pointer to a sized-no-ref or Profile v2 data pointee;
+    /// matching `Trusted.MirSemantics.isAtomicElemTyV2`).
+    pub fn is_atomic_elem_v2(&self) -> bool {
+        match self {
+            Self::Bool | Self::Int(_) => true,
+            Self::RawPtr { pointee, .. } => {
+                pointee.is_sized_no_ref() || pointee.is_supported_v2_data()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this type is a provenance-free atomic scalar element (`bool` or
+    /// primitive integer; matching
+    /// `Trusted.MirSemantics.isAtomicDataElemTyV2`).
+    pub fn is_atomic_data_elem_v2(&self) -> bool {
+        matches!(self, Self::Bool | Self::Int(_))
+    }
+
+    /// Whether this type matches the `core::sync::atomic::Ordering` fieldless
+    /// enum (`discriminants == [0, 1, 2, 3, 4]`, mirroring
+    /// `Trusted.MirSemantics.decodeAtomicOrdV2`).
+    pub fn is_atomic_ordering_enum(&self) -> bool {
+        matches!(self, Self::Enum(ety) if ety.discriminants() == [0, 1, 2, 3, 4])
+    }
+
     /// Whether this type belongs to the Profile v2 fixed-size data fragment
     /// (`Trusted.MirSemantics.isSupportedV2DataTy`): scalars, units, C-like
     /// and payload enums (`AdtEnum`), fixed arrays `[T; N]`, and admitted
@@ -1638,6 +1692,8 @@ impl Ty {
         match self {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
+            Self::UnsafeCell { inner } => inner.is_supported_v2_data(),
+            Self::Atomic { inner } => inner.is_atomic_data_elem_v2(),
             Self::OverflowPair(_) => false,
             Self::Union(uty) => {
                 !uty.fields().is_empty() && uty.fields().iter().all(Self::is_supported_v2_data)
@@ -1683,7 +1739,9 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::AdtEnum(_)
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::UnsafeCell { .. }
+            | Self::Atomic { .. } => false,
         }
     }
 
@@ -1732,6 +1790,7 @@ impl Ty {
             // `adtVariantsWfV2`.
             Self::AdtEnum(aty) => Some((aty.layout().size(), aty.layout().align_log2())),
             Self::RecAdt { defn, .. } => defn.v2_layout(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.v2_layout(),
             // An inline recursive occurrence would have infinite layout.
             Self::RecSelf { .. } => None,
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
@@ -1842,7 +1901,9 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::AdtEnum(_)
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::UnsafeCell { .. }
+            | Self::Atomic { .. } => false,
         }
     }
 
@@ -1850,7 +1911,9 @@ impl Ty {
     /// `Trusted.MirSemantics.isSupportedV2PointeeTy`): the union of
     /// [`Self::is_sized_no_ref`] and [`Self::is_supported_v2_data`].
     pub fn is_supported_v2_pointee(&self) -> bool {
-        self.is_sized_no_ref() || self.is_supported_v2_data()
+        self.is_sized_no_ref()
+            || self.is_supported_v2_data()
+            || matches!(self, Self::Atomic { inner } if inner.is_atomic_elem_v2())
     }
 
     /// Whether `self` is a layout-verified, provenance-free, heap-handle-free
@@ -1896,7 +1959,9 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::Union(_)
             | Self::DynTrait { .. }
-            | Self::DynMetadata { .. } => false,
+            | Self::DynMetadata { .. }
+            | Self::UnsafeCell { .. }
+            | Self::Atomic { .. } => false,
         }
     }
 
@@ -1995,6 +2060,8 @@ impl Ty {
                 other => other.is_supported_v2_pointee(),
             },
             Self::Struct(sty) => sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2),
+            Self::UnsafeCell { inner } => inner.is_ptr_or_ref_struct_field_v2(),
+            Self::Atomic { inner } => inner.is_atomic_elem_v2(),
             Self::Array { elem, .. } => {
                 matches!(&**elem, Self::Struct(sty) if sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2))
                     || (elem.is_owned_data() && !elem.has_heap_handle_v2())
@@ -2030,6 +2097,7 @@ impl Ty {
             },
             Self::RecAdt { defn, .. } => defn.is_owned_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_owned_data),
+            Self::UnsafeCell { inner } => inner.is_owned_data(),
             // An array is owned data when its element is
             // (`Trusted.MirSemantics.isOwnedDataTyV2`).
             Self::Array { elem, .. } => elem.is_owned_data(),
@@ -2165,6 +2233,8 @@ impl Ty {
             // never is.
             Self::RecAdt { .. } => self.is_owned_data(),
             Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2(),
+            Self::UnsafeCell { inner } => inner.is_supported_v2_local(),
+            Self::Atomic { inner } => inner.is_atomic_elem_v2(),
             Self::Slice { .. }
             | Self::RecSelf { .. }
             | Self::Str
@@ -2230,7 +2300,9 @@ impl Ty {
             | Self::Option { elem }
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
-            | Self::Range { elem } => elem.needs_drop_v2(),
+            | Self::Range { elem }
+            | Self::UnsafeCell { inner: elem } => elem.needs_drop_v2(),
+            Self::Atomic { .. } => false,
             Self::Bool
             | Self::Char
             | Self::Str
@@ -2274,6 +2346,8 @@ impl Ty {
             Self::Union(uty) => uty.fields().iter().any(Self::has_ref_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_ref_v2),
             Self::RecAdt { defn, .. } => defn.has_ref_v2(),
+            Self::UnsafeCell { inner } => inner.has_ref_v2(),
+            Self::Atomic { .. } => false,
             // A back edge is under a `Box` or `Vec` of its binder, already
             // counted.
             Self::Bool
@@ -2317,6 +2391,7 @@ impl Ty {
             Self::Union(uty) => uty.fields().iter().any(Self::has_raw_ptr_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_raw_ptr_v2),
             Self::RecAdt { defn, .. } => defn.has_raw_ptr_v2(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.has_raw_ptr_v2(),
             // A back edge stands for its enclosing binder, whose `defn` is
             // scanned by the `RecAdt` arm.
             Self::Bool
@@ -2349,6 +2424,7 @@ impl Ty {
             Self::Ref { pointee, .. } => matches!(pointee.as_ref(), Self::Ref { .. }),
             Self::Tuple { fields } => fields.iter().any(Self::has_nested_ref_v2),
             Self::Option { elem } => elem.has_nested_ref_v2(),
+            Self::UnsafeCell { inner } => inner.has_nested_ref_v2(),
             _ => false,
         }
     }
@@ -2404,6 +2480,7 @@ impl Ty {
             Self::Union(uty) => uty.fields().iter().any(Self::has_heap_handle_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_v2),
             Self::RecAdt { defn, .. } => defn.has_heap_handle_v2(),
+            Self::UnsafeCell { inner } => inner.has_heap_handle_v2(),
             _ => false,
         }
     }
@@ -2427,6 +2504,7 @@ impl Ty {
             Self::Union(uty) => uty.fields().iter().any(Self::has_raw_ptr_tb),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_raw_ptr_tb),
             Self::RecAdt { defn, .. } => defn.has_raw_ptr_tb(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.has_raw_ptr_tb(),
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -2468,6 +2546,8 @@ impl Ty {
             Self::Union(uty) => uty.fields().iter().any(Self::has_heap_handle_tb),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_tb),
             Self::RecAdt { defn, .. } => defn.has_heap_handle_tb(),
+            Self::UnsafeCell { inner } => inner.has_heap_handle_tb(),
+            Self::Atomic { .. } => false,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -2509,6 +2589,7 @@ impl Ty {
             | Self::Range { elem }
             | Self::Option { elem } => elem.has_dyn_v2(),
             Self::RecAdt { defn, .. } => defn.has_dyn_v2(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.has_dyn_v2(),
             Self::Bool
             | Self::Char
             | Self::Str
@@ -2565,7 +2646,9 @@ impl Ty {
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
             | Self::Range { elem }
-            | Self::Option { elem } => elem.collect_dyn_trait_ids(out),
+            | Self::Option { elem }
+            | Self::UnsafeCell { inner: elem }
+            | Self::Atomic { inner: elem } => elem.collect_dyn_trait_ids(out),
             Self::RecAdt { defn, .. } => defn.collect_dyn_trait_ids(out),
             Self::Bool
             | Self::Char
@@ -2618,6 +2701,7 @@ impl Ty {
             Self::Union(uty) => uty.fields().iter().any(Self::is_inhabited_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::is_inhabited_v2),
             Self::RecAdt { defn, .. } => defn.is_inhabited_v2(),
+            Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.is_inhabited_v2(),
             Self::Ref { mutability, pointee } => match &**pointee {
                 Self::Slice { .. } | Self::Str | Self::DynTrait { .. } => true,
                 Self::FmtFormatter => *mutability == Mutability::Mut,
@@ -2673,7 +2757,9 @@ impl Ty {
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
             | Self::FnDef { .. }
-            | Self::FnPtr { .. } => true,
+            | Self::FnPtr { .. }
+            | Self::UnsafeCell { .. }
+            | Self::Atomic { .. } => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -2696,9 +2782,10 @@ impl Ty {
                 Some((_, def)) => {
                     out.insert(*def);
                 }
-                None => {
+                None if ety.local => {
                     out.insert(ety.id());
                 }
+                None => {}
             },
             Self::AdtEnum(aty) => match &aty.instance {
                 Some((_, def)) => {
@@ -2719,7 +2806,7 @@ impl Ty {
     /// `Result<T, E>`.
     pub fn collect_keyed_enums(&self, out: &mut Vec<KeyedEnum>) {
         self.for_each_nested(&mut |ty| match ty {
-            Self::Enum(ety) if ety.instance.is_some() => {
+            Self::Enum(ety) if ety.instance.is_some() || !ety.local => {
                 out.push(KeyedEnum::Fieldless(ety.clone()));
             }
             Self::AdtEnum(aty) if aty.instance.is_some() || !aty.local => {
@@ -2763,7 +2850,9 @@ impl Ty {
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
             | Self::Range { elem }
-            | Self::Option { elem } => elem.rec_ty_wf(scope),
+            | Self::Option { elem }
+            | Self::UnsafeCell { inner: elem }
+            | Self::Atomic { inner: elem } => elem.rec_ty_wf(scope),
             Self::Bool
             | Self::Char
             | Self::Str
@@ -2807,6 +2896,8 @@ impl Ty {
             Self::RangeFrom { elem } => Self::RangeFrom { elem: sub(elem) },
             Self::Range { elem } => Self::Range { elem: sub(elem) },
             Self::Option { elem } => Self::Option { elem: sub(elem) },
+            Self::UnsafeCell { inner } => Self::UnsafeCell { inner: sub(inner) },
+            Self::Atomic { inner } => Self::Atomic { inner: sub(inner) },
             Self::Struct(sty) => Self::Struct(StructTy {
                 layout: sty.layout.clone(),
                 fields: sty.fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
@@ -2948,7 +3039,9 @@ impl Ty {
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
             | Self::Range { elem }
-            | Self::Option { elem } => elem.walk_rec_admit(scope, defs, plain),
+            | Self::Option { elem }
+            | Self::UnsafeCell { inner: elem }
+            | Self::Atomic { inner: elem } => elem.walk_rec_admit(scope, defs, plain),
             Self::Bool
             | Self::Char
             | Self::Str
@@ -3066,7 +3159,9 @@ impl Ty {
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
             | Self::Range { elem }
-            | Self::Option { elem } => {
+            | Self::Option { elem }
+            | Self::UnsafeCell { inner: elem }
+            | Self::Atomic { inner: elem } => {
                 elem.for_each_nested(f);
             }
             Self::RecAdt { defn, .. } => {
@@ -3120,7 +3215,9 @@ impl Ty {
             | Self::RangeFrom { elem }
             | Self::Range { elem }
             | Self::Option { elem }
-            | Self::Vec { elem } => 1 + elem.ast_nodes(),
+            | Self::Vec { elem }
+            | Self::UnsafeCell { inner: elem }
+            | Self::Atomic { inner: elem } => 1 + elem.ast_nodes(),
             Self::Struct(st) => {
                 1 + st.fields().len() + st.fields().iter().map(Self::ast_nodes).sum::<usize>()
             }
@@ -3764,7 +3861,9 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             | Ty::Range { .. }
             | Ty::Option { .. }
             | Ty::DynTrait { .. }
-            | Ty::DynMetadata { .. },
+            | Ty::DynMetadata { .. }
+            | Ty::UnsafeCell { .. }
+            | Ty::Atomic { .. },
             _,
         ) => Err(format!("constants of compound/pointer type {ty:?} are unsupported")),
         (Ty::Enum(ety), lit) => match (ety.tag_repr, lit) {

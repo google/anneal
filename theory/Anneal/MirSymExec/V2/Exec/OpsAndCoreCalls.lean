@@ -437,6 +437,13 @@ matching `projectValFieldV2`. -/
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
   | .unsafeCellGetMut _ | .unsafeCellIntoInner _
+  | .atomicNew _ | .atomicLoad _ | .atomicStore _ | .atomicSwap _
+  | .atomicCompareExchange _ | .atomicCompareExchangeWeak _
+  | .atomicFetchAdd _ | .atomicFetchSub _ | .atomicFetchAnd _
+  | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
+  | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
+  | .atomicFence | .atomicCompilerFence | .spinLoop
+  | .resultIsOk _ _ | .resultIsErr _ _
   | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
   | .cellReplace _ | .cellGetMut _ | .cellIntoInner _ => none
 
@@ -469,7 +476,7 @@ matching `projectValFieldV2`. -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnPtr _ =>
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnPtr _ | .unsafeCell _ | .atomic _ =>
       match evalConstLit c.ty .zeroSized with
       | .ok v => some v
       | .error _ => none

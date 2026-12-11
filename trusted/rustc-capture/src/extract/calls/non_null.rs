@@ -50,7 +50,7 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
 use crate::extract::Result;
 use crate::extract::atomic::raw_ptr_pointee_ty;
-use crate::extract::types::ty_in;
+use crate::extract::types::{current_aliasing_mode, ty_in};
 use crate::ir;
 pub(crate) use crate::mir_shared::check_non_null_rvalue;
 
@@ -86,10 +86,12 @@ fn non_null_as_mut_ptr<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::T
     if !adt.repr().transparent() {
         return Err(format!("NonNull is not #[repr(transparent)]: {t:?}"));
     }
-    let model = ir::Ty::RawPtr {
-        mutability: ir::Mutability::Mut,
-        pointee: Box::new(raw_ptr_pointee_ty(tcx, pointee, &mut Vec::new())?),
+    let pointee_ty = if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 {
+        ty_in(tcx, pointee, &mut Vec::new())?
+    } else {
+        raw_ptr_pointee_ty(tcx, pointee, &mut Vec::new())?
     };
+    let model = ir::Ty::RawPtr { mutability: ir::Mutability::Mut, pointee: Box::new(pointee_ty) };
     let Some((size, align_log2)) = model.v2_layout() else {
         return Err(format!("{t:?} lowers to {model:?}, which lacks a Profile v2 layout"));
     };

@@ -84,7 +84,7 @@ private noncomputable def isIntMirTy : MirTy → Bool
   | .bool | .unit | .never | .char | .str | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
   | .unsupported => false
 
 private noncomputable def isStrTy : MirTy → Bool
@@ -92,7 +92,7 @@ private noncomputable def isStrTy : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .ref _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
   | .unsupported => false
 
 private noncomputable def isSharedIntRef : MirTy → Bool
@@ -101,7 +101,7 @@ private noncomputable def isSharedIntRef : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
   | .unsupported => false
 
 private noncomputable def isSharedStrRef : MirTy → Bool
@@ -110,7 +110,7 @@ private noncomputable def isSharedStrRef : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
   | .unsupported => false
 
 private noncomputable def isRefOrStrTy : MirTy → Bool
@@ -119,14 +119,14 @@ private noncomputable def isRefOrStrTy : MirTy → Bool
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ => false
+  | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
 
 private noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .ref _ _ | .rangeTo _ | .rangeFrom _
   | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _
+  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
   | .unsupported => false
 
 private noncomputable def isPtrOrSliceVal : Val → Bool
@@ -160,7 +160,18 @@ private noncomputable def isDynTraitTy : MirTy → Bool
   | .simd _ _ _ | .fmtFormatter
   | .union_ _ _
   | .fnDef _
-  | .fnPtr _ => false
+  | .fnPtr _
+  | .unsafeCell _
+  | .atomic _ => false
+
+private noncomputable def isDirectCellOrAtomic : MirTy → Bool
+  | .unsafeCell _ | .atomic _ => true
+  | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
+  | .ordering | .enum _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str
+  | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
+  | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
+  | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ | .unsupported
+  | .simd _ _ _ | .fmtFormatter | .union_ _ _ | .fnDef _ | .fnPtr _ => false
 
 private theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
@@ -244,21 +255,30 @@ private noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
       else match optAlloc with
         | none => .error .undefined
         | some a =>
-          match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
-              len.toNat with
-          | .error k => .error k
-          | .ok () =>
-            if !tyHasHeapHandleV2 elem then .ok ()
-            else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+          if tyContainsUnsafeCellOrAtomic elem then
+            if isDirectCellOrAtomic elem then .ok ()
+            else
+              refChunksValidWith
+                (refPointeeBytesValidV2 m isMut [a.allocId] elem)
+                lay.size len.toNat
+                ((a.bytes.drop p.offsetBytes.toNat).take
+                  (len.toNat * lay.size))
+          else
+            match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
                 len.toNat with
-              | .error k => .error k
-              | .ok vs =>
-                match recAllValsV2
-                    (fun vis v => recOwnedValidAtV2 m isMut
-                      (m.allocations.length + 2) vis elem v)
-                    [a.allocId] vs with
-                | .ok _ => .ok ()
+            | .error k => .error k
+            | .ok () =>
+              if !tyHasHeapHandleV2 elem then .ok ()
+              else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+                  len.toNat with
                 | .error k => .error k
+                | .ok vs =>
+                  match recAllValsV2
+                      (fun vis v => recOwnedValidAtV2 m isMut
+                        (m.allocations.length + 2) vis elem v)
+                      [a.allocId] vs with
+                  | .ok _ => .ok ()
+                  | .error k => .error k
 
 private noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
@@ -274,6 +294,8 @@ private noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
           .error .undefined
         else if !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
           .error .undefined
+        else if tyContainsUnsafeCellOrAtomic pointee then
+          refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [] pointee []
         else match decodeValV2 profileV2TargetEndian pointee [] with
           | .ok (some decVal) =>
             ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal
@@ -291,11 +313,15 @@ private noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
             .error .undefined
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
-            match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
-            | .ok none => .error .undefined
-            | .error k => .error k
+            if tyContainsUnsafeCellOrAtomic pointee then
+              refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [aid]
+                pointee sliceBytes
+            else
+              match decodeValV2 profileV2TargetEndian pointee sliceBytes with
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
+              | .ok none => .error .undefined
+              | .error k => .error k
 
 private noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
@@ -388,7 +414,7 @@ private theorem eq_fmtFormatter_of_beq {t : MirTy} :
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _ | union_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | unsafeCell _ | atomic _ | unsupported =>
     exact Function.comp False.elim bool_false_ne_true
 
 private theorem refValidInMem_ptr_eq (m : MemoryState) (reqMut : Mutability)
@@ -563,7 +589,7 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
     (h : refsValidInMem mem (.ref reqMut pt) v = true) :
     refsStayInCallerMem cm (.ref reqMut pt) v = true := by
   have hOk : refValidInMem mem reqMut pt v = .ok () := by
-    unfold refsValidInMem at h
+    rw [Trusted.MirSemantics.refsValidInMem.eq_1] at h
     cases hR : refValidInMem mem reqMut pt v with
     | ok u => cases u; rfl
     | error _ => rw [hR] at h; cases h
@@ -816,7 +842,7 @@ tuple, struct, `Option`, array, or `adtEnum` variant traversed by
     | .struct_ _ ts => mirTyListAll (tyHasNoRefV2Go fuel) ts
     | .recAdt _ _ => true
     | .recSelf _ => true
-    | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ => true
+    | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => true
     | .adtEnum _ ts => mirTyListAll (tyHasNoRefV2Go fuel) ts
     | .dynTrait _ => true
     | .dynMetadata _ => true
@@ -859,7 +885,7 @@ private theorem refAllocIds_nil_of_noRefGo :
     cases ty with
     | bool | int _ _ | unit | never | char | ordering | enum _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases v <;> rfl
+    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases v <;> rfl
     | ref _ _ => cases hN
     | tuple ts =>
       cases v with
@@ -945,7 +971,7 @@ inside `ty` is validated by `refsValidInMem`. -/
     | .struct_ _ ts => mirTyListAll (refsTrackedByValidV2Go fuel) ts
     | .recAdt _ _ => true
     | .recSelf _ => true
-    | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ => true
+    | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => true
     | .adtEnum l ts =>
       if isRefEnumTyV2 (.adtEnum l ts) then mirTyListAll (refsTrackedByValidV2Go fuel) ts
       else mirTyListAll (tyHasNoRefV2Go fuel) ts
@@ -1010,7 +1036,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
     cases ty with
     | bool | int _ _ | unit | never | char | ordering | enum _
     | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases v <;> rfl
+    | range _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases v <;> rfl
     | ref reqMut pt =>
       exact refsStay_of_refValid_callerScope hScope reqMut pt v hV
     | tuple ts =>
@@ -1031,7 +1057,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | array vs =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        unfold refsValidInMem at hV
+        dsimp only [refsValidInMem] at hV
         cases hH : tyHasHeapHandleV2 elem with
         | true =>
           rw [hH, ite_bool_true rfl] at hTr
@@ -1041,7 +1067,6 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           rw [hNil]; rfl
         | false =>
           rw [hH, ite_bool_false rfl] at hTr hV
-          dsimp only at hV
           have hArr : ∀ xs : List Val,
               refsValidInMemArray mem elem xs = true →
               (refAllocIdsArray elem xs).all
@@ -1082,7 +1107,6 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | adtVal i p =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        unfold refsValidInMem at hV
         cases hRE : isRefEnumTyV2 (.adtEnum l ts) with
         | false =>
           rw [hRE, ite_bool_false rfl] at hTr
@@ -1091,10 +1115,11 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           unfold refsStayInCallerMem
           rw [hNil]; rfl
         | true =>
-          rw [hRE, ite_bool_true rfl] at hTr hV
+          rw [hRE, ite_bool_true rfl] at hTr
           cases p with
           | tuple pvs =>
-            dsimp only at hV
+            dsimp only [refsValidInMem] at hV
+            rw [hRE, ite_bool_true rfl] at hV
             cases hG : Trusted.MirSemantics.getElem? ts i with
             | none => rw [hG] at hV; cases hV
             | some t =>
@@ -1113,12 +1138,15 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
               | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-              | option _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _
+              | option _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
               | unsupported => cases hV
           | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
           | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _
           | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _
-          | vec _ _ _ | adtVal _ _ | bytes _ => cases hV
+          | vec _ _ _ | adtVal _ _ | bytes _ =>
+            dsimp only [refsValidInMem] at hV
+            rw [hRE, ite_bool_true rfl] at hV
+            cases hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
       | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _
@@ -1489,12 +1517,12 @@ initialized values (`0` `_sparseCasesOn`). -/
       | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
       | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
       | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-      | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ =>
+      | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ =>
         .error .unsupported
     | .bool | .int _ _ | .unit | .never | .char | .str
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
     | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-    | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ => .error .unsupported
+    | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => .error .unsupported
   match res with
   | .ok (dVal, _, _) => some dVal
   | .error _ => none

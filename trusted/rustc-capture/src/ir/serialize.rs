@@ -320,11 +320,22 @@ impl Program {
         if aliasing_mode == AliasingMode::NoAliasingV2
             && let Some(body) = bodies
                 .iter()
+                .find(|b| b.aliasing_mode != AliasingMode::NoAliasingV2)
+        {
+            return Err(format!(
+                "body `{}` was validated under {:?} and cannot be included in a \
+                 NoAliasingV2 (mirProfileVersion = 2) program",
+                body.identity, body.aliasing_mode
+            ));
+        }
+        if aliasing_mode == AliasingMode::ConcurrentV2
+            && let Some(body) = bodies
+                .iter()
                 .find(|b| b.aliasing_mode == AliasingMode::TreeBorrowsV3)
         {
             return Err(format!(
                 "body `{}` was validated under TreeBorrowsV3 and cannot be included in a \
-                 NoAliasingV2 (mirProfileVersion = 2) program",
+                 ConcurrentV2 (mirProfileVersion = 2) program",
                 body.identity
             ));
         }
@@ -577,7 +588,7 @@ impl Program {
             || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
         let mir_profile_version = if aliasing_mode == AliasingMode::TreeBorrowsV3 {
             3
-        } else if uses_profile_v2 {
+        } else if aliasing_mode == AliasingMode::ConcurrentV2 || uses_profile_v2 {
             2
         } else {
             1
@@ -739,6 +750,12 @@ pub struct Configuration {
     /// keep their exact manifest bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub experimental_tree_borrows: bool,
+    /// True only when `--concurrent` was explicitly passed to
+    /// `anneal-rustc-capture` to admit `UnsafeCell<T>`, `Atomic<T>`,
+    /// `Ordering`, and confined raw pointers under Profile v2. Omitted when
+    /// false so default captures keep their exact manifest bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub concurrent: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -888,6 +905,8 @@ impl Manifest {
         }
         let aliasing_mode = if self.program.mir_profile_version == 3 {
             AliasingMode::TreeBorrowsV3
+        } else if self.configuration.concurrent {
+            AliasingMode::ConcurrentV2
         } else {
             AliasingMode::NoAliasingV2
         };

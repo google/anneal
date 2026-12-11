@@ -2394,7 +2394,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
-              | .cellGetMut _ | .fmtWriteStr =>
+              | .cellGetMut _ | .fmtWriteStr
+              | .atomicLoad _ | .atomicStore _ | .atomicSwap _
+              | .atomicCompareExchange _ | .atomicCompareExchangeWeak _
+              | .atomicFetchAdd _ | .atomicFetchSub _ | .atomicFetchAnd _
+              | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
+              | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _
@@ -2413,6 +2418,9 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .manuallyDropNew _ | .manuallyDropIntoInner _
               | .unsafeCellNew _ | .unsafeCellIntoInner _
               | .cellNew _ | .cellIntoInner _
+              | .atomicNew _ | .atomicIntoInner _
+              | .atomicFence | .atomicCompilerFence | .spinLoop
+              | .resultIsOk _ _ | .resultIsErr _ _
               | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
