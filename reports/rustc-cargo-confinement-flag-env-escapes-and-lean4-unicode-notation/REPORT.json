@@ -1,0 +1,66 @@
+{
+  "topics": [
+    "cargo/build-scripts",
+    "cargo/config",
+    "rustc/flags",
+    "rustc/mir",
+    "rustc/proc-macros",
+    "security/confinement",
+    "systems/landlock",
+    "lean/elaboration",
+    "lean/unicode"
+  ],
+  "subjects": [
+    {
+      "name": "rustc and cargo 1.100.0 (stable)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "version": "1.100.0",
+        "host": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "rustc and cargo 1.102.0-nightly",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly",
+        "host": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Lean 4 v4.35.0",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "4.35.0",
+        "host": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "GCC 15.2.0 (Debian 15.2.0-17)",
+      "identity": {
+        "package": "gcc",
+        "version": "15.2.0-17",
+        "host": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "zerocopy and zerocopy-derive 0.8.66",
+      "identity": {
+        "repository": "google/zerocopy",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "Linux kernel Landlock ABI 9 and seccomp-bpf",
+      "identity": {
+        "kernel": "7.1.6",
+        "landlock_abi": "9",
+        "architecture": "x86_64"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
