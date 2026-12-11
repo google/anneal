@@ -24,13 +24,23 @@ ANNEAL_ROOT = CI_DIR.parent
 
 class V2CoverageManifestTests(unittest.TestCase):
     def _seed_stub_validation_trees(self, root: Path) -> None:
-        """Seed minimal stub correspondence/ and Tier B fixtures/ trees."""
+        """Seed live correspondence/ modules plus synthetic stub & Tier B trees."""
         shutil.copytree(
             ANNEAL_ROOT / v2cov.REL_TIER_B_FIXTURES_DIR,
             root / v2cov.REL_TIER_B_FIXTURES_DIR,
         )
+        # Copy live Profile v2 correspondence modules so `CORRESPONDED_V2`
+        # fragments copied from `ANNEAL_ROOT / v2cov.REL_V2_DIR` resolve against
+        # their real theorem declarations without drifting when new items land.
+        shutil.copytree(
+            ANNEAL_ROOT / v2cov.REL_CORRESPONDENCE_DIR / "Anneal/MirCorrespondence",
+            root / "correspondence/Anneal/MirCorrespondence",
+        )
+        shutil.copy2(
+            ANNEAL_ROOT / v2cov.REL_CORRESPONDENCE_DIR / "Anneal/MirCorrespondenceProof.lean",
+            root / "correspondence/Anneal/MirCorrespondenceProof.lean",
+        )
         corr_dir = root / "correspondence/Anneal/MirCorrespondence"
-        corr_dir.mkdir(parents=True)
         (corr_dir / "ProfileV2Stub.lean").write_text(
             "namespace Anneal.MirCorrespondence\n"
             "mutual\n"
@@ -39,19 +49,6 @@ class V2CoverageManifestTests(unittest.TestCase):
             "section\n"
             "  def helperB : Nat := 1\n"
             "end\n"
-            "theorem V2_C6_danglingLocalRef_lockstep :\n"
-            "    ReachesResultV2 p q (.fault .undefined) ∧\n"
-            "    RefReachesOutcomeV2 rp q ms .ub := by trivial\n"
-            "theorem profileV2CanaryDomain_safetyRefinement :\n"
-            "    SafetyRefinementV2On ProfileV2CanaryDomain encodeProg where\n"
-            "theorem V2_C4a_entryMisalign_lockstep :\n"
-            "    ReachesResultV2 p q (.fault .undefined) ∧\n"
-            "    RefReachesOutcomeV2 rp q ms .ub := by trivial\n"
-            "theorem profileV2ExtendedDomain_safetyRefinement :\n"
-            "    SafetyRefinementV2On ProfileV2ExtendedDomain encodeProg where\n"
-            "theorem V2_C3_selfPtrMetadata_lockstep :\n"
-            "    WellFormedV2 p q ∧ BehaviorV2 p q out ∧\n"
-            "    RefWellFormedV2 rp q ∧ RefBehaviorV2 rp q out := by trivial\n"
             "theorem op_general_universal_refinement :\n"
             "    SafetyRefinementV2On OpGeneralDomain encodeProg where\n"
             "theorem after_mutual_witness : True := trivial\n"
