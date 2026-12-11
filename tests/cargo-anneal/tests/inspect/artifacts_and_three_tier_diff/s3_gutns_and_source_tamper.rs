@@ -263,3 +263,6 @@ fn s3_gutns_stage_horizon_axioms_and_qualifiers_diff() {
         assert!(cs.iter().any(|c| c["tier"] == "tier_a" && c["field"] == f), "{k}");
     }
 }
+
+#[path = "s3_gutns_and_source_tamper/strict_json_and_cursor_edges.rs"]
+mod strict_json_and_cursor_edges;
