@@ -110859,6 +110859,55 @@
         "verification"
       ]
     },
+    "rustc-expndata-origin-rpath-relocation-and-rust-toolchain-traps": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "commit": "739adecd444342128b4ef32cbbd8352856cb1651",
+            "repository": "rust-lang/rust",
+            "toolchain": "nightly-2026-11-25-x86_64-unknown-linux-gnu",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc and rustc_private"
+        },
+        {
+          "identity": {
+            "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+            "repository": "rust-lang/rust",
+            "toolchain": "1.100.0-x86_64-unknown-linux-gnu",
+            "version": "1.100.0"
+          },
+          "name": "rustc stable toolchain"
+        },
+        {
+          "identity": {
+            "commit": "edbc831ce",
+            "repository": "rust-lang/rustup",
+            "version": "1.29.3"
+          },
+          "name": "rustup proxy launcher"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy crate"
+        }
+      ],
+      "topics": [
+        "rustc",
+        "rustc/hygiene",
+        "rustc/rustc-private",
+        "rustc/linking",
+        "tooling/rustup",
+        "security/build-isolation",
+        "verification/statement-origin",
+        "zerocopy"
+      ]
+    },
     "rustc-external-cli-json-and-backend-interface-contract": {
       "observed_at": "2026-11-13",
       "subjects": [
@@ -143675,6 +143724,51 @@
         "zerocopy/intrinsics",
         "zerocopy/soundness-policy",
         "rust/calling-conventions"
+      ]
+    },
+    "zerocopy-vendor-config-reftable-and-offline-tcb-audit": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy workspace"
+        },
+        {
+          "identity": {
+            "commit": "3acc79c0c841844675bc53a605922dbfc441e750",
+            "repository": "rust-lang/cargo",
+            "version": "1.100.0"
+          },
+          "name": "cargo stable"
+        },
+        {
+          "identity": {
+            "commit": "ae8f06eb41b8c4a534d0f287f45ead73",
+            "repository": "rust-lang/cargo",
+            "version": "1.102.0-nightly"
+          },
+          "name": "cargo nightly"
+        },
+        {
+          "identity": {
+            "repository": "git/git",
+            "version": "2.56.1"
+          },
+          "name": "git CLI (files vs reftable refStorage)"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/config",
+        "cargo/packaging",
+        "vcs/git",
+        "security/supply-chain",
+        "verification/tcb",
+        "zerocopy"
       ]
     },
     "zeroize-volatile-erasure-dse-survival-and-typestate-crypto-handshake-machines": {

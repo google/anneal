@@ -1,0 +1,45 @@
+{
+  "observed_at": "2026-12-11",
+  "subjects": [
+    {
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      },
+      "name": "zerocopy workspace"
+    },
+    {
+      "identity": {
+        "commit": "3acc79c0c841844675bc53a605922dbfc441e750",
+        "repository": "rust-lang/cargo",
+        "version": "1.100.0"
+      },
+      "name": "cargo stable"
+    },
+    {
+      "identity": {
+        "commit": "ae8f06eb41b8c4a534d0f287f45ead73",
+        "repository": "rust-lang/cargo",
+        "version": "1.102.0-nightly"
+      },
+      "name": "cargo nightly"
+    },
+    {
+      "identity": {
+        "repository": "git/git",
+        "version": "2.56.1"
+      },
+      "name": "git CLI (files vs reftable refStorage)"
+    }
+  ],
+  "topics": [
+    "cargo",
+    "cargo/config",
+    "cargo/packaging",
+    "vcs/git",
+    "security/supply-chain",
+    "verification/tcb",
+    "zerocopy"
+  ]
+}
