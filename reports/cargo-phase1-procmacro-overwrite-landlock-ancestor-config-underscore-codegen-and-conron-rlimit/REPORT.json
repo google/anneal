@@ -1,0 +1,49 @@
+{
+  "topics": [
+    "cargo/build-dir",
+    "cargo/build-scripts",
+    "cargo/config",
+    "rustc/proc-macros",
+    "rustc/codegen",
+    "systems/linux-sandboxing",
+    "lean/external-checkers",
+    "lean/unicode-security",
+    "security/isolation",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Cargo 1.102.0-nightly and rustc 1.102.0-nightly",
+      "identity": {
+        "cargo_version": "1.102.0-nightly (c07ac2c4d 2026-11-06)",
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "google/zerocopy 0.8.66",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdb",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "con-ron external Lean 4 checker (bundled in Lean v4.35.0 toolchain)",
+      "identity": {
+        "artifact": "con-ron",
+        "sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec",
+        "toolchain_version": "leanprover/lean4:v4.35.0"
+      }
+    },
+    {
+      "name": "Linux 7.1.6 kernel (Landlock ABI 9)",
+      "identity": {
+        "arch": "x86_64",
+        "kernel_release": "7.1.6"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
