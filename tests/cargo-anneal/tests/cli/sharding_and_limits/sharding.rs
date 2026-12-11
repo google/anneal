@@ -249,3 +249,7 @@ fn capture_shards_manifest_validation_rejects_malformed_inputs() {
     bad_cov["shards"][1]["global_def_id_range"] = serde_json::json!([1, 2]);
     run_case(bad_cov, "shards cover 3 bodies");
 }
+
+#[cfg(unix)]
+#[path = "sharding/plan_and_manifest_edges.rs"]
+mod plan_and_manifest_edges;
