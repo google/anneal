@@ -26594,6 +26594,42 @@
         "security/supply-chain"
       ]
     },
+    "cargo-codegen-backend-procmacro-atexit-linkarg-rsp-and-container-bwrap-escapes": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cd",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc and Cargo 1.102.0-nightly"
+        },
+        {
+          "identity": {
+            "repository": "containers/bubblewrap",
+            "version": "0.12.0"
+          },
+          "name": "bubblewrap"
+        },
+        {
+          "identity": {
+            "kernel_version": "7.1.6",
+            "os": "Linux x86_64",
+            "runtime": "rootless podman (crun)"
+          },
+          "name": "Linux kernel confinement (x86_64) and rootless Podman/crun"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "rustc",
+        "rust/proc-macros",
+        "security/isolation",
+        "security/adversarial-testing",
+        "systems/linux"
+      ]
+    },
     "cargo-cross-toolchain-parity-fd-inheritance-and-policy-channel-security": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -68448,6 +68484,27 @@
         "verification/soundness",
         "security/adversarial-testing",
         "anneal"
+      ]
+    },
+    "lean4-v435-gmp-nat-primitive-shadowing-and-set-option-cli-override": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0 C++ kernel and elaborator"
+        }
+      ],
+      "topics": [
+        "lean",
+        "lean/kernel",
+        "lean/export-format",
+        "verification/soundness",
+        "verification/kernel-checking",
+        "security/adversarial-testing"
       ]
     },
     "lean4-v435-init-prelude-execution-surface-olean-mmap-safety-and-mode-b-isolation": {

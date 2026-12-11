@@ -1,0 +1,36 @@
+{
+  "topics": [
+    "cargo",
+    "rustc",
+    "rust/proc-macros",
+    "security/isolation",
+    "security/adversarial-testing",
+    "systems/linux"
+  ],
+  "subjects": [
+    {
+      "name": "rustc and Cargo 1.102.0-nightly",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cd",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "bubblewrap",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0"
+      }
+    },
+    {
+      "name": "Linux kernel confinement (x86_64) and rootless Podman/crun",
+      "identity": {
+        "os": "Linux x86_64",
+        "kernel_version": "7.1.6",
+        "runtime": "rootless podman (crun)"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
