@@ -1,0 +1,61 @@
+{
+  "topics": [
+    "lean",
+    "lean/unicode-security",
+    "lean/elaboration-surface",
+    "lean/modules",
+    "lake/execution-surfaces",
+    "verification/reproducibility"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 toolchain (lean, lake, leanexport 3.1.0, Init)",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0",
+        "lake_version": "5.0.0-src+eb6cafb",
+        "leanexport_version": "3.1.0"
+      }
+    },
+    {
+      "name": "Unicode Security Mechanisms confusables table (UTS #39)",
+      "identity": {
+        "specification": "Unicode Technical Standard #39",
+        "version": "18.0.0",
+        "url": "https://www.unicode.org/Public/security/18.0.0/confusables.txt",
+        "sha256": "6ed3ee967c9dfdf6677d563c9985182fbc50a2efb7d6059cd57b2e2ce18f5b92"
+      }
+    },
+    {
+      "name": "zerocopy Lean specification corpus",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+      }
+    },
+    {
+      "name": "Anneal Lean specification and Trusted/MirSemantics corpus",
+      "identity": {
+        "repository": "google/anneal",
+        "revision": "f0489d845663878455604fc70e83fcebf484de7a"
+      }
+    },
+    {
+      "name": "con-ron external kernel checker",
+      "identity": {
+        "artifact": "con-ron (x86_64-unknown-linux-gnu, Lean v4.35.0 bundle)",
+        "sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec"
+      }
+    },
+    {
+      "name": "nanoda_bin external kernel checker",
+      "identity": {
+        "artifact": "nanoda_bin (x86_64-unknown-linux-gnu, Lean v4.35.0 bundle)",
+        "version": "0.4.19",
+        "sha256": "cbf13950fc4a48f635a0beceeb5ed32dd82568b870cfd081b6391c1f2cf02ba5"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

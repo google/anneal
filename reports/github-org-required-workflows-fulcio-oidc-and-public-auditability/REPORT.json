@@ -1,0 +1,102 @@
+{
+  "topics": [
+    "security",
+    "security/oidc",
+    "security/ci",
+    "vcs/github-rulesets",
+    "tooling/ci",
+    "cargo"
+  ],
+  "subjects": [
+    {
+      "name": "Sigstore Fulcio",
+      "identity": {
+        "repository": "sigstore/fulcio",
+        "revision": "1f2ca20735273e08fa82da1b88029cdc1733d88d"
+      }
+    },
+    {
+      "name": "GitHub Documentation and REST OpenAPI Schemas",
+      "identity": {
+        "repository": "github/docs",
+        "revision": "1d14ee3a9eb837e32617908bc225ef671738a139",
+        "api_schemas": "fpt-2026-03-10, ghec-2026-03-10"
+      }
+    },
+    {
+      "name": "GitHub Linguist",
+      "identity": {
+        "repository": "github-linguist/linguist",
+        "revision": "ebda35ed17a8c60935e25f0a9845507b1417e479"
+      }
+    },
+    {
+      "name": "slsa-verifier v2.7.1 Cross-Repo Reusable-Workflow Provenance Certificate",
+      "identity": {
+        "repository": "slsa-framework/slsa-verifier",
+        "revision": "ea584f4502babc6f60d9bc799dbbb13c1caa9ee6",
+        "version": "v2.7.1",
+        "artifact": "slsa-verifier-linux-amd64.intoto.jsonl",
+        "sha256": "b567f5ed9a08d0cbddffc169c4ad2d4101abc6b29f9a4c81893a801e432df1f4"
+      }
+    },
+    {
+      "name": "uv 0.13.14 Release Attestation and crates.io Version",
+      "identity": {
+        "repository": "astral-sh/uv",
+        "revision": "4cfccfead462cb297673f397d565449fd187d2e2",
+        "version": "0.13.14",
+        "artifact": "uv-aarch64-apple-darwin.tar.gz",
+        "sha256": "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
+      }
+    },
+    {
+      "name": "GitHub CLI v2.107.0 Release Attestation",
+      "identity": {
+        "repository": "cli/cli",
+        "revision": "402901daf95f1035868ff9b3ca73ed4e5a9c9e5c",
+        "version": "v2.107.0",
+        "artifact": "gh_2.107.0_linux_amd64.deb",
+        "sha256": "eef63efde703127117947baa68b4b21d29b3959a839a5ff131bcbad5e1967ba2"
+      }
+    },
+    {
+      "name": "Cosign v3.1.6 Release Bundle and GitHub Attestation",
+      "identity": {
+        "repository": "sigstore/cosign",
+        "version": "v3.1.6",
+        "artifact": "cosign-3.1.6-1.aarch64.rpm",
+        "sha256": "7f2ca523b0ed62ac6194f7d9767f841c2df08295a515cc580ae123d6ff89e8b6"
+      }
+    },
+    {
+      "name": "zerocopy Public Repository, Rulesets, and crates.io Releases",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+        "versions": "0.8.66, 0.8.48"
+      }
+    },
+    {
+      "name": "Rust Compiler Public Repository Rulesets and Environments",
+      "identity": {
+        "repository": "rust-lang/rust"
+      }
+    },
+    {
+      "name": "crates.io Version Metadata REST API",
+      "identity": {
+        "endpoint": "https://crates.io/api/v1/crates/{crate}/{version}"
+      }
+    },
+    {
+      "name": "Git Archive and Diff Engine",
+      "identity": {
+        "tool": "git",
+        "version": "2.56.1",
+        "platform": "x86_64-linux"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

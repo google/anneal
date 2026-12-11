@@ -1,0 +1,40 @@
+{
+  "topics": [
+    "rustc/mir",
+    "rustc/cross-compilation",
+    "rustc/rustc-public",
+    "rust/no-std",
+    "zerocopy",
+    "build/hermeticity"
+  ],
+  "subjects": [
+    {
+      "name": "rustc nightly (x86_64-unknown-linux-gnu host with cross rust-std, rust-src, rustc-dev)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "commit_date": "2026-11-11",
+        "llvm_version": "23.1.5"
+      }
+    },
+    {
+      "name": "cargo nightly",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "version": "1.102.0-nightly",
+        "revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+        "commit_date": "2026-11-06"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "package_version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

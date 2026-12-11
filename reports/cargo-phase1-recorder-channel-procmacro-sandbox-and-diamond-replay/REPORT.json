@@ -1,0 +1,48 @@
+{
+  "topics": [
+    "build/isolation",
+    "cargo",
+    "cargo/build-scripts",
+    "rust/proc-macros",
+    "rustc/mir",
+    "security/sandboxing",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustc",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "1.102.0-nightly",
+        "target": "x86_64-unknown-linux-gnu",
+        "llvm_version": "23.1.6"
+      }
+    },
+    {
+      "name": "cargo",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "ae8f06eb41b8c4a534d0f280f1b9d287f45ead73",
+        "version": "1.102.0-nightly",
+        "host": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "bubblewrap",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

@@ -1,0 +1,120 @@
+{
+  "topics": [
+    "security",
+    "security/sigstore",
+    "security/ci",
+    "vcs/github-releases",
+    "tooling/ci"
+  ],
+  "subjects": [
+    {
+      "name": "sigstore/rekor-tiles",
+      "identity": {
+        "repository": "sigstore/rekor-tiles",
+        "revision": "aca2adee87034072a0cd25646fb5ef3bbd169284"
+      }
+    },
+    {
+      "name": "C2SP tlog specifications (tlog-tiles, tlog-checkpoint, tlog-witness, tlog-cosignature, tlog-proof)",
+      "identity": {
+        "repository": "C2SP/C2SP",
+        "revision": "036496465e60816d209d67dbf550e5f3d7c79d81"
+      }
+    },
+    {
+      "name": "sigstore/rekor (v1 OpenAPI)",
+      "identity": {
+        "repository": "sigstore/rekor",
+        "revision": "74ade1158c7debdb838966981d7bfda830d77a1c"
+      }
+    },
+    {
+      "name": "sigstore/root-signing (Public Good TrustedRoot & SigningConfig v0.2)",
+      "identity": {
+        "repository": "sigstore/root-signing",
+        "revision": "76fb086487d6f3777a43a4c058f4f19b8383d7c8"
+      }
+    },
+    {
+      "name": "sigstore/cosign v3.1.6",
+      "identity": {
+        "repository": "sigstore/cosign",
+        "revision": "252f10a80ba871152a12e5ee324ad1e02c85d079",
+        "version": "v3.1.6"
+      }
+    },
+    {
+      "name": "sigstore/cosign v4 development main",
+      "identity": {
+        "repository": "sigstore/cosign",
+        "revision": "0958676c7dda55b65384b38942fa787780d22e15"
+      }
+    },
+    {
+      "name": "sigstore/sigstore-go",
+      "identity": {
+        "repository": "sigstore/sigstore-go",
+        "revision": "93e81d7978560c07687893c941ed993c7c2206fb"
+      }
+    },
+    {
+      "name": "sigstore/sigstore-js",
+      "identity": {
+        "repository": "sigstore/sigstore-js",
+        "revision": "93deb34e287a2b91a25bc319465995a704618120"
+      }
+    },
+    {
+      "name": "actions/attest-build-provenance",
+      "identity": {
+        "repository": "actions/attest-build-provenance",
+        "revision": "9d57eef8c06cd9d6b433effeeb7a6a77b3ff94ad",
+        "version": "v4.2.2"
+      }
+    },
+    {
+      "name": "actions/attest",
+      "identity": {
+        "repository": "actions/attest",
+        "revision": "badbb428b0055a04f53d6ce00bda98cf1c04e56e"
+      }
+    },
+    {
+      "name": "actions/toolkit (@actions/attest)",
+      "identity": {
+        "repository": "actions/toolkit",
+        "revision": "0c3a9c332b678ff1e776f93d728a4ad279803abe"
+      }
+    },
+    {
+      "name": "github/docs (Immutable Releases, Checks, Statuses, OpenAPI fpt-2026-03-10)",
+      "identity": {
+        "repository": "github/docs",
+        "revision": "1d14ee3a9eb837e32617908bc225ef671738a139"
+      }
+    },
+    {
+      "name": "cli/cli (gh release verify)",
+      "identity": {
+        "repository": "cli/cli",
+        "revision": "402901daf95f1035868ff9b3ca73ed4e5a9c9e5c",
+        "version": "v2.107.0"
+      }
+    },
+    {
+      "name": "theupdateframework/specification (TUF)",
+      "identity": {
+        "repository": "theupdateframework/specification",
+        "revision": "e2bc7d83d0740aaae8dd7133dd4f237ce3d86b16"
+      }
+    },
+    {
+      "name": "transparency-dev/tessera",
+      "identity": {
+        "repository": "transparency-dev/tessera",
+        "revision": "722a65d032beaa5b2e651bfaa0c5e5b8b718b9ed"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

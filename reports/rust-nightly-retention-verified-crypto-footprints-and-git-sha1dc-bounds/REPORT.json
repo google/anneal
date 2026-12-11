@@ -1,0 +1,122 @@
+{
+  "topics": [
+    "build/toolchains",
+    "cargo/crates-io",
+    "rust/git-packfile",
+    "security/cryptography",
+    "security/vcs-integrity"
+  ],
+  "subjects": [
+    {
+      "name": "Rust nightly release archive (static.rust-lang.org)",
+      "identity": {
+        "origin": "https://static.rust-lang.org/dist/",
+        "manifest_version": "2",
+        "sampled_range": "2020-01-15..2026-11-25"
+      }
+    },
+    {
+      "name": "rustup",
+      "identity": {
+        "repository": "rust-lang/rustup",
+        "revision": "94b41dce054ce89dfdea06d639df6a33f0b5c01a"
+      }
+    },
+    {
+      "name": "elan",
+      "identity": {
+        "repository": "leanprover/elan",
+        "revision": "a39a93da45933cf1244b1cda1a300b5804366a15"
+      }
+    },
+    {
+      "name": "Cargo",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "52e4c460a591cc38e20b1cb3d59a764e8477954a",
+        "lockfile_default_commit": "8b65910b526aec82e06d9c21e0f030d077505177",
+        "tested_toolchains": "1.84.0..1.100.0, nightly-2026-11-25"
+      }
+    },
+    {
+      "name": "crates.io",
+      "identity": {
+        "repository": "rust-lang/crates.io",
+        "revision": "cbbc11ac14747909a2ca3a390e192f80190e0f4c"
+      }
+    },
+    {
+      "name": "libcrux",
+      "identity": {
+        "repository": "cryspen/libcrux",
+        "revision": "764247886d3fdd0868e9f3af5fc8120c2debfd94",
+        "crates": "libcrux-sha2@0.0.11, libcrux-ed25519@0.0.12, libcrux-ecdsa@0.0.11, libcrux-p384@0.0.3"
+      }
+    },
+    {
+      "name": "Fiat-Crypto",
+      "identity": {
+        "repository": "mit-plv/fiat-crypto",
+        "revision": "671992864ebbda0be35224c69e03673c89092522",
+        "crate": "fiat-crypto@0.3.0"
+      }
+    },
+    {
+      "name": "HACL*",
+      "identity": {
+        "repository": "hacl-star/hacl-star",
+        "revision": "f557259007db9933442dde10aa995c1b00bd3446"
+      }
+    },
+    {
+      "name": "RustCrypto elliptic-curves and DER/CMS crates",
+      "identity": {
+        "repository": "RustCrypto/elliptic-curves",
+        "revision": "42d76c29f2663c334b344ed75310259d09223a96",
+        "crates": "p256@0.13.2, p384@0.13.1, ed25519-compact@2.6.1, der@0.7.10, cms@0.2.3, x509-cert@0.2.5, sha2@0.10.9"
+      }
+    },
+    {
+      "name": "C2SP signed-note and tlog-checkpoint specifications",
+      "identity": {
+        "repository": "C2SP/C2SP",
+        "revision": "036496465e60816d209d67dbf550e5f3d7c79d81"
+      }
+    },
+    {
+      "name": "OpenSSL CLI and Sigstore cosign",
+      "identity": {
+        "openssl_version": "3.6.5 (debian-amd64)",
+        "cosign_repository": "sigstore/cosign",
+        "cosign_revision": "0958676c7dda55b65384b38942fa787780d22e15",
+        "cosign_release": "v3.1.6"
+      }
+    },
+    {
+      "name": "SHA-1 Collision Detection (sha1dc) and Rust crates",
+      "identity": {
+        "repository": "cr-marcstevens/sha1collisiondetection",
+        "revision": "a06f1adbe5522f3c939cd6a3f13d5ec7f4c1a988",
+        "crates": "sha1-checked@0.10.0, sha1collisiondetection@0.4.0, sha1@0.10.7"
+      }
+    },
+    {
+      "name": "Git",
+      "identity": {
+        "repository": "git/git",
+        "revision": "effcdde351a5f37d13f21ce6d2af9c61f156cfe6",
+        "runtime_version": "2.56.1"
+      }
+    },
+    {
+      "name": "Public Git packfile corpus (zerocopy, anneal, fuchsia)",
+      "identity": {
+        "zerocopy": "google/zerocopy@491825bcdbd10e1357c10658819c148da26a9cdd",
+        "anneal_main": "google/anneal@f0489d845663878455604fc70e83fcebf484de7a",
+        "anneal_reference": "google/anneal@00de711db8e44320a256dc9f4f12fa733e6186f3",
+        "fuchsia": "fuchsia.googlesource.com/fuchsia@4799c98e7566bf11f1bb3f07dfea86173f00e336"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
