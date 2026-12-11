@@ -1732,7 +1732,7 @@ noncomputable def evalSetDiscriminantV2 (bodyLocals : List MirTy)
                           leafLay.alignLog2 action variantIdx with
                       | .error k => .error k
                       | .ok mem1 => .ok (locals, mem1)
-            | .derefProjectedAt _pt ptLay leafTy subOff alignLog2 pv =>
+            | .derefProjectedAt _pt ptLay _leafTy subOff alignLog2 pv =>
               match pv.allocId with
               | none =>
                 match action with
@@ -2302,7 +2302,7 @@ noncomputable def evalSetDiscriminantTb (bodyLocals : List MirTy)
                           leafLay.alignLog2 dest.ptrTag action variantIdx with
                       | .error k => .error k
                       | .ok st1 => .ok (locals, lTags, st1)
-            | .derefProjectedAt _pt ptLay leafTy subOff alignLog2 pv =>
+            | .derefProjectedAt _pt ptLay _leafTy subOff alignLog2 pv =>
               match pv.allocId with
               | Option.none =>
                 match action with
