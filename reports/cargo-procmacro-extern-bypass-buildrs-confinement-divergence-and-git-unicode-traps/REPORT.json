@@ -1,0 +1,53 @@
+{
+  "topics": [
+    "cargo/build-scripts",
+    "rustc/proc-macros",
+    "rustc/linking",
+    "systems/linux-sandboxing",
+    "security/isolation",
+    "security/diff-deception",
+    "security/ci-isolation",
+    "vcs/git",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustc 1.102.0-nightly and Cargo 1.102.0-nightly",
+      "identity": {
+        "cargo_version": "1.102.0-nightly (c07ac2c4d 2026-11-06)",
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly"
+      }
+    },
+    {
+      "name": "google/zerocopy 0.8.66",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdb",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "Linux 7.1.6 kernel (PR_SET_DUMPABLE, Landlock ABI 9, seccomp-bpf)",
+      "identity": {
+        "arch": "x86_64",
+        "kernel_release": "7.1.6"
+      }
+    },
+    {
+      "name": "Git 2.56.1 (.gitattributes checkout transforms)",
+      "identity": {
+        "version": "2.56.1"
+      }
+    },
+    {
+      "name": "GitHub actions/runner SecretMasker command model",
+      "identity": {
+        "repository": "actions/runner",
+        "revision": "75697f7d"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
