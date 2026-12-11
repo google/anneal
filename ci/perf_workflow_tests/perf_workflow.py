@@ -63,20 +63,23 @@ class PerfWorkflowStaticCases:
         )
 
         # Collect job steps: validate-ref -> checkout -> manifest -> ... ->
-        # collect -> prepare-publish -> upload-stage -> check-budgets.
+        # fetch-targets -> collect -> prepare-publish -> upload-stage ->
+        # check-budgets.
         c_steps = collect_job["steps"]
         c_ids = [s.get("id") for s in c_steps]
         v_idx = c_ids.index("validate-ref")
         co_idx = c_ids.index("checkout")
         m_idx = c_ids.index("manifest")
         nix_idx = c_ids.index("nix")
+        fetch_idx = c_ids.index("fetch-targets")
         col_idx = c_ids.index("collect")
         prep_idx = c_ids.index("prepare-publish")
         up_idx = c_ids.index("upload-stage")
         chk_idx = c_ids.index("check-budgets")
         self.assertLess(v_idx, co_idx)
         self.assertLess(co_idx, m_idx)
-        self.assertLess(m_idx, col_idx)
+        self.assertLess(m_idx, fetch_idx)
+        self.assertLess(fetch_idx, col_idx)
         self.assertLess(col_idx, prep_idx)
         self.assertEqual(prep_idx + 1, up_idx)
         self.assertEqual(up_idx + 1, chk_idx)
@@ -111,12 +114,18 @@ class PerfWorkflowStaticCases:
         nix = c_steps[nix_idx]
         self.assertEqual(nix.get("with", {}).get("github-token"), "")
 
+        fetch = c_steps[fetch_idx]
+        self.assertIn("fetch_zerocopy_dogfood.py", fetch["run"])
+
         prep = c_steps[prep_idx]
         self.assertIn(
             "/usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT",
             prep["run"],
         )
         self.assertIn("perf_tracking.py", prep["run"])
+        self.assertIn("write-proof-units", prep["run"])
+        self.assertIn("--main-only", prep["run"])
+        self.assertIn("append-semantics-detail", prep["run"])
         self.assertIn("render_perf_dashboard.py", prep["run"])
 
         self.assertEqual(
@@ -276,10 +285,16 @@ class PerfWorkflowStaticCases:
         self.assertLess(c_ids.index("fetch-targets"), col_idx)
         self.assertIn("fetch_zerocopy_dogfood.py", fetch_targets["run"])
         self.assertIn("ci/pins/zerocopy-dogfood.json", fetch_targets["run"])
+        self.assertIn("bwrap --unshare-all", collect["run"])
+        self.assertIn('--bind "$collect_tmp" /tmp', collect["run"])
+        self.assertNotIn("--tmpfs /tmp", collect["run"])
+        self.assertIn('--ro-bind "$PWD" "$PWD"', collect["run"])
         self.assertIn("perf_tracking.py collect", collect["run"])
         self.assertIn("--target-crate", collect["run"])
         self.assertIn("--git-repo", collect["run"])
         self.assertIn("perf_tracking.py validate", collect["run"])
+        self.assertIn("perf_tracking.py validate-proof-units", collect["run"])
+        self.assertIn("perf_tracking.py validate-semantics-detail", collect["run"])
         self.assertNotIn("check-budgets", collect["run"])
 
         prepare = next(s for s in c_steps if s.get("id") == "prepare-publish")
@@ -429,6 +444,26 @@ class PerfWorkflowPublishExecutionCases:
     ):
         rec_path = tmp_root / "record.json"
         rec_path.write_text(json.dumps(record), encoding="utf-8")
+        pu_path = tmp_root / "proof-units.json"
+        sd_path = tmp_root / "semantics-detail.json"
+        ts = "2026-11-23T06:00:00Z"
+        pu = perf_tracking.build_proof_units_payload(
+            unit_entries=[],
+            commit_meta=record["commit"],
+            repo="google/anneal",
+            evaluated_at_utc=ts,
+        )
+        sd = perf_tracking.build_semantics_detail_row(
+            anneal_root=ANNEAL_DIR,
+            commit_meta=record["commit"],
+            repo="google/anneal",
+            profile=record["environment"]["profile"],
+            evaluated_at_utc=ts,
+            unit_entries=[],
+            measured_categories=["verify", "zerocopy_proofs"],
+        )
+        pu_path.write_text(json.dumps(pu), encoding="utf-8")
+        sd_path.write_text(json.dumps(sd), encoding="utf-8")
         runner_temp = tmp_root / "runner_temp"
         runner_temp.mkdir(exist_ok=True)
         history_repo = tmp_root / "history_repo"
@@ -448,6 +483,8 @@ class PerfWorkflowPublishExecutionCases:
                 "ANNEAL_PERF_REPO_ROOT": str(history_repo),
                 "REPO_REMOTE_URL": bare_repo.as_uri(),
                 "RECORD_PATH": str(rec_path),
+                "PROOF_UNITS_PATH": str(pu_path),
+                "SEMANTICS_DETAIL_PATH": str(sd_path),
                 "HISTORY_PATH": str(runner_temp / "anneal-perf-records.jsonl"),
                 "STAGE_ARCHIVE": str(stage_archive),
                 "PROFILE_NAME": "github-ubuntu-24.04-x86_64",
@@ -656,6 +693,8 @@ class PerfWorkflowPublishExecutionCases:
 
             inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
             self.assertTrue((inspect / "anneal/records.jsonl").is_file())
+            self.assertTrue((inspect / "anneal/proof-units.json").is_file())
+            self.assertTrue((inspect / "anneal/semantics-detail.jsonl").is_file())
             self.assertTrue((inspect / "dashboard/index.html").is_file())
             self.assertTrue((inspect / "dashboard/data.json").is_file())
 
@@ -740,9 +779,29 @@ class PerfWorkflowPublishExecutionCases:
                 [rec1["commit"]["sha"], rec3["commit"]["sha"]],
             )
 
+            # Non-main and older-main commits must not regress proof-units.json.
+            (bare / "hooks/pre-receive").unlink()
+            for br, ts, sid in (("feat/x", 9000, 10), ("main", 1500, 11)):
+                ro = _make_record(sid, ts)
+                ro["commit"]["branch"] = br
+                res_ro = self._run_publish(
+                    fx=fx,
+                    bare_repo=bare,
+                    record=ro,
+                    tmp_root=root,
+                    summary_path=summary,
+                )
+                self.assertEqual(res_ro.returncode, 0, res_ro.stdout + res_ro.stderr)
+            fx.git(inspect, "pull", "--ff-only", "-q", "origin", "benchmark-data")
+            self.assertEqual(
+                perf_tracking.load_proof_units(
+                    inspect / "anneal/proof-units.json"
+                )["commit_sha"],
+                rec3["commit"]["sha"],
+            )
+
             # 5. Conflicting concurrent update to `anneal/records.jsonl` fails
             # closed rather than clobbering.
-            (bare / "hooks/pre-receive").unlink()
             stage_conflict = root / "stage_conflict.tar.gz"
             rec4 = _make_record(4, 4000, subject="Fourth commit")
             prep_ok, digest_conflict = self._run_prepare(
@@ -778,6 +837,67 @@ class PerfWorkflowPublishExecutionCases:
             )
             self.assertNotEqual(res_conflict.returncode, 0)
             self.assertIn("modified anneal/records.jsonl", res_conflict.stderr)
+
+            # 6. Conflicting concurrent update to proof-units.json or
+            # semantics-detail.jsonl also fails closed.
+            for idx, (rel_path, mut_fn) in enumerate(
+                (
+                    (
+                        "anneal/proof-units.json",
+                        lambda p: p.write_text(
+                            json.dumps(
+                                perf_tracking.build_proof_units_payload(
+                                    unit_entries=[],
+                                    commit_meta=_make_record(20, 20000)["commit"],
+                                    repo="google/anneal",
+                                    evaluated_at_utc="2026-12-01T00:00:00Z",
+                                )
+                            ),
+                            encoding="utf-8",
+                        ),
+                    ),
+                    (
+                        "anneal/semantics-detail.jsonl",
+                        lambda p: perf_tracking.append_semantics_detail(
+                            p,
+                            perf_tracking.build_semantics_detail_row(
+                                anneal_root=ANNEAL_DIR,
+                                commit_meta=_make_record(21, 21000)["commit"],
+                                repo="google/anneal",
+                                profile="github-ubuntu-24.04-x86_64",
+                                evaluated_at_utc="2026-12-01T00:00:00Z",
+                                unit_entries=[],
+                                measured_categories=["verify"],
+                            ),
+                        ),
+                    ),
+                ),
+                start=1,
+            ):
+                st_arc = root / f"stage_race_{idx}.tar.gz"
+                rec_race = _make_record(30 + idx, 30000 + idx)
+                prep_r, dig_r = self._run_prepare(
+                    fx=fx,
+                    bare_repo=bare,
+                    record=rec_race,
+                    tmp_root=root,
+                    summary_path=summary,
+                    stage_archive=st_arc,
+                )
+                self.assertEqual(prep_r.returncode, 0, prep_r.stdout + prep_r.stderr)
+                fx.git(conflict_work, "pull", "--ff-only", "-q", "origin", "benchmark-data")
+                mut_fn(conflict_work / rel_path)
+                fx.commit_all(conflict_work, f"Race {rel_path}", paths=(rel_path,))
+                fx.git(conflict_work, "push", "-q", "origin", "benchmark-data")
+                res_r = self._run_publish_only(
+                    fx=fx,
+                    bare_repo=bare,
+                    tmp_root=root,
+                    stage_archive=st_arc,
+                    stage_sha256=dig_r,
+                )
+                self.assertNotEqual(res_r.returncode, 0)
+                self.assertIn(rel_path, res_r.stderr)
 
     def test_publish_rejects_bad_digest_symlink_and_traversal_archives(self):
         with WorkflowRepoFixture(prefix="anneal-perf-badarc-") as fx:
@@ -911,9 +1031,11 @@ class PerfWorkflowPublishExecutionCases:
             fx.git(landed_work, "config", "user.email", "o@example.com")
             with tarfile.open(stage_arc, "r:gz") as tf:
                 tf.extractall(root / "unpacked", filter="data")
-            (landed_work / "anneal/records.jsonl").write_bytes(
-                (root / "unpacked/anneal/records.jsonl").read_bytes()
-            )
+            for src in (root / "unpacked/anneal").rglob("*"):
+                if src.is_file():
+                    dst = landed_work / src.relative_to(root / "unpacked")
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(src.read_bytes())
             for src in (root / "unpacked/dashboard").rglob("*"):
                 if src.is_file():
                     dst = landed_work / src.relative_to(root / "unpacked")
@@ -922,7 +1044,7 @@ class PerfWorkflowPublishExecutionCases:
             landed_sha = fx.commit_all(
                 landed_work,
                 "Record Anneal performance telemetry",
-                paths=("anneal/records.jsonl", "dashboard"),
+                paths=("anneal", "dashboard"),
             )
             fx.git(
                 bare,

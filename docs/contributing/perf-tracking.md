@@ -61,13 +61,14 @@ enforcement, and interactive static dashboard pipeline.
    `mm_struct` high-water RSS from contaminating small child measurements via
    `exec_mm_put_old`.
 5. **Zero-SaaS, Zero-CDN Self-Contained Dashboard:** Historical records reside
-   as canonical append-only JSON Lines (`anneal/records.jsonl`) on
-   `benchmark-data` alongside a generated, zero-CDN static HTML/JS/CSS bundle
-   under `dashboard/` (copied by `.github/workflows/docs.yml` into
-   `target/pages/bench/` and served at `https://anneal.rs/bench` with zero
-   public landing-page links). Every staged artifact passes the fail-closed
-   two-lane Zone-2 sanitizer (`ci/check_perf_zone2_clean.py`) prior to
-   publication.
+   as canonical append-only JSON Lines (`anneal/records.jsonl`), latest
+   `main` proof-unit snapshots (`anneal/proof-units.json`), and per-commit
+   semantics rows (`anneal/semantics-detail.jsonl`) on `benchmark-data`
+   alongside a generated, zero-CDN static HTML/JS/CSS bundle under `dashboard/`
+   (copied by `.github/workflows/docs.yml` into `target/pages/bench/` and served
+   at `https://anneal.rs/bench` with zero public landing-page links). Every
+   staged artifact passes the fail-closed two-lane Zone-2 sanitizer
+   (`ci/check_perf_zone2_clean.py`) prior to publication.
 
 ### 1.2 Explicit Non-Goals
 
@@ -115,6 +116,8 @@ enforcement, and interactive static dashboard pipeline.
                                                    ┌───────────────────────────────────────────────────┐
                                                    │ Orphan Branch: refs/heads/benchmark-data          │
                                                    │ ├── anneal/records.jsonl   (canonical log)        │
+                                                   │ ├── anneal/proof-units.json (latest main)         │
+                                                   │ ├── anneal/semantics-detail.jsonl (v2 snapshots)  │
                                                    │ └── dashboard/                                    │
                                                    │     ├── index.html (zero-CDN SPA + inline)        │
                                                    │     └── data.json  (columnar series + reg)        │
@@ -136,11 +139,15 @@ enforcement, and interactive static dashboard pipeline.
 `.github/workflows/docs.yml` checks out `ref: benchmark-data` into `temp-bench`
 and copies `temp-bench/dashboard/*` into `target/pages/bench/` prior to
 `actions/upload-pages-artifact`. `anneal-perf.yml` stores persisted artifacts
-strictly under two disjoint paths on `refs/heads/benchmark-data`:
+strictly under two disjoint path prefixes on `refs/heads/benchmark-data`:
 
-- `anneal/records.jsonl`: canonical append-only per-commit telemetry log
-  (outside `dashboard/`, so raw historical logs do not bloat the deployed Pages
-  artifact);
+- Raw telemetry logs and snapshots outside `dashboard/` so historical
+  files do not bloat the deployed Pages artifact:
+  - `anneal/records.jsonl`: canonical append-only per-commit telemetry log;
+  - `anneal/proof-units.json`: latest `main` per-proof-unit verification and
+    provenance snapshot (`anneal-proof-units/v1`);
+  - `anneal/semantics-detail.jsonl`: per-commit build provenance,
+    trusted-tree digest, and proof-unit rollup (`anneal-semantic-detail/v2`);
 - `dashboard/{index.html,data.json}`: self-contained static dashboard mounted
   at `/bench/` on GitHub Pages (`https://anneal.rs/bench`) with zero navigation
   links from the public landing page. `.github/workflows/docs.yml` triggers on
@@ -493,8 +500,9 @@ zero npm build steps and zero external runtime URLs:
 `action-validator`:
 
 - **Triggers:**
-  `on: { push: { branches: [main] }, schedule: [{ cron: '17 04 * * *' }],`
-  `workflow_dispatch: {} }` — never `pull_request` or `pull_request_target`.
+  `on: { workflow_dispatch: {} }` (automatic `push` and daily `schedule`
+  triggers are disabled during alpha MIR coverage expansion) — never
+  `pull_request` or `pull_request_target`.
 - **Permissions & Two-Job Isolation:** Workflow-level `permissions: {}`; two
   jobs both gated by
   `if: github.repository == 'google/anneal' && github.ref == 'refs/heads/main'`
@@ -505,11 +513,16 @@ zero npm build steps and zero external runtime URLs:
      `/etc/nix/nix.conf`, builds release binaries and the omnibus archive,
      fetches the SHA-256-verified pinned `zerocopy` checkout from
      `ci/pins/zerocopy-dogfood.json` via
-     `ci/scripts/fetch_zerocopy_dogfood.py`, collects metrics with explicit
+     `ci/scripts/fetch_zerocopy_dogfood.py`, runs `perf_tracking.py collect`
+     inside a read-only `bwrap` sandbox (with only `$collect_out` and a
+     disk-backed `$RUNNER_TEMP` `/tmp` bind writable) using explicit
      `--anneal-root`, `--git-repo`, and `--target-crate zerocopy=<dir>` flags,
-     renders `dashboard/`, runs the fail-closed Zone-2 sanitizer
-     (`ci/check_perf_zone2_clean.py`) on staged `anneal/records.jsonl`,
-     `dashboard/`, and `summary.md`, packs the sanitized stage into a gzipped
+     prepares updated `anneal/records.jsonl`, `anneal/proof-units.json`,
+     `anneal/semantics-detail.jsonl`, and `dashboard/`, runs the fail-closed
+     Zone-2 sanitizer (`ci/check_perf_zone2_clean.py`) on staged
+     `anneal/records.jsonl`, `anneal/proof-units.json`,
+     `anneal/semantics-detail.jsonl`, `dashboard/`, and `summary.md`, packs the
+     sanitized stage into a gzipped
      tarball (`anneal-perf-stage.tar.gz`) with its SHA-256 digest and base git
      object IDs, uploads it via `./.github/actions/upload-file-artifact`, and
      evaluates `perf_tracking.py check-budgets` (`continue-on-error: true`) so
@@ -538,23 +551,28 @@ zero npm build steps and zero external runtime URLs:
   `--anneal-root`, `--git-repo`, and `--target-crate zerocopy=<dir>` (target
   resolution rejects symlinks and fails closed with `TargetCrateMissingError`
   with zero ambient `../zerocopy` fallback). After `perf_tracking.py collect`
-  and `perf_tracking.py validate` succeed, `prepare-publish` renders
-  `dashboard/`, runs `ci/check_perf_zone2_clean.py` (`--policy`
-  `ci/zone2_denylist.toml`, `--hashed-denylist` `ci/zone2_hashed_tokens.toml`,
-  fail-closed `rc = 3`) over the staged `anneal/records.jsonl` and `dashboard/`
-  outputs before packing `anneal-perf-stage.tar.gz`, sanitizes the generated
-  Markdown summary in a staging directory before appending it to
-  `$GITHUB_STEP_SUMMARY` (with `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT`
-  unset for the Python subprocesses), and copies the sanitized `records.jsonl`
-  to `HISTORY_PATH` inside `$RUNNER_TEMP`; `Check performance budgets`
-  (`continue-on-error: true`) then evaluates
-  `perf_tracking.py check-budgets --history "$HISTORY_PATH"`. In
-  `collect-and-publish`, `Publish telemetry and dashboard` runs first—using
-  `/usr/bin/env -i` allowlisted `/usr/bin/git` calls with `GIT_CONFIG_VALUE_0`
-  scoped strictly to `git push`, treating already-landed payloads as idempotent
-  on retry, retrying disjoint sibling `benchmark-data` updates up to 5 times,
-  and failing closed if `anneal/records.jsonl` or `dashboard` diverged
-  concurrently—so budget breaches remain visible in red on `dashboard/`.
+  and `validate`/`validate-proof-units`/`validate-semantics-detail` succeed,
+  `prepare-publish` runs `append`, `write-proof-units --main-only`,
+  `append-semantics-detail`, and `render_perf_dashboard.py`, runs
+  `ci/check_perf_zone2_clean.py` (`--policy ci/zone2_denylist.toml`,
+  `--hashed-denylist ci/zone2_hashed_tokens.toml`, fail-closed `rc = 3`) over
+  the staged `anneal/records.jsonl`, `anneal/proof-units.json`,
+  `anneal/semantics-detail.jsonl`, and `dashboard/` outputs before packing
+  `anneal-perf-stage.tar.gz`, sanitizes the generated Markdown summary in a
+  staging directory before appending it to `$GITHUB_STEP_SUMMARY` (with
+  `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT` unset for the Python
+  subprocesses), and copies the sanitized `records.jsonl` to `HISTORY_PATH`
+  inside `$RUNNER_TEMP`; `Check performance budgets` (`continue-on-error: true`)
+  then evaluates `perf_tracking.py check-budgets --history "$HISTORY_PATH"`
+  (including Tier A ceilings and the `T_proof` trailing-median gate over the
+  fetched `zerocopy/proofs/` units). In `collect-and-publish`,
+  `Publish telemetry and dashboard` runs first—using `/usr/bin/env -i`
+  allowlisted `/usr/bin/git` calls with `GIT_CONFIG_VALUE_0` scoped strictly
+  to `git push`, treating already-landed payloads as idempotent on retry,
+  retrying disjoint sibling `benchmark-data` updates up to 5 times, and failing
+  closed if `anneal/records.jsonl`, `anneal/proof-units.json`,
+  `anneal/semantics-detail.jsonl`, or `dashboard` diverged concurrently—so
+  budget breaches remain visible in red on `dashboard/`.
   A final `Enforce performance budgets` step (with no `GH_TOKEN`) then checks
   `needs.collect.outputs.budget_outcome` and fails CI if any Tier A
   ceiling/floor or trailing-median regression gate was violated.
@@ -571,3 +589,26 @@ zero npm build steps and zero external runtime URLs:
   `temp-bench/dashboard/*` read-only (`persist-credentials: false`) to
   `target/pages/bench/` (published at `https://anneal.rs/bench` with zero
   public landing-page links).
+
+### 6.3 Proof-Unit and Semantics Snapshots (`v1` and `v2`)
+
+Alongside `anneal/records.jsonl`, `anneal-perf.yml` emits two fail-closed
+validated snapshots:
+
+- **`anneal/proof-units.json` (`anneal-proof-units/v1`):** Updated via
+  `write-proof-units --main-only` (keeping the newest `main` snapshot without
+  regression). Records each unit's `unit_role` (`anneal_builtin` or
+  `downstream_canary`), verification status, manifest validity, specification
+  and theorem names, source line counts, stripped `dsimp` and `rfl` counts,
+  admitted axioms, verified function and census counts, peak RSS, wall time,
+  `model_manifest_sha256`, and `olean_bytes` (`.olean*` footprint populated for
+  `scalar` via an isolated post-timing `--export-lean-lib` pass, and `null`
+  when `zerocopy_proofs` runs without `--export-lean-lib` to keep timed
+  verification passes unmodified).
+- **`anneal/semantics-detail.jsonl` (`anneal-semantic-detail/v2`):** Upserted
+  per `(commit_sha, env_profile, stability_channel)` via
+  `append-semantics-detail`. Records strictly measured facts: `assurance_tier`
+  (`alpha_unaudited`), `alpha_notice`, `measured_categories`, `overall_status`,
+  `trusted/` tracked-file SHA-256 digest, `vendor/lean-miri/UPSTREAM_PIN.json`
+  patch count, `prototype_meta`, and `measured_proof_units` counts (including
+  `lean_export_included_in_collect`), omitting unmeasured checks.
