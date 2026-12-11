@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import threading
@@ -779,8 +780,8 @@ class DiagnoseTests(unittest.TestCase):
             with (
                 mock.patch.object(lsp_cli, "caller_homes", return_value=[root]),
                 mock.patch.object(
-                    lsp_cli,
-                    "find_lean_binary_optional",
+                    dg,
+                    "discover_workspace",
                     side_effect=AssertionError("must fail before discovery"),
                 ),
             ):
@@ -814,9 +815,6 @@ class DiagnoseTests(unittest.TestCase):
 
             with (
                 mock.patch.object(lsp_cli, "caller_homes", return_value=[root]),
-                mock.patch.object(
-                    lsp_cli, "find_lean_binary_optional", return_value=(None, None)
-                ),
                 mock.patch.object(lsp_cli, "diagnose_progress", side_effect=_fake_diag),
                 mock.patch.dict(
                     os.environ,
@@ -967,6 +965,9 @@ class DiagnoseTests(unittest.TestCase):
             res_sc = dg.diagnose_progress(
                 file=proof, timing_sidecar=sc, caller_home=td
             )
+            self.assertEqual(
+                res_sc["localization"]["status"], "failed_in_replay_or_audit"
+            )
             self.assertNotIn("Timed out", res_sc["remediation"]["summary"])
             self.assertIn("lean_elab_ms=2000ms", res_sc["remediation"]["summary"])
 
@@ -1076,11 +1077,9 @@ while True:
             send({"jsonrpc": "2.0", "method": "$/lean/fileProgress", "params": {"textDocument": {"uri": uri, "version": ver}, "processing": []}})
         elif "fallback_wfd" in txt:
             send({"jsonrpc": "2.0", "method": "$/lean/fileProgress", "params": {"textDocument": {"uri": uri, "version": ver}, "processing": []}})
-            time.sleep(0.06)
-            send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": ver, "diagnostics": [{"severity": 1, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "async fallback error"}]}})
         elif "advance_then_hang" in txt:
             send({"jsonrpc": "2.0", "method": "$/lean/fileProgress", "params": {"textDocument": {"uri": uri, "version": ver}, "processing": [{"kind": 1, "range": {"start": {"line": 1}, "end": {"line": 2}}}]}})
-            time.sleep(0.18)
+            time.sleep(0.12)
             send({"jsonrpc": "2.0", "method": "$/lean/fileProgress", "params": {"textDocument": {"uri": uri, "version": ver}, "processing": [{"kind": 1, "range": {"start": {"line": 3}, "end": {"line": 5}}}]}})
     elif m == "textDocument/waitForDiagnostics":
         if "silent_exit" in state["text"]:
@@ -1095,6 +1094,8 @@ while True:
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif "fallback_wfd" in state["text"]:
             send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
+            time.sleep(0.06)
+            send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": p["uri"], "version": p["version"], "diagnostics": [{"severity": 1, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "async fallback error"}]}})
         elif "fatal_crash" in state["text"]:
             send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "worker crashed"}})
         else:
@@ -1108,7 +1109,7 @@ while True:
             srv_py.write_text(mock_srv, encoding="utf-8")
             fake_lean = root / "fake_lean.sh"
             fake_lean.write_text(
-                f"#!/bin/sh\nexec {sys.executable} -u {srv_py}\n",
+                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -u {shlex.quote(str(srv_py))}\n",
                 encoding="utf-8",
             )
             fake_lean.chmod(0o755)
@@ -1217,7 +1218,7 @@ while True:
                 explicit_lean=fake_lean,
                 caller_home=td,
                 sandbox=False,
-                budget=1.0,
+                budget=3.0,
             )
             self.assertEqual(
                 res_adv["localization"]["status"], "stalled_localized"
@@ -2364,6 +2365,513 @@ while True:
             clean_txt.encode("utf-8")
             for bad_ch in ("\u061c", "\u200b", "\ufeff", "\ud800"):
                 self.assertNotIn(bad_ch, clean_txt)
+
+    def test_hardening_fixes_and_completed_with_errors_attribution(
+        self,
+    ) -> None:
+        from anneal_lsp import cli as lsp_cli  # noqa: E402
+        import contextlib
+        import io
+
+        # Stacked `public meta import` / `meta public import` headers.
+        imp_txt = (
+            "prelude\n"
+            "public meta import Init.Prelude\n"
+            "meta public import Init.Core\n"
+            "theorem after_imps : True := trivial\n"
+        )
+        self.assertEqual(dg._last_import_line(imp_txt), 3)
+
+        # Preserve 0ms cached elaboration in sidecar, and distinguish
+        # confirmed timeouts from non-timeout tool_failed sidecars.
+        sc_zero = {
+            "status": "tool_failed",
+            "phases_ms": {"elaborate": 0, "ndjson_total": 120},
+        }
+        r_to = dg.route_receipt_timeout(
+            {"status": "tool_failed", "phase": "sandbox-timeout"},
+            timing_sidecar=sc_zero,
+        )
+        self.assertIsNotNone(r_to)
+        self.assertEqual(r_to["status"], "timeout_in_replay_or_audit")
+        self.assertEqual(r_to["timing_ms"]["lean_elab_ms"], 0)
+        r_fail = dg.route_receipt_timeout(None, timing_sidecar=sc_zero)
+        self.assertIsNotNone(r_fail)
+        self.assertEqual(r_fail["status"], "failed_in_replay_or_audit")
+
+        with tempfile.TemporaryDirectory() as td:
+            art = Path(td)
+            (art / "capture").mkdir()
+            (art / "authored").mkdir()
+            cap = {
+                "program": {"bodies": [{"identity": "crate::fn_a"}]},
+                "selected": [
+                    {"body_index": 0, "def_id": 7, "path": "crate::fn_a"}
+                ],
+            }
+            cap_bytes = json.dumps(cap).encode("utf-8")
+            (art / "capture/capture.json").write_bytes(cap_bytes)
+            cap_sha = hashlib.sha256(cap_bytes).hexdigest()
+            sc_doc = {
+                "capture_sha256": cap_sha,
+                "bodies": {
+                    "crate::fn_a": {
+                        "fn_span": {
+                            "origin": "local",
+                            "file": "src/lib.rs",
+                            "lo_line": 10,
+                            "lo_col": 1,
+                        },
+                        "blocks": {
+                            "0": {
+                                "stmt_count": 3,
+                                "stmts": {
+                                    "2": {
+                                        "origin": "local",
+                                        "file": "src/lib.rs",
+                                        "lo_line": 42,
+                                        "lo_col": 9,
+                                    }
+                                },
+                                "terminator": {
+                                    "origin": "local",
+                                    "file": "src/lib.rs",
+                                    "lo_line": 50,
+                                    "lo_col": 3,
+                                },
+                            }
+                        },
+                    }
+                },
+            }
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc_doc), encoding="utf-8"
+            )
+            proof = art / "authored/Proof.lean"
+            huge = "9" * 5000
+            proof_txt = (
+                "import Init.Prelude\n"
+                "theorem ok_with_warnings : True := by\n"
+                "  have _ := Captured.body_0\n"
+                f"  -- huge ref literal check follows\n"
+                f"  have _big1 := Captured.body_{huge}\n"
+                f"  have _big2 := Captured.Shard_{huge}.body_0\n"
+                f"  let _big3 := Captured.program.bodies.drop {huge}\n"
+                "  sorry\n"
+            )
+            proof.write_text(proof_txt, encoding="utf-8")
+
+            # Empty-string explicit path flags must fail loudly.
+            for kw in (
+                {"receipt": ""},
+                {"timing_sidecar": ""},
+                {"artifacts_dir": ""},
+            ):
+                with self.assertRaises(ValueError):
+                    dg.diagnose_progress(file=proof, caller_home=td, **kw)
+            err_cli = io.StringIO()
+            with (
+                mock.patch.object(lsp_cli, "caller_homes", return_value=[art]),
+                contextlib.redirect_stderr(err_cli),
+            ):
+                rc_empty = lsp_cli.main(
+                    ["diagnose", str(proof), "--timing-sidecar", ""]
+                )
+            self.assertEqual(rc_empty, 1)
+
+            # Invalid ANNEAL_LEAN must not block cached short-circuiting.
+            (art / "receipt.json").write_text(
+                json.dumps({"status": "tool_failed", "phase": "sandbox-timeout"}),
+                encoding="utf-8",
+            )
+            (art / "timing-sidecar.json").write_text(
+                json.dumps(
+                    {
+                        "status": "tool_failed",
+                        "phases_ms": {"elaborate": 0, "ndjson_total": 90},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_s = io.StringIO()
+            with (
+                mock.patch.object(lsp_cli, "caller_homes", return_value=[art]),
+                mock.patch.dict(
+                    os.environ, {"ANNEAL_LEAN": "/nonexistent/lean"}, clear=True
+                ),
+                contextlib.redirect_stdout(out_s),
+            ):
+                rc_sc = lsp_cli.main(
+                    ["--artifacts", str(art), "--json", "diagnose"]
+                )
+            self.assertEqual(rc_sc, 0)
+            self.assertEqual(
+                json.loads(out_s.getvalue())["localization"]["status"],
+                "timeout_in_replay_or_audit",
+            )
+            (art / "receipt.json").unlink()
+            (art / "timing-sidecar.json").unlink()
+
+            # Guard >4300-digit integer literals and in-memory proof scanning.
+            r_huge = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=art / "authored/MissingOnDisk.lean",
+                proof_text=proof_txt,
+                target_line=3,
+            )
+            self.assertEqual(r_huge["body_indices"], [0])
+
+            # Non-FrameState `{ blockIdx := 0 }` avoids terminator guess.
+            r_non_fs = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof,
+                proof_text=proof_txt,
+                target_line=3,
+                excerpt="node : OverflowCastCutNode := { blockIdx := 0, src := 1 }",
+            )
+            self.assertEqual(
+                r_non_fs["items"][0]["span_resolution"],
+                "fn_span(unknown_stmt_idx)",
+            )
+
+            # Error diagnostics precede warnings under flooding, and
+            # completed_with_errors resolves plainGoal + Rust attribution spans.
+            warn_diags = [
+                {
+                    "severity": 2,
+                    "range": {"start": {"line": 1, "character": 0}},
+                    "message": f"warn {i}",
+                }
+                for i in range(15)
+            ] + [
+                {
+                    "severity": 1,
+                    "range": {"start": {"line": 7, "character": 2}},
+                    "message": "tactic 'rfl' failed",
+                }
+            ]
+            err_worker = _fake_worker_factory([(0.01, [], warn_diags)])
+            fake_ctx = mock.MagicMock()
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(dg, "WorkspaceWorker", err_worker),
+            ):
+                res_err = dg.diagnose_progress(
+                    file=proof, artifacts_dir=art, caller_home=td, budget=5.0
+                )
+            self.assertEqual(
+                res_err["localization"]["status"], "completed_with_errors"
+            )
+            self.assertEqual(
+                res_err["localization"]["lean_decl"], "ok_with_warnings"
+            )
+            self.assertEqual(res_err["localization"]["resolved_decl_line"], 2)
+            self.assertEqual(
+                res_err["localization"]["early_diagnostics"][0]["severity"],
+                "error",
+            )
+            self.assertEqual(
+                res_err["rust_attribution"]["items"][0]["rust_span"]["lo_line"],
+                42,
+            )
+            self.assertNotIn("active range None", res_err["text"])
+
+            # Real-goal memory-word false positive vs real Lean memory error.
+            long_hyp = "hMem : validCallerMemory q.callerMem = true\n" * 60
+            tail_err = (
+                f"unsolved goals\n{long_hyp}"
+                "|- { defId := 0, blockIdx := 0, stmtIdx := 2, sysrootOp? := none }"
+            )
+            fake_mem_w = _fake_worker_factory(
+                [
+                    (
+                        0.01,
+                        [],
+                        [
+                            {
+                                "severity": 1,
+                                "range": {"start": {"line": 7, "character": 2}},
+                                "message": tail_err,
+                            }
+                        ],
+                    )
+                ]
+            )
+            fake_mem_w_base = fake_mem_w
+
+            class _LongGoalLsp(_FakeLsp):
+                def request(self, method: str, params: dict, timeout_s: float):
+                    # Simulate Lean returning the opening stmtIdx=0 goal at `by`
+                    # to verify unsolved-goals prefers the leftover goal.
+                    return {
+                        "rendered": (
+                            "|- { defId := 0, blockIdx := 0, "
+                            "stmtIdx := 0, sysrootOp? := none }"
+                        )
+                    }
+
+            class _LongWorker(fake_mem_w_base):
+                def __init__(self, ctx, **kwargs) -> None:
+                    super().__init__(ctx, **kwargs)
+                    self.lsp = _LongGoalLsp()
+
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(dg, "WorkspaceWorker", _LongWorker),
+            ):
+                res_tail = dg.diagnose_progress(
+                    file=proof, artifacts_dir=art, caller_home=td, budget=5.0
+                )
+            self.assertNotIn(
+                "memory error", res_tail["remediation"]["summary"]
+            )
+            self.assertEqual(
+                res_tail["rust_attribution"]["items"][0]["rust_span"]["lo_line"],
+                42,
+            )
+            self.assertEqual(
+                res_tail["rust_attribution"]["items"][0]["span_resolution"],
+                "stmt",
+            )
+            self.assertIn(
+                "stmtIdx := 2",
+                res_tail["localization"]["plain_goal_excerpt"],
+            )
+
+            oom_w = _fake_worker_factory(
+                [
+                    (
+                        0.01,
+                        [],
+                        [
+                            {
+                                "severity": 1,
+                                "range": {"start": {"line": 7, "character": 0}},
+                                "message": "(kernel) excessive memory consumption",
+                            }
+                        ],
+                    )
+                ]
+            )
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(dg, "WorkspaceWorker", oom_w),
+            ):
+                res_oom = dg.diagnose_progress(
+                    file=proof, caller_home=td, budget=5.0
+                )
+            self.assertIn("memory error", res_oom["remediation"]["summary"])
+
+            # >64 KiB unsolved-goals and plainGoal outputs preserve goal tails.
+            long_70k = ("h70k : q.valid = true\n" * 3500) + (
+                "|- { defId := 0, blockIdx := 0, stmtIdx := 2, "
+                "sysrootOp? := none }"
+            )
+            self.assertGreater(len(long_70k), 65536)
+            w_70k_msg = _fake_worker_factory(
+                [
+                    (
+                        0.01,
+                        [],
+                        [
+                            {
+                                "severity": 1,
+                                "range": {"start": {"line": 7, "character": 2}},
+                                "message": f"unsolved goals\n{long_70k}",
+                            }
+                        ],
+                    )
+                ]
+            )
+
+            class _Stale70kWorker(w_70k_msg):
+                def __init__(self, ctx, **kwargs) -> None:
+                    super().__init__(ctx, **kwargs)
+                    self.lsp = _LongGoalLsp()
+
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(
+                    dg, "WorkspaceWorker", _Stale70kWorker
+                ),
+            ):
+                res_70k_msg = dg.diagnose_progress(
+                    file=proof, artifacts_dir=art, caller_home=td, budget=5.0
+                )
+            self.assertIn(
+                "stmtIdx := 2", res_70k_msg["localization"]["plain_goal_excerpt"]
+            )
+            self.assertEqual(
+                res_70k_msg["rust_attribution"]["items"][0]["rust_span"][
+                    "lo_line"
+                ],
+                42,
+            )
+
+            class _Tail70kLsp(_FakeLsp):
+                def request(self, method: str, params: dict, timeout_s: float):
+                    return {"rendered": long_70k}
+
+            w_70k_pg = _fake_worker_factory(
+                [
+                    (
+                        0.01,
+                        [],
+                        [
+                            {
+                                "severity": 1,
+                                "range": {"start": {"line": 7, "character": 2}},
+                                "message": "tactic 'rfl' failed",
+                            }
+                        ],
+                    )
+                ]
+            )
+
+            class _Pg70kWorker(w_70k_pg):
+                def __init__(self, ctx, **kwargs) -> None:
+                    super().__init__(ctx, **kwargs)
+                    self.lsp = _Tail70kLsp()
+
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(dg, "WorkspaceWorker", _Pg70kWorker),
+            ):
+                res_70k_pg = dg.diagnose_progress(
+                    file=proof, artifacts_dir=art, caller_home=td, budget=5.0
+                )
+            self.assertIn(
+                "stmtIdx := 2", res_70k_pg["localization"]["plain_goal_excerpt"]
+            )
+            self.assertEqual(
+                res_70k_pg["rust_attribution"]["items"][0]["rust_span"][
+                    "lo_line"
+                ],
+                42,
+            )
+
+            # Missing or non-directory `--artifacts` fails loudly even when
+            # cached sidecar short-circuiting applies.
+            rc_p = art / "cached-rc.json"
+            sc_p = art / "cached-sc.json"
+            rc_p.write_text(
+                json.dumps({"status": "tool_failed", "phase": "sandbox-timeout"}),
+                encoding="utf-8",
+            )
+            sc_p.write_text(
+                json.dumps(
+                    {
+                        "status": "tool_failed",
+                        "phases_ms": {"elaborate": 0, "ndjson_total": 90},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(FileNotFoundError):
+                dg.diagnose_progress(
+                    file=proof,
+                    artifacts_dir=art / "missing-artifacts-dir",
+                    receipt=rc_p,
+                    timing_sidecar=sc_p,
+                    caller_home=td,
+                )
+            not_dir_art = art / "regular-file-art"
+            not_dir_art.write_text("x", encoding="utf-8")
+            with self.assertRaises(NotADirectoryError):
+                dg.diagnose_progress(
+                    file=proof,
+                    artifacts_dir=not_dir_art,
+                    receipt=rc_p,
+                    timing_sidecar=sc_p,
+                    caller_home=td,
+                )
+
+            # Scope boundaries prevent leaked `lean_decl`, and header
+            # lookahead attributes `@[...]` / `open ... in` errors forward.
+            scoped_proof = art / "authored/ScopedProof.lean"
+            scoped_proof.write_text(
+                "namespace Ns\n"
+                "theorem inner_ok : True := trivial\n"
+                "end Ns\n"
+                "#check unknown_ident\n"
+                "@[bad_attr]\n"
+                "open Ns in\n"
+                "theorem second_thm : True := by\n"
+                "  have _ := Captured.body_0\n"
+                "  trivial\n",
+                encoding="utf-8",
+            )
+            w_after_end = _fake_worker_factory(
+                [
+                    (
+                        0.01,
+                        [],
+                        [
+                            {
+                                "severity": 1,
+                                "range": {"start": {"line": 3, "character": 0}},
+                                "message": "unknown identifier 'unknown_ident'",
+                            }
+                        ],
+                    )
+                ]
+            )
+            w_header_err = _fake_worker_factory(
+                [
+                    (
+                        0.01,
+                        [],
+                        [
+                            {
+                                "severity": 1,
+                                "range": {"start": {"line": 4, "character": 2}},
+                                "message": "unknown attribute `[bad_attr]`",
+                            }
+                        ],
+                    )
+                ]
+            )
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(dg, "WorkspaceWorker", w_after_end),
+            ):
+                res_after_end = dg.diagnose_progress(
+                    file=scoped_proof,
+                    artifacts_dir=art,
+                    caller_home=td,
+                    budget=5.0,
+                )
+            self.assertIsNone(res_after_end["localization"].get("lean_decl"))
+            self.assertEqual(
+                res_after_end["rust_attribution"]["attribution_via"],
+                "outside_decl",
+            )
+            with (
+                mock.patch.object(dg, "discover_workspace", return_value=fake_ctx),
+                mock.patch.object(dg, "WorkspaceWorker", w_header_err),
+            ):
+                res_hdr = dg.diagnose_progress(
+                    file=scoped_proof,
+                    artifacts_dir=art,
+                    caller_home=td,
+                    budget=5.0,
+                )
+            self.assertEqual(res_hdr["localization"]["lean_decl"], "second_thm")
+            self.assertEqual(
+                res_hdr["localization"]["resolved_decl_line"], 7
+            )
+            self.assertEqual(res_hdr["rust_attribution"]["body_indices"], [0])
+
+            # Summary preserves `lean_elab_ms=0ms` on cached `lean_replay` runs.
+            sum_zero = dg._build_remediation_summary(
+                {
+                    "status": "completed_within_budget",
+                    "prior_timeout_subphase": "lean_replay",
+                    "timing_ms": {"lean_elab_ms": 0, "lean_replay_ms": 200},
+                },
+                {"scope": "unavailable", "items": []},
+            )
+            self.assertIn("lean_elab_ms=0ms", sum_zero)
 
 
 if __name__ == "__main__":

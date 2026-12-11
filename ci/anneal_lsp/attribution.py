@@ -22,7 +22,7 @@ from .diagnose import (
     _read_regular_bytes_strict,
     _read_regular_json,
 )
-from .workspace import _SCOPE_BOUND_RE, _logical_lines, _scan_decls
+from .workspace import _SCOPE_BOUND_RE, _logical_lines, _scan_decls_text
 
 MAX_CAPTURE_JSON_BYTES = 64 * 1024 * 1024
 MAX_ALIAS_DEPTH = 4
@@ -57,6 +57,12 @@ _MIR_TERM_FN_RE = re.compile(
     r"\b(?:evalTerminator|evalCallTerminator|evalCall|evalCallVia|evalReturnToCaller)(?:V2)?\b"
 )
 _SPEC_REF_RE = re.compile(r"(?<![\w.'])Spec\.([A-Za-z_][\w']*)")
+
+
+def _safe_body_int(tok: str) -> int | None:
+    if len(tok) > 18 or not (tok.isascii() and tok.isdigit()):
+        return None
+    return int(tok)
 
 def _compose_slice(
     sl: tuple[int, int], op: str, k: int = 0
@@ -117,7 +123,10 @@ class _SliceParser:
                 mi = _INT_TOK_RE.match(t, arg_pos)
                 if mi is None:
                     return idx, sl, nops
-                sl = _compose_slice(sl, op, int(mi.group(1)))
+                k_val = _safe_body_int(mi.group(1))
+                if k_val is None:
+                    return idx, sl, nops
+                sl = _compose_slice(sl, op, k_val)
                 idx = mi.end()
             else:
                 if arg_pos < len(t) and t[arg_pos] == "(":
@@ -186,8 +195,8 @@ class _SliceParser:
         return out
 
 
-def _decl_ranges(path: Path, masked_lines: list[str]) -> list[dict[str, Any]]:
-    decls = _scan_decls(path)
+def _decl_ranges(proof_text: str, masked_lines: list[str]) -> list[dict[str, Any]]:
+    decls = _scan_decls_text(proof_text)
     n = len(masked_lines)
     out: list[dict[str, Any]] = []
     for idx, d in enumerate(decls):
@@ -832,7 +841,7 @@ def attribute_proof_location(
                     shard_map[(s_idx, local_idx)] = lo + local_idx
 
     masked_lines = _logical_lines(mask_lean_comments(proof_text))
-    decls = _decl_ranges(proof_path, masked_lines)
+    decls = _decl_ranges(proof_text, masked_lines)
 
     spec_root = artifacts_dir
     spec_path = artifacts_dir / "authored" / "Spec.lean"
@@ -862,9 +871,15 @@ def attribute_proof_location(
     for d, text in zip(decls, decl_texts):
         idx_set: set[int] = set()
         for rx in _DIRECT_BODY_RES:
-            idx_set |= {int(x) for x in rx.findall(text)}
+            for raw_i in rx.findall(text):
+                parsed_i = _safe_body_int(raw_i)
+                if parsed_i is not None:
+                    idx_set.add(parsed_i)
         for s_s, k_s in _SHARD_BODY_RE.findall(text):
-            mapped = shard_map.get((int(s_s), int(k_s)))
+            si, ki = _safe_body_int(s_s), _safe_body_int(k_s)
+            if si is None or ki is None:
+                continue
+            mapped = shard_map.get((si, ki))
             if mapped is not None:
                 idx_set.add(mapped)
         idx_set = {i for i in idx_set if 0 <= i < len(bodies)}

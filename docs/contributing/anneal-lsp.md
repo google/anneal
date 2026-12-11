@@ -96,9 +96,13 @@ POSIX hosts, or pass `--direct` for single-shot in-process execution):
 `--budget <secs>` (default `max(60, receipt_timeout, 2 * elaborate_s)`),
 `--stall-window <secs>` (default `0.5 * budget`), `--range-stall-age <secs>`
 (default `max(stall_window, 0.75 * budget)`), and `--memory-mb <MB>`.
-Explicit `--receipt` and `--timing-sidecar` paths fail loudly if missing,
-oversized, or invalid JSON; `diagnose` skips LSP re-elaboration only for
-post-kernel NDJSON audit timeouts and still runs LSP on `lean_replay`
+Explicit `--receipt` and `--timing-sidecar` paths fail loudly if empty,
+missing, oversized, or invalid JSON, explicit `--artifacts` paths fail
+loudly if empty, missing, or not a directory, and `diagnose` also validates
+symlink safety on `LEAN_PATH` and `LEAN_SRC_PATH` entries; `diagnose` skips LSP
+re-elaboration only for post-kernel NDJSON audit timeouts
+(`timeout_in_replay_or_audit`) or recorded `tool_failed` NDJSON sidecars
+(`failed_in_replay_or_audit`), while still running LSP on `lean_replay`
 timeouts so kernel-bound proof stalls remain localizable.
 
 Expose an in-process warm workspace pool over stdio MCP (`tools/list`,
@@ -195,7 +199,9 @@ When `--artifacts <dir>` is passed to `diagnose`, `anneal-lsp` also reads
 `<dir>/capture/capture.json`, `<dir>/capture/capture_shards.json`, and sibling
 `Spec.lean` declarations (outside the trusted computing base) to populate
 `rust_attribution` (`scope`, `attribution_via`, `span_map_status`,
-`body_indices`, `items`, `spec_refs`, and `dependent_theorems`) and the
+`body_indices`, `items`, `spec_refs`, and `dependent_theorems`) for both
+stalled declarations and `completed_with_errors` failures (where Lean's
+completed snapshot enables `$/lean/plainGoal` queries), and renders the
 `Rust Scope :` section of the text summary. If an optional, forward-looking
 `<dir>/capture/capture_spans_v1.json` sidecar matching `capture.json`'s
 SHA-256 (`capture_sha256` plus a `bodies` object or list of
@@ -204,4 +210,7 @@ SHA-256 (`capture_sha256` plus a `bodies` object or list of
 and terminators resolve to Rust source spans (using `capture.json` block
 statement counts or `stmt_count` when
 `stmtIdx == bb.statements.length`); otherwise `span_map_status` reports
-`"missing"` cleanly (`cargo-anneal` does not yet emit `capture_spans_v1.json`).
+`"missing"` when absent, `"stale_digest"` when `capture_sha256` differs from
+`capture.json`, `"invalid_sidecar"` when unreadable/malformed/symlinked, or
+`"skipped"` when error/stall attribution falls outside any Lean declaration
+(`cargo-anneal` does not yet emit `capture_spans_v1.json`).
