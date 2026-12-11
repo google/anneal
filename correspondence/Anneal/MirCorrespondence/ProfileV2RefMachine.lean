@@ -3430,7 +3430,9 @@ mutual
     | .simd _ _ _, v
     | .fnDef _, v
     | .fnPtr _, v
-    | .union_ _ _, v => by
+    | .union_ _ _, v
+    | .unsafeCell _, v
+    | .atomic _, v => by
       cases v <;> exact ⟨fun _ => rfl, id⟩
 
   /-- Fresh-allocation push framing and monotonicity for

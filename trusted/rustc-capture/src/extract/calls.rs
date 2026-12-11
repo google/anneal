@@ -40,7 +40,7 @@ use super::generics::{
 };
 use super::places::{local, place};
 use super::rvalues::{bin_op, operand, operand_with_fn_ptrs};
-use super::types::ty;
+use super::types::{current_aliasing_mode, ty};
 use super::{CalleeRef, FnPtrCollector, RawTerminator, Result};
 
 pub(super) use self::box_clone::*;
@@ -667,7 +667,10 @@ pub(super) fn terminator<'tcx>(
                 // sysroot path (both profiles), where `verify_sysroot_num_call`
                 // re-checks the callee's `instance_mir` shape.
                 match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {
-                    check_core_call(tcx, callee_did, generic_args, &op).map(|()| op)
+                    if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 {
+                        check_core_call(tcx, callee_did, generic_args, &op)?;
+                    }
+                    Ok(op)
                 }) {
                     Ok(op) => {
                         let unwind = unwind_action(*unwind, "call", call_unwind_mode)?;

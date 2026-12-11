@@ -33,8 +33,20 @@ guard_id = "bytes_refs_valid_ref_enum"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem validates a payload enum's reference fields through the active variant"
-anchor = "          | some (.struct_ _ fs) => refsValidInMemList m fs pvs"
-replacement = "          | some (.struct_ _ _) => true"
+anchor = """
+    | .adtEnum l vs, v =>
+      if isRefEnumTyV2 (.adtEnum l vs) then
+        match v with
+        | .adtVal i (.tuple pvs) =>
+          match getElem? vs i with
+          | some (.struct_ _ fs) => refsValidInMemList m fs pvs"""
+replacement = """
+    | .adtEnum l vs, v =>
+      if isRefEnumTyV2 (.adtEnum l vs) then
+        match v with
+        | .adtVal i (.tuple pvs) =>
+          match getElem? vs i with
+          | some (.struct_ _ _) => true"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_refs_valid_ref_enum"
 
@@ -81,8 +93,14 @@ guard_id = "bytes_ref_access_spans_ref_enum"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refAccessSpans sees a reference inside a payload enum"
-anchor = "      | some t => refAccessSpans t p"
-replacement = "      | some _ => []"
+anchor = """
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some t => refAccessSpans t p"""
+replacement = """
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some _ => []"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_ref_access_spans_ref_enum"
 
@@ -147,11 +165,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem requires the inner `&mut T` of a `& &mut T` to own mutable heap buffers"
 anchor = '''
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal'''
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal'''
 replacement = '''
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m false (aid :: outerVis) pointee decVal'''
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m false (aid :: outerVis) pointee decVal'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_heap"
 
@@ -824,14 +842,14 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates buffers owned by slice elements"
 anchor = '''
-                        match recAllValsV2
-                            (fun vis v =>
-                              recOwnedValidAtV2 m isMut
-                                (m.allocations.length + 2) vis elem v)
-                            [a.allocId] vs with
-                        | .ok _ => .ok ()
-                        | .error k => .error k'''
-replacement = "                        .ok ()"
+                          match recAllValsV2
+                              (fun vis v =>
+                                recOwnedValidAtV2 m isMut
+                                  (m.allocations.length + 2) vis elem v)
+                              [a.allocId] vs with
+                          | .ok _ => .ok ()
+                          | .error k => .error k'''
+replacement = "                          .ok ()"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_slice_owned_elems_validated"
 
@@ -1070,15 +1088,17 @@ anchor = """
         match ownedValidInMem m true (.adtEnum l vs) v with
         | .ok () => true
         | .error _ => false
-    | _, _ => true
-
-  noncomputable def refsValidInMemList (m : MemoryState) :"""
+    | .unsafeCell inner, v =>
+      match stripUnsafeCell inner, v with
+      | .ref reqMut pt, v =>
+        match refValidInMem m reqMut pt v with"""
 replacement = """
       else
         true
-    | _, _ => true
-
-  noncomputable def refsValidInMemList (m : MemoryState) :"""
+    | .unsafeCell inner, v =>
+      match stripUnsafeCell inner, v with
+      | .ref reqMut pt, v =>
+        match refValidInMem m reqMut pt v with"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_owned_valid"
 
@@ -1186,12 +1206,12 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem rejects thin reference to uninitialized pointee as UB"
 anchor = '''
-              | .ok none => .error .undefined
-              | .error k => .error k
+                | .ok none => .error .undefined
+                | .error k => .error k
   | _, _ => .error .unsupported'''
 replacement = '''
-              | .ok none => .ok ()
-              | .error k => .error k
+                | .ok none => .ok ()
+                | .error k => .error k
   | _, _ => .error .unsupported'''
 fixture_module = "ProfileV2Refutations"
 theorem_name = "refute_bytes_v2_ref_valid_uninit_pointee"
@@ -1550,17 +1570,17 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem seeds the slice owned-buffer walk with [a.allocId] so slice elements cannot own the slice backing allocation"
 anchor = '''
-                        match recAllValsV2
-                            (fun vis v =>
-                              recOwnedValidAtV2 m isMut
-                                (m.allocations.length + 2) vis elem v)
-                            [a.allocId] vs with'''
+                          match recAllValsV2
+                              (fun vis v =>
+                                recOwnedValidAtV2 m isMut
+                                  (m.allocations.length + 2) vis elem v)
+                              [a.allocId] vs with'''
 replacement = '''
-                        match recAllValsV2
-                            (fun vis v =>
-                              recOwnedValidAtV2 m isMut
-                                (m.allocations.length + 2) vis elem v)
-                            [] vs with'''
+                          match recAllValsV2
+                              (fun vis v =>
+                                recOwnedValidAtV2 m isMut
+                                  (m.allocations.length + 2) vis elem v)
+                              [] vs with'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_self_alias_slice"
 needs_wf_helper = false
@@ -1571,11 +1591,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "ptrValidInMemFromV2 seeds the owned-buffer visited list with aid :: outerVis so an inner &&T / & &mut T pointee cannot own its own handle allocation"
 anchor = '''
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal'''
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal'''
 replacement = '''
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut outerVis pointee decVal'''
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m isMut outerVis pointee decVal'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ptr_valid_self_alias_nested"
 needs_wf_helper = false

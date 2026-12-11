@@ -518,6 +518,86 @@ pub enum CoreCallOp {
     CellIntoInner {
         inner: Ty,
     },
+    /// `core::sync::atomic::Atomic::<T>::new(v: T) -> Atomic<T>`.
+    AtomicNew {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::load(&self, order: Ordering) -> T`.
+    AtomicLoad {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::store(&self, val: T, order: Ordering)`.
+    AtomicStore {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::swap(&self, val: T, order: Ordering) -> T`.
+    AtomicSwap {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::compare_exchange`.
+    AtomicCompareExchange {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::compare_exchange_weak`.
+    AtomicCompareExchangeWeak {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_add`.
+    AtomicFetchAdd {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_sub`.
+    AtomicFetchSub {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_and`.
+    AtomicFetchAnd {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_or`.
+    AtomicFetchOr {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_xor`.
+    AtomicFetchXor {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_max`.
+    AtomicFetchMax {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_min`.
+    AtomicFetchMin {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::as_ptr(&self) -> *mut T`.
+    AtomicAsPtr {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::get_mut(&mut self) -> &mut T`.
+    AtomicGetMut {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::into_inner(self) -> T`.
+    AtomicIntoInner {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::fence(order: Ordering)`.
+    AtomicFence,
+    /// `core::sync::atomic::compiler_fence(order: Ordering)`.
+    AtomicCompilerFence,
+    /// `core::hint::spin_loop()`.
+    SpinLoop,
+    /// `core::result::Result::<T, E>::is_ok(&self) -> bool`.
+    ResultIsOk {
+        ok_ty: Ty,
+        err_ty: Ty,
+    },
+    /// `core::result::Result::<T, E>::is_err(&self) -> bool`.
+    ResultIsErr {
+        ok_ty: Ty,
+        err_ty: Ty,
+    },
 }
 
 /// A `core::num` arithmetic method that Profile v1 calls through its pinned
@@ -885,9 +965,27 @@ impl Terminator {
                     | CoreCallOp::CellSet { inner }
                     | CoreCallOp::CellReplace { inner }
                     | CoreCallOp::CellGetMut { inner }
-                    | CoreCallOp::CellIntoInner { inner } => 1 + inner.ast_nodes(),
+                    | CoreCallOp::CellIntoInner { inner }
+                    | CoreCallOp::AtomicNew { inner }
+                    | CoreCallOp::AtomicLoad { inner }
+                    | CoreCallOp::AtomicStore { inner }
+                    | CoreCallOp::AtomicSwap { inner }
+                    | CoreCallOp::AtomicCompareExchange { inner }
+                    | CoreCallOp::AtomicCompareExchangeWeak { inner }
+                    | CoreCallOp::AtomicFetchAdd { inner }
+                    | CoreCallOp::AtomicFetchSub { inner }
+                    | CoreCallOp::AtomicFetchAnd { inner }
+                    | CoreCallOp::AtomicFetchOr { inner }
+                    | CoreCallOp::AtomicFetchXor { inner }
+                    | CoreCallOp::AtomicFetchMax { inner }
+                    | CoreCallOp::AtomicFetchMin { inner }
+                    | CoreCallOp::AtomicAsPtr { inner }
+                    | CoreCallOp::AtomicGetMut { inner }
+                    | CoreCallOp::AtomicIntoInner { inner } => 1 + inner.ast_nodes(),
                     CoreCallOp::TryBranchResult { ok, err }
-                    | CoreCallOp::FromResidualResult { ok, err } => {
+                    | CoreCallOp::FromResidualResult { ok, err }
+                    | CoreCallOp::ResultIsOk { ok_ty: ok, err_ty: err }
+                    | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err } => {
                         1 + ok.ast_nodes() + err.ast_nodes()
                     }
                     CoreCallOp::SliceLen
@@ -956,7 +1054,10 @@ impl Terminator {
                     | CoreCallOp::BoxClone
                     | CoreCallOp::RefIntPartialEq { .. }
                     | CoreCallOp::RefIntOrdCmp { .. }
-                    | CoreCallOp::UnitPartialEq { .. } => 1,
+                    | CoreCallOp::UnitPartialEq { .. }
+                    | CoreCallOp::AtomicFence
+                    | CoreCallOp::AtomicCompilerFence
+                    | CoreCallOp::SpinLoop => 1,
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
             }
@@ -1106,7 +1207,9 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::DynMetadata { .. }
         | Ty::FnDef { .. }
         | Ty::FnPtr { .. }
-        | Ty::AdtEnum(_) => {
+        | Ty::AdtEnum(_)
+        | Ty::UnsafeCell { .. }
+        | Ty::Atomic { .. } => {
             Err(format!("SwitchInt operand type {discr_ty:?} is not primitive-switchable"))
         }
     }

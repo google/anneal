@@ -376,6 +376,7 @@ pub(crate) fn validate_local_tys_for_mode(
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
         }
+        AliasingMode::ConcurrentV2 => validate_local_ty_fragment(local_tys),
         AliasingMode::TreeBorrowsV3 => {
             validate_local_tb_fragment(local_tys)?;
             let has_non_fake_raw_ptr = local_tys
@@ -412,6 +413,101 @@ pub(crate) fn validate_local_tys_with_exemptions(
         return Err("body mixes reference and raw-pointer locals, which Profile v2 \
              refuses because it does not model Rust's pointer aliasing rules"
             .to_string());
+    }
+    Ok(())
+}
+
+/// Checks `Trusted.Concurrency.rawPtrsConfinedToUnsafeCellV2`: raw pointers in
+/// a concurrent body may come from `UnsafeCell::get` / `Atomic::as_ptr`, but
+/// never from `BinOp::Offset`, `CastKind::IntToPtr`, size-widening
+/// `CastKind::PtrToPtr`, `Rvalue::AddressOf` on a ref-bearing local, or
+/// `CoreCallOp::PtrAdd`.
+pub(crate) fn check_raw_ptrs_confined_to_unsafe_cell(
+    local_tys: &[Ty],
+    blocks: &[Block],
+) -> Result<(), String> {
+    let check_op_ty = |op: &Operand| -> Option<Ty> {
+        match op {
+            Operand::Copy { local } | Operand::Move { local } => {
+                local_tys.get(*local as usize).cloned()
+            }
+            Operand::CopyPlace { place } | Operand::MovePlace { place } => {
+                let mut cur = local_tys.get(place.local as usize)?.clone();
+                for elem in &place.projection {
+                    cur = match elem {
+                        PlaceElem::Deref => match cur {
+                            Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => *pointee,
+                            _ => return None,
+                        },
+                        PlaceElem::Field { ty, .. } => ty.clone(),
+                        PlaceElem::ConstantIndex { .. } | PlaceElem::Index { .. } => match cur {
+                            Ty::Array { elem, .. } | Ty::Slice { elem } => *elem,
+                            _ => return None,
+                        },
+                        PlaceElem::Subslice { .. } => match cur {
+                            Ty::Array { elem, .. } | Ty::Slice { elem } => Ty::Slice { elem },
+                            _ => return None,
+                        },
+                        PlaceElem::Downcast { .. } => cur,
+                    };
+                }
+                Some(cur)
+            }
+            Operand::Constant { ty, .. } => Some(ty.clone()),
+        }
+    };
+    for block in blocks {
+        for stmt in &block.statements {
+            if let Statement::Assign { value, .. } = stmt {
+                match value {
+                    Rvalue::Binary { op: BinOp::Offset, .. } => {
+                        return Err("concurrent raw pointers prohibit BinOp::Offset".into());
+                    }
+                    Rvalue::Cast { cast_kind: CastKind::IntToPtr, .. } => {
+                        return Err("concurrent raw pointers prohibit IntToPtr casts".into());
+                    }
+                    Rvalue::Cast { cast_kind: CastKind::PtrToPtr, operand, ty } => {
+                        let Some(Ty::RawPtr { pointee: src_pt, .. }) = check_op_ty(operand) else {
+                            return Err(
+                                "concurrent PtrToPtr cast requires raw-pointer operand".into(),
+                            );
+                        };
+                        let Ty::RawPtr { pointee: dst_pt, .. } = ty else {
+                            return Err(
+                                "concurrent PtrToPtr cast requires raw-pointer target".into(),
+                            );
+                        };
+                        let (Some((src_sz, _)), Some((dst_sz, _))) =
+                            (src_pt.v2_layout(), dst_pt.v2_layout())
+                        else {
+                            return Err("concurrent PtrToPtr cast requires sized pointees".into());
+                        };
+                        if dst_sz > src_sz {
+                            return Err("concurrent PtrToPtr cast cannot widen pointee size".into());
+                        }
+                    }
+                    Rvalue::AddressOf { place, .. } => {
+                        let Some(root_ty) = local_tys.get(place.local as usize) else {
+                            return Err("AddressOf base local out of bounds".into());
+                        };
+                        if root_ty.has_ref_v2() {
+                            return Err(
+                                "concurrent raw pointers prohibit AddressOf of reference-bearing \
+                                 local"
+                                    .into(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if matches!(
+            &block.terminator,
+            Terminator::CoreCall { op: CoreCallOp::PtrAdd { .. }, .. }
+        ) {
+            return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
+        }
     }
     Ok(())
 }
@@ -780,6 +876,9 @@ impl Body {
         }
         let fake_meta_locals = collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
         validate_local_tys_for_mode(&local_tys, &fake_meta_locals, mode)?;
+        if mode == AliasingMode::ConcurrentV2 {
+            check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks)?;
+        }
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
@@ -1475,7 +1574,7 @@ impl Body {
                         // is already refused by
                         // `validate_local_tys_with_exemptions`; refuse it here
                         // too rather than keep an unreachable rule.
-                        if mode == AliasingMode::NoAliasingV2 && matches!(base, Ty::Ref { .. }) {
+                        if mode != AliasingMode::TreeBorrowsV3 && matches!(base, Ty::Ref { .. }) {
                             return Err("Rvalue::AddressOf through a reference is unsupported: \
                                  Profile v2 does not derive raw pointers from references"
                                 .into());
@@ -2939,14 +3038,25 @@ impl Body {
                             && **pointee == *ty
                             && dst_ty == *ty => {}
                         (CoreCallOp::UnsafeCellNew { inner }, [arg_ty])
-                            if mode == AliasingMode::TreeBorrowsV3
+                            if (mode == AliasingMode::TreeBorrowsV3
                                 && *arg_ty == *inner
-                                && is_transparent_1_wrapper(&dst_ty, inner) => {}
+                                && is_transparent_1_wrapper(&dst_ty, inner))
+                                || (mode == AliasingMode::ConcurrentV2
+                                    && *arg_ty == *inner
+                                    && dst_ty
+                                        == Ty::UnsafeCell {
+                                            inner: Box::new(inner.clone()),
+                                        }) => {}
                         (
                             CoreCallOp::UnsafeCellGet { inner },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && is_transparent_1_wrapper(pointee, inner)
+                        ) if ((mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner))
+                            || (mode == AliasingMode::ConcurrentV2
+                                && **pointee
+                                    == Ty::UnsafeCell {
+                                        inner: Box::new(inner.clone()),
+                                    }))
                             && dst_ty
                                 == Ty::RawPtr {
                                     mutability: Mutability::Mut,
@@ -2955,8 +3065,13 @@ impl Body {
                         (
                             CoreCallOp::UnsafeCellRawGet { inner },
                             [Ty::RawPtr { mutability: Mutability::Shared, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && is_transparent_1_wrapper(pointee, inner)
+                        ) if ((mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner))
+                            || (mode == AliasingMode::ConcurrentV2
+                                && **pointee
+                                    == Ty::UnsafeCell {
+                                        inner: Box::new(inner.clone()),
+                                    }))
                             && dst_ty
                                 == Ty::RawPtr {
                                     mutability: Mutability::Mut,
@@ -2965,17 +3080,132 @@ impl Body {
                         (
                             CoreCallOp::UnsafeCellGetMut { inner },
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && is_transparent_1_wrapper(pointee, inner)
+                        ) if ((mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner))
+                            || (mode == AliasingMode::ConcurrentV2
+                                && **pointee
+                                    == Ty::UnsafeCell {
+                                        inner: Box::new(inner.clone()),
+                                    }))
                             && dst_ty
                                 == Ty::Ref {
                                     mutability: Mutability::Mut,
                                     pointee: Box::new(inner.clone()),
                                 } => {}
                         (CoreCallOp::UnsafeCellIntoInner { inner }, [arg_ty])
-                            if mode == AliasingMode::TreeBorrowsV3
-                                && is_transparent_1_wrapper(arg_ty, inner)
+                            if ((mode == AliasingMode::TreeBorrowsV3
+                                && is_transparent_1_wrapper(arg_ty, inner))
+                                || (mode == AliasingMode::ConcurrentV2
+                                    && *arg_ty
+                                        == Ty::UnsafeCell {
+                                            inner: Box::new(inner.clone()),
+                                        }))
                                 && dst_ty == *inner => {}
+                        (CoreCallOp::AtomicNew { inner }, [arg_ty])
+                            if mode == AliasingMode::ConcurrentV2
+                                && inner.is_atomic_elem_v2()
+                                && *arg_ty == *inner
+                                && dst_ty
+                                    == Ty::Atomic {
+                                        inner: Box::new(inner.clone()),
+                                    } => {}
+                        (
+                            CoreCallOp::AtomicLoad { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::AtomicStore { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *val_ty == *inner
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::AtomicSwap { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *val_ty == *inner
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::AtomicCompareExchange { inner }
+                            | CoreCallOp::AtomicCompareExchangeWeak { inner },
+                            [
+                                Ty::Ref { mutability: Mutability::Shared, pointee },
+                                cur_ty,
+                                new_ty,
+                                succ_ord,
+                                fail_ord,
+                            ],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *cur_ty == *inner
+                            && *new_ty == *inner
+                            && succ_ord.is_atomic_ordering_enum()
+                            && fail_ord.is_atomic_ordering_enum()
+                            && dst_ty.adt_result_payloads() == Some((inner, inner)) => {}
+                        (
+                            CoreCallOp::AtomicFetchAdd { inner }
+                            | CoreCallOp::AtomicFetchSub { inner }
+                            | CoreCallOp::AtomicFetchAnd { inner }
+                            | CoreCallOp::AtomicFetchOr { inner }
+                            | CoreCallOp::AtomicFetchXor { inner }
+                            | CoreCallOp::AtomicFetchMax { inner }
+                            | CoreCallOp::AtomicFetchMin { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && matches!(inner, Ty::Int(_))
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *val_ty == *inner
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::AtomicAsPtr { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::AtomicGetMut { inner },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (CoreCallOp::AtomicIntoInner { inner }, [arg_ty])
+                            if mode == AliasingMode::ConcurrentV2
+                                && inner.is_atomic_elem_v2()
+                                && *arg_ty == Ty::Atomic { inner: Box::new(inner.clone()) }
+                                && dst_ty == *inner => {}
+                        (CoreCallOp::AtomicFence | CoreCallOp::AtomicCompilerFence, [ord_ty])
+                            if mode == AliasingMode::ConcurrentV2
+                                && ord_ty.is_atomic_ordering_enum()
+                                && dst_ty == Ty::Unit => {}
+                        (CoreCallOp::SpinLoop, []) if dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::ResultIsOk { ok_ty, err_ty }
+                            | CoreCallOp::ResultIsErr { ok_ty, err_ty },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if pointee.adt_result_payloads() == Some((ok_ty, err_ty))
+                            && dst_ty == Ty::Bool => {}
                         (CoreCallOp::CellNew { inner }, [arg_ty])
                             if mode == AliasingMode::TreeBorrowsV3
                                 && *arg_ty == *inner
@@ -4165,6 +4395,22 @@ impl Body {
                         | CoreCallOp::UnsafeCellRawGet { inner: ty }
                         | CoreCallOp::UnsafeCellGetMut { inner: ty }
                         | CoreCallOp::UnsafeCellIntoInner { inner: ty }
+                        | CoreCallOp::AtomicNew { inner: ty }
+                        | CoreCallOp::AtomicLoad { inner: ty }
+                        | CoreCallOp::AtomicStore { inner: ty }
+                        | CoreCallOp::AtomicSwap { inner: ty }
+                        | CoreCallOp::AtomicCompareExchange { inner: ty }
+                        | CoreCallOp::AtomicCompareExchangeWeak { inner: ty }
+                        | CoreCallOp::AtomicFetchAdd { inner: ty }
+                        | CoreCallOp::AtomicFetchSub { inner: ty }
+                        | CoreCallOp::AtomicFetchAnd { inner: ty }
+                        | CoreCallOp::AtomicFetchOr { inner: ty }
+                        | CoreCallOp::AtomicFetchXor { inner: ty }
+                        | CoreCallOp::AtomicFetchMax { inner: ty }
+                        | CoreCallOp::AtomicFetchMin { inner: ty }
+                        | CoreCallOp::AtomicAsPtr { inner: ty }
+                        | CoreCallOp::AtomicGetMut { inner: ty }
+                        | CoreCallOp::AtomicIntoInner { inner: ty }
                         | CoreCallOp::CellNew { inner: ty }
                         | CoreCallOp::CellAsPtr { inner: ty }
                         | CoreCallOp::CellGet { inner: ty }
@@ -4173,7 +4419,9 @@ impl Body {
                         | CoreCallOp::CellGetMut { inner: ty }
                         | CoreCallOp::CellIntoInner { inner: ty } => f(ty),
                         CoreCallOp::TryBranchResult { ok, err }
-                        | CoreCallOp::FromResidualResult { ok, err } => {
+                        | CoreCallOp::FromResidualResult { ok, err }
+                        | CoreCallOp::ResultIsOk { ok_ty: ok, err_ty: err }
+                        | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err } => {
                             f(ok);
                             f(err);
                         }
@@ -4243,7 +4491,10 @@ impl Body {
                         | CoreCallOp::PanicAbort
                         | CoreCallOp::RefIntPartialEq { .. }
                         | CoreCallOp::RefIntOrdCmp { .. }
-                        | CoreCallOp::UnitPartialEq { .. } => {}
+                        | CoreCallOp::UnitPartialEq { .. }
+                        | CoreCallOp::AtomicFence
+                        | CoreCallOp::AtomicCompilerFence
+                        | CoreCallOp::SpinLoop => {}
                     }
                     for a in args {
                         a.for_each_ty(f);

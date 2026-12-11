@@ -238,6 +238,12 @@ mutual
       rfl
     | fnDef i => exact Nat.beq_refl i
     | fnPtr i => exact Nat.beq_refl i
+    | unsafeCell inner =>
+      change MirTy.beq inner inner = true
+      exact MirTy.beq_refl inner
+    | atomic inner =>
+      change MirTy.beq inner inner = true
+      exact MirTy.beq_refl inner
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -452,6 +458,18 @@ mutual
       | fnPtr i₂ =>
         change Nat.beq i₁ i₂ = true at h
         rw [Nat.eq_of_beq_eq_true h]
+      | _ => cases h
+    | unsafeCell t₁ =>
+      cases b with
+      | unsafeCell t₂ =>
+        change MirTy.beq t₁ t₂ = true at h
+        rw [MirTy.eq_of_beq h]
+      | _ => cases h
+    | atomic t₁ =>
+      cases b with
+      | atomic t₂ =>
+        change MirTy.beq t₁ t₂ = true at h
+        rw [MirTy.eq_of_beq h]
       | _ => cases h
     | unsupported => cases b <;> first | rfl | cases h
 
@@ -950,6 +968,14 @@ mutual
     | fnPtr id =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy (.fnPtr id) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | unsafeCell inner =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.unsafeCell inner) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | atomic inner =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.atomic inner) acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
@@ -1676,6 +1702,12 @@ mutual
     | fnPtr id =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.fnPtr id) acc h
+    | unsafeCell inner =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.unsafeCell inner) acc h
+    | atomic inner =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.atomic inner) acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :

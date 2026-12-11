@@ -379,6 +379,7 @@ mutual
       | some lay => some ⟨Nat.pow 2 lay.alignLog2 + lay.size, lay.alignLog2⟩
     | .recAdt _ defn => layoutOfArrayV2 defn
     | .recSelf _ => none
+    | .unsafeCell inner | .atomic inner => layoutOfArrayV2 inner
     | .adtEnum l vs =>
       if adtEnumHeadWfV2 l vs.length && adtVariantsWfV2 l 0 vs then
         some ⟨l.size, l.alignLog2⟩
@@ -603,6 +604,7 @@ noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
     | .struct_ _ _ | .union_ _ _ => layoutOfArrayV2 ty
     | .recAdt _ defn => layoutOfArrayV2 defn
     | .adtEnum _ _ => layoutOfArrayV2 ty
+    | .unsafeCell inner | .atomic inner => layoutOfTyV2 inner
     -- An inline `.recSelf` (rejected by `recTyWfV2`) would have infinite
     -- layout; it has none.
     | .recSelf _ => none

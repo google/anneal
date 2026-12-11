@@ -59,6 +59,125 @@ private theorem refValidInMem_mut_nonSlice_nonStr_slicePtr_err (m : MemoryState)
   | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
   | _ => rfl
 
+private theorem refChunksValidWith_mono
+    {f1 f2 : List AllocByte → Except FaultKind Unit}
+    (hf : ∀ bs, f1 bs = .ok () → f2 bs = .ok ()) (chunkSize : Nat) :
+    ∀ (n : Nat) (bs : List AllocByte),
+      refChunksValidWith f1 chunkSize n bs = .ok () →
+      refChunksValidWith f2 chunkSize n bs = .ok ()
+  | 0, _, _ => rfl
+  | n + 1, bs, h => by
+    unfold refChunksValidWith at h; unfold refChunksValidWith
+    cases h1 : f1 (bs.take chunkSize) with
+    | error k => rw [h1] at h; cases h
+    | ok u =>
+      cases u; rw [h1] at h
+      rw [hf _ h1]
+      exact refChunksValidWith_mono hf chunkSize n _ h
+
+mutual
+  private theorem refPointeeBytesValidV2_shared_of_mut {m : MemoryState}
+      {vis : List AllocId} :
+      ∀ (ty : MirTy) (bs : List AllocByte),
+        refPointeeBytesValidV2 m true vis ty bs = .ok () →
+        refPointeeBytesValidV2 m false vis ty bs = .ok ()
+    | .unsafeCell _, _, _ => rfl
+    | .atomic _, _, _ => rfl
+    | .struct_ l fs, bs, h => by
+      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      cases hU : tyContainsUnsafeCellOrAtomic (.struct_ l fs) with
+      | false =>
+        rw [hU, ite_bool_true (rfl : (!false) = true)] at h
+        rw [ite_bool_true (rfl : (!false) = true)]
+        cases hD : decodeValV2 profileV2TargetEndian (.struct_ l fs) bs with
+        | error k => rw [hD] at h; cases h
+        | ok o =>
+          rw [hD] at h
+          cases o with
+          | none => cases h
+          | some d => exact recOwnedValidFromV2_shared_of_mut h
+      | true =>
+        rw [hU, ite_bool_false (rfl : (!true) = false)] at h
+        rw [ite_bool_false (rfl : (!true) = false)]
+        exact refStructFieldsValidV2_shared_of_mut bs l.fieldOffsets fs h
+    | .array elem len, bs, h => by
+      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      cases hU : tyContainsUnsafeCellOrAtomic elem with
+      | false =>
+        rw [hU, ite_bool_true (rfl : (!false) = true)] at h
+        rw [ite_bool_true (rfl : (!false) = true)]
+        cases hD : decodeValV2 profileV2TargetEndian (.array elem len) bs with
+        | error k => rw [hD] at h; cases h
+        | ok o =>
+          rw [hD] at h
+          cases o with
+          | none => cases h
+          | some d => exact recOwnedValidFromV2_shared_of_mut h
+      | true =>
+        rw [ite_bool_false (rfl : (!true) = false)]
+    | .recAdt id defn, bs, h => by
+      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      cases hU : tyContainsUnsafeCellOrAtomic (.recAdt id defn) with
+      | false =>
+        rw [hU, ite_bool_true (rfl : (!false) = true)] at h
+        rw [ite_bool_true (rfl : (!false) = true)]
+        cases hD : decodeValV2 profileV2TargetEndian (.recAdt id defn) bs with
+        | error k => rw [hD] at h; cases h
+        | ok o =>
+          rw [hD] at h
+          cases o with
+          | none => cases h
+          | some d => exact recOwnedValidFromV2_shared_of_mut h
+      | true =>
+        rw [hU, ite_bool_false (rfl : (!true) = false)] at h
+        rw [ite_bool_false (rfl : (!true) = false)]
+        exact refPointeeBytesValidV2_shared_of_mut defn bs h
+    | .bool, bs, h | .int _ _, bs, h | .unit, bs, h | .never, bs, h
+    | .char, bs, h | .ordering, bs, h | .enum _, bs, h | .tuple _, bs, h
+    | .ref _ _, bs, h | .rawPtr _ _, bs, h | .slice _, bs, h | .str, bs, h
+    | .vec _, bs, h | .box _, bs, h | .rangeTo _, bs, h | .rangeFrom _, bs, h
+    | .range _, bs, h | .option _, bs, h | .union_ _ _, bs, h
+    | .recSelf _, bs, h | .adtEnum _ _, bs, h | .nonZero _ _, bs, h
+    | .float _, bs, h | .dynTrait _, bs, h | .dynMetadata _, bs, h
+    | .fmtFormatter, bs, h | .simd _ _ _, bs, h | .fnDef _, bs, h
+    | .fnPtr _, bs, h | .unsupported, bs, h => by
+      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      cases hU : tyContainsUnsafeCellOrAtomic _ with
+      | true => rw [ite_bool_true rfl]
+      | false =>
+        rw [hU, ite_bool_false rfl] at h
+        rw [ite_bool_false rfl]
+        cases hD : decodeValV2 profileV2TargetEndian _ bs with
+        | error k => rw [hD] at h; cases h
+        | ok o =>
+          rw [hD] at h
+          cases o with
+          | none => cases h
+          | some d => exact recOwnedValidFromV2_shared_of_mut h
+
+  private theorem refStructFieldsValidV2_shared_of_mut {m : MemoryState}
+      {vis : List AllocId} (bs : List AllocByte) :
+      ∀ (offs : List Nat) (fs : List MirTy),
+        refStructFieldsValidV2 m true vis bs offs fs = .ok () →
+        refStructFieldsValidV2 m false vis bs offs fs = .ok ()
+    | [], [], _ => rfl
+    | off :: offs, f :: fs, h => by
+      unfold refStructFieldsValidV2 at h; unfold refStructFieldsValidV2
+      cases hL : layoutOfTyV2 f with
+      | none => rw [hL] at h; cases h
+      | some fLay =>
+        rw [hL] at h; dsimp only at h; dsimp only
+        cases h1 : refPointeeBytesValidV2 m true vis f
+            ((bs.drop off).take fLay.size) with
+        | error k => rw [h1] at h; cases h
+        | ok u =>
+          cases u; rw [h1] at h
+          rw [refPointeeBytesValidV2_shared_of_mut f _ h1]
+          exact refStructFieldsValidV2_shared_of_mut bs offs fs h
+    | [], _ :: _, h => by cases h
+    | _ :: _, [], h => by cases h
+end
+
 private theorem sliceNonIntBody_shared_of_mut
     {m : MemoryState} {elem : MirTy} {lay : LayoutData} {p : PtrVal}
     {len : UInt64}
@@ -82,31 +201,45 @@ private theorem sliceNonIntBody_shared_of_mut
       | none => cases hRest
       | some a =>
         dsimp only at hRest; dsimp only
-        cases hV : validateSliceElemsV2 elem a.bytes lay.size
-            p.offsetBytes.toNat len.toNat with
-        | error k => rw [hV] at hRest; cases hRest
-        | ok u =>
-          cases u; rw [hV] at hRest; dsimp only at hRest; dsimp only
-          cases hH : tyHasHeapHandleV2 elem with
-          | false => rfl
-          | true =>
-            rw [hH, ite_bool_false (rfl : (!true) = false)] at hRest
-            rw [ite_bool_false (rfl : (!true) = false)]
-            cases hE : decodeElemsV2 elem a.bytes lay.size
-                p.offsetBytes.toNat len.toNat with
-            | error k => rw [hE] at hRest; cases hRest
-            | ok vs =>
-              rw [hE, show Mutability.beq .mut .mut = true from rfl] at hRest
-              dsimp only at hRest; dsimp only
-              cases hA : recAllValsV2
-                  (fun vis v => recOwnedValidAtV2 m true
-                    (m.allocations.length + 2) vis elem v)
-                  [a.allocId] vs with
-              | error k => rw [hA] at hRest; cases hRest
-              | ok vis' =>
-                rw [recAllValsV2_mono
-                  (fun vis v r hv => recOwnedValidAtV2_shared_of_mut _ vis elem v r hv)
-                  [a.allocId] vs vis' hA]
+        cases hU : tyContainsUnsafeCellOrAtomic elem with
+        | true =>
+          rw [hU, ite_bool_true rfl] at hRest
+          rw [ite_bool_true rfl]
+          cases elem with
+          | unsafeCell _ | atomic _ => rfl
+          | _ =>
+            rw [show Mutability.beq .mut .mut = true from rfl] at hRest
+            exact refChunksValidWith_mono
+              (fun bs hb => refPointeeBytesValidV2_shared_of_mut _ bs hb)
+              lay.size len.toNat _ hRest
+        | false =>
+          rw [hU, ite_bool_false rfl] at hRest
+          rw [ite_bool_false rfl]
+          cases hV : validateSliceElemsV2 elem a.bytes lay.size
+              p.offsetBytes.toNat len.toNat with
+          | error k => rw [hV] at hRest; cases hRest
+          | ok u =>
+            cases u; rw [hV] at hRest; dsimp only at hRest; dsimp only
+            cases hH : tyHasHeapHandleV2 elem with
+            | false => rfl
+            | true =>
+              rw [hH, ite_bool_false (rfl : (!true) = false)] at hRest
+              rw [ite_bool_false (rfl : (!true) = false)]
+              cases hE : decodeElemsV2 elem a.bytes lay.size
+                  p.offsetBytes.toNat len.toNat with
+              | error k => rw [hE] at hRest; cases hRest
+              | ok vs =>
+                rw [hE, show Mutability.beq .mut .mut = true from rfl] at hRest
+                dsimp only at hRest; dsimp only
+                cases hA : recAllValsV2
+                    (fun vis v => recOwnedValidAtV2 m true
+                      (m.allocations.length + 2) vis elem v)
+                    [a.allocId] vs with
+                | error k => rw [hA] at hRest; cases hRest
+                | ok vis' =>
+                  rw [recAllValsV2_mono
+                    (fun vis v r hv => recOwnedValidAtV2_shared_of_mut _ vis elem v r hv)
+                    [a.allocId] vs vis' hA]
 
 private theorem refPtrBody_shared_of_mut
     {m : MemoryState} {pointee : MirTy} {p : PtrVal}
@@ -125,13 +258,21 @@ private theorem refPtrBody_shared_of_mut
       have ⟨hN1, h01⟩ := ite_err_eq_ok h0
       have ⟨hN2, h02⟩ := ite_err_eq_ok h01
       rw [ite_bool_false hN1, ite_bool_false hN2]
-      cases hD : decodeValV2 profileV2TargetEndian pointee [] with
-      | error k => rw [hD] at h02; cases h02
-      | ok o =>
-        rw [hD] at h02
-        cases o with
-        | none => cases h02
-        | some decVal => exact ownedValidInMem_shared_of_mut pointee decVal h02
+      cases hU : tyContainsUnsafeCellOrAtomic pointee with
+      | true =>
+        rw [hU, ite_bool_true rfl] at h02
+        rw [ite_bool_true rfl]
+        exact refPointeeBytesValidV2_shared_of_mut pointee [] h02
+      | false =>
+        rw [hU, ite_bool_false rfl] at h02
+        rw [ite_bool_false rfl]
+        cases hD : decodeValV2 profileV2TargetEndian pointee [] with
+        | error k => rw [hD] at h02; cases h02
+        | ok o =>
+          rw [hD] at h02
+          cases o with
+          | none => cases h02
+          | some decVal => exact ownedValidInMem_shared_of_mut pointee decVal h02
     | some aid =>
       rw [hAid] at h0; dsimp only at h0; dsimp only
       cases hFind : findAllocation aid m.allocations with
@@ -143,14 +284,23 @@ private theorem refPtrBody_shared_of_mut
         rw [ite_bool_false hG,
           ite_bool_false (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
             !Mutability.beq a.mutability .mut) = false)]
-        cases hD : decodeValV2 profileV2TargetEndian pointee
-            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
-        | error k => rw [hD] at h4; cases h4
-        | ok o =>
-          rw [hD] at h4
-          cases o with
-          | none => cases h4
-          | some decVal => exact recOwnedValidFromV2_shared_of_mut h4
+        cases hU : tyContainsUnsafeCellOrAtomic pointee with
+        | true =>
+          rw [hU, ite_bool_true rfl] at h4
+          rw [ite_bool_true rfl]
+          exact refPointeeBytesValidV2_shared_of_mut pointee
+            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) h4
+        | false =>
+          rw [hU, ite_bool_false rfl] at h4
+          rw [ite_bool_false rfl]
+          cases hD : decodeValV2 profileV2TargetEndian pointee
+              ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+          | error k => rw [hD] at h4; cases h4
+          | ok o =>
+            rw [hD] at h4
+            cases o with
+            | none => cases h4
+            | some decVal => exact recOwnedValidFromV2_shared_of_mut h4
 
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
@@ -634,7 +784,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | union_ _ _ =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases v with
     | ptr p =>
       dsimp only
@@ -865,7 +1015,7 @@ theorem isUnsizedTy_eq_false_iff {ty : MirTy} :
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => rfl
+    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
 
 /-- Exact inversion and introduction law for `checkValV2` at integer types. -/
 theorem checkValV2_int_iff {v : Val} {w : IntWidth} {s : Bool} :
@@ -940,7 +1090,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -950,7 +1100,7 @@ theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -1025,7 +1175,7 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
       | recAdt _ _ | recSelf _ | adtEnum _ _
-      | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases h
+      | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -1035,7 +1185,7 @@ theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
       | str | bool | int _ _ | unit | never | char | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -1200,7 +1350,7 @@ theorem checkValV2_box_iff {v : Val} {pt : MirTy} :
         | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | adtEnum _ _
-        | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ => cases h
+        | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
     | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h

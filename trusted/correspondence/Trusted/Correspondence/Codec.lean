@@ -263,6 +263,9 @@ mutual
     -- `FnDef`/`FnPtr` are Profile v2 only, likewise interned alone.
     | .fnDef id => insertTy (.fnDef id) acc
     | .fnPtr id => insertTy (.fnPtr id) acc
+    -- `UnsafeCell`/`Atomic` are Profile v2 concurrent only, interned alone.
+    | .unsafeCell inner => insertTy (.unsafeCell inner) acc
+    | .atomic inner => insertTy (.atomic inner) acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy

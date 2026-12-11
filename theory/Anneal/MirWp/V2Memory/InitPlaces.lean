@@ -216,6 +216,12 @@ mutual
         unfold recOwnedWalkV2
         exact recOwnedWalkNthV2_allocations_eq hEq isMut hr self vis p i ts
       | _ => rfl
+    | self, vis, .unsafeCell inner, v => by
+      unfold recOwnedWalkV2
+      exact recOwnedWalkV2_allocations_eq hEq isMut hr self vis inner v
+    | self, vis, .atomic inner, v => by
+      unfold recOwnedWalkV2
+      exact recOwnedWalkV2_allocations_eq hEq isMut hr self vis inner v
     | _, _, .bool, _ | _, _, .int _ _, _ | _, _, .nonZero _ _, _ | _, _, .float _, _ | _, _, .simd _ _ _, _ | _, _, .fnDef _, _ | _, _, .fnPtr _, _ | _, _, .union_ _ _, _ | _, _, .unit, _ | _, _, .never, _
     | _, _, .char, _ | _, _, .ordering, _ | _, _, .enum _, _
     | _, _, .rawPtr _ _, _ | _, _, .slice _, _ | _, _, .rangeTo _, _
@@ -332,6 +338,118 @@ private theorem sharedIntRefValidInMem_allocations_eq {m1 m2 : MemoryState}
       subst hEq
       rfl
 
+private theorem refChunksValidWith_congr
+    {f1 f2 : List AllocByte → Except FaultKind Unit}
+    (hf : ∀ bs, f1 bs = f2 bs) (chunkSize : Nat) :
+    ∀ (n : Nat) (bs : List AllocByte),
+      refChunksValidWith f1 chunkSize n bs =
+        refChunksValidWith f2 chunkSize n bs
+  | 0, _ => rfl
+  | n + 1, bs => by
+    unfold refChunksValidWith
+    rw [hf]
+    cases f2 (bs.take chunkSize) with
+    | error k => rfl
+    | ok u => cases u; exact refChunksValidWith_congr hf chunkSize n _
+
+mutual
+  private theorem refPointeeBytesValidV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+      (vis : List AllocId) :
+      ∀ (ty : MirTy) (bs : List AllocByte),
+        refPointeeBytesValidV2 m1 isMut vis ty bs =
+          refPointeeBytesValidV2 m2 isMut vis ty bs
+    | .unsafeCell _, _ => rfl
+    | .atomic _, _ => rfl
+    | .struct_ l fs, bs => by
+      unfold refPointeeBytesValidV2
+      cases tyContainsUnsafeCellOrAtomic (.struct_ l fs) with
+      | false =>
+        rw [ite_bool_true (rfl : (!false) = true),
+            ite_bool_true (rfl : (!false) = true)]
+        cases decodeValV2 profileV2TargetEndian (.struct_ l fs) bs with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => exact recOwnedValidFromV2_allocations_eq hEq isMut vis _ d
+      | true =>
+        rw [ite_bool_false (rfl : (!true) = false),
+            ite_bool_false (rfl : (!true) = false)]
+        exact refStructFieldsValidV2_allocations_eq hEq isMut vis bs l.fieldOffsets fs
+    | .array elem len, bs => by
+      unfold refPointeeBytesValidV2
+      cases tyContainsUnsafeCellOrAtomic elem with
+      | false =>
+        rw [ite_bool_true (rfl : (!false) = true),
+            ite_bool_true (rfl : (!false) = true)]
+        cases decodeValV2 profileV2TargetEndian (.array elem len) bs with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => exact recOwnedValidFromV2_allocations_eq hEq isMut vis _ d
+      | true =>
+        rw [ite_bool_false (rfl : (!true) = false),
+            ite_bool_false (rfl : (!true) = false)]
+    | .recAdt id defn, bs => by
+      unfold refPointeeBytesValidV2
+      cases tyContainsUnsafeCellOrAtomic (.recAdt id defn) with
+      | false =>
+        rw [ite_bool_true (rfl : (!false) = true),
+            ite_bool_true (rfl : (!false) = true)]
+        cases decodeValV2 profileV2TargetEndian (.recAdt id defn) bs with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => exact recOwnedValidFromV2_allocations_eq hEq isMut vis _ d
+      | true =>
+        rw [ite_bool_false (rfl : (!true) = false),
+            ite_bool_false (rfl : (!true) = false)]
+        exact refPointeeBytesValidV2_allocations_eq hEq isMut vis defn bs
+    | .bool, bs | .int _ _, bs | .unit, bs | .never, bs
+    | .char, bs | .ordering, bs | .enum _, bs | .tuple _, bs
+    | .ref _ _, bs | .rawPtr _ _, bs | .slice _, bs | .str, bs
+    | .vec _, bs | .box _, bs | .rangeTo _, bs | .rangeFrom _, bs
+    | .range _, bs | .option _, bs | .union_ _ _, bs
+    | .recSelf _, bs | .adtEnum _ _, bs | .nonZero _ _, bs
+    | .float _, bs | .dynTrait _, bs | .dynMetadata _, bs
+    | .fmtFormatter, bs | .simd _ _ _, bs | .fnDef _, bs
+    | .fnPtr _, bs | .unsupported, bs => by
+      unfold refPointeeBytesValidV2
+      cases tyContainsUnsafeCellOrAtomic _ with
+      | true => rw [ite_bool_true rfl, ite_bool_true rfl]
+      | false =>
+        rw [ite_bool_false rfl, ite_bool_false rfl]
+        cases decodeValV2 profileV2TargetEndian _ bs with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => exact recOwnedValidFromV2_allocations_eq hEq isMut vis _ d
+
+  private theorem refStructFieldsValidV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+      (vis : List AllocId) (bs : List AllocByte) :
+      ∀ (offs : List Nat) (fs : List MirTy),
+        refStructFieldsValidV2 m1 isMut vis bs offs fs =
+          refStructFieldsValidV2 m2 isMut vis bs offs fs
+    | [], [] => rfl
+    | off :: offs, f :: fs => by
+      unfold refStructFieldsValidV2
+      cases layoutOfTyV2 f with
+      | none => rfl
+      | some fLay =>
+        dsimp only
+        rw [refPointeeBytesValidV2_allocations_eq hEq isMut vis f]
+        cases refPointeeBytesValidV2 m2 isMut vis f ((bs.drop off).take fLay.size) with
+        | error k => rfl
+        | ok u => cases u; exact refStructFieldsValidV2_allocations_eq hEq isMut vis bs offs fs
+    | [], _ :: _ => rfl
+    | _ :: _, [] => rfl
+end
+
 private theorem ptrValidInMemFromV2_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (isMut : Bool)
     (outerVis : List AllocId) (pointee : MirTy) (p : PtrVal) :
@@ -348,25 +466,37 @@ private theorem ptrValidInMemFromV2_allocations_eq {m1 m2 : MemoryState}
     cases p.allocId with
     | none =>
       dsimp only
-      cases decodeValV2 profileV2TargetEndian pointee [] with
-      | error k => rfl
-      | ok o =>
-        cases o with
-        | none => rfl
-        | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
+      cases tyContainsUnsafeCellOrAtomic pointee with
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl]
+        rw [refPointeeBytesValidV2_allocations_eq hEq]
+      | false =>
+        rw [ite_bool_false rfl, ite_bool_false rfl]
+        cases decodeValV2 profileV2TargetEndian pointee [] with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
     | some aid =>
       dsimp only
       cases findAllocation aid m2.allocations with
       | none => rfl
       | some a =>
         dsimp only
-        cases decodeValV2 profileV2TargetEndian pointee
-            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
-        | error k => rfl
-        | ok o =>
-          cases o with
-          | none => rfl
-          | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
+        cases tyContainsUnsafeCellOrAtomic pointee with
+        | true =>
+          rw [ite_bool_true rfl, ite_bool_true rfl]
+          rw [refPointeeBytesValidV2_allocations_eq hEq]
+        | false =>
+          rw [ite_bool_false rfl, ite_bool_false rfl]
+          cases decodeValV2 profileV2TargetEndian pointee
+              ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+          | error k => rfl
+          | ok o =>
+            cases o with
+            | none => rfl
+            | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
 
 private theorem sliceNonIntBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (isMut : Bool) (elem : MirTy)
@@ -382,20 +512,30 @@ private theorem sliceNonIntBody_allocations_eq {m1 m2 : MemoryState}
     | none => rfl
     | some a =>
       dsimp only
-      cases validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
-          len.toNat with
-      | error k => rfl
-      | ok u =>
-        cases u
-        cases decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+      cases tyContainsUnsafeCellOrAtomic elem with
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl]
+        cases elem with
+        | unsafeCell _ | atomic _ => rfl
+        | _ =>
+          rw [refChunksValidWith_congr
+            (refPointeeBytesValidV2_allocations_eq hEq isMut [a.allocId] _)]
+      | false =>
+        rw [ite_bool_false rfl, ite_bool_false rfl]
+        cases validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
             len.toNat with
         | error k => rfl
-        | ok vs =>
-          dsimp only
-          rw [hEq, recAllValsV2_congr
-            (fun vis v => recOwnedValidAtV2_allocations_eq hEq _
-              (m2.allocations.length + 2) vis elem v)
-            [a.allocId] vs]
+        | ok u =>
+          cases u
+          cases decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+              len.toNat with
+          | error k => rfl
+          | ok vs =>
+            dsimp only
+            rw [hEq, recAllValsV2_congr
+              (fun vis v => recOwnedValidAtV2_allocations_eq hEq _
+                (m2.allocations.length + 2) vis elem v)
+              [a.allocId] vs]
 
 private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability) (pt : MirTy)
@@ -408,25 +548,37 @@ private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
   | some lay =>
     cases p.allocId with
     | none =>
-      cases decodeValV2 profileV2TargetEndian pt [] with
-      | error k => rfl
-      | ok o =>
-        cases o with
-        | none => rfl
-        | some d => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
+      cases tyContainsUnsafeCellOrAtomic pt with
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl]
+        rw [refPointeeBytesValidV2_allocations_eq hEq]
+      | false =>
+        rw [ite_bool_false rfl, ite_bool_false rfl]
+        cases decodeValV2 profileV2TargetEndian pt [] with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
     | some aid =>
       dsimp only
       cases findAllocation aid m2.allocations with
       | none => rfl
       | some a =>
         dsimp only
-        cases decodeValV2 profileV2TargetEndian pt
-            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
-        | error k => rfl
-        | ok o =>
-          cases o with
-          | none => rfl
-          | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
+        cases tyContainsUnsafeCellOrAtomic pt with
+        | true =>
+          rw [ite_bool_true rfl, ite_bool_true rfl]
+          rw [refPointeeBytesValidV2_allocations_eq hEq]
+        | false =>
+          rw [ite_bool_false rfl, ite_bool_false rfl]
+          cases decodeValV2 profileV2TargetEndian pt
+              ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+          | error k => rfl
+          | ok o =>
+            cases o with
+            | none => rfl
+            | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
 
 private noncomputable def sliceNonIntFromBody (m : MemoryState) (isMut : Bool)
     (outerVis : List AllocId) (elem : MirTy) (lay : LayoutData) (p : PtrVal)
@@ -441,21 +593,31 @@ private noncomputable def sliceNonIntFromBody (m : MemoryState) (isMut : Bool)
       else match optAlloc with
         | none => .error .undefined
         | some a =>
-          match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
-              len.toNat with
-          | .error k => .error k
-          | .ok () =>
-            if !tyHasHeapHandleV2 elem then .ok ()
-            else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+          if tyContainsUnsafeCellOrAtomic elem then
+            match elem with
+            | .unsafeCell _ | .atomic _ => .ok ()
+            | _ =>
+              refChunksValidWith
+                (refPointeeBytesValidV2 m isMut (a.allocId :: outerVis) elem)
+                lay.size len.toNat
+                ((a.bytes.drop p.offsetBytes.toNat).take
+                  (len.toNat * lay.size))
+          else
+            match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
                 len.toNat with
-              | .error k => .error k
-              | .ok vs =>
-                match recAllValsV2
-                    (fun vis v => recOwnedValidAtV2 m isMut
-                      (m.allocations.length + 2) vis elem v)
-                    (a.allocId :: outerVis) vs with
-                | .ok _ => .ok ()
+            | .error k => .error k
+            | .ok () =>
+              if !tyHasHeapHandleV2 elem then .ok ()
+              else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+                  len.toNat with
                 | .error k => .error k
+                | .ok vs =>
+                  match recAllValsV2
+                      (fun vis v => recOwnedValidAtV2 m isMut
+                        (m.allocations.length + 2) vis elem v)
+                      (a.allocId :: outerVis) vs with
+                  | .ok _ => .ok ()
+                  | .error k => .error k
 
 private theorem sliceValidInMemFromV2_nonint_eq (m : MemoryState) (isMut : Bool)
     (outerVis : List AllocId) (elem : MirTy) (p : PtrVal) (len : UInt64)
@@ -485,20 +647,30 @@ private theorem sliceNonIntFromBody_allocations_eq {m1 m2 : MemoryState}
     | none => rfl
     | some a =>
       dsimp only
-      cases validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
-          len.toNat with
-      | error k => rfl
-      | ok u =>
-        cases u
-        cases decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+      cases tyContainsUnsafeCellOrAtomic elem with
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl]
+        cases elem with
+        | unsafeCell _ | atomic _ => rfl
+        | _ =>
+          rw [refChunksValidWith_congr
+            (refPointeeBytesValidV2_allocations_eq hEq isMut (a.allocId :: outerVis) _)]
+      | false =>
+        rw [ite_bool_false rfl, ite_bool_false rfl]
+        cases validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
             len.toNat with
         | error k => rfl
-        | ok vs =>
-          dsimp only
-          rw [hEq, recAllValsV2_congr
-            (fun vis v => recOwnedValidAtV2_allocations_eq hEq _
-              (m2.allocations.length + 2) vis elem v)
-            (a.allocId :: outerVis) vs]
+        | ok u =>
+          cases u
+          cases decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+              len.toNat with
+          | error k => rfl
+          | ok vs =>
+            dsimp only
+            rw [hEq, recAllValsV2_congr
+              (fun vis v => recOwnedValidAtV2_allocations_eq hEq _
+                (m2.allocations.length + 2) vis elem v)
+              (a.allocId :: outerVis) vs]
 
 private theorem sliceValidInMemFromV2_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (isMut : Bool)
@@ -780,9 +952,75 @@ mutual
     | .ordering, v | .enum _, v | .rawPtr _ _, v | .slice _, v
     | .rangeTo _, v | .rangeFrom _, v | .range _, v | .recSelf _, v
     | .dynTrait _, v | .dynMetadata _, v | .fmtFormatter, v
-    | .unsupported, v => by
+    | .atomic _, v | .unsupported, v => by
       unfold refsValidInMem
       cases v <;> rfl
+    | .unsafeCell inner, .tuple vs => by
+      unfold refsValidInMem
+      cases stripUnsafeCell inner <;> first
+        | rfl
+        | (dsimp only; rw [refValidInMem_allocations_eq hEq])
+        | (dsimp only; rw [ownedValidInMem_allocations_eq hEq])
+        | exact refsValidInMemList_allocations_eq hEq _ vs
+    | .unsafeCell inner, .array vs => by
+      unfold refsValidInMem
+      cases stripUnsafeCell inner <;> first
+        | rfl
+        | (dsimp only; rw [refValidInMem_allocations_eq hEq])
+        | (dsimp only; rw [ownedValidInMem_allocations_eq hEq,
+            refsValidInMemArray_allocations_eq hEq _ vs])
+        | (dsimp only; rw [ownedValidInMem_allocations_eq hEq])
+    | .unsafeCell inner, .optionVal (some innerV) => by
+      unfold refsValidInMem
+      cases stripUnsafeCell inner <;> first
+        | rfl
+        | (dsimp only; rw [refValidInMem_allocations_eq hEq])
+        | (dsimp only; rw [ownedValidInMem_allocations_eq hEq])
+        | exact refsValidInMem_allocations_eq hEq _ innerV
+    | .unsafeCell inner, .adtVal i (.tuple pvs) => by
+      unfold refsValidInMem
+      cases stripUnsafeCell inner with
+      | ref reqMut pt => dsimp only; rw [refValidInMem_allocations_eq hEq]
+      | array _ _ | recAdt _ _ => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
+      | adtEnum l ts =>
+        dsimp only
+        rw [ownedValidInMem_allocations_eq hEq]
+        cases Trusted.MirSemantics.getElem? ts i with
+        | none => rfl
+        | some t =>
+          cases t with
+          | struct_ _ fs => dsimp only; rw [refsValidInMemList_allocations_eq hEq fs pvs]
+          | _ => rfl
+      | _ => rfl
+    | .unsafeCell inner, .optionVal none
+    | .unsafeCell inner, .adtVal _ (.scalar _) | .unsafeCell inner, .adtVal _ (.ptr _)
+    | .unsafeCell inner, .adtVal _ (.slicePtr _ _)
+    | .unsafeCell inner, .adtVal _ (.dynPtr _ _)
+    | .unsafeCell inner, .adtVal _ (.dynMeta _)
+    | .unsafeCell inner, .adtVal _ (.vec _ _ _)
+    | .unsafeCell inner, .adtVal _ (.boxPtr _ _)
+    | .unsafeCell inner, .adtVal _ (.rangeTo _)
+    | .unsafeCell inner, .adtVal _ (.rangeFrom _)
+    | .unsafeCell inner, .adtVal _ (.range _ _)
+    | .unsafeCell inner, .adtVal _ (.optionVal _)
+    | .unsafeCell inner, .adtVal _ (.bool _) | .unsafeCell inner, .adtVal _ (.char _)
+    | .unsafeCell inner, .adtVal _ (.ordering _) | .unsafeCell inner, .adtVal _ .unit
+    | .unsafeCell inner, .adtVal _ (.enumVal _ _)
+    | .unsafeCell inner, .adtVal _ (.adtVal _ _)
+    | .unsafeCell inner, .adtVal _ (.array _) | .unsafeCell inner, .adtVal _ (.bytes _)
+    | .unsafeCell inner, .scalar _ | .unsafeCell inner, .ptr _
+    | .unsafeCell inner, .slicePtr _ _ | .unsafeCell inner, .dynPtr _ _
+    | .unsafeCell inner, .dynMeta _ | .unsafeCell inner, .vec _ _ _
+    | .unsafeCell inner, .boxPtr _ _ | .unsafeCell inner, .rangeTo _
+    | .unsafeCell inner, .rangeFrom _ | .unsafeCell inner, .range _ _
+    | .unsafeCell inner, .bool _ | .unsafeCell inner, .char _
+    | .unsafeCell inner, .ordering _ | .unsafeCell inner, .unit
+    | .unsafeCell inner, .enumVal _ _ | .unsafeCell inner, .bytes _ => by
+      unfold refsValidInMem
+      cases stripUnsafeCell inner <;> first
+        | rfl
+        | (dsimp only; rw [refValidInMem_allocations_eq hEq])
+        | (dsimp only; rw [ownedValidInMem_allocations_eq hEq])
     -- A payload enum recurses into the payload fields, so its value is
     -- matched here to keep the recursion structural.
     | .adtEnum _ ts, .adtVal i (.tuple pvs) => by
@@ -1035,7 +1273,7 @@ mutual
         exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap isMut
           self p i ts
       | _ => rfl
-    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .nonZero _ _, _ | _, _, _, .float _, _ | _, _, _, .simd _ _ _, _ | _, _, _, .fnDef _, _ | _, _, _, .fnPtr _, _ | _, _, _, .union_ _ _, _ | _, _, _, .unit, _
+    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .nonZero _ _, _ | _, _, _, .float _, _ | _, _, _, .simd _ _ _, _ | _, _, _, .fnDef _, _ | _, _, _, .fnPtr _, _ | _, _, _, .union_ _ _, _ | _, _, _, .unsafeCell _, _ | _, _, _, .atomic _, _ | _, _, _, .unit, _
     | _, _, _, .never, _ | _, _, _, .char, _ | _, _, _, .ordering, _
     | _, _, _, .enum _, _ | _, _, _, .rawPtr _ _, _ | _, _, _, .slice _, _
     | _, _, _, .rangeTo _, _ | _, _, _, .rangeFrom _, _ | _, _, _, .range _, _
@@ -1248,9 +1486,42 @@ private theorem refsValidInMemWithVTables_struct_nonRec
       refsValidInMemWithVTables vtables m2 (.struct_ l ts) v := by
   cases v <;> first | rfl | exact False.elim (hNotTuple _ rfl)
 
-private theorem refsValidInMemWithVTables_nonRec_allocations_eq
-    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+private theorem stripUnsafeCell_not_unsafeCell :
+    ∀ (ty inner : MirTy), stripUnsafeCell ty = .unsafeCell inner → False
+  | .unsafeCell t, inner, h => stripUnsafeCell_not_unsafeCell t inner h
+  | .bool, _, h | .int _ _, _, h | .unit, _, h | .never, _, h
+  | .char, _, h | .ordering, _, h | .enum _, _, h | .tuple _, _, h
+  | .ref _ _, _, h | .rawPtr _ _, _, h | .slice _, _, h | .str, _, h
+  | .array _ _, _, h | .vec _, _, h | .box _, _, h | .rangeTo _, _, h
+  | .rangeFrom _, _, h | .range _, _, h | .option _, _, h | .struct_ _ _, _, h
+  | .union_ _ _, _, h | .recAdt _ _, _, h | .recSelf _, _, h | .adtEnum _ _, _, h
+  | .nonZero _ _, _, h | .float _, _, h | .dynTrait _, _, h
+  | .dynMetadata _, _, h | .fmtFormatter, _, h | .simd _ _ _, _, h
+  | .fnDef _, _, h | .fnPtr _, _, h | .atomic _, _, h
+  | .unsupported, _, h => by cases h
+
+private theorem refsValidInMemWithVTables_unsafeCell_eq
+    (vtables : List VTableDesc) (m : MemoryState) (inner : MirTy) (v : Val) :
+    refsValidInMemWithVTables vtables m (.unsafeCell inner) v =
+      refsValidInMemWithVTables vtables m (stripUnsafeCell inner) v := by
+  unfold refsValidInMemWithVTables
+  cases hS : stripUnsafeCell inner with
+  | unsafeCell t => exact False.elim (stripUnsafeCell_not_unsafeCell inner t hS)
+  | rawPtr _ pt => cases pt <;> cases v <;> rfl
+  | option _ =>
+    cases v with
+    | optionVal o => cases o <;> rfl
+    | _ => rfl
+  | adtEnum _ _ =>
+    cases v with
+    | adtVal _ p => cases p <;> rfl
+    | _ => rfl
+  | _ => cases v <;> rfl
+
+private theorem refsValidInMemWithVTables_nonRec_core {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations)
     (vtables : List VTableDesc) (ty : MirTy) (v : Val)
+    (hNotUnsafeCell : ∀ inner, ty = .unsafeCell inner → False)
     (hNotTuple : ∀ ts vs, ty = .tuple ts → v = .tuple vs → False)
     (hNotStruct : ∀ l ts vs, ty = .struct_ l ts → v = .tuple vs → False)
     (hNotOpt : ∀ inner innerV, ty = .option inner → v = .optionVal (some innerV) → False)
@@ -1259,6 +1530,7 @@ private theorem refsValidInMemWithVTables_nonRec_allocations_eq
     refsValidInMemWithVTables vtables m1 ty v =
       refsValidInMemWithVTables vtables m2 ty v := by
   cases ty <;> first
+    | exact False.elim (hNotUnsafeCell _ rfl)
     | exact refsValidInMemWithVTables_array_nonRec hEq vtables _ _ v
         (fun vs hV => hNotArr _ _ vs rfl hV)
     | exact refsValidInMemWithVTables_adtEnum_nonRec hEq vtables _ _ v
@@ -1274,6 +1546,35 @@ private theorem refsValidInMemWithVTables_nonRec_allocations_eq
         | rfl
         | (dsimp only [refsValidInMemWithVTables]; rw [refValidInMemWithVTables_allocations_eq hEq])
         | (dsimp only [refsValidInMemWithVTables]; rw [ownedValidInMem_allocations_eq hEq]))
+
+private theorem refsValidInMemWithVTables_nonRec_allocations_eq
+    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+    (vtables : List VTableDesc) (ty : MirTy) (v : Val)
+    (hNotTuple : ∀ ts vs, stripUnsafeCell ty = .tuple ts → v = .tuple vs → False)
+    (hNotStruct : ∀ l ts vs, stripUnsafeCell ty = .struct_ l ts → v = .tuple vs → False)
+    (hNotOpt : ∀ inner innerV, stripUnsafeCell ty = .option inner → v = .optionVal (some innerV) → False)
+    (hNotArr : ∀ elem n vs, stripUnsafeCell ty = .array elem n → v = .array vs → False)
+    (hNotAdt : ∀ l ts i pvs, stripUnsafeCell ty = .adtEnum l ts → v = .adtVal i (.tuple pvs) → False) :
+    refsValidInMemWithVTables vtables m1 ty v =
+      refsValidInMemWithVTables vtables m2 ty v := by
+  cases ty with
+  | unsafeCell inner =>
+    rw [refsValidInMemWithVTables_unsafeCell_eq, refsValidInMemWithVTables_unsafeCell_eq]
+    exact refsValidInMemWithVTables_nonRec_core hEq vtables (stripUnsafeCell inner) v
+      (fun t h => stripUnsafeCell_not_unsafeCell inner t h)
+      (fun ts vs h1 h2 => hNotTuple ts vs h1 h2)
+      (fun l ts vs h1 h2 => hNotStruct l ts vs h1 h2)
+      (fun i iv h1 h2 => hNotOpt i iv h1 h2)
+      (fun e n vs h1 h2 => hNotArr e n vs h1 h2)
+      (fun l ts i pvs h1 h2 => hNotAdt l ts i pvs h1 h2)
+  | _ =>
+    exact refsValidInMemWithVTables_nonRec_core hEq vtables _ v
+      (fun _ h => by cases h)
+      (fun ts vs h1 h2 => hNotTuple ts vs h1 h2)
+      (fun l ts vs h1 h2 => hNotStruct l ts vs h1 h2)
+      (fun i iv h1 h2 => hNotOpt i iv h1 h2)
+      (fun e n vs h1 h2 => hNotArr e n vs h1 h2)
+      (fun l ts i pvs h1 h2 => hNotAdt l ts i pvs h1 h2)
 
 private theorem refsValidInMemWithVTables_array_step {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (vtables : List VTableDesc)
@@ -1325,47 +1626,100 @@ mutual
         refsValidInMemWithVTables vtables m1 ty v =
           refsValidInMemWithVTables vtables m2 ty v
     | ty, .tuple vs => by
-      cases ty <;> first
-        | exact refsValidInMemListWithVTables_allocations_eq hEq vtables _ vs
-        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _ (.tuple vs)
-            (by intro _ _ h1 _; cases h1) (by intro _ _ _ h1 _; cases h1)
-            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
-            (by intro _ _ _ _ _ h2; cases h2)
+      cases ty with
+      | unsafeCell inner =>
+        rw [refsValidInMemWithVTables_unsafeCell_eq, refsValidInMemWithVTables_unsafeCell_eq]
+        cases hS : stripUnsafeCell inner <;> first
+          | exact refsValidInMemListWithVTables_allocations_eq hEq vtables _ vs
+          | exact refsValidInMemWithVTables_nonRec_core hEq vtables _ (.tuple vs)
+              (fun t h => stripUnsafeCell_not_unsafeCell inner t (hS.trans h))
+              (by intro _ _ h1 _; cases h1) (by intro _ _ _ h1 _; cases h1)
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ _ _ _ h2; cases h2)
+      | _ =>
+        first
+          | exact refsValidInMemListWithVTables_allocations_eq hEq vtables _ vs
+          | exact refsValidInMemWithVTables_nonRec_core hEq vtables _ (.tuple vs)
+              (by intro _ h1; cases h1)
+              (by intro _ _ h1 _; cases h1) (by intro _ _ _ h1 _; cases h1)
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ _ _ _ h2; cases h2)
     | ty, .array vs => by
-      cases ty <;> first
-        | (apply refsValidInMemWithVTables_array_step hEq vtables _ _ vs
-           exact refsValidInMemArrayWithVTables_allocations_eq hEq vtables _ vs)
-        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _ (.array vs)
-            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
-            (by intro _ _ _ h2; cases h2) (by intro _ _ _ h1 _; cases h1)
-            (by intro _ _ _ _ _ h2; cases h2)
+      cases ty with
+      | unsafeCell inner =>
+        rw [refsValidInMemWithVTables_unsafeCell_eq, refsValidInMemWithVTables_unsafeCell_eq]
+        cases hS : stripUnsafeCell inner <;> first
+          | (apply refsValidInMemWithVTables_array_step hEq vtables _ _ vs
+             exact refsValidInMemArrayWithVTables_allocations_eq hEq vtables _ vs)
+          | exact refsValidInMemWithVTables_nonRec_core hEq vtables _ (.array vs)
+              (fun t h => stripUnsafeCell_not_unsafeCell inner t (hS.trans h))
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ h1 _; cases h1)
+              (by intro _ _ _ _ _ h2; cases h2)
+      | _ =>
+        first
+          | (apply refsValidInMemWithVTables_array_step hEq vtables _ _ vs
+             exact refsValidInMemArrayWithVTables_allocations_eq hEq vtables _ vs)
+          | exact refsValidInMemWithVTables_nonRec_core hEq vtables _ (.array vs)
+              (by intro _ h1; cases h1)
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ h1 _; cases h1)
+              (by intro _ _ _ _ _ h2; cases h2)
     | ty, .optionVal none =>
       refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.optionVal none)
         (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
         (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
         (by intro _ _ _ _ _ h2; cases h2)
     | ty, .optionVal (some innerV) => by
-      cases ty <;> first
-        | exact refsValidInMemWithVTables_allocations_eq hEq vtables _ innerV
-        | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _
-            (.optionVal (some innerV))
-            (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
-            (by intro _ _ h1 _; cases h1) (by intro _ _ _ _ h2; cases h2)
-            (by intro _ _ _ _ _ h2; cases h2)
+      cases ty with
+      | unsafeCell inner =>
+        rw [refsValidInMemWithVTables_unsafeCell_eq, refsValidInMemWithVTables_unsafeCell_eq]
+        cases hS : stripUnsafeCell inner <;> first
+          | exact refsValidInMemWithVTables_allocations_eq hEq vtables _ innerV
+          | exact refsValidInMemWithVTables_nonRec_core hEq vtables _
+              (.optionVal (some innerV))
+              (fun t h => stripUnsafeCell_not_unsafeCell inner t (hS.trans h))
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ h1 _; cases h1) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ _ _ _ h2; cases h2)
+      | _ =>
+        first
+          | exact refsValidInMemWithVTables_allocations_eq hEq vtables _ innerV
+          | exact refsValidInMemWithVTables_nonRec_core hEq vtables _
+              (.optionVal (some innerV))
+              (by intro _ h1; cases h1)
+              (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ h1 _; cases h1) (by intro _ _ _ _ h2; cases h2)
+              (by intro _ _ _ _ _ h2; cases h2)
     | ty, .adtVal i p => by
       cases p <;> first
         | (apply val_tuple_id (P := fun v =>
              refsValidInMemWithVTables vtables m1 ty (.adtVal i v) =
                refsValidInMemWithVTables vtables m2 ty (.adtVal i v))
-           cases ty <;> first
-             | (apply refsValidInMemWithVTables_adtEnum_tuple_step hEq vtables _ _ i _
-                intro fs
-                exact refsValidInMemListWithVTables_allocations_eq hEq vtables fs _)
-             | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables _
-                 (.adtVal i (.tuple _))
-                 (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
-                 (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
-                 (by intro _ _ _ _ h1 _; cases h1))
+           cases ty with
+           | unsafeCell inner =>
+             rw [refsValidInMemWithVTables_unsafeCell_eq, refsValidInMemWithVTables_unsafeCell_eq]
+             cases hS : stripUnsafeCell inner <;> first
+               | (apply refsValidInMemWithVTables_adtEnum_tuple_step hEq vtables _ _ i _
+                  intro fs
+                  exact refsValidInMemListWithVTables_allocations_eq hEq vtables fs _)
+               | exact refsValidInMemWithVTables_nonRec_core hEq vtables _
+                   (.adtVal i (.tuple _))
+                   (fun t h => stripUnsafeCell_not_unsafeCell inner t (hS.trans h))
+                   (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+                   (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+                   (by intro _ _ _ _ h1 _; cases h1)
+           | _ =>
+             first
+               | (apply refsValidInMemWithVTables_adtEnum_tuple_step hEq vtables _ _ i _
+                  intro fs
+                  exact refsValidInMemListWithVTables_allocations_eq hEq vtables fs _)
+               | exact refsValidInMemWithVTables_nonRec_core hEq vtables _
+                   (.adtVal i (.tuple _))
+                   (by intro _ h1; cases h1)
+                   (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+                   (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
+                   (by intro _ _ _ _ h1 _; cases h1))
         | exact refsValidInMemWithVTables_nonRec_allocations_eq hEq vtables ty (.adtVal i _)
             (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
             (by intro _ _ _ h2; cases h2) (by intro _ _ _ _ h2; cases h2)
@@ -2274,7 +2628,7 @@ mutual
       | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .ref _ pt, v, _ => by cases pt <;> cases v <;> rfl
-    | .int _ _, v, _ | .nonZero _ _, v, _ | .float _, v, _ | .simd _ _ _, v, _ | .bool, v, _ | .char, v, _ | .ordering, v, _ | .fnDef _, v, _ | .fnPtr _, v, _ | .union_ _ _, v, _
+    | .int _ _, v, _ | .nonZero _ _, v, _ | .float _, v, _ | .simd _ _ _, v, _ | .bool, v, _ | .char, v, _ | .ordering, v, _ | .fnDef _, v, _ | .fnPtr _, v, _ | .union_ _ _, v, _ | .unsafeCell _, v, _ | .atomic _, v, _
     | .unit, v, _ | .slice _, v, _ | .str, v, _ | .enum _, v, _ | .rangeTo _, v, _
     | .rangeFrom _, v, _ | .unsupported, v, _ | .never, v, _
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _

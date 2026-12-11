@@ -268,7 +268,7 @@ mutual
     | .tuple fs => mirTyListDepth fs + 1
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
     | .rangeTo p | .rangeFrom p | .range p | .option p
-    | .recAdt _ p => mirTyDepth p + 1
+    | .recAdt _ p | .unsafeCell p | .atomic p => mirTyDepth p + 1
     | .struct_ _ fs => mirTyListDepth fs + 1
     | .union_ _ fs => mirTyListDepth fs + 1
     | .adtEnum _ vs => mirTyListDepth vs + 1
@@ -380,7 +380,8 @@ def isFmtFormatter : MirTy → Bool
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
   | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
   | .struct_ _ _ | .union_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
-  | .float _ | .dynTrait _ | .dynMetadata _ | .simd _ _ _ | .fnDef _ | .fnPtr _ | .unsupported => false
+  | .float _ | .dynTrait _ | .dynMetadata _ | .simd _ _ _ | .fnDef _ | .fnPtr _
+  | .unsafeCell _ | .atomic _ | .unsupported => false
 
 /-- Single recursive step for `mirTyBeqAt`. -/
 def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
@@ -421,6 +422,8 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .dynMetadata a₁, .dynMetadata a₂ => Nat.beq a₁ a₂
   | .fnDef i₁, .fnDef i₂ => Nat.beq i₁ i₂
   | .fnPtr i₁, .fnPtr i₂ => Nat.beq i₁ i₂
+  | .unsafeCell e₁, .unsafeCell e₂ => ih e₁ e₂
+  | .atomic e₁, .atomic e₂ => ih e₁ e₂
   | .unsupported, .unsupported => true
   | _, _ => false
 
@@ -477,7 +480,9 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .struct_ _ _, .struct_ _ _
   | .union_ _ _, .union_ _ _
   | .recAdt _ _, .recAdt _ _
-  | .adtEnum _ _, .adtEnum _ _ => none
+  | .adtEnum _ _, .adtEnum _ _
+  | .unsafeCell _, .unsafeCell _
+  | .atomic _, .atomic _ => none
   | _, _ => some false
 
 /-- Single recursive step for `mirTyEqExact`. -/
@@ -527,6 +532,8 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .dynMetadata a₁, .dynMetadata a₂ => some (Nat.beq a₁ a₂)
   | .fnDef i₁, .fnDef i₂ => some (Nat.beq i₁ i₂)
   | .fnPtr i₁, .fnPtr i₂ => some (Nat.beq i₁ i₂)
+  | .unsafeCell e₁, .unsafeCell e₂ => ih e₁ e₂
+  | .atomic e₁, .atomic e₂ => ih e₁ e₂
   | .unsupported, .unsupported => some true
   | _, _ => some false
 
@@ -635,6 +642,54 @@ theorem mirTyBeqAt_eq_of_depth :
       | (rw [adtEnumLayoutBeq_eq,
            mirTyListBeqWith_eq (mirTyBeqAt fuel) ih _ _ (Nat.le_of_succ_le_succ hDepth)])
 
+/-- Base-case soundness for `mirTyEqExactZero`. -/
+private theorem mirTyEqExactZero_sound (a b : MirTy) (r : Bool)
+    (h : mirTyEqExactZero a b = some r) : r = MirTy.beq a b := by
+  cases a <;> cases b <;> dsimp only [mirTyEqExactZero] at h <;>
+    dsimp only [MirTy.beq] <;>
+    cases h <;>
+    first
+    | rfl
+    | rw [intWidthBeq_eq, boolBeq_eq]
+    | exact floatWidthBeq_eq _ _
+    | rw [simdElemTyBeq_eq]
+    | exact enumTyBeq_eq _ _
+
+/-- Inductive-step soundness for `mirTyEqExactStep`. -/
+private theorem mirTyEqExactStep_sound (ihFn : MirTy → MirTy → Option Bool)
+    (ih : ∀ x y r', ihFn x y = some r' → r' = MirTy.beq x y)
+    (a b : MirTy) (r : Bool)
+    (h : mirTyEqExactStep ihFn a b = some r) : r = MirTy.beq a b := by
+  cases a <;> cases b <;> dsimp only [mirTyEqExactStep] at h <;>
+    dsimp only [MirTy.beq] <;>
+    first
+    | (cases h; rfl)
+    | (cases h; rw [intWidthBeq_eq, boolBeq_eq])
+    | (cases h; exact floatWidthBeq_eq _ _)
+    | (cases h; rw [simdElemTyBeq_eq])
+    | (cases h; exact enumTyBeq_eq _ _)
+    | exact mirTyListEqExactWith_sound ihFn ih _ _ r h
+    | exact ih _ _ r h
+    | (rw [mutabilityBeq_eq] at h
+       cases hM : Mutability.beq _ _ with
+       | false => rw [hM] at h; cases h; rfl
+       | true => rw [hM] at h; exact ih _ _ r h)
+    | (cases hN : Nat.beq _ _ with
+       | false => rw [hN] at h; cases h; rfl
+       | true => rw [hN] at h; exact ih _ _ r h)
+    | (rw [structLayoutBeq_eq] at h
+       cases hL : StructLayout.beq _ _ with
+       | false => rw [hL] at h; cases h; rfl
+       | true =>
+         rw [hL] at h
+         exact mirTyListEqExactWith_sound ihFn ih _ _ r h)
+    | (rw [adtEnumLayoutBeq_eq] at h
+       cases hL : AdtEnumLayout.beq _ _ with
+       | false => rw [hL] at h; cases h; rfl
+       | true =>
+         rw [hL] at h
+         exact mirTyListEqExactWith_sound ihFn ih _ _ r h)
+
 /-- Unconditional soundness of `mirTyEqExact`: whenever it returns `some r`,
 `r = MirTy.beq a b` holds at any nesting depth. -/
 theorem mirTyEqExact_sound :
@@ -642,48 +697,11 @@ theorem mirTyEqExact_sound :
       mirTyEqExact fuel a b = some r → r = MirTy.beq a b
   | 0, a, b, r, h => by
     rw [mirTyEqExact_zero] at h
-    cases a <;> cases b <;> dsimp only [mirTyEqExactZero] at h <;>
-      dsimp only [MirTy.beq] <;>
-      cases h <;>
-      first
-      | rfl
-      | rw [intWidthBeq_eq, boolBeq_eq]
-      | exact floatWidthBeq_eq _ _
-      | rw [simdElemTyBeq_eq]
-      | exact enumTyBeq_eq _ _
+    exact mirTyEqExactZero_sound a b r h
   | fuel + 1, a, b, r, h => by
     rw [mirTyEqExact_succ] at h
-    have ih : ∀ x y r', mirTyEqExact fuel x y = some r' → r' = MirTy.beq x y :=
-      fun x y r' hr => mirTyEqExact_sound fuel x y r' hr
-    cases a <;> cases b <;> dsimp only [mirTyEqExactStep] at h <;>
-      dsimp only [MirTy.beq] <;>
-      first
-      | (cases h; rfl)
-      | (cases h; rw [intWidthBeq_eq, boolBeq_eq])
-      | (cases h; exact floatWidthBeq_eq _ _)
-      | (cases h; rw [simdElemTyBeq_eq])
-      | (cases h; exact enumTyBeq_eq _ _)
-      | exact mirTyListEqExactWith_sound (mirTyEqExact fuel) ih _ _ r h
-      | exact ih _ _ r h
-      | (rw [mutabilityBeq_eq] at h
-         cases hM : Mutability.beq _ _ with
-         | false => rw [hM] at h; cases h; rfl
-         | true => rw [hM] at h; exact ih _ _ r h)
-      | (cases hN : Nat.beq _ _ with
-         | false => rw [hN] at h; cases h; rfl
-         | true => rw [hN] at h; exact ih _ _ r h)
-      | (rw [structLayoutBeq_eq] at h
-         cases hL : StructLayout.beq _ _ with
-         | false => rw [hL] at h; cases h; rfl
-         | true =>
-           rw [hL] at h
-           exact mirTyListEqExactWith_sound (mirTyEqExact fuel) ih _ _ r h)
-      | (rw [adtEnumLayoutBeq_eq] at h
-         cases hL : AdtEnumLayout.beq _ _ with
-         | false => rw [hL] at h; cases h; rfl
-         | true =>
-           rw [hL] at h
-           exact mirTyListEqExactWith_sound (mirTyEqExact fuel) ih _ _ r h)
+    exact mirTyEqExactStep_sound (mirTyEqExact fuel)
+      (fun x y r' hr => mirTyEqExact_sound fuel x y r' hr) a b r h
 
 /-- Completeness of `mirTyEqExact`: whenever `mirTyDepth a ≤ fuel`,
 `mirTyEqExact fuel a b` succeeds with `some (MirTy.beq a b)`. -/
@@ -783,6 +801,8 @@ def sampleTys : List MirTy :=
     .simd (.int .i64 true) 2 4,
     .fnDef 19,
     .fnPtr 23,
+    .unsafeCell (.int .i64 false),
+    .atomic .bool,
     .unsupported ]
 
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and

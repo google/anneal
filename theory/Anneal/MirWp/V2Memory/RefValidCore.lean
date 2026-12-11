@@ -55,7 +55,9 @@ namespace V2Memory.Internal
   | .fmtFormatter
   | .fnDef _
   | .fnPtr _
-  | .union_ _ _ => false
+  | .union_ _ _
+  | .unsafeCell _
+  | .atomic _ => false
 
 @[expose] noncomputable def isStrTy : MirTy → Bool
   | .str => true
@@ -74,7 +76,9 @@ namespace V2Memory.Internal
   | .fmtFormatter
   | .fnDef _
   | .fnPtr _
-  | .union_ _ _ => false
+  | .union_ _ _
+  | .unsafeCell _
+  | .atomic _ => false
 
 @[expose] noncomputable def isSharedIntRef : MirTy → Bool
   | .ref .shared pt => v2IsIntMirTy pt
@@ -94,7 +98,9 @@ namespace V2Memory.Internal
   | .fmtFormatter
   | .fnDef _
   | .fnPtr _
-  | .union_ _ _ => false
+  | .union_ _ _
+  | .unsafeCell _
+  | .atomic _ => false
 
 @[expose] noncomputable def isSharedStrRef : MirTy → Bool
   | .ref .shared pt => isStrTy pt
@@ -114,7 +120,9 @@ namespace V2Memory.Internal
   | .fmtFormatter
   | .fnDef _
   | .fnPtr _
-  | .union_ _ _ => false
+  | .union_ _ _
+  | .unsafeCell _
+  | .atomic _ => false
 
 @[expose] noncomputable def isRefOrStrTy : MirTy → Bool
   | .ref _ _ => true
@@ -123,7 +131,7 @@ namespace V2Memory.Internal
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _
-  | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ => false
+  | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
 
 @[expose] noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
@@ -142,7 +150,9 @@ namespace V2Memory.Internal
   | .fmtFormatter
   | .fnDef _
   | .fnPtr _
-  | .union_ _ _ => false
+  | .union_ _ _
+  | .unsafeCell _
+  | .atomic _ => false
 
 @[expose] noncomputable def isPtrOrSliceVal : Val → Bool
   | .ptr _ => true
@@ -175,7 +185,9 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .fmtFormatter
   | .union_ _ _
   | .fnDef _
-  | .fnPtr _ => false
+  | .fnPtr _
+  | .unsafeCell _
+  | .atomic _ => false
 
 theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
@@ -225,7 +237,7 @@ theorem eq_fmtFormatter_of_beq {t : MirTy} :
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _ | union_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | unsafeCell _ | atomic _ | unsupported =>
     exact Function.comp False.elim bool_false_ne_true
 
 theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}
@@ -269,21 +281,31 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
       else match optAlloc with
         | none => .error .undefined
         | some a =>
-          match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
-              len.toNat with
-          | .error k => .error k
-          | .ok () =>
-            if !tyHasHeapHandleV2 elem then .ok ()
-            else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+          if tyContainsUnsafeCellOrAtomic elem then
+            match elem with
+            | .unsafeCell _ | .atomic _ => .ok ()
+            | _ =>
+              refChunksValidWith
+                (refPointeeBytesValidV2 m isMut [a.allocId] elem)
+                lay.size len.toNat
+                ((a.bytes.drop p.offsetBytes.toNat).take
+                  (len.toNat * lay.size))
+          else
+            match validateSliceElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
                 len.toNat with
-              | .error k => .error k
-              | .ok vs =>
-                match recAllValsV2
-                    (fun vis v => recOwnedValidAtV2 m isMut
-                      (m.allocations.length + 2) vis elem v)
-                    [a.allocId] vs with
-                | .ok _ => .ok ()
+            | .error k => .error k
+            | .ok () =>
+              if !tyHasHeapHandleV2 elem then .ok ()
+              else match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+                  len.toNat with
                 | .error k => .error k
+                | .ok vs =>
+                  match recAllValsV2
+                      (fun vis v => recOwnedValidAtV2 m isMut
+                        (m.allocations.length + 2) vis elem v)
+                      [a.allocId] vs with
+                  | .ok _ => .ok ()
+                  | .error k => .error k
 
 @[expose] noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
@@ -299,6 +321,8 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
           .error .undefined
         else if !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
           .error .undefined
+        else if tyContainsUnsafeCellOrAtomic pointee then
+          refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [] pointee []
         else match decodeValV2 profileV2TargetEndian pointee [] with
           | .ok (some decVal) =>
             ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal
@@ -316,11 +340,15 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
             .error .undefined
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
-            match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
-            | .ok none => .error .undefined
-            | .error k => .error k
+            if tyContainsUnsafeCellOrAtomic pointee then
+              refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [aid]
+                pointee sliceBytes
+            else
+              match decodeValV2 profileV2TargetEndian pointee sliceBytes with
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
+              | .ok none => .error .undefined
+              | .error k => .error k
 
 @[expose] noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :

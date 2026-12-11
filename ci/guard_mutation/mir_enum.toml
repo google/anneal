@@ -332,6 +332,8 @@ anchor = '''
     | .union_ _ fs =>
       !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
+    | .unsafeCell inner => isSupportedV2DataTy inner
+    | .atomic inner => isAtomicDataElemTyV2 inner
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty'''
 replacement = '''
   noncomputable def isSupportedV2DataTy : MirTy → Bool
@@ -342,6 +344,8 @@ replacement = '''
     | .union_ _ fs =>
       !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
+    | .unsafeCell inner => isSupportedV2DataTy inner
+    | .atomic inner => isAtomicDataElemTyV2 inner
     | ty => true && isSupportedScalarOrUnitTy ty'''
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_pointee"

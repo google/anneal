@@ -1841,3 +1841,129 @@ lean_ctor = "fmtWriteStr"
 rust_variant = "FmtWriteStr"
 reason = "existing_tier2_unmigrated"
 note = "Nondeterministic 3-way demonic core::fmt::Formatter::write_str contract via ValidChoiceV2."
+
+[[excluded]]
+lean_ctor = "atomicNew"
+rust_variant = "AtomicNew"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::new wrapper constructor."
+
+[[excluded]]
+lean_ctor = "atomicLoad"
+rust_variant = "AtomicLoad"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::load transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicStore"
+rust_variant = "AtomicStore"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::store transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicSwap"
+rust_variant = "AtomicSwap"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::swap RMW transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicCompareExchange"
+rust_variant = "AtomicCompareExchange"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::compare_exchange transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicCompareExchangeWeak"
+rust_variant = "AtomicCompareExchangeWeak"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::compare_exchange_weak transition with demonic spurious failure."
+
+[[excluded]]
+lean_ctor = "atomicFetchAdd"
+rust_variant = "AtomicFetchAdd"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_add RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchSub"
+rust_variant = "AtomicFetchSub"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_sub RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchAnd"
+rust_variant = "AtomicFetchAnd"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_and RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchOr"
+rust_variant = "AtomicFetchOr"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_or RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchXor"
+rust_variant = "AtomicFetchXor"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_xor RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchMax"
+rust_variant = "AtomicFetchMax"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_max RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchMin"
+rust_variant = "AtomicFetchMin"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_min RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicAsPtr"
+rust_variant = "AtomicAsPtr"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::as_ptr raw-pointer derivation."
+
+[[excluded]]
+lean_ctor = "atomicGetMut"
+rust_variant = "AtomicGetMut"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::get_mut exclusive mutable reference derivation."
+
+[[excluded]]
+lean_ctor = "atomicIntoInner"
+rust_variant = "AtomicIntoInner"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::into_inner unwrap."
+
+[[excluded]]
+lean_ctor = "atomicFence"
+rust_variant = "AtomicFence"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 core::sync::atomic::fence synchronization transition."
+
+[[excluded]]
+lean_ctor = "atomicCompilerFence"
+rust_variant = "AtomicCompilerFence"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b core::sync::atomic::compiler_fence ordering validation."
+
+[[excluded]]
+lean_ctor = "spinLoop"
+rust_variant = "SpinLoop"
+reason = "existing_tier2_unmigrated"
+note = "core::hint::spin_loop no-op scheduling hint."
+
+[[excluded]]
+lean_ctor = "resultIsOk"
+rust_variant = "ResultIsOk"
+reason = "tier1_candidate"
+note = "core::result::Result::is_ok discriminant predicate; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "resultIsErr"
+rust_variant = "ResultIsErr"
+reason = "tier1_candidate"
+note = "core::result::Result::is_err discriminant predicate; candidate for Tier-1 MIR lowering."

@@ -347,6 +347,27 @@ private theorem recOwnedValidFromV2_vec_congr_val {m m' : MemoryState}
     rw [recOwnedValidFromV2_vec_nonvec m' isMut vis elem _ (by intro _ _ _ h; cases h),
       recOwnedValidFromV2_vec_nonvec m isMut vis elem _ (by intro _ _ _ h; cases h)]
 
+private theorem ite_congr_else {α : Type} (c : Bool) (t e1 e2 : α)
+    (h : c = false → e1 = e2) :
+    (if c = true then t else e1) = (if c = true then t else e2) := by
+  cases hc : c with
+  | true => rfl
+  | false => exact h hc
+
+private theorem ite_congr_then {α : Type} (c : Bool) (t1 t2 e : α)
+    (h : c = true → t1 = t2) :
+    (if c = true then t1 else e) = (if c = true then t2 else e) := by
+  cases hc : c with
+  | true => exact h hc
+  | false => rfl
+
+private theorem refPointeeBytesValidV2_vec_of_cell (m : MemoryState)
+    (isMut : Bool) (vis : List AllocId) (elem : MirTy) (bs : List AllocByte)
+    (h : tyContainsUnsafeCellOrAtomic (.vec elem) = true) :
+    refPointeeBytesValidV2 m isMut vis (.vec elem) bs = .ok () := by
+  unfold refPointeeBytesValidV2
+  exact iteT (tyContainsUnsafeCellOrAtomic (.vec elem)) h
+
 private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
     (elem : MirTy) (p : PtrVal) (aid : AllocId) (hp : p.allocId = some aid) :
     refValidInMem m r (.vec elem) (.ptr p) =
@@ -362,6 +383,8 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
           else if Mutability.beq r .mut &&
               !Mutability.beq a.mutability .mut then
             .error .undefined
+          else if tyContainsUnsafeCellOrAtomic (.vec elem) then
+            .ok ()
           else
             match decodeValV2 profileV2TargetEndian (.vec elem)
                 ((a.bytes.drop p.offsetBytes.toNat).take 24) with
@@ -372,7 +395,17 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
   unfold refValidInMem
   dsimp only
   rw [show layoutOfTyV2 (.vec elem) = some ⟨24, 3⟩ from rfl, hp]
-  cases r <;> rfl
+  cases r <;> (
+    dsimp only
+    refine ite_congr_else _ _ _ _ (fun _ => ?_)
+    cases findAllocation aid m.allocations with
+    | none => rfl
+    | some a =>
+      dsimp only
+      refine ite_congr_else _ _ _ _ (fun _ => ?_)
+      refine ite_congr_else _ _ _ _ (fun _ => ?_)
+      exact ite_congr_then _ _ _ _ (fun hCell =>
+        refPointeeBytesValidV2_vec_of_cell m _ [aid] elem _ hCell))
 
 private theorem refValidInMem_vec_decode {m m' : MemoryState} {isMut : Bool}
     {vis : List AllocId} {elem : MirTy} (hNH : tyHasHeapHandleV2 elem = false)
@@ -396,13 +429,6 @@ private theorem refValidInMem_vec_decode {m m' : MemoryState} {isMut : Bool}
       exact recOwnedValidFromV2_vec_congr_val hNH d
         (fun bp c l hd => hB bp c l (by rw [hd] at hD; exact hD))
 
-private theorem ite_congr_else {α : Type} (c : Bool) (t e1 e2 : α)
-    (h : c = false → e1 = e2) :
-    (if c = true then t else e1) = (if c = true then t else e2) := by
-  cases hc : c with
-  | true => rfl
-  | false => exact h hc
-
 /-- `refValidInMem` at a `Vec` pointee without heap handles reads only the
 handle's allocation and the buffer that the handle names. -/
 theorem refValidInMem_vec_congr {m m' : MemoryState} {r : Mutability}
@@ -421,6 +447,7 @@ theorem refValidInMem_vec_congr {m m' : MemoryState} {r : Mutability}
   | none => rfl
   | some a =>
     refine ite_congr_else _ _ _ _ (fun hC => ?_)
+    refine ite_congr_else _ _ _ _ (fun _ => ?_)
     refine ite_congr_else _ _ _ _ (fun _ => ?_)
     let ⟨hLive, hInB, hAl⟩ := or3_false hC
     have hLoad : loadIndirectV2 m (.vec elem) ⟨aid, p.offsetBytes.toNat⟩ =

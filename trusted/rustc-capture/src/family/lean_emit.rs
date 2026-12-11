@@ -790,6 +790,10 @@ fn render_ir_ty(ty: &Ty) -> Result<String, String> {
         }
         Ty::Range { elem } => format!("(Trusted.MirAst.MirTy.range {})", render_ir_ty(elem)?),
         Ty::Option { elem } => format!("(Trusted.MirAst.MirTy.option {})", render_ir_ty(elem)?),
+        Ty::UnsafeCell { inner } => {
+            format!("(Trusted.MirAst.MirTy.unsafeCell {})", render_ir_ty(inner)?)
+        }
+        Ty::Atomic { inner } => format!("(Trusted.MirAst.MirTy.atomic {})", render_ir_ty(inner)?),
         Ty::RecAdt { id, defn } => {
             format!("(Trusted.MirAst.MirTy.recAdt {id} {})", render_ir_ty(defn)?)
         }

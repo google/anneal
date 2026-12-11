@@ -532,7 +532,8 @@ mutual
     | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
       tyListDynTraitIdsAdmittedV2 vtables fs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
-    | .rangeTo p | .rangeFrom p | .range p | .option p =>
+    | .rangeTo p | .rangeFrom p | .range p | .option p
+    | .unsafeCell p | .atomic p =>
       tyDynTraitIdsAdmittedV2 vtables p
     | .recAdt _ defn => tyDynTraitIdsAdmittedV2 vtables defn
     | .bool
@@ -708,11 +709,18 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .unsafeCellGetMut ty | .unsafeCellIntoInner ty
   | .cellNew ty | .cellAsPtr ty | .cellGet ty | .cellSet ty
   | .cellReplace ty | .cellGetMut ty | .cellIntoInner ty
+  | .atomicNew ty | .atomicLoad ty | .atomicStore ty | .atomicSwap ty
+  | .atomicCompareExchange ty | .atomicCompareExchangeWeak ty
+  | .atomicFetchAdd ty | .atomicFetchSub ty | .atomicFetchAnd ty
+  | .atomicFetchOr ty | .atomicFetchXor ty | .atomicFetchMax ty
+  | .atomicFetchMin ty | .atomicAsPtr ty | .atomicGetMut ty
+  | .atomicIntoInner ty
   | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
   | .partialEqNe ty | .scalarClone ty
   | .simdSplat ty | .simdFromArray ty | .simdToArray ty =>
     tyDynTraitIdsAdmittedV2 vtables ty
-  | .tryBranchResult ok err | .fromResidualResult ok err =>
+  | .tryBranchResult ok err | .fromResidualResult ok err
+  | .resultIsOk ok err | .resultIsErr ok err =>
     tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
@@ -734,7 +742,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
   | .panicAbort | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
-  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone => true
+  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
+  | .atomicFence | .atomicCompilerFence | .spinLoop => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :

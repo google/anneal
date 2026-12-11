@@ -27,7 +27,7 @@ use super::calls::{
     resolve_reifiable_fn_callee, verify_pointee_v2_layout,
 };
 use super::places::place;
-use super::types::{adt_enum_aggregate, int_ty, ty};
+use super::types::{adt_enum_aggregate, current_aliasing_mode, int_ty, ty};
 
 // RUSTC-WORKAROUND(#4369): `Const::eval` ICEs on non-value `Const::Ty`.
 /// Evaluate an operand or `required_consts` constant under `typing_env`.
@@ -222,7 +222,9 @@ pub(super) fn operand_with_fn_ptrs<'tcx>(
                 | ir::Ty::RecAdt { .. }
                 | ir::Ty::RecSelf { .. }
                 | ir::Ty::DynTrait { .. }
-                | ir::Ty::DynMetadata { .. } => {
+                | ir::Ty::DynMetadata { .. }
+                | ir::Ty::UnsafeCell { .. }
+                | ir::Ty::Atomic { .. } => {
                     return Err(format!(
                         "constants of compound/pointer type {t:?} are unsupported"
                     ));
@@ -718,6 +720,21 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                 if !matches!(enum_ir, ir::Ty::Enum(_) | ir::Ty::AdtEnum(_)) || !ops.is_empty() {
                     return Err(format!("unsupported fieldless enum aggregate: {value:?}"));
                 }
+                ir::Rvalue::AggregateAdtEnum {
+                    ty: enum_ir,
+                    variant_idx: variant.as_usize(),
+                    fields: Vec::new(),
+                }
+            }
+            mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
+                if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2
+                    && substs.is_empty()
+                    && ops.is_empty()
+                    && tcx.adt_def(*adt_did).is_enum()
+                    && core_def_path(tcx, *adt_did).as_deref()
+                        == Some("core::sync::atomic::Ordering") =>
+            {
+                let enum_ir = ty(tcx, ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs))?;
                 ir::Rvalue::AggregateAdtEnum {
                     ty: enum_ir,
                     variant_idx: variant.as_usize(),

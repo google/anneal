@@ -53,7 +53,8 @@ theorem refValidInMem_slice_of_heapBufValidInMem {m : MemoryState}
               (m.allocations.length + 2) vis elem v)
           [a.allocId] vs = .ok vis')
     (h : heapBufValidInMem m (Mutability.beq reqMut .mut) elem p cap len =
-      .ok ()) :
+      .ok ())
+    (hNoCell : tyContainsUnsafeCellOrAtomic elem = false := by rfl) :
     refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok () := by
   cases hHB : tyHasHeapHandleV2 elem <;> (
   unfold heapBufValidInMem at h
@@ -186,6 +187,10 @@ theorem refValidInMem_slice_of_heapBufValidInMem {m : MemoryState}
               | true => rfl
               | false =>
                 first | dsimp only | refine ?_
+                rw [ite_bool_false (rfl : (false || false) = false)]
+                first | dsimp only | refine ?_
+                rw [hNoCell, ite_bool_false rfl]
+                first | dsimp only | refine ?_
                 rw [validateSliceElemsV2_of_sliceElemsValidV2 a.bytes len.toNat
                   p.offsetBytes.toNat h5]
                 first | dsimp only | refine ?_
@@ -217,7 +222,8 @@ theorem refValidInMem_slice_of_ownedValidInMem_vec {m : MemoryState}
     (hClosed : recResolveV2 none elem = some elem)
     (hNoHeap : tyHasHeapHandleV2 elem = false)
     (h : ownedValidInMem m (Mutability.beq reqMut .mut) (.vec elem)
-      (.vec p cap len) = .ok ()) :
+      (.vec p cap len) = .ok ())
+    (hNoCell : tyContainsUnsafeCellOrAtomic elem = false := by rfl) :
     refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok () := by
   unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 at h
   dsimp only [recOwnedWalkV2] at h
@@ -244,7 +250,7 @@ theorem refValidInMem_slice_of_ownedValidInMem_vec {m : MemoryState}
       | error k => rw [hHB] at hO; cases hO
       | ok u => cases u; rfl
     exact refValidInMem_slice_of_heapBufValidInMem hAdm hNotInt hInh
-      (fun hT => Bool.noConfusion (hNoHeap.symm.trans hT)) hB
+      (fun hT => Bool.noConfusion (hNoHeap.symm.trans hT)) hB hNoCell
 
 end Anneal.MirWp
 

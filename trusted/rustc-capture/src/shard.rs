@@ -1138,6 +1138,7 @@ mod tests {
                 externs: BTreeMap::new(),
                 pruned_native_libraries: false,
                 experimental_tree_borrows: false,
+                concurrent: false,
             },
             source_files: Vec::new(),
             census: Vec::new(),

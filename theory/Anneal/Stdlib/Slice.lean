@@ -837,7 +837,9 @@ private theorem tyHasDynV2_false_of_isSizedNoRefV2Ty
   | dynTrait _
   | dynMetadata _
   | fmtFormatter
-  | union_ _ _ =>
+  | union_ _ _
+  | unsafeCell _
+  | atomic _ =>
     cases h
 
 /-- `<[elem]>::is_empty` executes cleanly in Profile v2 on any valid shared

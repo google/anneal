@@ -416,6 +416,13 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
     // selected bodies.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/context.rs#L1353-L1371
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/hir/map.rs
+    let aliasing_mode = if args.experimental_tree_borrows {
+        ir::AliasingMode::TreeBorrowsV3
+    } else if args.concurrent {
+        ir::AliasingMode::ConcurrentV2
+    } else {
+        ir::AliasingMode::NoAliasingV2
+    };
     let exclusion_index = match scope {
         ir::Scope::Crate { excluded_traits } => build_exclusion_index(tcx, excluded_traits)?,
         ir::Scope::SelectedUnit { .. } => ExclusionIndex::default(),
@@ -686,15 +693,17 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             continue;
         }
         let admission = match scope {
-            ir::Scope::Crate { .. } => whole_crate_item(
-                tcx,
-                def,
-                has_body,
-                args.allow_foreign_exports,
-                &exclusion_index,
-                &stub_index,
-                &crate_facts,
-            ),
+            ir::Scope::Crate { .. } => extract::with_aliasing_mode(aliasing_mode, || {
+                whole_crate_item(
+                    tcx,
+                    def,
+                    has_body,
+                    args.allow_foreign_exports,
+                    &exclusion_index,
+                    &stub_index,
+                    &crate_facts,
+                )
+            }),
             ir::Scope::SelectedUnit { .. } if is_stubbed => {
                 Err("stubbed items cannot be selected as verified roots".into())
             }
@@ -1239,11 +1248,6 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         }
     }
 
-    let aliasing_mode = if args.experimental_tree_borrows {
-        ir::AliasingMode::TreeBorrowsV3
-    } else {
-        ir::AliasingMode::NoAliasingV2
-    };
     let mut state = LocalCaptureState {
         features: feature_policy,
         allow_foreign_exports: args.allow_foreign_exports,
@@ -2132,6 +2136,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                     .collect(),
                 pruned_native_libraries,
                 experimental_tree_borrows: args.experimental_tree_borrows,
+                concurrent: args.concurrent,
             },
             source_files,
             census,

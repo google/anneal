@@ -551,6 +551,9 @@ mutual
               | false => rw [hL] at h; cases h
             | false => rw [hne] at h; cases h)
     | .adtEnum _ vs, h => tyListHasDynV2_false_of_isSupportedV2DataTyList vs h
+    | .unsafeCell inner, h => tyHasDynV2_false_of_isSupportedV2DataTy inner h
+    | .atomic inner, h => by
+      cases inner <;> first | rfl | cases h
     | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _ | .fnDef _, _ | .fnPtr _, _ | .char, _
     | .ordering, _ | .unit, _ | .never, _ | .enum _, _ => rfl
     | .tuple fs, h => by
@@ -583,6 +586,23 @@ mutual
       rfl
 end
 
+private theorem isSupportedV2PointeeTy_of_sizedNoRef {ty : MirTy}
+    (h : isSizedNoRefV2Ty ty = true) : isSupportedV2PointeeTy ty = true := by
+  cases ty with
+  | atomic _ => cases h
+  | _ =>
+    dsimp only [isSupportedV2PointeeTy]
+    rw [h]; rfl
+
+private theorem tyHasDynV2_false_of_pointee_nonAtomic {pt : MirTy}
+    (h : (isSizedNoRefV2Ty pt || isSupportedV2DataTy pt) = true) :
+    tyHasDynV2 pt = false := by
+  cases h1 : isSizedNoRefV2Ty pt with
+  | true => exact tyHasDynV2_false_of_isSizedNoRefV2Ty pt h1
+  | false =>
+    rw [h1] at h
+    exact tyHasDynV2_false_of_isSupportedV2DataTy pt h
+
 private theorem tyHasDynV2_false_of_rawPtr_sized {m : Mutability} {pt : MirTy}
     (hSupp : isSupportedV2LocalTy (.rawPtr m pt) = true)
     (hSized : isUnsizedTy pt = false) :
@@ -591,13 +611,19 @@ private theorem tyHasDynV2_false_of_rawPtr_sized {m : Mutability} {pt : MirTy}
     cases pt with
     | slice _ | str | dynTrait _ => cases hSized
     | _ => exact hSupp
-  unfold isSupportedV2PointeeTy at hPt
   unfold tyHasDynV2
-  cases h1 : isSizedNoRefV2Ty pt with
-  | true => exact tyHasDynV2_false_of_isSizedNoRefV2Ty pt h1
-  | false =>
-    rw [h1] at hPt
-    exact tyHasDynV2_false_of_isSupportedV2DataTy pt hPt
+  cases pt with
+  | atomic inner =>
+    dsimp only [isSupportedV2PointeeTy] at hPt
+    cases inner with
+    | bool | int _ _ => rfl
+    | rawPtr _ innerPt =>
+      dsimp only [isAtomicElemTyV2] at hPt
+      exact tyHasDynV2_false_of_pointee_nonAtomic (pt := innerPt) hPt
+    | _ => cases hPt
+  | _ =>
+    dsimp only [isSupportedV2PointeeTy] at hPt
+    exact tyHasDynV2_false_of_pointee_nonAtomic hPt
 
 private theorem ptr_init_ok {body : Body} {args : List Val}
     {cm : CallerMemory} {locs : List LocalSlot}
@@ -971,8 +997,8 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
   let b := ptrSliceAsPtrBody srcMut dstMut elem dstPt
   have hLocs : b.locals.all isSupportedV2LocalTy = true := by
     change isSupportedV2LocalTy (.rawPtr dstMut dstPt) &&
-      ((isSizedNoRefV2Ty elem || isSupportedV2DataTy elem) && true) = true
-    rw [hDstSupp, hElem]
+      (isSupportedV2PointeeTy elem && true) = true
+    rw [hDstSupp, isSupportedV2PointeeTy_of_sizedNoRef hElem]
     rfl
   have hArgs : checkArgsMatchV2 [.slicePtr p len]
       ((b.locals.drop 1).take b.argumentCount) = true := by
@@ -986,8 +1012,8 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
   have hDstNot : (!MirTy.beq (.rawPtr dstMut dstPt) (.rawPtr dstMut dstPt)) = false := by
     rw [mirTy_beq_refl (.rawPtr dstMut dstPt)]; rfl
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr srcMut (.slice elem))) = false := by
-    change (!(isSizedNoRefV2Ty elem || isSupportedV2DataTy elem)) = false
-    rw [hElem]
+    change (!isSupportedV2PointeeTy elem) = false
+    rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
     rfl
   have hChkOut : checkValV2 (.ptr p) (.rawPtr dstMut dstPt) = true := by
     unfold checkValV2
@@ -1049,8 +1075,8 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
       (.scalar (mkUint .isize len.toNat)) := by
   let b := ptrSliceLenBody ptrMut elem
   have hLocs : b.locals.all isSupportedV2LocalTy = true := by
-    change true && ((isSizedNoRefV2Ty elem || isSupportedV2DataTy elem) && true) = true
-    rw [hElem]
+    change true && (isSupportedV2PointeeTy elem && true) = true
+    rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
     rfl
   have hArgs : checkArgsMatchV2 [.slicePtr p len]
       ((b.locals.drop 1).take b.argumentCount) = true := by
@@ -1062,8 +1088,8 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
     (by change (tyHasDynV2 elem || false) = false
         rw [tyHasDynV2_false_of_isSizedNoRefV2Ty elem hElem]; rfl)
   have hSrcNot : (!isSupportedV2LocalTy (.rawPtr ptrMut (.slice elem))) = false := by
-    change (!(isSizedNoRefV2Ty elem || isSupportedV2DataTy elem)) = false
-    rw [hElem]
+    change (!isSupportedV2PointeeTy elem) = false
+    rw [isSupportedV2PointeeTy_of_sizedNoRef hElem]
     rfl
   have hRv : evalRvalueV2 b.locals [.immediate none, .immediate (some (.slicePtr p len))]
       (ptrEntryMem cm b [.slicePtr p len]) (.int .isize false)

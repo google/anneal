@@ -472,6 +472,27 @@ inductive CoreCallOp where
   | simdSplat (ty : MirTy)
   | simdFromArray (ty : MirTy)
   | simdToArray (ty : MirTy)
+  | atomicNew (inner : MirTy)
+  | atomicLoad (inner : MirTy)
+  | atomicStore (inner : MirTy)
+  | atomicSwap (inner : MirTy)
+  | atomicCompareExchange (inner : MirTy)
+  | atomicCompareExchangeWeak (inner : MirTy)
+  | atomicFetchAdd (inner : MirTy)
+  | atomicFetchSub (inner : MirTy)
+  | atomicFetchAnd (inner : MirTy)
+  | atomicFetchOr (inner : MirTy)
+  | atomicFetchXor (inner : MirTy)
+  | atomicFetchMax (inner : MirTy)
+  | atomicFetchMin (inner : MirTy)
+  | atomicAsPtr (inner : MirTy)
+  | atomicGetMut (inner : MirTy)
+  | atomicIntoInner (inner : MirTy)
+  | atomicFence
+  | atomicCompilerFence
+  | spinLoop
+  | resultIsOk (okTy errTy : MirTy)
+  | resultIsErr (okTy errTy : MirTy)
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
