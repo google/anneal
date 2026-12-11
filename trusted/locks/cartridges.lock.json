@@ -49,6 +49,20 @@
       "decl_map_sha256": null
     },
     {
+      "id": "Trusted.Concurrency",
+      "namespace_prefix": "Trusted.Concurrency",
+      "stability": "candidate:mir_semantics",
+      "parents": [
+        "Trusted",
+        "Trusted.MirAst",
+        "Trusted.MirModel",
+        "Trusted.MirSemantics"
+      ],
+      "stage_l_required": true,
+      "required_semantic_epoch": 1,
+      "decl_map_sha256": null
+    },
+    {
       "id": "Trusted.Correspondence",
       "namespace_prefix": "Trusted.Correspondence",
       "stability": "candidate:mir_semantics",

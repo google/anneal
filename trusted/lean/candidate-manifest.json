@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "modules": [
+    "trusted/lean/Trusted/Concurrency.lean",
     "trusted/lean/Trusted/Framework.lean",
     "trusted/lean/Trusted/Framework/Bridge.lean",
     "trusted/lean/Trusted/Framework/Instances.lean",

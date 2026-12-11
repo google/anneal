@@ -456,7 +456,7 @@ class TierAndOwnershipParityTests(unittest.TestCase):
         lock = REPO_ROOT / ccl.LOCK_REL
         self.assertEqual(ccl.check_tree(REPO_ROOT, lock), [])
         data = json.loads(lock.read_text(encoding="utf-8"))
-        self.assertEqual(len(data["cartridges"]), 8)
+        self.assertEqual(len(data["cartridges"]), 9)
         modules = [
             rel
             for root in ccl.TRUSTED_LEAN_ROOTS
