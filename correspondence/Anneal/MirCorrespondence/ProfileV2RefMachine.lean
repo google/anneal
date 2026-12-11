@@ -1582,6 +1582,8 @@ noncomputable def toMiriStatementV2 (types : List MirTy) :
   | .nop => { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .Nop }
   | .storageLive id => { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .StorageLive id }
   | .storageDead id => { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .StorageDead id }
+  | .placeMention p =>
+    { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .PlaceMention (toMiriPlaceV2 types p) }
   | .assign dst rv =>
     { sourceInfo := ⟨⟨0⟩, 0⟩
       kind := .Assign (toMiriPlaceV2 types dst) (toMiriRvalueV2 types rv) }

@@ -2,7 +2,8 @@
   "schema_version": 1,
   "cluster": "PlacesV2",
   "op": "place_mention_projected_v2",
-  "status": "UNBRIDGED_V2",
-  "issue": "https://github.com/google/anneal/issues/89",
+  "status": "CORRESPONDED_V2",
+  "correspondence_scope": "canary_witness",
+  "correspondence_theorem": "Anneal.MirCorrespondence.V2_placeMentionProjected_lockstep",
   "notes": "Projected PlaceMention evaluation in PlacesV2."
 }
