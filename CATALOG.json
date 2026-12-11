@@ -26975,6 +26975,95 @@
         "rustc/driver"
       ]
     },
+    "cargo-rlib-whole-archive-remap-lean-ndjson-git-index-and-linux-proc-fd-bypasses": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc 1.102.0-nightly"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "ae8f06eb41b8c4a534d0f280f1b9d287f45ead73",
+            "version": "1.102.0-nightly"
+          },
+          "name": "cargo 1.102.0-nightly"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+            "version": "1.100.0"
+          },
+          "name": "rustc 1.100.0"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0 and lean4export 3.1.0"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/con-ron",
+            "revision": "dd8d8218892c871276b1e569d3decbb368bba1b6"
+          },
+          "name": "con-ron verified Rust Lean kernel checker"
+        },
+        {
+          "identity": {
+            "repository": "ammkrn/nanoda_lib",
+            "revision": "3a2407216ee84a75f9e1aead6803d0578be06ae7",
+            "version": "0.4.19"
+          },
+          "name": "nanoda_lib / nanoda_bin Rust Lean kernel checker"
+        },
+        {
+          "identity": {
+            "repository": "git/git",
+            "version": "2.56.1"
+          },
+          "name": "Git"
+        },
+        {
+          "identity": {
+            "repository": "containers/bubblewrap",
+            "version": "0.12.0"
+          },
+          "name": "bubblewrap"
+        },
+        {
+          "identity": {
+            "repository": "torvalds/linux",
+            "version": "7.1.6"
+          },
+          "name": "Linux kernel memfd and procfs vfsmount semantics"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/build-scripts",
+        "rustc",
+        "rustc/sourcemap",
+        "lean",
+        "lean/export-format",
+        "lean/external-checkers",
+        "vcs",
+        "vcs/git",
+        "systems",
+        "systems/linux",
+        "security",
+        "security/sandboxing",
+        "verification/tcb"
+      ]
+    },
     "cargo-rustc-wrapper-caching-and-extraction-coverage": {
       "observed_at": "2026-10-24",
       "subjects": [
