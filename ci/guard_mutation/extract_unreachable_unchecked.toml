@@ -10,20 +10,15 @@
 # (extract/calls.rs#is_unreachable_unchecked_call).
 #
 # Any other diverging `core` call must keep its own lowering: treating it as
-# undefined behavior would be unfaithful to the program. Capture still succeeds
-# on `negative_source`, so this guard uses `mutant_lean_needle`: under the
-# default `-Cpanic=unwind`, `assert!(x != 0)` calls `core::panicking::panic`,
-# which the baseline keeps `TerminatorKind.unsupported`, and the mutant is
-# killed when it emits `TerminatorKind.unreachable` instead.
+# undefined behavior would be unfaithful to the program. The unit test exercises
+# `is_unreachable_unchecked_call` directly on MIR diverging calls so the guard
+# stays orthogonal to `PanicAbort` and `panic_format` lowering.
 
 [[guards]]
 guard_id = "unreachable_unchecked_lowering_requires_exact_callee"
 target_file = "trusted/rustc-capture/src/extract/calls.rs"
-mode = "capture"
+mode = "unit"
 description = "only a zero-operand core::hint::unreachable_unchecked call lowers a diverging call to TerminatorKind.unreachable"
 anchor = "    path == \"core::hint::unreachable_unchecked\" && generic_args.is_empty() && arg_count == 0"
 replacement = "    !path.is_empty() || generic_args.is_empty() || arg_count == 0"
-negative_source = """
-pub fn selected(x: u8) -> u8 { assert!(x != 0); x }
-"""
-mutant_lean_needle = "TerminatorKind.unreachable"
+unit_test_name = "extract::tests::unreachable_unchecked_requires_exact_callee"

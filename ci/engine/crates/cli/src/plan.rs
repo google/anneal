@@ -25,7 +25,7 @@ use anneal_ci_model::{
 };
 use anneal_ci_policy::{
     Codeowners, DominanceConfig, JoinedDominance, MergeQueueGraphQlResponse,
-    evaluate_merge_queue_entries,
+    evaluate_merge_queue_entries, select_merge_queue_prefix,
 };
 use anneal_ci_sigstore::{TrustRoot, VerificationPolicy, verify_bundle_json};
 use clap::Args;
@@ -53,6 +53,7 @@ query($owner: String!, $name: String!, $branch: String!) {
             reviews(last: 100) {
               nodes {
                 state
+                body
                 commit { oid }
                 author { ... on User { databaseId login } }
               }
@@ -248,7 +249,32 @@ pub fn run_plan(args: &PlanArgs) -> Result<PlanDocument, CliError> {
         }
         "merge_group" => {
             let graphql_json = load_merge_queue_graphql(args, &manifest)?;
-            let entries = MergeQueueGraphQlResponse::parse_entries(&graphql_json)?;
+            let all_entries = MergeQueueGraphQlResponse::parse_entries(&graphql_json)?;
+            let entries = select_merge_queue_prefix(&all_entries, &commit_sha)?;
+            let replay_base_sha = entries
+                .first()
+                .and_then(|e| e.base_commit.as_ref())
+                .map(|c| c.oid.as_str())
+                .filter(|oid| !oid.is_empty())
+                .unwrap_or(base_sha.as_str());
+            if let Some(remote) = &args.remote_url {
+                let mut pr_refs: Vec<String> = entries
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "+refs/pull/{}/head:refs/remotes/origin/mq-pr-{}",
+                            e.pull_request.number, e.pull_request.number
+                        )
+                    })
+                    .collect();
+                if repo.rev_parse(replay_base_sha).is_err() {
+                    pr_refs.push(replay_base_sha.to_string());
+                }
+                let pr_ref_strs: Vec<&str> = pr_refs.iter().map(String::as_str).collect();
+                if !pr_ref_strs.is_empty() {
+                    repo.fetch_with_token(remote, &pr_ref_strs, eff_token.as_deref())?;
+                }
+            }
             let slice_inputs: Vec<SliceInput> = entries
                 .iter()
                 .map(|e| SliceInput {
@@ -258,7 +284,7 @@ pub fn run_plan(args: &PlanArgs) -> Result<PlanDocument, CliError> {
                 .collect();
             let replayed =
                 repo.slice_replayer()
-                    .replay(&base_sha, &slice_inputs, Some(&commit_sha))?;
+                    .replay(replay_base_sha, &slice_inputs, Some(&commit_sha))?;
             let entries_with_paths: Vec<(&_, &[String])> = entries
                 .iter()
                 .zip(replayed.iter())

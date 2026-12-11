@@ -168,7 +168,7 @@ capture_scope = "instantiate"
 instantiate_json = "{\"path\":\"pme\",\"args\":[\"()\"]}"
 expected_baseline_status = "compiler_failed"
 expected_baseline_diagnostic = "E0080"
-expected_fallback_diagnostic = "unsupported type:"
+expected_fallback_diagnostic = "marker-only trait objects without a principal trait are unsupported"
 allow_downstream_fallback = true
 
 [[guards]]

@@ -2211,3 +2211,98 @@ fn panic_nounwind_is_refused_under_panic_unwind() {
         },
     );
 }
+
+#[test]
+fn unreachable_unchecked_requires_exact_callee() {
+    crate::family::lower::tests::run_unit_tcx_with(
+        "unreachable_unchecked_exact",
+        "pub fn f(x: u8) -> u8 { if x == 0 { core::panic!(\"boom\"); } if x == 1 { unsafe { core::hint::unreachable_unchecked() } } x }",
+        |_opts| {},
+        |tcx| {
+            let def_id = tcx
+                .hir_body_owners()
+                .find(|&id| tcx.item_name(id.to_def_id()).as_str() == "f")
+                .expect("f body owner")
+                .to_def_id();
+            let body = tcx.optimized_mir(def_id);
+            let mut saw_other_core_diverging = false;
+            let mut saw_unreachable_unchecked = false;
+            for block in body.basic_blocks.iter() {
+                if let rustc_middle::mir::TerminatorKind::Call {
+                    func,
+                    args,
+                    target: None,
+                    ..
+                } = &block.terminator().kind
+                    && let Some((_, _, path)) = super::calls::direct_core_call_callee(tcx, func)
+                {
+                    let matched =
+                        super::calls::is_unreachable_unchecked_call(tcx, func, args.len());
+                    if path == "core::hint::unreachable_unchecked" {
+                        assert!(matched, "exact core::hint::unreachable_unchecked must match");
+                        saw_unreachable_unchecked = true;
+                    } else {
+                        assert!(
+                            !matched,
+                            "non-unreachable_unchecked core diverging call `{path}` must not match"
+                        );
+                        saw_other_core_diverging = true;
+                    }
+                }
+            }
+            assert!(saw_other_core_diverging, "expected non-unreachable_unchecked diverging call");
+            assert!(saw_unreachable_unchecked, "expected core::hint::unreachable_unchecked call");
+        },
+    );
+}
+
+#[test]
+fn panic_abort_fmt_refuses_local_panic_handler() {
+    let check_src = |name: &str, src: &str, expect_abort: bool| {
+        crate::family::lower::tests::run_unit_tcx_with(
+            name,
+            src,
+            |opts| {
+                opts.edition = rustc_span::edition::Edition::Edition2024;
+                opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+                opts.crate_types = vec![rustc_session::config::CrateType::Executable];
+            },
+            |tcx| {
+                let def_id = tcx
+                    .hir_body_owners()
+                    .find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected")
+                    .expect("selected body owner")
+                    .to_def_id();
+                let typing_env = rustc_middle::ty::TypingEnv::post_analysis(tcx, def_id);
+                let body = tcx.optimized_mir(def_id);
+                let no_cleanups = vec![false; body.basic_blocks.len()];
+                let erasure = super::compute_panic_format_erasure(
+                    tcx,
+                    typing_env,
+                    body,
+                    super::UnwindMode::EraseDeadCleanup(&no_cleanups),
+                )
+                .expect("compute_panic_format_erasure");
+                assert!(
+                    erasure.erased_blocks.iter().any(|&b| b),
+                    "{name}: expected panic_fmt erasure block"
+                );
+                let has_abort = erasure.abort_terminators.iter().any(Option::is_some);
+                assert_eq!(
+                    has_abort, expect_abort,
+                    "{name}: unexpected PanicAbort lowering (has_abort={has_abort})"
+                );
+            },
+        );
+    };
+    check_src(
+        "panic_abort_fmt_local_panic_handler",
+        "#![no_std]\n#![no_main]\n#[panic_handler]\nfn ph(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }\npub fn selected(c: bool) -> u32 { if c { core::panic!(\"boom\") } 1 }\n",
+        false,
+    );
+    check_src(
+        "panic_abort_fmt_no_local_panic_handler",
+        "pub fn selected(c: bool) -> u32 { if c { core::panic!(\"boom\") } 1 }\nfn main() {}\n",
+        true,
+    );
+}

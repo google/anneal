@@ -125,6 +125,8 @@ pub struct ReviewAuthor {
 pub struct ReviewNode {
     pub state: ReviewState,
     #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
     pub commit: Option<CommitRef>,
     #[serde(default)]
     pub author: Option<ReviewAuthor>,
@@ -146,6 +148,44 @@ impl MergeQueueGraphQlResponse {
             })?;
         entries.sort_by_key(|e| e.position);
         Ok(entries)
+    }
+}
+
+/// Select the ordered merge-queue entry prefix ending at `commit_sha`.
+///
+/// When GitHub has multiple PRs queued simultaneously, a `merge_group` run at
+/// position `k` must replay only entries `1..=k` (ending at the entry whose
+/// `headCommit.oid == commit_sha`). Fails closed if `entries` is empty or if
+/// any entry carries a `headCommit` and none matches `commit_sha`.
+pub fn select_merge_queue_prefix<'a>(
+    entries: &'a [MergeQueueEntry],
+    commit_sha: &str,
+) -> Result<&'a [MergeQueueEntry], PolicyError> {
+    if entries.is_empty() {
+        return Err(PolicyError::GraphQlParse(format!(
+            "mergeQueue.entries is empty for merge_group commit `{commit_sha}`"
+        )));
+    }
+    let has_any_head_commit = entries.iter().any(|e| e.head_commit.is_some());
+    if !has_any_head_commit {
+        return Ok(entries);
+    }
+    let mut matched: Option<usize> = None;
+    for (idx, entry) in entries.iter().enumerate() {
+        if entry.head_commit.as_ref().map(|c| c.oid.as_str()) == Some(commit_sha) {
+            if matched.is_some() {
+                return Err(PolicyError::GraphQlParse(format!(
+                    "duplicate mergeQueue.entries match for merge_group commit `{commit_sha}`"
+                )));
+            }
+            matched = Some(idx);
+        }
+    }
+    match matched {
+        Some(idx) => Ok(&entries[..=idx]),
+        None => Err(PolicyError::GraphQlParse(format!(
+            "merge_group commit `{commit_sha}` not found in mergeQueue.entries"
+        ))),
     }
 }
 
@@ -196,14 +236,13 @@ pub fn evaluate_pr_approval(
     let owner_set: BTreeSet<u64> = owner_user_ids.iter().copied().collect();
 
     // Track latest non-COMMENTED review per owner databaseId in chronological
-    // order.
+    // order, plus explicit owner self-approval comments on the exact head SHA
+    // (GitHub forbids `APPROVED` reviews by a PR author on their own PR).
     let mut latest_by_owner: BTreeMap<u64, (ReviewState, Option<&str>, Option<&str>)> =
         BTreeMap::new();
+    let mut self_approved_by_comment: BTreeSet<u64> = BTreeSet::new();
 
     for review in &pr.reviews.nodes {
-        if review.state == ReviewState::Commented {
-            continue;
-        }
         let Some(author) = &review.author else {
             continue;
         };
@@ -213,8 +252,17 @@ pub fn evaluate_pr_approval(
         if !owner_set.contains(&uid) {
             continue;
         }
-        let commit_oid = review.commit.as_ref().map(|c| c.oid.as_str());
         let login = author.login.as_deref();
+        if review.state == ReviewState::Commented {
+            if allow_owner_self_approval
+                && is_self_review(pr, uid, login)
+                && is_self_approval_comment_for_head(review.body.as_deref(), &pr.head_ref_oid)
+            {
+                self_approved_by_comment.insert(uid);
+            }
+            continue;
+        }
+        let commit_oid = review.commit.as_ref().map(|c| c.oid.as_str());
         latest_by_owner.insert(uid, (review.state, commit_oid, login));
     }
 
@@ -233,8 +281,9 @@ pub fn evaluate_pr_approval(
     }
 
     // Clause (b): AT LEAST ONE eligible owner must have latest state APPROVED
-    // on exact headRefOid.
-    let mut approving = Vec::new();
+    // on exact headRefOid (or a valid owner self-approval review command when
+    // `allow_owner_self_approval` is enabled).
+    let mut approving_set: BTreeSet<u64> = BTreeSet::new();
     for (&uid, &(state, commit_oid, reviewer_login)) in &latest_by_owner {
         if state != ReviewState::Approved {
             continue;
@@ -245,8 +294,12 @@ pub fn evaluate_pr_approval(
         if !allow_owner_self_approval && is_self_review(pr, uid, reviewer_login) {
             continue;
         }
-        approving.push(uid);
+        approving_set.insert(uid);
     }
+    if allow_owner_self_approval {
+        approving_set.extend(self_approved_by_comment);
+    }
+    let approving: Vec<u64> = approving_set.into_iter().collect();
 
     if approving.is_empty() {
         PrApprovalOutcome::MissingCurrentHeadApproval
@@ -255,6 +308,20 @@ pub fn evaluate_pr_approval(
             approving_owner_ids: approving,
         }
     }
+}
+
+fn is_self_approval_comment_for_head(body: Option<&str>, head_ref_oid: &str) -> bool {
+    let Some(raw) = body else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let Some(sha) = trimmed
+        .strip_prefix("/anneal-ci approve ")
+        .or_else(|| trimmed.strip_prefix("/ci-core approve "))
+    else {
+        return false;
+    };
+    sha.trim() == head_ref_oid
 }
 
 fn is_self_review(pr: &PullRequestNode, reviewer_uid: u64, reviewer_login: Option<&str>) -> bool {
@@ -361,6 +428,7 @@ mod tests {
     fn mk_review(uid: u64, login: &str, state: ReviewState, oid: &str) -> ReviewNode {
         ReviewNode {
             state,
+            body: None,
             commit: Some(CommitRef {
                 oid: oid.to_string(),
             }),
@@ -703,5 +771,103 @@ mod tests {
             ],
         );
         assert!(evaluate_pr_approval(&pr_dismissed_cr, &owners, false).is_approved());
+    }
+
+    #[test]
+    fn owner_self_approval_comment_command_and_prefix_selection() {
+        let owners = [1001, 1002];
+        let head = "5555555555555555555555555555555555555555";
+        let old = "1111111111111111111111111111111111111111";
+
+        let mk_cmd_review = |uid: u64, login: &str, body: &str| ReviewNode {
+            state: ReviewState::Commented,
+            body: Some(body.to_string()),
+            commit: Some(CommitRef {
+                oid: head.to_string(),
+            }),
+            author: Some(ReviewAuthor {
+                database_id: Some(uid),
+                login: Some(login.to_string()),
+            }),
+        };
+
+        // Owner self-approval via `/anneal-ci approve <sha>` and
+        // `/ci-core approve <sha>` succeeds only when enabled and exact SHA
+        // matches.
+        for cmd in [
+            format!("/anneal-ci approve {head}"),
+            format!("/ci-core approve {head}"),
+        ] {
+            let pr = mk_pr(
+                60,
+                false,
+                Some("google"),
+                "joshlf",
+                head,
+                vec![mk_cmd_review(1001, "joshlf", &cmd)],
+            );
+            assert!(evaluate_pr_approval(&pr, &owners, true).is_approved());
+            assert_eq!(
+                evaluate_pr_approval(&pr, &owners, false),
+                PrApprovalOutcome::MissingCurrentHeadApproval
+            );
+        }
+
+        // Wrong SHA, non-self comment, and active CHANGES_REQUESTED must fail
+        // closed.
+        let pr_stale = mk_pr(
+            61,
+            false,
+            Some("google"),
+            "joshlf",
+            head,
+            vec![mk_cmd_review(1001, "joshlf", &format!("/anneal-ci approve {old}"))],
+        );
+        assert_eq!(
+            evaluate_pr_approval(&pr_stale, &owners, true),
+            PrApprovalOutcome::MissingCurrentHeadApproval
+        );
+
+        let pr_vetoed = mk_pr(
+            62,
+            false,
+            Some("google"),
+            "joshlf",
+            head,
+            vec![
+                mk_cmd_review(1001, "joshlf", &format!("/anneal-ci approve {head}")),
+                mk_review(1002, "jswrenn", ReviewState::ChangesRequested, head),
+            ],
+        );
+        assert_eq!(
+            evaluate_pr_approval(&pr_vetoed, &owners, true),
+            PrApprovalOutcome::BlockedChangesRequested {
+                blocking_owner_ids: vec![1002]
+            }
+        );
+
+        // Multi-PR merge queue prefix truncation stops at the matching
+        // `headCommit.oid`.
+        let entries = vec![
+            MergeQueueEntry {
+                position: 1,
+                head_commit: Some(CommitRef {
+                    oid: old.to_string(),
+                }),
+                base_commit: None,
+                pull_request: mk_pr(1, false, Some("google"), "a", old, vec![]),
+            },
+            MergeQueueEntry {
+                position: 2,
+                head_commit: Some(CommitRef {
+                    oid: head.to_string(),
+                }),
+                base_commit: None,
+                pull_request: mk_pr(2, false, Some("google"), "b", head, vec![]),
+            },
+        ];
+        assert_eq!(select_merge_queue_prefix(&entries, old).unwrap().len(), 1);
+        assert_eq!(select_merge_queue_prefix(&entries, head).unwrap().len(), 2);
+        assert!(select_merge_queue_prefix(&entries, "deadbeef").is_err());
     }
 }
