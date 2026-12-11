@@ -27,6 +27,7 @@ import Trusted.Correspondence.State
 import Trusted.Correspondence.Config
 import Trusted.Correspondence.Eval
 import Trusted.Correspondence.Simulation
+import Trusted.Correspondence.Rc11Declarative
 
 namespace Trusted.Correspondence
 
