@@ -24,9 +24,7 @@ trusted_workflow_path = ".github/workflows/_ci-trusted-impl.yml"
 # Updated by owner-reviewed engine promotion commits alongside workflow `@<sha>`
 # pins.
 trusted_engine_shas = [
-  # Populated by PR 1b once ci-engine-release.yml publishes the initial
-  # google/anneal release.
-  "51772247b94cf5f5ff193e74983a6bb539e1dfe8",
+  "65fc442653888da43297e008f42a6db0007d4f8c",
 ]
 
 [tcb]

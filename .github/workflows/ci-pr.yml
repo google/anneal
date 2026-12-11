@@ -1,0 +1,27 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: Anneal CI v2 (PR Shadow)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: anneal-ci-v2-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
+jobs:
+  ci-pr:
+    name: PR Verification Pipeline
+    permissions:
+      contents: read # Fetch PR commits and manifests inside bare git planner
+      packages: read # Pull verified OCI environments, blobs, and receipts from GHCR
+    uses: google/anneal/.github/workflows/_ci-pr-impl.yml@65fc442653888da43297e008f42a6db0007d4f8c

@@ -104,6 +104,25 @@ WORKFLOW_JOB_PERM_POLICIES: dict[tuple[str, str], _JobPermPolicy] = {
             "pull-requests": "read",
         },
     ),
+    (".github/workflows/ci-pr.yml", "ci-pr"): _JobPermPolicy(
+        allowed_events=frozenset({"pull_request"}),
+        main_only_events=frozenset(),
+        allowed_wr_workflows=frozenset(),
+        max_scopes={
+            "contents": "read",
+            "packages": "read",
+        },
+    ),
+    (".github/workflows/ci-trusted.yml", "ci-trusted"): _JobPermPolicy(
+        allowed_events=frozenset({"merge_group", "push"}),
+        main_only_events=frozenset({"push"}),
+        allowed_wr_workflows=frozenset(),
+        max_scopes={
+            "contents": "read",
+            "id-token": "write",
+            "packages": "write",
+        },
+    ),
     # Lists a fork PR's reviews to require a code owner's approval.
     (".github/workflows/anneal-pr-hygiene.yml", "pr-hygiene"): _JobPermPolicy(
         allowed_events=frozenset({"pull_request", "merge_group"}),
