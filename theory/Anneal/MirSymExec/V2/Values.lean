@@ -164,6 +164,15 @@ private noncomputable def isDynTraitTy : MirTy → Bool
   | .unsafeCell _
   | .atomic _ => false
 
+private noncomputable def isDirectCellOrAtomic : MirTy → Bool
+  | .unsafeCell _ | .atomic _ => true
+  | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
+  | .ordering | .enum _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str
+  | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
+  | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
+  | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ | .unsupported
+  | .simd _ _ _ | .fmtFormatter | .union_ _ _ | .fnDef _ | .fnPtr _ => false
+
 private theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
 private theorem eq_dynPtr_of_isDynPtrVal {v : Val} :
@@ -247,9 +256,8 @@ private noncomputable def sliceNonIntBody (m : MemoryState) (isMut : Bool)
         | none => .error .undefined
         | some a =>
           if tyContainsUnsafeCellOrAtomic elem then
-            match elem with
-            | .unsafeCell _ | .atomic _ => .ok ()
-            | _ =>
+            if isDirectCellOrAtomic elem then .ok ()
+            else
               refChunksValidWith
                 (refPointeeBytesValidV2 m isMut [a.allocId] elem)
                 lay.size len.toNat
@@ -581,7 +589,7 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
     (h : refsValidInMem mem (.ref reqMut pt) v = true) :
     refsStayInCallerMem cm (.ref reqMut pt) v = true := by
   have hOk : refValidInMem mem reqMut pt v = .ok () := by
-    unfold refsValidInMem at h
+    rw [Trusted.MirSemantics.refsValidInMem.eq_1] at h
     cases hR : refValidInMem mem reqMut pt v with
     | ok u => cases u; rfl
     | error _ => rw [hR] at h; cases h
@@ -1049,7 +1057,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | array vs =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        unfold refsValidInMem at hV
+        dsimp only [refsValidInMem] at hV
         cases hH : tyHasHeapHandleV2 elem with
         | true =>
           rw [hH, ite_bool_true rfl] at hTr
@@ -1059,7 +1067,6 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           rw [hNil]; rfl
         | false =>
           rw [hH, ite_bool_false rfl] at hTr hV
-          dsimp only at hV
           have hArr : ∀ xs : List Val,
               refsValidInMemArray mem elem xs = true →
               (refAllocIdsArray elem xs).all
@@ -1100,7 +1107,6 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | adtVal i p =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        unfold refsValidInMem at hV
         cases hRE : isRefEnumTyV2 (.adtEnum l ts) with
         | false =>
           rw [hRE, ite_bool_false rfl] at hTr
@@ -1109,10 +1115,11 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           unfold refsStayInCallerMem
           rw [hNil]; rfl
         | true =>
-          rw [hRE, ite_bool_true rfl] at hTr hV
+          rw [hRE, ite_bool_true rfl] at hTr
           cases p with
           | tuple pvs =>
-            dsimp only at hV
+            dsimp only [refsValidInMem] at hV
+            rw [hRE, ite_bool_true rfl] at hV
             cases hG : Trusted.MirSemantics.getElem? ts i with
             | none => rw [hG] at hV; cases hV
             | some t =>
@@ -1136,7 +1143,10 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
           | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | array _
           | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _
-          | vec _ _ _ | adtVal _ _ | bytes _ => cases hV
+          | vec _ _ _ | adtVal _ _ | bytes _ =>
+            dsimp only [refsValidInMem] at hV
+            rw [hRE, ite_bool_true rfl] at hV
+            cases hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | dynPtr _ _ | dynMeta _ | tuple _ | array _
       | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | boxPtr _ _

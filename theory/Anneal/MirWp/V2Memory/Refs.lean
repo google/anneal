@@ -84,7 +84,7 @@ mutual
     | .unsafeCell _, _, _ => rfl
     | .atomic _, _, _ => rfl
     | .struct_ l fs, bs, h => by
-      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      dsimp only [refPointeeBytesValidV2] at h ⊢
       cases hU : tyContainsUnsafeCellOrAtomic (.struct_ l fs) with
       | false =>
         rw [hU, ite_bool_true (rfl : (!false) = true)] at h
@@ -101,7 +101,7 @@ mutual
         rw [ite_bool_false (rfl : (!true) = false)]
         exact refStructFieldsValidV2_shared_of_mut bs l.fieldOffsets fs h
     | .array elem len, bs, h => by
-      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      dsimp only [refPointeeBytesValidV2] at h ⊢
       cases hU : tyContainsUnsafeCellOrAtomic elem with
       | false =>
         rw [hU, ite_bool_true (rfl : (!false) = true)] at h
@@ -116,7 +116,7 @@ mutual
       | true =>
         rw [ite_bool_false (rfl : (!true) = false)]
     | .recAdt id defn, bs, h => by
-      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      dsimp only [refPointeeBytesValidV2] at h ⊢
       cases hU : tyContainsUnsafeCellOrAtomic (.recAdt id defn) with
       | false =>
         rw [hU, ite_bool_true (rfl : (!false) = true)] at h
@@ -141,7 +141,7 @@ mutual
     | .float _, bs, h | .dynTrait _, bs, h | .dynMetadata _, bs, h
     | .fmtFormatter, bs, h | .simd _ _ _, bs, h | .fnDef _, bs, h
     | .fnPtr _, bs, h | .unsupported, bs, h => by
-      unfold refPointeeBytesValidV2 at h; unfold refPointeeBytesValidV2
+      dsimp only [refPointeeBytesValidV2] at h ⊢
       cases hU : tyContainsUnsafeCellOrAtomic _ with
       | true => rw [ite_bool_true rfl]
       | false =>
@@ -162,7 +162,7 @@ mutual
         refStructFieldsValidV2 m false vis bs offs fs = .ok ()
     | [], [], _ => rfl
     | off :: offs, f :: fs, h => by
-      unfold refStructFieldsValidV2 at h; unfold refStructFieldsValidV2
+      dsimp only [refStructFieldsValidV2] at h ⊢
       cases hL : layoutOfTyV2 f with
       | none => rw [hL] at h; cases h
       | some fLay =>
@@ -205,9 +205,11 @@ private theorem sliceNonIntBody_shared_of_mut
         | true =>
           rw [hU, ite_bool_true rfl] at hRest
           rw [ite_bool_true rfl]
-          cases elem with
-          | unsafeCell _ | atomic _ => rfl
-          | _ =>
+          cases hD : isDirectCellOrAtomic elem with
+          | true => rw [ite_bool_true rfl]
+          | false =>
+            rw [hD, ite_bool_false rfl] at hRest
+            rw [ite_bool_false rfl]
             rw [show Mutability.beq .mut .mut = true from rfl] at hRest
             exact refChunksValidWith_mono
               (fun bs hb => refPointeeBytesValidV2_shared_of_mut _ bs hb)
@@ -391,8 +393,7 @@ theorem refsValidInMem_of_refValid {m : MemoryState} {reqMut : Mutability}
     {pt : MirTy} {v : Val}
     (h : refValidInMem m reqMut pt v = .ok ()) :
     refsValidInMem m (.ref reqMut pt) v = true := by
-  unfold refsValidInMem
-  rw [h]
+  rw [Trusted.MirSemantics.refsValidInMem.eq_1, h]
 
 /-- `sliceElemsValidV2` over the `count * elemSize` bytes at `off` implies
 `validateSliceElemsV2` at `off`: both decode the same `count` elements. -/
@@ -728,12 +729,11 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
       | cons _ _ =>
         exact False.elim (Nat.not_succ_le_zero _ (Nat.le_of_succ_le_succ h))
   apply hAtMostOne
-  unfold refAccessSpans
   cases pt with
   | slice elem =>
     cases v with
     | slicePtr p len =>
-      dsimp only
+      dsimp only [refAccessSpans]
       cases layoutOfTyV2 elem with
       | none => exact Nat.zero_le 1
       | some _ =>
@@ -787,7 +787,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
   | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases v with
     | ptr p =>
-      dsimp only
+      dsimp only [refAccessSpans]
       cases layoutOfTyV2 _ with
       | none => exact Nat.zero_le 1
       | some _ =>

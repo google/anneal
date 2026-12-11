@@ -189,6 +189,15 @@ namespace V2Memory.Internal
   | .unsafeCell _
   | .atomic _ => false
 
+@[expose] noncomputable def isDirectCellOrAtomic : MirTy → Bool
+  | .unsafeCell _ | .atomic _ => true
+  | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
+  | .ordering | .enum _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str
+  | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
+  | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
+  | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ | .unsupported
+  | .simd _ _ _ | .fmtFormatter | .union_ _ _ | .fnDef _ | .fnPtr _ => false
+
 theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
 theorem eq_dynPtr_of_isDynPtrVal {v : Val} :
@@ -282,9 +291,8 @@ theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
         | none => .error .undefined
         | some a =>
           if tyContainsUnsafeCellOrAtomic elem then
-            match elem with
-            | .unsafeCell _ | .atomic _ => .ok ()
-            | _ =>
+            if isDirectCellOrAtomic elem then .ok ()
+            else
               refChunksValidWith
                 (refPointeeBytesValidV2 m isMut [a.allocId] elem)
                 lay.size len.toNat
