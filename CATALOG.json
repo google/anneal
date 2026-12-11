@@ -67844,6 +67844,73 @@
         "security"
       ]
     },
+    "lean4-v435-sysroot-export-nanoda-pitfalls-and-fulcio-approvals-schema": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "platform": "x86_64-unknown-linux-gnu",
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0 toolchain"
+        },
+        {
+          "identity": {
+            "platform": "x86_64-unknown-linux-gnu",
+            "repository": "leanprover/lean4",
+            "revision": "11acb17ec6b07a8f9e9173e6845197929540936b",
+            "version": "v4.35.0-rc2"
+          },
+          "name": "Lean 4 v4.35.0-rc2 toolchain"
+        },
+        {
+          "identity": {
+            "bundled_with": "leanprover/lean4@eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "export_format_version": "3.1.0",
+            "repository": "leanprover/lean4export",
+            "version": "3.1.0"
+          },
+          "name": "lean4export"
+        },
+        {
+          "identity": {
+            "repository": "ammkrn/nanoda_lib",
+            "version": "0.4.19"
+          },
+          "name": "nanoda_bin"
+        },
+        {
+          "identity": {
+            "fixture": "support/fixtures/real_fulcio_sigstore_js_release.der",
+            "repository": "sigstore/sigstore-js",
+            "revision": "3a57a741bfb9f7c3bca69b63e170fc28e9432e69",
+            "run_id": "11331290387",
+            "sha256": "1371c347db06e3dea5653a0a6cafe089ceb6346640a43593f9b10d2f0b383296",
+            "workflow": ".github/workflows/release.yml"
+          },
+          "name": "Sigstore Fulcio GitHub Actions leaf certificate fixture"
+        },
+        {
+          "identity": {
+            "fixture": "support/fixtures/real_uv_run_48565260873_approvals.json",
+            "repository": "astral-sh/uv",
+            "run_id": "48565260873",
+            "sha256": "3b9dae10bd0a54a79e03776fe3ba5c704f921d6b36dc00c901a6c136b2676205"
+          },
+          "name": "GitHub Actions workflow run approvals fixture"
+        }
+      ],
+      "topics": [
+        "lean/export",
+        "lean/sysroot",
+        "lean/external-checkers",
+        "verification/tcb",
+        "security/release-provenance",
+        "tooling/github-actions"
+      ]
+    },
     "leap-second-smearing-utc-tai-epoch-folds-and-civil-tzdb-ambiguity-bugs": {
       "observed_at": "2026-11-19",
       "subjects": [
@@ -112838,6 +112905,85 @@
         "rust",
         "rustc",
         "verification"
+      ]
+    },
+    "rustc-private-mir-keys-placemention-and-cargo-wrapper-realities": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "host": "x86_64-unknown-linux-gnu",
+            "llvm_version": "23.1.6",
+            "repository": "rust-lang/rust",
+            "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+            "rustup_toolchain": "nightly-2026-11-25-x86_64-unknown-linux-gnu",
+            "version": "rustc 1.102.0-nightly (739adecd4 2026-11-24)"
+          },
+          "name": "rustc nightly toolchain"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "ae8f06eb41b8c4a534d0f280f1b9d287f45ead73",
+            "rustup_toolchain": "nightly-2026-11-25-x86_64-unknown-linux-gnu",
+            "version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)"
+          },
+          "name": "cargo nightly toolchain"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/cargo",
+            "revision": "3acc79c0c841844675bc53a605922dbfc441e750",
+            "rustup_toolchain": "1.100.0-x86_64-unknown-linux-gnu",
+            "version": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+          },
+          "name": "cargo stable toolchain"
+        },
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+            "rustup_toolchain": "1.100.0-x86_64-unknown-linux-gnu",
+            "version": "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+          },
+          "name": "rustc stable toolchain"
+        },
+        {
+          "identity": {
+            "package": "zerocopy",
+            "path_in_vcs": "zerocopy",
+            "repository": "google/zerocopy",
+            "revision": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy crate"
+        },
+        {
+          "identity": {
+            "package": "zerocopy-derive",
+            "path_in_vcs": "zerocopy/zerocopy-derive",
+            "repository": "google/zerocopy",
+            "revision": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+            "version": "0.8.66"
+          },
+          "name": "zerocopy-derive crate"
+        },
+        {
+          "identity": {
+            "repository": "containers/bubblewrap",
+            "version": "0.12.0"
+          },
+          "name": "bubblewrap"
+        }
+      ],
+      "topics": [
+        "rustc/private-mir",
+        "rustc/passes",
+        "cargo/config-and-env",
+        "cargo/wrappers",
+        "cargo/vendoring",
+        "zerocopy/mir-capture",
+        "security/build-isolation"
       ]
     },
     "rustc-public-migration-and-multiversion-capture-architecture": {

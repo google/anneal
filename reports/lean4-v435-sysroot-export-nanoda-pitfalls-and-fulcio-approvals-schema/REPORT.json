@@ -1,0 +1,67 @@
+{
+  "topics": [
+    "lean/export",
+    "lean/sysroot",
+    "lean/external-checkers",
+    "verification/tcb",
+    "security/release-provenance",
+    "tooling/github-actions"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 v4.35.0 toolchain",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0",
+        "platform": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "Lean 4 v4.35.0-rc2 toolchain",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "11acb17ec6b07a8f9e9173e6845197929540936b",
+        "version": "v4.35.0-rc2",
+        "platform": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "lean4export",
+      "identity": {
+        "repository": "leanprover/lean4export",
+        "version": "3.1.0",
+        "export_format_version": "3.1.0",
+        "bundled_with": "leanprover/lean4@eb6cafb7290e8bd5f2937522d8d804f58f02bafc"
+      }
+    },
+    {
+      "name": "nanoda_bin",
+      "identity": {
+        "repository": "ammkrn/nanoda_lib",
+        "version": "0.4.19"
+      }
+    },
+    {
+      "name": "Sigstore Fulcio GitHub Actions leaf certificate fixture",
+      "identity": {
+        "repository": "sigstore/sigstore-js",
+        "revision": "3a57a741bfb9f7c3bca69b63e170fc28e9432e69",
+        "workflow": ".github/workflows/release.yml",
+        "run_id": "11331290387",
+        "sha256": "1371c347db06e3dea5653a0a6cafe089ceb6346640a43593f9b10d2f0b383296",
+        "fixture": "support/fixtures/real_fulcio_sigstore_js_release.der"
+      }
+    },
+    {
+      "name": "GitHub Actions workflow run approvals fixture",
+      "identity": {
+        "repository": "astral-sh/uv",
+        "run_id": "48565260873",
+        "sha256": "3b9dae10bd0a54a79e03776fe3ba5c704f921d6b36dc00c901a6c136b2676205",
+        "fixture": "support/fixtures/real_uv_run_48565260873_approvals.json"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

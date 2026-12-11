@@ -1,0 +1,79 @@
+{
+  "topics": [
+    "rustc/private-mir",
+    "rustc/passes",
+    "cargo/config-and-env",
+    "cargo/wrappers",
+    "cargo/vendoring",
+    "zerocopy/mir-capture",
+    "security/build-isolation"
+  ],
+  "subjects": [
+    {
+      "name": "rustc nightly toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "739adecd444342128b4ef32cbbd8352856cb1651",
+        "version": "rustc 1.102.0-nightly (739adecd4 2026-11-24)",
+        "rustup_toolchain": "nightly-2026-11-25-x86_64-unknown-linux-gnu",
+        "host": "x86_64-unknown-linux-gnu",
+        "llvm_version": "23.1.6"
+      }
+    },
+    {
+      "name": "cargo nightly toolchain",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "ae8f06eb41b8c4a534d0f280f1b9d287f45ead73",
+        "version": "cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)",
+        "rustup_toolchain": "nightly-2026-11-25-x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "cargo stable toolchain",
+      "identity": {
+        "repository": "rust-lang/cargo",
+        "revision": "3acc79c0c841844675bc53a605922dbfc441e750",
+        "version": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+        "rustup_toolchain": "1.100.0-x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "rustc stable toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "rustup_toolchain": "1.100.0-x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "zerocopy crate",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+        "package": "zerocopy",
+        "version": "0.8.66",
+        "path_in_vcs": "zerocopy"
+      }
+    },
+    {
+      "name": "zerocopy-derive crate",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+        "package": "zerocopy-derive",
+        "version": "0.8.66",
+        "path_in_vcs": "zerocopy/zerocopy-derive"
+      }
+    },
+    {
+      "name": "bubblewrap",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
