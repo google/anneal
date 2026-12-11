@@ -1,0 +1,41 @@
+{
+  "topics": [
+    "rustc",
+    "rustc/linking",
+    "rust/static-linking",
+    "systems/elf",
+    "security/binary-audit",
+    "security/supply-chain"
+  ],
+  "subjects": [
+    {
+      "name": "rustc (1.102.0-nightly)",
+      "identity": {
+        "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)",
+        "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280"
+      }
+    },
+    {
+      "name": "rust-lld (LLVM 23.1.5)",
+      "identity": {
+        "version": "23.1.5",
+        "sha256": "1c2de259287f5339e7587a72f0fde10cf4ec582e6e10c2fff7dafd81f652da8e"
+      }
+    },
+    {
+      "name": "gcc (Debian 15.2.0-17)",
+      "identity": {
+        "version": "15.2.0",
+        "sha256": "c73d97d63029566dbfbb91b719649459297b2b9600c149c910ceb73e8551e341"
+      }
+    },
+    {
+      "name": "GNU ar (GNU Binutils)",
+      "identity": {
+        "version": "2.47",
+        "sha256": "f6d1e387052c36202086e87ebe7fa506bd6bde3203af2eaed76718ee0806930e"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

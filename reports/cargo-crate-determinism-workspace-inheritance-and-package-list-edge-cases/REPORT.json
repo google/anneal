@@ -1,0 +1,49 @@
+{
+  "topics": [
+    "cargo",
+    "cargo/packaging",
+    "cargo/workspaces",
+    "cargo/lockfile",
+    "build/reproducibility",
+    "security/supply-chain",
+    "security/provenance"
+  ],
+  "subjects": [
+    {
+      "name": "cargo CLI (stable 1.100.0)",
+      "identity": {
+        "version": "1.100.0 (3acc79c0c 2026-11-05)",
+        "sha256": "84d55d77232a921da96bcf2e1f78532ef5c5221803aae4448d9e220d48ebd808"
+      }
+    },
+    {
+      "name": "cargo CLI (1.102.0-nightly)",
+      "identity": {
+        "version": "1.102.0-nightly (c07ac2c4d 2026-11-06)",
+        "sha256": "52959e2876ba1c6329a37407179f14bdb06175698585a78fc8c8d1e4c5bfcd5e"
+      }
+    },
+    {
+      "name": "rustc (stable 1.100.0)",
+      "identity": {
+        "version": "1.100.0 (0ef1bc386 2026-11-09)",
+        "sha256": "5073422953727c9427a76b7fce03aa9404da46315e5a1e4965389512a41e8db0"
+      }
+    },
+    {
+      "name": "rustc (1.102.0-nightly)",
+      "identity": {
+        "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)",
+        "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280"
+      }
+    },
+    {
+      "name": "git CLI",
+      "identity": {
+        "version": "2.56.1.987.g2ec0ab4260-goog",
+        "sha256": "6901764ca19a6015d4602f61a3a7363d6b917b8ae9618bb5f1e29ed24cc0c73b"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}

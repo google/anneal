@@ -26864,6 +26864,55 @@
         "systems/linux"
       ]
     },
+    "cargo-crate-determinism-workspace-inheritance-and-package-list-edge-cases": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "sha256": "84d55d77232a921da96bcf2e1f78532ef5c5221803aae4448d9e220d48ebd808",
+            "version": "1.100.0 (3acc79c0c 2026-11-05)"
+          },
+          "name": "cargo CLI (stable 1.100.0)"
+        },
+        {
+          "identity": {
+            "sha256": "52959e2876ba1c6329a37407179f14bdb06175698585a78fc8c8d1e4c5bfcd5e",
+            "version": "1.102.0-nightly (c07ac2c4d 2026-11-06)"
+          },
+          "name": "cargo CLI (1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "sha256": "5073422953727c9427a76b7fce03aa9404da46315e5a1e4965389512a41e8db0",
+            "version": "1.100.0 (0ef1bc386 2026-11-09)"
+          },
+          "name": "rustc (stable 1.100.0)"
+        },
+        {
+          "identity": {
+            "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280",
+            "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)"
+          },
+          "name": "rustc (1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "sha256": "6901764ca19a6015d4602f61a3a7363d6b917b8ae9618bb5f1e29ed24cc0c73b",
+            "version": "2.56.1.987.g2ec0ab4260-goog"
+          },
+          "name": "git CLI"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/packaging",
+        "cargo/workspaces",
+        "cargo/lockfile",
+        "build/reproducibility",
+        "security/supply-chain",
+        "security/provenance"
+      ]
+    },
     "cargo-cross-toolchain-parity-fd-inheritance-and-policy-channel-security": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -90144,6 +90193,47 @@
         "pl/predicate-transformers",
         "pl/relational-semantics",
         "pl/nondeterminism"
+      ]
+    },
+    "prelink-static-archive-weak-global-interposition-and-bitcode-auditing": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280",
+            "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)"
+          },
+          "name": "rustc (1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "sha256": "1c2de259287f5339e7587a72f0fde10cf4ec582e6e10c2fff7dafd81f652da8e",
+            "version": "23.1.5"
+          },
+          "name": "rust-lld (LLVM 23.1.5)"
+        },
+        {
+          "identity": {
+            "sha256": "c73d97d63029566dbfbb91b719649459297b2b9600c149c910ceb73e8551e341",
+            "version": "15.2.0"
+          },
+          "name": "gcc (Debian 15.2.0-17)"
+        },
+        {
+          "identity": {
+            "sha256": "f6d1e387052c36202086e87ebe7fa506bd6bde3203af2eaed76718ee0806930e",
+            "version": "2.47"
+          },
+          "name": "GNU ar (GNU Binutils)"
+        }
+      ],
+      "topics": [
+        "rustc",
+        "rustc/linking",
+        "rust/static-linking",
+        "systems/elf",
+        "security/binary-audit",
+        "security/supply-chain"
       ]
     },
     "printing-elaboration-round-trips-coercions-and-statement-certificates": {
