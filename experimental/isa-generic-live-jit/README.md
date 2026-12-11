@@ -84,16 +84,45 @@ hygiene/axiom audit, negative controls, and offline CI verification:
   CFI header clobbering, missing `antiVacuity`, vacuous `sideCond`, vacuous
   `entryPre`, `noDiv` violation, and reversed refinement direction.
 
+## Milestone 1 Contents (`rust/` Safe Verification Gate)
+
+Milestone 1 adds the zero-dependency `#![no_std] #![forbid(unsafe_code)]`
+`ANLJIT02` verification gate and typed patch-slot codecs under `rust/`:
+
+- `rust/Cargo.toml`: Standalone (`publish = false`, zero external `crates.io`
+  dependencies) crate isolated from the root workspace.
+- `rust/src/sidecar.rs`: 160-byte `ANLJIT02` header and 24-byte slot descriptor
+  parsers enforcing `MAX_SLOTS_PER_STENCIL = 128`, reserved-byte zero checks,
+  ShadowCallStack register checks, and the fail-closed ARM32 leaf/abort unwind
+  policy (`ArmExidxLeafOnly` / `NoneOrAbort`).
+- `rust/src/codecs.rs`: Pure, total, decode-after-encode verified codecs across
+  all six ISAs (`X86Imm32`/`Imm64`/`Disp32`/`BlindedImm64Pair`/`Imm8Sx`/
+  `Shift8`, `AArch64Bitmask13`/`MoveWide16`/`MoveWidePair`/`Imm12`/`Shift6`,
+  `RiscvImm12`/`Shamt`/`Hi20Lo12Pair` + opt-in `RiscvRvcImm6`/`RiscvRvcShamt`,
+  `Arm32ModImm12`/`Shift5`/`MovWT`, `Thumb2ModImm12`/`Thumb16LsrsImm5`/
+  `Thumb2Shamt32Comp`/`Thumb2MovWT`, and `SlabRoPoolPtr64`/`SlabRoPoolPtr32`).
+- `rust/src/profiles.rs`: Cross-ISA CFI/KCFI preamble verification (`endbr64`/
+  `endbr32`, `bti c`/`paciasp` + `DW_CFA_AARCH64_negate_ra_state`, 4-byte
+  aligned RISC-V KCFI), width-preserving Thumb-2 `IT`-block checks, Thumb-2
+  dispatch pointer tagging (`entry | 1`), and ISA-exact trap-window scanning
+  (excluding verified x86 KCFI tag bytes from false positives).
+- `rust/src/gate.rs`: Two-phase zero-allocation `VerifiedSidecar::verify` and
+  `VerifiedSidecar::instantiate`, segmented non-slot byte comparison,
+  `zc_pow2_holes`, and per-ISA literal-pool reach checks.
+- `rust/tests/gate_cross_isa.rs`: Positive oracle tests against compiled
+  `clang-19` `zc_validate_pow2` and paired-constant byte vectors across all six
+  ISA targets plus adversarial CFI, trap-window, IT-block, and reach controls.
+
 ## Multi-Milestone Roadmap
 
 Subsequent follow-up PRs within this experiment will incrementally build toward
 full production readiness and maximum runtime/proof performance across all six
 targets (`x86`, `x86_64`, `ARM`, `AArch64`, `RV32`, `RV64`):
 
-1. **Milestone 0 (this PR):** Zero-axiom Lean 4 generic soundness core,
+1. **Milestone 0 (landed):** Zero-axiom Lean 4 generic soundness core,
    incubated `IsaCore`, RV64I instantiation, kernel audit, and negative
    controls.
-2. **Milestone 1:** `#![no_std] #![forbid(unsafe_code)]` generic Rust
+2. **Milestone 1 (this PR):** `#![no_std] #![forbid(unsafe_code)]` generic Rust
    verification gate, `ANLJIT02` sidecar schema, typed `PatchSlotKind` codecs
    (including atomic paired slots, `AArch64` bitmask encoding, fixed-width
    `RISC-V` default + opt-in `RVC` compact stencils, and width-preserving
@@ -118,11 +147,22 @@ intended to graduate into `theory/` and runtime tooling into `crates/` /
 
 ## Local Reproduction
 
-### Offline CI Check (runs in `bwrap` without network or Lean)
+### Offline CI & Rust Gate Tests (`bwrap` and local `rustc`)
 
 ```sh
 cd experimental/isa-generic-live-jit
 ./ci.sh
+```
+
+When `rustc` is on `PATH`, `./ci.sh` also compiles and runs
+`rust/tests/gate_cross_isa.rs` offline without network access. You can also run
+via Cargo directly:
+
+```sh
+cargo test \
+  --manifest-path experimental/isa-generic-live-jit/rust/Cargo.toml \
+  --target-dir "${TMPDIR:-/tmp}/isa-generic-live-jit-target" \
+  --offline
 ```
 
 ### Full Lean 4 Kernel Verification (local host with Lean v4.35.0)
