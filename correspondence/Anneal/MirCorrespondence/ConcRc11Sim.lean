@@ -11,6 +11,7 @@ import Init.NotationExtra
 import Init.Data.Nat.Basic
 import Trusted.Concurrency
 import Trusted.Correspondence.Rc11Declarative
+import Anneal.ClassicalEm
 
 namespace Anneal.MirCorrespondence.ConcRc11Sim
 
@@ -78,33 +79,77 @@ simulation relation does not constrain any of this state.
    check that succeeds without re-framing, the existence of the accessed
    word's pool, and (for loads and RMWs) that the selected pool message
    carries the embedded timestamp of the write being read.
+9. **Thread frontier and event shape** (`PoClosed`, `front_of_poClosed`,
+   `validOrdering_of_wf`, `not_seqCst_of_seqCstFree`): the `hfront`,
+   ordering-validity, and non-`SeqCst` hypotheses of the step diagrams
+   follow from `po`-prefix closure of the executed set, well-formedness, and
+   `SeqCstFree`.
+10. **Unified step** (`StepReady`, `Orc11EvStep`,
+    `orc11_event_step_simulated`, `LayerReady`, `stepReady_of_layerReady`):
+    one diagram for the four event kinds. `StepReady` holds what a state
+    must still provide and `Orc11EvStep` is the operational transition
+    labelled by a graph event. `LayerReady` is the machine-side part of
+    `StepReady`; the graph-side part (the `rf` source, locations,
+    atomicity, and the operational ordering) is read off the event's label.
+11. **Multi-step forward simulation and finite-prefix trace inclusion,
+    conditional on the memory-safety layer** (`SchedOk`, `Orc11Run`,
+    `MemLayerInv`, `orc11_run_simulated`,
+    `rc11_orc11_consistent_admitted_by_conc`,
+    `rc11_seqCstFree_admitted_by_conc`): from a related state satisfying a
+    layer invariant, every valid schedule (a `po ∪ rf`-respecting
+    linearization of a prefix of the graph) is executed by a run of labelled
+    `apply*Orc11` transitions that ends in a related state.
+12. **Existence of a complete schedule** (`orc11_complete_schedule_exists`,
+    `rc11_orc11_consistent_complete_run_admitted`): `NoThinAir` and
+    finiteness give a valid schedule that runs every thread event.
+13. **Existence of `MoEmbedding`** (`moRank`, `moEmbeddingOfConsistent`,
+    with `mo_of_rf_rmw` and `mo_pred_rmw_iff`): counting `mo`-predecessors
+    embeds `mo`, and `Atomicity` with `Coherence` places each RMW
+    immediately after the write it reads.
+14. **Fence-only instance** (`ThreadSlots`, `threadSlots_init`, `FenceOnly`,
+    `memLayerInv_fenceOnly`, `orc11_fenceOnly_complete_run_admitted`): for
+    graphs whose thread events are all fences the layer invariant is the
+    existence of thread slots, and the complete-run theorem holds from
+    every `initConcStateCore` state that has a frame stack for each thread
+    of the graph, with no layer hypothesis left. This shows that the
+    hypotheses of item 11 are satisfiable. It does not cover memory
+    accesses.
+
+Items 12 to 14 use excluded middle (`Anneal.ClassicalEm.prop_em`).
 
 ## What Is NOT Proved Here
 
-- **No trace inclusion.** Items 6 to 8 are single-step results. This module
-  does not state or prove a finite-prefix trace-inclusion theorem, and it
-  does not connect to `ConcStepV2`. Assembling a run needs every item below.
-- **Memory-safety layer.** Allocation lookup (`lookupLiveAllocRange`) and
-  race-detector success without re-framing (`applyAtomicReadRange` /
-  `applyAtomicWriteRange` returning `.ok (_, false)`) are explicit
-  hypotheses, as is the existence of the accessed word's pool. The first
-  access that seeds a pool, re-framing, and pools cleared by non-atomic
-  writes are not covered.
-- **Successor state.** The step diagrams use the canonical successor
-  `{ s with mem, concExtras, threads := listSet .. }`. The successor that
-  `ConcStepV2` builds also updates frames, ticks the `HbClock` of the
-  thread, applies non-atomic accesses, and re-syncs `concExtras`. Relating
-  the two is left to the `hthreads` / `hextras` / `hviews` hypotheses of the
-  preservation theorems.
+- **No unconditional trace inclusion for memory accesses.** The run
+  theorems of item 11 assume a `MemLayerInv` instance and a related start
+  state. The only instance constructed here is the fence-only one of item
+  14. `MemLayerInv` stands for everything below: thread
+  slots, allocation lookup (`lookupLiveAllocRange`), race-detector success
+  without re-framing (`applyAtomicReadRange` / `applyAtomicWriteRange`
+  returning `.ok (_, false)`), existence of the accessed word's pool,
+  pool completeness (the pool holds a message carrying the embedded
+  timestamp of the write being read), and the byte payloads of stores and
+  RMWs (`newBytes`, `computeNext`).
+- **Start state and first-access pool seeding.** The state built by
+  `initConcStateCore` has no message pools, while `LayerReady` needs the
+  pool of every accessed word. From that state `MemLayerInv` therefore
+  cannot be met once an atomic load, store, or RMW becomes enabled. The
+  first access that seeds a pool (including the message of the `init`
+  write), re-framing, and pools cleared by non-atomic writes are not
+  covered.
+- **Non-atomic accesses and futex events** have no `LayerReady` or
+  `StepReady` constructor. The run theorems apply only to graphs whose
+  thread events are non-`SeqCst` atomic loads, stores, RMWs, and fences.
+  `conc_view_stable_step_preserves_sim` is the only result for other steps.
+- **`ConcStepV2`.** Runs are chains of `apply*Orc11` transitions with the
+  canonical successor `{ s with mem, concExtras, threads := listSet .. }`.
+  The successor that `ConcStepV2` builds also updates frames, ticks the
+  `HbClock` of the thread, applies non-atomic accesses, and re-syncs
+  `concExtras`. The two are not related here, and no MIR program is related
+  to a graph.
 - **`HbClock`, `MemoryCellClocks`, and memory contents** are not related to
-  the graph: there is no HB-versus-non-atomic-race invariant and no value
-  correspondence between message bytes and graph values.
-- **Pool completeness.** That the pool contains a message carrying the
-  embedded timestamp of the write being read is a hypothesis of the load and
-  RMW theorems.
-- **Existence of `MoEmbedding`** for every finite well-formed graph
-  satisfying `Atomicity`, and existence of a `po ∪ rf`-respecting
-  linearization (the `hfront` hypotheses), are not proved.
+  the graph: there is no proof that `DataRaceFree` makes the race check
+  succeed, and no value correspondence between message bytes and the values
+  of graph labels.
 - **`SeqCst`, futex events, and compare-exchange** (`applyAtomicCasOrc11`)
   are out of scope.
 - **Fail-closed `SeqCst` gate.** The theorems are about the core transitions
@@ -383,7 +428,8 @@ theorem seed_interval_is_rank_zero :
 /-- Order-preserving embedding of the finite per-location `mo` chains of `g`
 into natural-number ranks. `rmwAdj` requires each RMW to sit immediately
 after the write it reads, which `Atomicity` guarantees for the `mo`-index
-ranking. Existence of such an embedding is not proved in this module. -/
+ranking. `moEmbeddingOfConsistent` constructs one for every
+`Orc11Consistent` graph. -/
 structure MoEmbedding (g : ExecGraph) where
   rank : EventId → Nat
   mono : ∀ w1 w2, g.mo w1 w2 → rank w1 < rank w2
@@ -585,7 +631,8 @@ private theorem denseMax_bot_right :
   | .pos _ => rfl
 
 /-- Every entry `(k, t)` of a `MoView` satisfies `Q k t`. -/
-def EntriesSat (Q : AllocAddr → DenseTime → Prop) : MoView → Prop
+noncomputable def EntriesSat (Q : AllocAddr → DenseTime → Prop) :
+    MoView → Prop
   | [] => True
   | e :: rest => Q e.1 e.2 ∧ EntriesSat Q rest
 
@@ -757,7 +804,8 @@ def MsgSim (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
       m.relMoView
 
 /-- Every message of a pool satisfies `P`. -/
-def PoolAll (P : AtomicMsgInterval → Prop) : List AtomicMsgInterval → Prop
+noncomputable def PoolAll (P : AtomicMsgInterval → Prop) :
+    List AtomicMsgInterval → Prop
   | [] => True
   | m :: ms => P m ∧ PoolAll P ms
 
@@ -2714,5 +2762,1418 @@ theorem orc11_rmw_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
     (conc_rmw_step_preserves_sim (sg := s.sGlobalSc) hsim hth hfront hthr
       hrf hu hul hread haw hsc hacq hrel hts hmv hst.2.1 hst.2.2 hfind rfl
       rfl (And.intro rfl (And.intro rfl rfl))))))
+
+/-! ## 16. Executed-Set Closure and the Thread Frontier
+
+The step diagrams take the thread frontier `hfront` as a hypothesis. It
+follows from `po`-prefix closure of the executed set, which a schedule
+maintains when it only runs events whose `po`-predecessors have run. -/
+
+/-- The executed set `done` is closed under `po`-predecessors. -/
+def PoClosed (g : ExecGraph) (done : EventId → Prop) : Prop :=
+  ∀ a b, g.po a b → done b → done a
+
+/-- Event `e` may run next: it is a thread event that has not run, all of
+its `po`-predecessors have run, and every write it reads has run or is an
+`init` write (`init` writes are not executed by any thread). -/
+structure Enabled (g : ExecGraph) (done : EventId → Prop) (e : EventId) :
+    Prop where
+  isThread : ∃ t, ThreadOf g e t
+  fresh : ¬ done e
+  poDone : ∀ p, g.po p e → done p
+  rfDone : ∀ w, g.rf w e → done w ∨ isInit g w
+
+/-- The empty executed set is `po`-prefix closed. -/
+theorem poClosed_empty (g : ExecGraph) : PoClosed g (fun _ => False) :=
+  fun _ _ _ h => h
+
+/-- Running an event whose `po`-predecessors have run preserves closure. -/
+theorem poClosed_extend {g : ExecGraph} {done : EventId → Prop}
+    {e : EventId} (hc : PoClosed g done) (hpo : ∀ p, g.po p e → done p) :
+    PoClosed g (Extend done e) :=
+  fun a b hab hb =>
+    match hb with
+    | Or.inl hd => Or.inl (hc a b hab hd)
+    | Or.inr heq => Or.inl (hpo a (heq ▸ hab))
+
+/-- **Thread frontier.** If `done` is `po`-prefix closed and `e` has not run,
+every executed event of `e`'s thread is `po`-before `e`. This discharges the
+`hfront` hypothesis of the step diagrams. -/
+theorem front_of_poClosed {g : ExecGraph} {done : EventId → Prop}
+    {e : EventId} {t : DeclTid} (hwf : WellFormedExec g)
+    (hc : PoClosed g done) (hnd : ¬ done e) (hthr : ThreadOf g e t) :
+    ∀ p, done p → ThreadOf g p t → g.po p e :=
+  fun p hp hpt =>
+    match hpt, hthr with
+    | Exists.intro ev1 h1, Exists.intro ev2 h2 =>
+      have hne : p ≠ e := fun heq => hnd (heq ▸ hp)
+      match hwf.poTotalPerThread p e ev1 ev2 t h1.1 h2.1 h1.2 h2.2 hne with
+      | Or.inl h => h
+      | Or.inr h => absurd (hc e p h hp) hnd
+
+/-! ## 17. Event Shape Facts from Well-Formedness -/
+
+private theorem valid_of_findEventInList :
+    ∀ (es : List Event) (e : EventId) (ev : Event),
+      allEventsValid es → findEventInList es e = some ev →
+      ev.label.validOrdering = true ∧
+        (ev.label.isInit = true ↔ ev.tid = none)
+  | [], _, _, _, h => nomatch h
+  | x :: xs, e, ev, hv, h => by
+    have hv' : x.label.validOrdering = true ∧
+        (x.label.isInit = true ↔ x.tid = none) ∧ allEventsValid xs := hv
+    cases hb : Nat.beq x.id e with
+    | true =>
+      have e1 : findEventInList (x :: xs) e =
+          (if Nat.beq x.id e then some x else findEventInList xs e) := rfl
+      rw [e1, hb] at h
+      have h' : some x = some ev := h
+      injection h' with h'
+      subst h'
+      exact And.intro hv'.1 hv'.2.1
+    | false =>
+      have e1 : findEventInList (x :: xs) e =
+          (if Nat.beq x.id e then some x else findEventInList xs e) := rfl
+      rw [e1, hb] at h
+      have h' : findEventInList xs e = some ev := h
+      exact valid_of_findEventInList xs e ev hv'.2.2 h'
+
+/-- Every event of a well-formed graph carries a valid ordering. -/
+theorem validOrdering_of_wf {g : ExecGraph} {e : EventId} {ev : Event}
+    (hwf : WellFormedExec g) (hfind : g.findEvent? e = some ev) :
+    ev.label.validOrdering = true :=
+  (valid_of_findEventInList g.events e ev hwf.eventsValid hfind).1
+
+/-- An event executed by a thread is not an `init` write. -/
+theorem not_isInit_of_threadOf {g : ExecGraph} {e : EventId} {t : DeclTid}
+    (hwf : WellFormedExec g) (hthr : ThreadOf g e t) : ¬ isInit g e :=
+  fun hi =>
+    match hthr, hi with
+    | Exists.intro ev1 h1, Exists.intro ev2 h2 => by
+      have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+      injection heq with heq
+      subst heq
+      have hiff :=
+        (valid_of_findEventInList g.events e ev1 hwf.eventsValid h1.1).2
+      have hnone : ev1.tid = none := hiff.1 h2.2
+      rw [h1.2] at hnone
+      nomatch hnone
+
+/-- The `init` writes form a `po`-prefix-closed set: `po` only relates
+thread events. -/
+theorem poClosed_isInit {g : ExecGraph} (hwf : WellFormedExec g) :
+    PoClosed g (isInit g) :=
+  fun a b hab hb =>
+    match hwf.poInEvents a b hab with
+    | Exists.intro _ (Exists.intro ev2 (Exists.intro _ h)) =>
+      absurd hb (not_isInit_of_threadOf hwf
+        (Exists.intro ev2 (And.intro h.2.1 h.2.2.2)))
+
+/-- On a `SeqCst`-free graph no event ordering is `seqCst`. -/
+theorem not_seqCst_of_seqCstFree {g : ExecGraph} {e : EventId} {ev : Event}
+    {ord : DeclOrdering} (hf : SeqCstFree g)
+    (hfind : g.findEvent? e = some ev)
+    (hord : ev.label.ordering? = some ord) : ord.isSeqCst = false := by
+  cases h : ord.isSeqCst with
+  | false => rfl
+  | true =>
+    exact absurd (Exists.intro ev (Exists.intro ord
+      (And.intro hfind (And.intro hord h)))) (hf e)
+
+/-! ## 18. Unified Event Step
+
+`StepReady` collects, per event kind, what the step diagrams still assume
+about a state: the event's shape in the graph, the thread slot, and the
+memory-safety layer (allocation lookup, a race check that succeeds without
+re-framing, the accessed word's pool, and for loads and RMWs a pool message
+carrying the embedded timestamp of the write being read). `Orc11EvStep` is
+the operational transition labelled by a graph event. -/
+
+/-- Layer facts under which graph event `e` can be executed in state `s`. -/
+inductive StepReady (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
+    (s : ConcurrentState) (e : EventId) : Prop where
+  | fence {t : DeclTid} {th : ConcThreadState} {ev : Event}
+      {ord : DeclOrdering} {ao : OpOrdering}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord)
+      (hao : ordToAtomic ord = some ao) :
+      StepReady g emb lay s e
+  | load {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+      {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {msg : AtomicMsgInterval}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e) (hwl : WriteAt g w l)
+      (hread : isAtomicRead g e)
+      (hord : ao = .relaxed ∨ (ao = .acquire ∧ isAcquire g e))
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicReadRange tid th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) =
+          .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w) :
+      StepReady g emb lay s e
+  | store {t : DeclTid} {th : ConcThreadState} {l : Location}
+      {tid : Nat} {ao : OpOrdering} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {newBytes : List AllocByte}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hwl : WriteAt g e l)
+      (haw : isAtomicWrite g e)
+      (hord : ao = .relaxed ∨ (ao = .release ∧ isRelease g e))
+      (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicWriteRange tid false th.hbClocks.hbCur
+        (lay.addrOf l).2 (lay.sizeOf l)
+        (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool) :
+      StepReady g emb lay s e
+  | rmw {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+      {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {msg : AtomicMsgInterval} {newBytes : List AllocByte}
+      {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e)
+      (hu : isRmw g e) (hwl : WriteAt g w l) (hul : WriteAt g e l)
+      (hread : isAtomicRead g e) (haw : isAtomicWrite g e)
+      (hsc : ao ≠ .seqCst)
+      (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
+        isAcquire g e)
+      (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
+        isRelease g e)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur
+        (lay.addrOf l).2 (lay.sizeOf l)
+        (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w)
+      (hnext : computeNext msg.bytes = .ok newBytes)
+      (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true) :
+      StepReady g emb lay s e
+
+/-- Operational `ORC11` transition labelled by graph event `e`: thread `t`
+of `e` runs the transition function matching `e`'s kind at the placed
+location, with an ordering that the step diagrams allow for `e` and the
+embedded timestamps, and the state is updated to the canonical successor.
+A load or RMW reads the stored pool message that carries the embedded
+timestamp of the write `e` reads from. Each constructor requires the
+transition function to return `s.sGlobalSc` unchanged, as the non-`SeqCst`
+step diagrams establish, so the successor keeps `sGlobalSc`. -/
+inductive Orc11EvStep (g : ExecGraph) (emb : MoEmbedding g)
+    (lay : ConcLayout) (e : EventId) (s : ConcurrentState) :
+    ConcurrentState → Prop where
+  | fence {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {ord : DeclOrdering} {ao : OpOrdering}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord)
+      (hao : ordToAtomic ord = some ao)
+      (hstep : applyFenceOrc11 ao s.sGlobalSc th = .ok (th', s.sGlobalSc)) :
+      Orc11EvStep g emb lay e s { s with threads := listSet s.threads t th' }
+  | load {t : DeclTid} {th th' : ConcThreadState} {w : EventId}
+      {l : Location} {tid msgIdx : Nat} {ao : OpOrdering}
+      {pool : AtomicPoolEntry} {msg : AtomicMsgInterval}
+      {extras' : List AllocConcExtra}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e) (hwl : WriteAt g w l)
+      (hread : isAtomicRead g e)
+      (hord : ao = .relaxed ∨ (ao = .acquire ∧ isAcquire g e))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w)
+      (hstep : applyAtomicLoadOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx s th =
+        some (.ok (msg.bytes, extras', th', s.sGlobalSc))) :
+      Orc11EvStep g emb lay e s
+        { s with concExtras := extras'
+                 threads := listSet s.threads t th' }
+  | store {t : DeclTid} {th th' : ConcThreadState} {l : Location}
+      {tid : Nat} {ao : OpOrdering} {newBytes : List AllocByte}
+      {mem' : MemoryState} {extras' : List AllocConcExtra}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hwl : WriteAt g e l)
+      (haw : isAtomicWrite g e)
+      (hord : ao = .relaxed ∨ (ao = .release ∧ isRelease g e))
+      (hstep : applyAtomicStoreOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) (emb.fromTs e) (emb.ts e) newBytes s th =
+        some (.ok (mem', extras', th', s.sGlobalSc))) :
+      Orc11EvStep g emb lay e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th' }
+  | rmw {t : DeclTid} {th th' : ConcThreadState} {w : EventId}
+      {l : Location} {tid msgIdx : Nat} {ao : OpOrdering}
+      {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+      {pool : AtomicPoolEntry} {msg : AtomicMsgInterval}
+      {mem' : MemoryState} {extras' : List AllocConcExtra}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e) (hu : isRmw g e)
+      (hwl : WriteAt g w l) (hul : WriteAt g e l)
+      (hsc : ao ≠ .seqCst)
+      (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
+        isAcquire g e)
+      (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
+        isRelease g e)
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w)
+      (hstep : applyAtomicRmwOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx (emb.ts e) computeNext s th =
+        some (.ok (msg.bytes, mem', extras', th', s.sGlobalSc))) :
+      Orc11EvStep g emb lay e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th' }
+
+/-- **Unified step diagram.** In a related state with a `po`-prefix-closed
+executed set, a ready event that has not run is executed by a labelled
+operational transition, and the successor is related for the extended
+executed set. The thread frontier, ordering validity, and non-`SeqCst`
+side conditions of the per-kind diagrams are discharged here. -/
+theorem orc11_event_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId}
+    (hcons : Orc11Consistent g) (hsim : ConcRc11SimRel g emb lay done s)
+    (hc : PoClosed g done) (hnd : ¬ done e)
+    (hr : StepReady g emb lay s e) :
+    ∃ s', Orc11EvStep g emb lay e s s' ∧
+      ConcRc11SimRel g emb lay (Extend done e) s' := by
+  cases hr with
+  | fence hth hthr hfind hlbl hao =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have hsc := not_seqCst_of_seqCstFree hcons.seqCstFree hfind
+      (by rw [hlbl]; rfl)
+    cases orc11_fence_step_simulated hsim hth
+        (front_of_poClosed hcons.wf hc hnd hthr) hthr hfind hlbl hv hsc
+        hao with
+    | intro th' h =>
+      exact Exists.intro _ (And.intro
+        (Orc11EvStep.fence hth hthr hfind hlbl hao h.1) h.2)
+  | load hth hthr hrf hwl hread hord halloc hrace hpool hmsg hts =>
+    cases orc11_load_step_simulated hcons hsim hth
+        (front_of_poClosed hcons.wf hc hnd hthr) hthr hrf hwl hread hord
+        halloc hrace hpool hmsg hts with
+    | intro extras' h =>
+      cases h with
+      | intro th' h =>
+        exact Exists.intro _ (And.intro
+          (Orc11EvStep.load hth hthr hrf hwl hread hord hpool hmsg hts h.1)
+          h.2)
+  | store hth hthr hwl haw hord hlen halloc hrace hpool =>
+    cases orc11_store_step_simulated hcons hsim hth
+        (front_of_poClosed hcons.wf hc hnd hthr) hnd hthr hwl haw hord
+        hlen halloc hrace hpool with
+    | intro mem' h =>
+      cases h with
+      | intro extras' h =>
+        cases h with
+        | intro th' h =>
+          exact Exists.intro _ (And.intro
+            (Orc11EvStep.store hth hthr hwl haw hord h.1) h.2)
+  | rmw hth hthr hrf hu hwl hul hread haw hsc hacq hrel halloc hrace hpool
+      hmsg hts hnext hlen =>
+    cases orc11_rmw_step_simulated hcons hsim hth
+        (front_of_poClosed hcons.wf hc hnd hthr) hnd hthr hrf hu hwl hul
+        hread haw hsc hacq hrel halloc hrace hpool hmsg hts hnext hlen with
+    | intro mem' h =>
+      cases h with
+      | intro extras' h =>
+        cases h with
+        | intro th' h =>
+          exact Exists.intro _ (And.intro
+            (Orc11EvStep.rmw hth hthr hrf hu hwl hul hsc hacq hrel hpool
+              hmsg hts h.1) h.2)
+
+/-! ## 19. Machine-Side Readiness
+
+`LayerReady` keeps only the machine-side part of `StepReady`: the thread
+slot and the memory-safety layer for the event read off its label. The
+graph-side part (the `rf` source, `WriteAt`, atomicity, and the ordering
+translation) follows from well-formedness and `SeqCstFree`. The byte
+payloads (`newBytes`, `computeNext`) and the race-detector thread id `tid`
+are free: no MIR program is related to the graph here. -/
+
+/-- Declarative values (`Rc11Declarative.Val`). -/
+abbrev DeclVal := Trusted.Correspondence.Rc11Declarative.Val
+
+private theorem fence_ord_shape :
+    ∀ ord : DeclOrdering, (EventLabel.fence ord).validOrdering = true →
+      ∃ ao, ordToAtomic ord = some ao
+  | .nonAtomic, hv => nomatch hv
+  | .relaxed, hv => nomatch hv
+  | .acquire, _ => Exists.intro _ rfl
+  | .release, _ => Exists.intro _ rfl
+  | .acqRel, _ => Exists.intro _ rfl
+  | .seqCst, _ => Exists.intro _ rfl
+
+private theorem load_ord_shape (l : Location) (v : DeclVal) :
+    ∀ ord : DeclOrdering, (EventLabel.read l v ord).validOrdering = true →
+      ord.isAtomic = true → ord.isSeqCst = false →
+      ∃ ao : OpOrdering,
+        ao = .relaxed ∨ (ao = .acquire ∧ ord.isAcquire = true)
+  | .nonAtomic, _, hat, _ => nomatch hat
+  | .relaxed, _, _, _ => Exists.intro .relaxed (Or.inl rfl)
+  | .acquire, _, _, _ =>
+    Exists.intro .acquire (Or.inr (And.intro rfl rfl))
+  | .release, hv, _, _ => nomatch hv
+  | .acqRel, hv, _, _ => nomatch hv
+  | .seqCst, _, _, hsc => nomatch hsc
+
+private theorem store_ord_shape (l : Location) (v : DeclVal) :
+    ∀ ord : DeclOrdering, (EventLabel.write l v ord).validOrdering = true →
+      ord.isAtomic = true → ord.isSeqCst = false →
+      ∃ ao : OpOrdering,
+        ao = .relaxed ∨ (ao = .release ∧ ord.isRelease = true)
+  | .nonAtomic, _, hat, _ => nomatch hat
+  | .relaxed, _, _, _ => Exists.intro .relaxed (Or.inl rfl)
+  | .acquire, hv, _, _ => nomatch hv
+  | .release, _, _, _ =>
+    Exists.intro .release (Or.inr (And.intro rfl rfl))
+  | .acqRel, hv, _, _ => nomatch hv
+  | .seqCst, _, _, hsc => nomatch hsc
+
+private theorem rmw_ord_shape (l : Location) (rv wv : DeclVal) :
+    ∀ ord : DeclOrdering,
+      (EventLabel.rmw l rv wv ord).validOrdering = true →
+      ord.isSeqCst = false →
+      ord.isAtomic = true ∧ ∃ ao : OpOrdering, ao ≠ .seqCst ∧
+        ((Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+            Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
+          ord.isAcquire = true) ∧
+        ((Trusted.MirAst.AtomicOrdering.beq ao .release ||
+            Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
+          ord.isRelease = true)
+  | .nonAtomic, hv, _ => nomatch hv
+  | .relaxed, _, _ =>
+    And.intro rfl (Exists.intro .relaxed (And.intro (fun h => nomatch h)
+      (And.intro (fun h => nomatch h) (fun h => nomatch h))))
+  | .acquire, _, _ =>
+    And.intro rfl (Exists.intro .acquire (And.intro (fun h => nomatch h)
+      (And.intro (fun _ => rfl) (fun h => nomatch h))))
+  | .release, _, _ =>
+    And.intro rfl (Exists.intro .release (And.intro (fun h => nomatch h)
+      (And.intro (fun h => nomatch h) (fun _ => rfl))))
+  | .acqRel, _, _ =>
+    And.intro rfl (Exists.intro .acqRel (And.intro (fun h => nomatch h)
+      (And.intro (fun _ => rfl) (fun _ => rfl))))
+  | .seqCst, _, hsc => nomatch hsc
+
+/-- The write read by an event whose label targets `l` is a write to `l`. -/
+theorem writeAt_of_rf {g : ExecGraph} (hwf : WellFormedExec g)
+    {w e : EventId} {ev : Event} {l : Location} (hrf : g.rf w e)
+    (hfind : g.findEvent? e = some ev) (hloc : ev.label.loc? = some l) :
+    WriteAt g w l :=
+  match hwf.rfValid w e hrf with
+  | Exists.intro evW (Exists.intro evR (Exists.intro l'
+      (Exists.intro _ h))) => by
+    have heq : some evR = some ev := Eq.trans (Eq.symm h.2.1) hfind
+    injection heq with heq
+    subst heq
+    have hl : some l' = some l := Eq.trans (Eq.symm h.2.2.2.2.2.1) hloc
+    injection hl with hl
+    subst hl
+    exact Exists.intro evW (And.intro h.1 (And.intro h.2.2.1 h.2.2.2.2.1))
+
+/-- Machine-side facts under which graph event `e` can be executed in state
+`s`, by the kind of `e`'s label: the thread slot, and for memory events the
+allocation lookup, a race check that succeeds without re-framing, the
+accessed word's pool, and (loads and RMWs) a pool message carrying the
+embedded timestamp of the write being read. -/
+inductive LayerReady (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
+    (s : ConcurrentState) (e : EventId) : Prop where
+  | fence {t : DeclTid} {th : ConcThreadState} {ev : Event}
+      {ord : DeclOrdering}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord) :
+      LayerReady g emb lay s e
+  | load {t : DeclTid} {th : ConcThreadState} {ev : Event} {l : Location}
+      {v : DeclVal} {ord : DeclOrdering} {tid : Nat} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .read l v ord)
+      (hat : ord.isAtomic = true)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicReadRange tid th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) =
+          .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsgs : ∀ w, g.rf w e → ∃ msgIdx msg,
+        listGet? pool.msgs msgIdx = some msg ∧ msg.toTs = emb.ts w) :
+      LayerReady g emb lay s e
+  | store {t : DeclTid} {th : ConcThreadState} {ev : Event} {l : Location}
+      {v : DeclVal} {ord : DeclOrdering} {tid : Nat} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {newBytes : List AllocByte}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .write l v ord)
+      (hat : ord.isAtomic = true)
+      (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicWriteRange tid false th.hbClocks.hbCur
+        (lay.addrOf l).2 (lay.sizeOf l)
+        (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool) :
+      LayerReady g emb lay s e
+  | rmw {t : DeclTid} {th : ConcThreadState} {ev : Event} {l : Location}
+      {rv wv : DeclVal} {ord : DeclOrdering} {tid : Nat} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .rmw l rv wv ord)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur
+        (lay.addrOf l).2 (lay.sizeOf l)
+        (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsgs : ∀ w, g.rf w e → ∃ msgIdx msg newBytes,
+        listGet? pool.msgs msgIdx = some msg ∧ msg.toTs = emb.ts w ∧
+        computeNext msg.bytes = .ok newBytes ∧
+        Nat.beq newBytes.length (lay.sizeOf l) = true) :
+      LayerReady g emb lay s e
+
+/-- **Graph-side readiness is automatic.** On an `Orc11Consistent` graph the
+machine-side facts `LayerReady` give `StepReady`: the `rf` source, the
+locations, atomicity, and the operational ordering are read off the label.
+-/
+theorem stepReady_of_layerReady {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {s : ConcurrentState} {e : EventId}
+    (hcons : Orc11Consistent g) (h : LayerReady g emb lay s e) :
+    StepReady g emb lay s e := by
+  cases h with
+  | fence hth hthr hfind hlbl =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    cases fence_ord_shape _ hv with
+    | intro ao hao => exact StepReady.fence hth hthr hfind hlbl hao
+  | @load t th ev l v ord tid alloc ex1 pool hth hthr hfind hlbl hat halloc
+      hrace hpool hmsgs =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have ho : ev.label.ordering? = some ord :=
+      congrArg EventLabel.ordering? hlbl
+    have hsc := not_seqCst_of_seqCstFree hcons.seqCstFree hfind ho
+    have hrd : isRead g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+    have hatm : isAtomic g e :=
+      Exists.intro ev (Exists.intro ord
+        (And.intro hfind (And.intro ho hat)))
+    cases hcons.wf.rfTotal e hrd with
+    | intro w hrf =>
+      have hwl : WriteAt g w l :=
+        writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+      cases hmsgs w hrf with
+      | intro msgIdx hm =>
+        cases hm with
+        | intro msg hm =>
+          cases load_ord_shape l v ord hv hat hsc with
+          | intro ao hsh =>
+            have hord : ao = .relaxed ∨
+                (ao = .acquire ∧ isAcquire g e) := by
+              cases hsh with
+              | inl h => exact Or.inl h
+              | inr h =>
+                exact Or.inr (And.intro h.1 (Exists.intro ev
+                  (Exists.intro ord
+                    (And.intro hfind (And.intro ho h.2)))))
+            exact StepReady.load hth hthr hrf hwl (And.intro hrd hatm)
+              hord halloc hrace hpool hm.1 hm.2
+  | @store t th ev l v ord tid alloc ex1 pool newBytes hth hthr hfind hlbl
+      hat hlen halloc hrace hpool =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have ho : ev.label.ordering? = some ord :=
+      congrArg EventLabel.ordering? hlbl
+    have hsc := not_seqCst_of_seqCstFree hcons.seqCstFree hfind ho
+    have hwr : isWrite g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+    have hatm : isAtomic g e :=
+      Exists.intro ev (Exists.intro ord
+        (And.intro hfind (And.intro ho hat)))
+    have hwl : WriteAt g e l :=
+      Exists.intro ev (And.intro hfind
+        (And.intro (congrArg EventLabel.isWrite hlbl)
+          (congrArg EventLabel.loc? hlbl)))
+    cases store_ord_shape l v ord hv hat hsc with
+    | intro ao hsh =>
+      have hord : ao = .relaxed ∨ (ao = .release ∧ isRelease g e) := by
+        cases hsh with
+        | inl h => exact Or.inl h
+        | inr h =>
+          exact Or.inr (And.intro h.1 (Exists.intro ev
+            (Exists.intro ord (And.intro hfind (And.intro ho h.2)))))
+      exact StepReady.store hth hthr hwl (And.intro hwr hatm) hord hlen
+        halloc hrace hpool
+  | @rmw t th ev l rv wv ord tid alloc ex1 pool computeNext hth hthr hfind
+      hlbl halloc hrace hpool hmsgs =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have ho : ev.label.ordering? = some ord :=
+      congrArg EventLabel.ordering? hlbl
+    have hsc := not_seqCst_of_seqCstFree hcons.seqCstFree hfind ho
+    have hsh := rmw_ord_shape l rv wv ord hv hsc
+    have hrd : isRead g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+    have hwr : isWrite g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+    have hu : isRmw g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isRmw hlbl))
+    have hatm : isAtomic g e :=
+      Exists.intro ev (Exists.intro ord
+        (And.intro hfind (And.intro ho hsh.1)))
+    have hul : WriteAt g e l :=
+      Exists.intro ev (And.intro hfind
+        (And.intro (congrArg EventLabel.isWrite hlbl)
+          (congrArg EventLabel.loc? hlbl)))
+    cases hcons.wf.rfTotal e hrd with
+    | intro w hrf =>
+      have hwl : WriteAt g w l :=
+        writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+      cases hmsgs w hrf with
+      | intro msgIdx hm =>
+        cases hm with
+        | intro msg hm =>
+          cases hm with
+          | intro newBytes hm =>
+            cases hsh.2 with
+            | intro ao hao =>
+              exact StepReady.rmw hth hthr hrf hu hwl hul
+                (And.intro hrd hatm) (And.intro hwr hatm) hao.1
+                (fun hb => Exists.intro ev (Exists.intro ord
+                  (And.intro hfind (And.intro ho (hao.2.1 hb)))))
+                (fun hb => Exists.intro ev (Exists.intro ord
+                  (And.intro hfind (And.intro ho (hao.2.2 hb)))))
+                halloc hrace hpool hm.1 hm.2.1 hm.2.2.1 hm.2.2.2
+
+/-! ## 20. Schedules, Runs, and Finite-Prefix Trace Inclusion
+
+A schedule is a list of graph events. `SchedOk` requires each event to be
+`Enabled` when it runs, so a valid schedule is a `po ∪ rf`-respecting
+linearization of a prefix of the graph. `Orc11Run` chains labelled
+operational transitions. The memory-safety layer is abstracted as an
+invariant `I` of the executed set and the state (`MemLayerInv`): it must
+make every enabled event `LayerReady` and be preserved by labelled
+transitions. Instantiating `I` for graphs with memory accesses is what
+remains to turn the theorems below into an unconditional statement. -/
+
+/-- Executed set after running schedule `es` from `done`. -/
+noncomputable def ExtendAll :
+    (EventId → Prop) → List EventId → EventId → Prop
+  | done, [] => done
+  | done, e :: es => ExtendAll (Extend done e) es
+
+/-- Every event of the schedule is `Enabled` at the point where it runs. -/
+noncomputable def SchedOk (g : ExecGraph) :
+    (EventId → Prop) → List EventId → Prop
+  | _, [] => True
+  | done, e :: es => Enabled g done e ∧ SchedOk g (Extend done e) es
+
+/-- Operational run executing the events of a schedule in order. -/
+inductive Orc11Run (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout) :
+    ConcurrentState → List EventId → ConcurrentState → Prop where
+  | nil {s : ConcurrentState} : Orc11Run g emb lay s [] s
+  | cons {s s' s'' : ConcurrentState} {e : EventId} {es : List EventId}
+      (hstep : Orc11EvStep g emb lay e s s')
+      (hrest : Orc11Run g emb lay s' es s'') :
+      Orc11Run g emb lay s (e :: es) s''
+
+/-- **Memory-safety layer invariant.** `I done s` is an invariant of the
+executed set and the operational state that makes every enabled event
+`LayerReady` in related states and is preserved by labelled transitions.
+This structure isolates everything the trace-inclusion theorems assume
+beyond `Orc11Consistent`: thread slots, allocation liveness, race-check
+success without re-framing, pool existence, pool completeness, and the
+byte payloads of stores and RMWs. The only instance in this module is
+`memLayerInv_fenceOnly`. `LayerReady` has no case for non-atomic accesses
+or futex events, so an instance can only exist for graphs whose enabled
+thread events are always atomic loads, stores, RMWs, or fences. -/
+structure MemLayerInv (g : ExecGraph) (emb : MoEmbedding g)
+    (lay : ConcLayout) (I : (EventId → Prop) → ConcurrentState → Prop) :
+    Prop where
+  ready : ∀ done s e, ConcRc11SimRel g emb lay done s → I done s →
+    PoClosed g done → Enabled g done e → LayerReady g emb lay s e
+  step : ∀ done s e s', ConcRc11SimRel g emb lay done s → I done s →
+    PoClosed g done → Enabled g done e → Orc11EvStep g emb lay e s s' →
+    I (Extend done e) s'
+
+/-- Events already executed stay executed along a schedule. -/
+theorem extendAll_of_done :
+    ∀ (es : List EventId) (done : EventId → Prop) (e : EventId),
+      done e → ExtendAll done es e
+  | [], _, _, h => h
+  | x :: xs, done, e, h => extendAll_of_done xs (Extend done x) e (Or.inl h)
+
+/-- **Multi-step forward simulation.** From any related state satisfying
+the layer invariant, every valid schedule is executed by an operational run
+whose final state is related for the executed set extended by the schedule,
+and the invariant and `po`-prefix closure are re-established. -/
+theorem orc11_run_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {I : (EventId → Prop) → ConcurrentState → Prop}
+    (hcons : Orc11Consistent g) (hI : MemLayerInv g emb lay I) :
+    ∀ (es : List EventId) (done : EventId → Prop) (s : ConcurrentState),
+      ConcRc11SimRel g emb lay done s → I done s → PoClosed g done →
+      SchedOk g done es →
+      ∃ s', Orc11Run g emb lay s es s' ∧
+        ConcRc11SimRel g emb lay (ExtendAll done es) s' ∧
+        I (ExtendAll done es) s' ∧ PoClosed g (ExtendAll done es)
+  | [], _, s, hsim, hi, hc, _ =>
+    Exists.intro s (And.intro Orc11Run.nil
+      (And.intro hsim (And.intro hi hc)))
+  | e :: es, done, s, hsim, hi, hc, hs =>
+    have hen : Enabled g done e := hs.1
+    match orc11_event_step_simulated hcons hsim hc hen.fresh
+        (stepReady_of_layerReady hcons
+          (hI.ready done s e hsim hi hc hen)) with
+    | Exists.intro s1 h1 =>
+      match orc11_run_simulated hcons hI es (Extend done e) s1 h1.2
+          (hI.step done s e s1 hsim hi hc hen h1.1)
+          (poClosed_extend hc hen.poDone) hs.2 with
+      | Exists.intro s' h' =>
+        Exists.intro s' (And.intro (Orc11Run.cons h1.1 h'.1) h'.2)
+
+/-- **Finite-prefix trace inclusion (non-`SeqCst` `ORC11` fragment),
+conditional on the memory-safety layer.** Let `g` be `Orc11Consistent` and
+let `s0` be related to `g` for a `po`-prefix-closed executed set `done0`
+(for example the `init` writes, `poClosed_isInit`) and satisfy a layer
+invariant `I`. Then every valid schedule `es` from `done0` (a
+`po ∪ rf`-respecting linearization of a prefix of `g`) is executed from
+`s0` by an operational run of labelled `ORC11` transitions, ending in a
+state related to `g` for `done0` extended by exactly the scheduled events.
+
+The start state is a hypothesis. The state built by `initConcStateCore`
+(`concRc11SimRel_init`) has no message pools and `LayerReady` needs the pool
+of every accessed word, so from that state `MemLayerInv` can only be met
+when no atomic load, store, or RMW ever becomes enabled. -/
+theorem rc11_orc11_consistent_admitted_by_conc {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout}
+    {I : (EventId → Prop) → ConcurrentState → Prop}
+    {done0 : EventId → Prop} {s0 : ConcurrentState}
+    (hcons : Orc11Consistent g) (hI : MemLayerInv g emb lay I)
+    (hsim0 : ConcRc11SimRel g emb lay done0 s0) (hI0 : I done0 s0)
+    (hc0 : PoClosed g done0) (es : List EventId)
+    (hs : SchedOk g done0 es) :
+    ∃ s', Orc11Run g emb lay s0 es s' ∧
+      ConcRc11SimRel g emb lay (ExtendAll done0 es) s' :=
+  match orc11_run_simulated hcons hI es done0 s0 hsim0 hI0 hc0 hs with
+  | Exists.intro s' h => Exists.intro s' (And.intro h.1 h.2.1)
+
+/-- `rc11_orc11_consistent_admitted_by_conc` stated for a `SeqCst`-free
+`Rc11Consistent` graph. -/
+theorem rc11_seqCstFree_admitted_by_conc {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout}
+    {I : (EventId → Prop) → ConcurrentState → Prop}
+    {done0 : EventId → Prop} {s0 : ConcurrentState}
+    (hcons : Rc11Consistent g) (hf : SeqCstFree g)
+    (hI : MemLayerInv g emb lay I)
+    (hsim0 : ConcRc11SimRel g emb lay done0 s0) (hI0 : I done0 s0)
+    (hc0 : PoClosed g done0) (es : List EventId)
+    (hs : SchedOk g done0 es) :
+    ∃ s', Orc11Run g emb lay s0 es s' ∧
+      ConcRc11SimRel g emb lay (ExtendAll done0 es) s' :=
+  rc11_orc11_consistent_admitted_by_conc (orc11_of_rc11Consistent hcons hf)
+    hI hsim0 hI0 hc0 es hs
+
+/-! ## 21. Existence of a Complete Schedule
+
+`NoThinAir` (acyclicity of `po ∪ rf`) and finiteness of the event list give
+a valid schedule that runs every thread event of the graph. The proof picks
+a `(po ∪ rf)+`-minimal remaining event at each step, which needs excluded
+middle (`Anneal.ClassicalEm.prop_em`). -/
+
+/-- Membership of an event identifier in a list. -/
+noncomputable def InList (x : EventId) : List EventId → Prop
+  | [] => False
+  | y :: ys => x = y ∨ InList x ys
+
+/-- Remove every occurrence of `e` from a list of event identifiers. -/
+noncomputable def removeId (e : EventId) : List EventId → List EventId
+  | [] => []
+  | y :: ys =>
+    match Nat.beq y e with
+    | true => removeId e ys
+    | false => y :: removeId e ys
+
+private theorem removeId_cons_true {e y : EventId} (ys : List EventId)
+    (h : Nat.beq y e = true) : removeId e (y :: ys) = removeId e ys := by
+  have e1 : removeId e (y :: ys) =
+      (match Nat.beq y e with
+       | true => removeId e ys
+       | false => y :: removeId e ys) := rfl
+  rw [e1, h]
+
+private theorem removeId_cons_false {e y : EventId} (ys : List EventId)
+    (h : Nat.beq y e = false) :
+    removeId e (y :: ys) = y :: removeId e ys := by
+  have e1 : removeId e (y :: ys) =
+      (match Nat.beq y e with
+       | true => removeId e ys
+       | false => y :: removeId e ys) := rfl
+  rw [e1, h]
+
+private theorem removeId_length_le (e : EventId) :
+    ∀ ys : List EventId, (removeId e ys).length ≤ ys.length
+  | [] => Nat.le_refl 0
+  | y :: ys => by
+    cases hb : Nat.beq y e with
+    | true =>
+      rw [removeId_cons_true ys hb]
+      exact Nat.le_succ_of_le (removeId_length_le e ys)
+    | false =>
+      rw [removeId_cons_false ys hb]
+      exact Nat.succ_le_succ (removeId_length_le e ys)
+
+private theorem removeId_length_lt (e : EventId) :
+    ∀ ys : List EventId, InList e ys →
+      (removeId e ys).length < ys.length
+  | [], h => False.elim h
+  | y :: ys, h => by
+    cases hb : Nat.beq y e with
+    | true =>
+      rw [removeId_cons_true ys hb]
+      exact Nat.lt_succ_of_le (removeId_length_le e ys)
+    | false =>
+      rw [removeId_cons_false ys hb]
+      cases h with
+      | inl heq =>
+        subst heq
+        rw [nat_beq_refl] at hb
+        nomatch hb
+      | inr hin => exact Nat.succ_lt_succ (removeId_length_lt e ys hin)
+
+private theorem inList_removeId {x e : EventId} (hne : x ≠ e) :
+    ∀ ys : List EventId, InList x ys → InList x (removeId e ys)
+  | [], h => h
+  | y :: ys, h => by
+    cases hb : Nat.beq y e with
+    | true =>
+      rw [removeId_cons_true ys hb]
+      cases h with
+      | inl heq =>
+        subst heq
+        exact absurd (nat_eq_of_beq hb) hne
+      | inr hin => exact inList_removeId hne ys hin
+    | false =>
+      rw [removeId_cons_false ys hb]
+      cases h with
+      | inl heq => exact Or.inl heq
+      | inr hin => exact Or.inr (inList_removeId hne ys hin)
+
+private theorem inList_of_removeId {x e : EventId} :
+    ∀ ys : List EventId, InList x (removeId e ys) → InList x ys ∧ x ≠ e
+  | [], h => False.elim h
+  | y :: ys, h => by
+    cases hb : Nat.beq y e with
+    | true =>
+      rw [removeId_cons_true ys hb] at h
+      have ih := inList_of_removeId ys h
+      exact And.intro (Or.inr ih.1) ih.2
+    | false =>
+      rw [removeId_cons_false ys hb] at h
+      cases h with
+      | inl heq =>
+        refine And.intro (Or.inl heq) ?_
+        intro hxe
+        subst heq
+        subst hxe
+        rw [nat_beq_refl] at hb
+        nomatch hb
+      | inr hin =>
+        have ih := inList_of_removeId ys hin
+        exact And.intro (Or.inr ih.1) ih.2
+
+/-- A nonempty list has a minimal element for any irreflexive transitive
+relation. -/
+private theorem exists_minimal {T : Rel EventId} (hirr : Rel.irrefl T)
+    (htr : ∀ a b c, T a b → T b c → T a c) :
+    ∀ (rem : List EventId) (x : EventId),
+      ∃ m, InList m (x :: rem) ∧ ∀ y, InList y (x :: rem) → ¬ T y m
+  | [], x =>
+    Exists.intro x (And.intro (Or.inl rfl) (fun y hy hT => by
+      cases hy with
+      | inl h => subst h; exact hirr _ hT
+      | inr h => exact h))
+  | z :: zs, x =>
+    match exists_minimal hirr htr zs z with
+    | Exists.intro m hm =>
+      match Anneal.ClassicalEm.prop_em (T x m) with
+      | Or.inl hxm =>
+        Exists.intro x (And.intro (Or.inl rfl) (fun y hy hT => by
+          cases hy with
+          | inl h => subst h; exact hirr _ hT
+          | inr h => exact hm.2 y h (htr y x m hT hxm)))
+      | Or.inr hnxm =>
+        Exists.intro m (And.intro (Or.inr hm.1) (fun y hy hT => by
+          cases hy with
+          | inl h => subst h; exact hnxm hT
+          | inr h => exact hm.2 y h hT))
+
+private theorem sched_exists_aux {g : ExecGraph}
+    (hirr : Rel.acyclic (Rel.union g.po g.rf)) :
+    ∀ (n : Nat) (rem : List EventId) (done : EventId → Prop),
+      rem.length ≤ n →
+      (∀ e, InList e rem → ¬ done e) →
+      (∀ e p, InList e rem → g.po p e → done p ∨ InList p rem) →
+      (∀ e w, InList e rem → g.rf w e →
+        done w ∨ isInit g w ∨ InList w rem) →
+      (∀ e, InList e rem → ∃ t, ThreadOf g e t) →
+      ∃ es, SchedOk g done es ∧ ∀ e, InList e rem → ExtendAll done es e
+  | _, [], _, _, _, _, _, _ =>
+    Exists.intro [] (And.intro True.intro (fun _ h => False.elim h))
+  | 0, _ :: _, _, hlen, _, _, _, _ =>
+    absurd hlen (Nat.not_succ_le_zero _)
+  | n + 1, x :: xs, done, hlen, hnd, hpo, hrf, hthr =>
+    match exists_minimal (T := Rel.tc (Rel.union g.po g.rf)) hirr
+        (fun _ _ _ => tc_trans) xs x with
+    | Exists.intro m hm =>
+      have hen : Enabled g done m :=
+        { isThread := hthr m hm.1
+          fresh := hnd m hm.1
+          poDone := fun p hp =>
+            match hpo m p hm.1 hp with
+            | Or.inl h => h
+            | Or.inr h => False.elim (hm.2 p h (Rel.tc.single (Or.inl hp)))
+          rfDone := fun w hw =>
+            match hrf m w hm.1 hw with
+            | Or.inl h => Or.inl h
+            | Or.inr (Or.inl h) => Or.inr h
+            | Or.inr (Or.inr h) =>
+              False.elim (hm.2 w h (Rel.tc.single (Or.inr hw))) }
+      have hlen' : (removeId m (x :: xs)).length ≤ n :=
+        Nat.le_of_lt_succ
+          (Nat.lt_of_lt_of_le (removeId_length_lt m _ hm.1) hlen)
+      match sched_exists_aux hirr n (removeId m (x :: xs)) (Extend done m)
+          hlen'
+          (fun e he hd =>
+            have h2 := inList_of_removeId _ he
+            match hd with
+            | Or.inl h => hnd e h2.1 h
+            | Or.inr h => h2.2 h)
+          (fun e p he hp =>
+            have h2 := inList_of_removeId _ he
+            match hpo e p h2.1 hp with
+            | Or.inl h => Or.inl (Or.inl h)
+            | Or.inr h =>
+              match Nat.decEq p m with
+              | isTrue heq => Or.inl (Or.inr heq)
+              | isFalse hne => Or.inr (inList_removeId hne _ h))
+          (fun e w he hw =>
+            have h2 := inList_of_removeId _ he
+            match hrf e w h2.1 hw with
+            | Or.inl h => Or.inl (Or.inl h)
+            | Or.inr (Or.inl h) => Or.inr (Or.inl h)
+            | Or.inr (Or.inr h) =>
+              match Nat.decEq w m with
+              | isTrue heq => Or.inl (Or.inr heq)
+              | isFalse hne => Or.inr (Or.inr (inList_removeId hne _ h)))
+          (fun e he => hthr e (inList_of_removeId _ he).1)
+      with
+      | Exists.intro es hes =>
+        Exists.intro (m :: es) (And.intro (And.intro hen hes.1)
+          (fun e he =>
+            match Nat.decEq e m with
+            | isTrue heq =>
+              extendAll_of_done es (Extend done m) e (Or.inr heq)
+            | isFalse hne => hes.2 e (inList_removeId hne _ he)))
+
+/-- The identifiers of the events of a list that satisfy `P`. -/
+private theorem exists_filtered_ids (P : EventId → Prop) :
+    ∀ l : List Event, ∃ rem : List EventId,
+      (∀ e, InList e rem → P e) ∧
+      (∀ e ev, findEventInList l e = some ev → P e → InList e rem)
+  | [] =>
+    Exists.intro [] (And.intro (fun _ h => False.elim h)
+      (fun _ _ h _ => nomatch h))
+  | x :: xs =>
+    match exists_filtered_ids P xs with
+    | Exists.intro rem hrem =>
+      have e1 : ∀ e, findEventInList (x :: xs) e =
+          (if Nat.beq x.id e then some x else findEventInList xs e) :=
+        fun _ => rfl
+      match Anneal.ClassicalEm.prop_em (P x.id) with
+      | Or.inl hp =>
+        Exists.intro (x.id :: rem) (And.intro
+          (fun e he => by
+            cases he with
+            | inl h => subst h; exact hp
+            | inr h => exact hrem.1 e h)
+          (fun e ev hf hpe => by
+            cases hb : Nat.beq x.id e with
+            | true => exact Or.inl (Eq.symm (nat_eq_of_beq hb))
+            | false =>
+              rw [e1 e, hb] at hf
+              have hf' : findEventInList xs e = some ev := hf
+              exact Or.inr (hrem.2 e ev hf' hpe)))
+      | Or.inr hnp =>
+        Exists.intro rem (And.intro hrem.1
+          (fun e ev hf hpe => by
+            cases hb : Nat.beq x.id e with
+            | true =>
+              have heq := nat_eq_of_beq hb
+              subst heq
+              exact absurd hpe hnp
+            | false =>
+              rw [e1 e, hb] at hf
+              have hf' : findEventInList xs e = some ev := hf
+              exact hrem.2 e ev hf' hpe))
+
+/-- **Existence of a complete schedule.** Every `Orc11Consistent` graph has
+a valid schedule that runs every thread event of the graph, starting from
+any executed set `done0` that holds only `init` writes (the empty set, or
+all of them). This is a `po ∪ rf` linearization of the thread events. -/
+theorem orc11_complete_schedule_exists {g : ExecGraph}
+    (hcons : Orc11Consistent g) (done0 : EventId → Prop)
+    (hd0 : ∀ e, done0 e → isInit g e) :
+    ∃ es, SchedOk g done0 es ∧
+      ∀ e t, ThreadOf g e t → ExtendAll done0 es e :=
+  match exists_filtered_ids (fun e => ∃ t, ThreadOf g e t) g.events with
+  | Exists.intro rem hrem =>
+    match sched_exists_aux hcons.noThinAir rem.length rem done0
+        (Nat.le_refl _)
+        (fun e he hd =>
+          match hrem.1 e he with
+          | Exists.intro _ hthr =>
+            not_isInit_of_threadOf hcons.wf hthr (hd0 e hd))
+        (fun e p _ hp =>
+          match hcons.wf.poInEvents p e hp with
+          | Exists.intro ev1 (Exists.intro _ (Exists.intro t h)) =>
+            Or.inr (hrem.2 p ev1 h.1 (Exists.intro t
+              (Exists.intro ev1 (And.intro h.1 h.2.2.1)))))
+        (fun _ w _ hw =>
+          match isWrite_of_rf hcons.wf hw with
+          | Exists.intro evW h => by
+            have hiff := (valid_of_findEventInList g.events w evW
+              hcons.wf.eventsValid h.1).2
+            cases htid : evW.tid with
+            | none =>
+              exact Or.inr (Or.inl (Exists.intro evW
+                (And.intro h.1 (hiff.2 htid))))
+            | some t =>
+              exact Or.inr (Or.inr (hrem.2 w evW h.1 (Exists.intro t
+                (Exists.intro evW (And.intro h.1 htid))))))
+        hrem.1 with
+    | Exists.intro es hes =>
+      Exists.intro es (And.intro hes.1 (fun e t hthr =>
+        match hthr with
+        | Exists.intro ev hf =>
+          hes.2 e (hrem.2 e ev hf.1 (Exists.intro t hthr))))
+
+/-- **Complete-run trace inclusion (non-`SeqCst` `ORC11` fragment),
+conditional on the memory-safety layer.** Under the hypotheses of
+`rc11_orc11_consistent_admitted_by_conc`, with `done0` holding only `init`
+writes, some operational run from `s0` executes every thread event of `g`.
+-/
+theorem rc11_orc11_consistent_complete_run_admitted {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout}
+    {I : (EventId → Prop) → ConcurrentState → Prop}
+    {done0 : EventId → Prop} {s0 : ConcurrentState}
+    (hcons : Orc11Consistent g) (hI : MemLayerInv g emb lay I)
+    (hsim0 : ConcRc11SimRel g emb lay done0 s0) (hI0 : I done0 s0)
+    (hc0 : PoClosed g done0) (hd0 : ∀ e, done0 e → isInit g e) :
+    ∃ es s', Orc11Run g emb lay s0 es s' ∧
+      ConcRc11SimRel g emb lay (ExtendAll done0 es) s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll done0 es e :=
+  match orc11_complete_schedule_exists hcons done0 hd0 with
+  | Exists.intro es hes =>
+    match rc11_orc11_consistent_admitted_by_conc hcons hI hsim0 hI0 hc0 es
+        hes.1 with
+    | Exists.intro s' h =>
+      Exists.intro es (Exists.intro s'
+        (And.intro h.1 (And.intro h.2 hes.2)))
+
+/-! ## 22. Fence-Only Graphs: an Unconditional Instance
+
+For graphs whose thread events are all fences the layer invariant is just
+the existence of thread slots, which `initConcStateCore` states can supply.
+This instantiates `MemLayerInv` and shows that the hypotheses of the run
+theorems are satisfiable. It says nothing about memory accesses. -/
+
+private theorem listGet?_listSet_some {α : Type} (v : α) :
+    ∀ (xs : List α) (i j : Nat) (x : α), listGet? xs j = some x →
+      ∃ y, listGet? (listSet xs i v) j = some y
+  | [], _, _, _, h => nomatch h
+  | _ :: _, 0, 0, _, _ => Exists.intro v rfl
+  | _ :: _, 0, _ + 1, x, h => Exists.intro x h
+  | _ :: _, _ + 1, 0, x, h => Exists.intro x h
+  | _ :: ys, i + 1, j + 1, x, h => listGet?_listSet_some v ys i j x h
+
+/-- Every thread that has an event in `g` has a thread slot in `s`. -/
+def ThreadSlots (g : ExecGraph) (s : ConcurrentState) : Prop :=
+  ∀ e t, ThreadOf g e t → ∃ th, listGet? s.threads t = some th
+
+/-- Labelled transitions keep every thread slot. -/
+theorem threadSlots_step {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {e : EventId} {s s' : ConcurrentState}
+    (hstep : Orc11EvStep g emb lay e s s') (hs : ThreadSlots g s) :
+    ThreadSlots g s' := by
+  intro e' t' ht'
+  cases hs e' t' ht' with
+  | intro th0 h0 =>
+    cases hstep <;> exact listGet?_listSet_some _ _ _ _ _ h0
+
+private theorem initThreads_slot :
+    ∀ (fs : List (List FrameState)) (k i : Nat), i < fs.length →
+      ∃ th, listGet? (initConcThreadsAux k fs) i = some th
+  | [], _, _, h => absurd h (Nat.not_lt_zero _)
+  | _ :: _, _, 0, _ => Exists.intro _ rfl
+  | _ :: rest, k, i + 1, h =>
+    initThreads_slot rest (k + 1) i (Nat.lt_of_succ_lt_succ h)
+
+/-- `initConcStateCore` creates one thread slot per frame stack, so its
+states have a slot for every thread of `g` when the thread identifiers of
+`g` are below the number of frame stacks. -/
+theorem threadSlots_init {g : ExecGraph} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (h : Trusted.Concurrency.initConcStateCore cm frames = .ok s0)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length) :
+    ThreadSlots g s0 := by
+  unfold Trusted.Concurrency.initConcStateCore at h
+  cases hc : (!Trusted.MirSemantics.validCallerMemory cm ||
+      frames.isEmpty) with
+  | true => rw [hc] at h; nomatch h
+  | false =>
+    rw [hc] at h
+    injection h with h
+    subst h
+    exact fun e t ht => initThreads_slot frames 0 t (hT e t ht)
+
+/-- All thread events of `g` are fences. -/
+def FenceOnly (g : ExecGraph) : Prop :=
+  ∀ e t, ThreadOf g e t →
+    ∃ ev ord, g.findEvent? e = some ev ∧ ev.label = .fence ord
+
+/-- On a fence-only graph, thread slots form a layer invariant. -/
+theorem memLayerInv_fenceOnly {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} (hf : FenceOnly g) :
+    MemLayerInv g emb lay (fun _ s => ThreadSlots g s) :=
+  { ready := fun _ _ e _ hi _ hen =>
+      match hen.isThread with
+      | Exists.intro t hthr =>
+        match hi e t hthr, hf e t hthr with
+        | Exists.intro _ hth, Exists.intro _ (Exists.intro _ h) =>
+          LayerReady.fence hth hthr h.1 h.2
+    step := fun _ _ _ _ _ hi _ _ hstep => threadSlots_step hstep hi }
+
+/-- **Unconditional complete-run trace inclusion for fence-only graphs.**
+From a state built by `initConcStateCore` with a frame stack for every
+thread of `g`, some operational run executes every thread event of an
+`Orc11Consistent` fence-only graph and ends in a related state. No layer
+hypothesis remains. -/
+theorem orc11_fenceOnly_complete_run_admitted {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (hcons : Orc11Consistent g) (hf : FenceOnly g)
+    (hinit : Trusted.Concurrency.initConcStateCore cm frames = .ok s0)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length) :
+    ∃ es s', Orc11Run g emb lay s0 es s' ∧
+      ConcRc11SimRel g emb lay (ExtendAll (fun _ => False) es) s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (fun _ => False) es e :=
+  rc11_orc11_consistent_complete_run_admitted hcons
+    (memLayerInv_fenceOnly hf) (concRc11SimRel_init hinit)
+    (threadSlots_init hinit hT) (poClosed_empty g)
+    (fun _ h => False.elim h)
+
+/-! ## 23. Existence of the `mo` Embedding
+
+The rank of a write is the number of events `mo`-before it. `mo` is a
+strict order whose edges lie inside the finite event list, so the rank is
+strictly monotone, and `Atomicity` with `Coherence` makes the write read by
+an RMW its immediate `mo`-predecessor, so the RMW's rank is one more. Counting
+uses excluded middle (`Anneal.ClassicalEm.prop_em`). -/
+
+private noncomputable def decOf (c : Prop) : Decidable c :=
+  Classical.choice
+    (match Anneal.ClassicalEm.prop_em c with
+     | Or.inl h => Nonempty.intro (isTrue h)
+     | Or.inr h => Nonempty.intro (isFalse h))
+
+private theorem ite_of_pos {c : Prop} (inst : Decidable c) (hc : c)
+    (a b : Nat) : @ite Nat c inst a b = a :=
+  match inst with
+  | isTrue _ => rfl
+  | isFalse hn => absurd hc hn
+
+private theorem ite_of_neg {c : Prop} (inst : Decidable c) (hc : ¬ c)
+    (a b : Nat) : @ite Nat c inst a b = b :=
+  match inst with
+  | isTrue h => absurd h hc
+  | isFalse _ => rfl
+
+/-- Number of events of `es` whose identifier satisfies `P`. -/
+noncomputable def countIds (P : EventId → Prop) : List Event → Nat
+  | [] => 0
+  | x :: xs =>
+    @ite Nat (P x.id) (decOf (P x.id)) (countIds P xs + 1) (countIds P xs)
+
+private theorem countIds_cons_pos (P : EventId → Prop) (x : Event)
+    (xs : List Event) (h : P x.id) :
+    countIds P (x :: xs) = countIds P xs + 1 :=
+  ite_of_pos (decOf (P x.id)) h _ _
+
+private theorem countIds_cons_neg (P : EventId → Prop) (x : Event)
+    (xs : List Event) (h : ¬ P x.id) :
+    countIds P (x :: xs) = countIds P xs :=
+  ite_of_neg (decOf (P x.id)) h _ _
+
+private theorem idInEvents_cons (w : EventId) (x : Event)
+    (xs : List Event) :
+    idInEvents w (x :: xs) = (Nat.beq x.id w || idInEvents w xs) := rfl
+
+private theorem countIds_le {P Q : EventId → Prop}
+    (himp : ∀ x, P x → Q x) :
+    ∀ es : List Event, countIds P es ≤ countIds Q es
+  | [] => Nat.le_refl 0
+  | x :: xs => by
+    have ih := countIds_le himp xs
+    cases Anneal.ClassicalEm.prop_em (P x.id) with
+    | inl hp =>
+      rw [countIds_cons_pos P x xs hp,
+        countIds_cons_pos Q x xs (himp _ hp)]
+      exact Nat.succ_le_succ ih
+    | inr hnp =>
+      rw [countIds_cons_neg P x xs hnp]
+      cases Anneal.ClassicalEm.prop_em (Q x.id) with
+      | inl hq =>
+        rw [countIds_cons_pos Q x xs hq]
+        exact Nat.le_succ_of_le ih
+      | inr hnq =>
+        rw [countIds_cons_neg Q x xs hnq]
+        exact ih
+
+private theorem countIds_lt {P Q : EventId → Prop}
+    (himp : ∀ x, P x → Q x) {w : EventId} (hq : Q w) (hnp : ¬ P w) :
+    ∀ es : List Event, idInEvents w es = true →
+      countIds P es < countIds Q es
+  | [], h => nomatch h
+  | x :: xs, h => by
+    rw [idInEvents_cons] at h
+    cases hb : Nat.beq x.id w with
+    | true =>
+      have heq := nat_eq_of_beq hb
+      have hqx : Q x.id := by rw [heq]; exact hq
+      have hnpx : ¬ P x.id := by rw [heq]; exact hnp
+      rw [countIds_cons_pos Q x xs hqx, countIds_cons_neg P x xs hnpx]
+      exact Nat.lt_succ_of_le (countIds_le himp xs)
+    | false =>
+      rw [hb] at h
+      have h' : idInEvents w xs = true := h
+      have ih := countIds_lt himp hq hnp xs h'
+      cases Anneal.ClassicalEm.prop_em (P x.id) with
+      | inl hp =>
+        rw [countIds_cons_pos P x xs hp,
+          countIds_cons_pos Q x xs (himp _ hp)]
+        exact Nat.succ_lt_succ ih
+      | inr hnp' =>
+        rw [countIds_cons_neg P x xs hnp']
+        cases Anneal.ClassicalEm.prop_em (Q x.id) with
+        | inl hq' =>
+          rw [countIds_cons_pos Q x xs hq']
+          exact Nat.lt_trans ih (Nat.lt_succ_self _)
+        | inr hnq' =>
+          rw [countIds_cons_neg Q x xs hnq']
+          exact ih
+
+private theorem countIds_congr {P Q : EventId → Prop} {w : EventId}
+    (hiff : ∀ x, x ≠ w → (Q x ↔ P x)) :
+    ∀ es : List Event, idInEvents w es = false →
+      countIds Q es = countIds P es
+  | [], _ => rfl
+  | x :: xs, h => by
+    rw [idInEvents_cons] at h
+    cases hb : Nat.beq x.id w with
+    | true =>
+      rw [hb] at h
+      have h' : true = false := h
+      nomatch h'
+    | false =>
+      rw [hb] at h
+      have h' : idInEvents w xs = false := h
+      have ih := countIds_congr hiff xs h'
+      have hne : x.id ≠ w := fun heq => by
+        rw [heq, nat_beq_refl] at hb
+        nomatch hb
+      cases Anneal.ClassicalEm.prop_em (P x.id) with
+      | inl hp =>
+        rw [countIds_cons_pos P x xs hp,
+          countIds_cons_pos Q x xs ((hiff _ hne).2 hp), ih]
+      | inr hnp =>
+        rw [countIds_cons_neg P x xs hnp,
+          countIds_cons_neg Q x xs (fun hq => hnp ((hiff _ hne).1 hq)), ih]
+
+private theorem countIds_succ {P Q : EventId → Prop} {w : EventId}
+    (hiff : ∀ x, x ≠ w → (Q x ↔ P x)) (hq : Q w) (hnp : ¬ P w) :
+    ∀ es : List Event, distinctEventIds es → idInEvents w es = true →
+      countIds Q es = countIds P es + 1
+  | [], _, h => nomatch h
+  | x :: xs, hd, h => by
+    have hd' : idInEvents x.id xs = false ∧ distinctEventIds xs := hd
+    rw [idInEvents_cons] at h
+    cases hb : Nat.beq x.id w with
+    | true =>
+      have heq := nat_eq_of_beq hb
+      have hqx : Q x.id := by rw [heq]; exact hq
+      have hnpx : ¬ P x.id := by rw [heq]; exact hnp
+      have hnot : idInEvents w xs = false := by rw [← heq]; exact hd'.1
+      rw [countIds_cons_pos Q x xs hqx, countIds_cons_neg P x xs hnpx,
+        countIds_congr hiff xs hnot]
+    | false =>
+      rw [hb] at h
+      have h' : idInEvents w xs = true := h
+      have ih := countIds_succ hiff hq hnp xs hd'.2 h'
+      have hne : x.id ≠ w := fun heq => by
+        rw [heq, nat_beq_refl] at hb
+        nomatch hb
+      cases Anneal.ClassicalEm.prop_em (P x.id) with
+      | inl hp =>
+        rw [countIds_cons_pos P x xs hp,
+          countIds_cons_pos Q x xs ((hiff _ hne).2 hp), ih]
+      | inr hnp' =>
+        rw [countIds_cons_neg P x xs hnp',
+          countIds_cons_neg Q x xs (fun hq' => hnp' ((hiff _ hne).1 hq')),
+          ih]
+
+private theorem idInEvents_of_find :
+    ∀ (es : List Event) (e : EventId) (ev : Event),
+      findEventInList es e = some ev → idInEvents e es = true
+  | [], _, _, h => nomatch h
+  | x :: xs, e, ev, h => by
+    rw [idInEvents_cons]
+    cases hb : Nat.beq x.id e with
+    | true => rfl
+    | false =>
+      have e1 : findEventInList (x :: xs) e =
+          (if Nat.beq x.id e then some x else findEventInList xs e) := rfl
+      rw [e1, hb] at h
+      have h' : findEventInList xs e = some ev := h
+      exact idInEvents_of_find xs e ev h'
+
+private theorem label_isWrite_of_isRmw :
+    ∀ lbl : EventLabel, lbl.isRmw = true → lbl.isWrite = true
+  | .init _ _, h => nomatch h
+  | .read _ _ _, h => nomatch h
+  | .write _ _ _, h => nomatch h
+  | .rmw _ _ _ _, _ => rfl
+  | .fence _, h => nomatch h
+  | .futexWait _ _ _, h => nomatch h
+  | .futexWake _ _, h => nomatch h
+
+/-- An RMW event is a write. -/
+theorem isWrite_of_isRmw {g : ExecGraph} {u : EventId} (h : isRmw g u) :
+    isWrite g u :=
+  match h with
+  | Exists.intro ev h =>
+    Exists.intro ev (And.intro h.1 (label_isWrite_of_isRmw _ h.2))
+
+/-- An `rf` edge relates events on the same location. -/
+theorem sameLoc_of_rf {g : ExecGraph} (hwf : WellFormedExec g)
+    {w r : EventId} (hrf : g.rf w r) : sameLoc g w r :=
+  match hwf.rfValid w r hrf with
+  | Exists.intro evW (Exists.intro evR (Exists.intro l
+      (Exists.intro _ h))) =>
+    Exists.intro evW (Exists.intro evR (Exists.intro l
+      (And.intro h.1 (And.intro h.2.1
+        (And.intro h.2.2.2.2.1 h.2.2.2.2.2.1)))))
+
+private theorem sameLoc_join {g : ExecGraph} {a b c : EventId}
+    (h1 : sameLoc g a c) (h2 : sameLoc g b c) : sameLoc g a b :=
+  match h1, h2 with
+  | Exists.intro ea (Exists.intro ec (Exists.intro l h1)),
+    Exists.intro eb (Exists.intro ec' (Exists.intro l' h2)) => by
+    have heq : some ec = some ec' := Eq.trans (Eq.symm h1.2.1) h2.2.1
+    injection heq with heq
+    subst heq
+    have hl : some l = some l' := Eq.trans (Eq.symm h1.2.2.2) h2.2.2.2
+    injection hl with hl
+    subst hl
+    exact Exists.intro ea (Exists.intro eb (Exists.intro l
+      (And.intro h1.1 (And.intro h2.1 (And.intro h1.2.2.1 h2.2.2.1)))))
+
+/-- An RMW is `mo`-after the write it reads (`Coherence`: `irrefl eco`). -/
+theorem mo_of_rf_rmw {g : ExecGraph} (hcons : Orc11Consistent g)
+    {w u : EventId} (hrf : g.rf w u) (hu : isRmw g u) : g.mo w u := by
+  cases Nat.decEq w u with
+  | isTrue heq =>
+    subst heq
+    exact False.elim
+      (hcons.coherence.2 w (Rel.tc.single (Or.inl hrf)))
+  | isFalse hne =>
+    cases hcons.wf.moTotalPerLoc w u (isWrite_of_rf hcons.wf hrf)
+        (isWrite_of_isRmw hu) (sameLoc_of_rf hcons.wf hrf) hne with
+    | inl h => exact h
+    | inr h =>
+      exact False.elim (hcons.coherence.2 u
+        (Rel.tc.step (Or.inr (Or.inl h)) (Rel.tc.single (Or.inl hrf))))
+
+/-- **Immediate `mo`-predecessor.** Under `Atomicity`, the writes `mo`-before
+an RMW, other than the write it reads, are exactly the writes `mo`-before
+that write. -/
+theorem mo_pred_rmw_iff {g : ExecGraph} (hcons : Orc11Consistent g)
+    {w u x : EventId} (hrf : g.rf w u) (hu : isRmw g u) (hne : x ≠ w) :
+    g.mo x u ↔ g.mo x w :=
+  Iff.intro
+    (fun hxu => by
+      have hv := hcons.wf.moValid x u hxu
+      cases hcons.wf.moTotalPerLoc x w hv.1 (isWrite_of_rf hcons.wf hrf)
+          (sameLoc_join hv.2.2 (sameLoc_of_rf hcons.wf hrf)) hne with
+      | inl h => exact h
+      | inr h =>
+        have hux : u ≠ x := fun heq => by
+          subst heq
+          exact hcons.wf.moIrrefl _ hxu
+        exact False.elim (hcons.atomicity u u
+          (And.intro (And.intro hu rfl)
+            (Exists.intro x (And.intro
+              (Exists.intro w (And.intro hrf (And.intro h hux))) hxu)))))
+    (fun hxw => hcons.wf.moTrans x w u hxw (mo_of_rf_rmw hcons hrf hu))
+
+/-- `mo` rank of `w`: the number of events of `g` that are `mo`-before `w`.
+-/
+noncomputable def moRank (g : ExecGraph) (w : EventId) : Nat :=
+  countIds (fun x => g.mo x w) g.events
+
+/-- **Existence of the `mo` embedding.** Every `Orc11Consistent` graph has
+a `MoEmbedding`, given by `moRank`. This discharges the embedding
+hypothesis of the simulation theorems. -/
+noncomputable def moEmbeddingOfConsistent {g : ExecGraph}
+    (hcons : Orc11Consistent g) : MoEmbedding g :=
+  { rank := moRank g
+    mono := fun w1 w2 h =>
+      match (hcons.wf.moValid w1 w2 h).1 with
+      | Exists.intro ev hev =>
+        countIds_lt (P := fun x => g.mo x w1) (Q := fun x => g.mo x w2)
+          (fun x hx => hcons.wf.moTrans x w1 w2 hx h) h
+          (hcons.wf.moIrrefl w1) g.events
+          (idInEvents_of_find g.events w1 ev hev.1)
+    rmwAdj := fun w u hrf hu =>
+      match isWrite_of_rf hcons.wf hrf with
+      | Exists.intro ev hev =>
+        countIds_succ (P := fun x => g.mo x w) (Q := fun x => g.mo x u)
+          (fun _ hne => mo_pred_rmw_iff hcons hrf hu hne)
+          (mo_of_rf_rmw hcons hrf hu) (hcons.wf.moIrrefl w) g.events
+          hcons.wf.distinctIds (idInEvents_of_find g.events w ev hev.1) }
 
 end Anneal.MirCorrespondence.ConcRc11Sim
