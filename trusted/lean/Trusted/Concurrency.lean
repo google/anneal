@@ -2091,8 +2091,10 @@ noncomputable def evalOsSyncConcV2 (p : Program) (tid : ThreadId)
 
 /-- Static well-typedness of every `.osSync` terminator in `body`: the
 destination is a `bool` place, the return target is a block of `body`, and
-the arguments are `(&Atomic<u32>, u32, timeout)` for `futex_wait` and
-`(&Atomic<u32>)` for `futex_wake`. -/
+the arguments are `(&Atomic<u32>, u32, Option<u64>)` for `futex_wait` and
+`(&Atomic<u32>)` for `futex_wake`. These are the signatures that capture
+requires of a futex declaration (`FutexEff::arg_tys` in
+`trusted/rustc-capture/src/ir/terminators.rs`). -/
 noncomputable def osSyncTerminatorsWellTypedV2 (body : Body) : Bool :=
   body.basicBlocks.all (fun bb =>
     match bb.terminator with
@@ -2108,8 +2110,9 @@ noncomputable def osSyncTerminatorsWellTypedV2 (body : Body) : Bool :=
       let refTy : MirTy := .ref .shared (.atomic futexWordTyV2)
       let argsOk :=
         match eff, args.map (operandTy? body.locals) with
-        | .futexWait, [some futexTy, some expTy, some _] =>
-          MirTy.beq futexTy refTy && MirTy.beq expTy futexWordTyV2
+        | .futexWait, [some futexTy, some expTy, some timeoutTy] =>
+          MirTy.beq futexTy refTy && MirTy.beq expTy futexWordTyV2 &&
+            MirTy.beq timeoutTy (.option (.int .i64 false))
         | .futexWake, [some futexTy] => MirTy.beq futexTy refTy
         | _, _ => false
       dstOk && targetOk && argsOk

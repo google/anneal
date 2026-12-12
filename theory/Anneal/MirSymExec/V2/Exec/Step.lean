@@ -379,6 +379,8 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
   | .callIndirect abi func args dst tgt uw =>
     .error (.unsupportedTerm (.callIndirect abi func args dst tgt uw))
   | .drop p tgt uw => .error (.unsupportedTerm (.drop p tgt uw))
+  | .osSync eff args dst tgt uw =>
+    .error (.unsupportedTerm (.osSync eff args dst tgt uw))
   | .unsupported => .error (.unsupportedTerm .unsupported)
 
 /-- Core recursive `SymTreeV2` executor with pre-indexed `BinTree` locals &

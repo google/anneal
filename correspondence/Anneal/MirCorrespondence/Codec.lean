@@ -1485,6 +1485,15 @@ theorem collectTerminator_spec (acc : List MirTy) (term : TerminatorKind) :
     dsimp only [encodeTerminator, decodeTerminator]
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
+  | osSync eff args dst t u =>
+    let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
+      encodeOperand decodeOperand collectOperand_spec acc args
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectPlace_spec (args.foldl collectOperand acc) dst
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeTerminator, decodeTerminator]
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
   | callIndirect abi func args dst t u =>
     let ⟨h_sub₀, h_dec₀⟩ := collectOperand_spec acc func
     let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
@@ -1823,7 +1832,8 @@ theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)
   | switchInt d _ | assert d _ _ _ _ => exact collectOperand_canonical acc d h
   | drop place _ _ => exact collectPlace_canonical acc place h
   | call _ args dst _ _ | coreCall _ args dst _ _ | callNe _ args dst _ _
-  | callVia _ _ args dst _ _ | vtableCall _ _ args dst _ _ =>
+  | callVia _ _ args dst _ _ | vtableCall _ _ args dst _ _
+  | osSync _ args dst _ _ =>
     exact collectPlace_canonical (args.foldl collectOperand acc) dst
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical args h)

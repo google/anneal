@@ -1646,7 +1646,8 @@ theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
   | sysrootCall op rargs rdst tgt uw =>
     exact False.elim (h_noncall.2 op rargs rdst tgt uw h_rt)
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _
+  | osSync _ rargs rdst _ _ =>
     intro res
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap2] at h_term_dec

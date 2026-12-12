@@ -2889,7 +2889,8 @@ private theorem refAssertBbOk_eq {ts localTys : List MirTy}
       dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
   | call _ rargs rdst _ _ | sysrootCall _ rargs rdst _ _
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _
+  | osSync _ rargs rdst _ _ =>
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap2] at h_term_dec
     cases h_a : mapOption (decodeOperand ts) rargs with

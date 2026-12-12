@@ -197,7 +197,7 @@ theorem evalTerminator_meta (m : FrameMeta) (body : Body) (bb : BasicBlock)
   | callVia _ _ _ _ _ _ => rfl
   | vtableCall _ _ _ _ _ _ => rfl
   | callIndirect _ _ _ _ _ _ => rfl
-  | drop _ _ _ => rfl
+  | drop _ _ _ | osSync _ _ _ _ _ => rfl
   | unsupported => rfl
 
 /-! ## Symbolic call stacks -/
@@ -471,7 +471,8 @@ caller's destination, and resume the caller at the return block. -/
               | .stuck => .stuck
             | .assert _ _ _ _ _ | .unreachable | .unwindResume
             | .coreCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-            | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ | .drop _ _ _ | .unsupported => .stuck
+            | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ | .drop _ _ _
+            | .osSync _ _ _ _ _ | .unsupported => .stuck
           else .stuck
 
 /-! ## Soundness -/
@@ -1180,7 +1181,7 @@ theorem symProgStep_sound {p : Program} {s s' : SymProg}
             | callVia _ _ _ _ _ _ => rw [hT] at h; cases h
             | vtableCall _ _ _ _ _ _ => rw [hT] at h; cases h
             | callIndirect _ _ _ _ _ _ => rw [hT] at h; cases h
-            | drop _ _ _ => rw [hT] at h; cases h
+            | drop _ _ _ | osSync _ _ _ _ _ => rw [hT] at h; cases h
             | unsupported => rw [hT] at h; cases h
 
 theorem symCall_ne_ret {callerBody : Body} {bb : BasicBlock} {f : SymFrame}
@@ -1362,7 +1363,7 @@ theorem symProgStep_ret {p : Program} {s : SymProg} {v : SymVal}
             | callVia _ _ _ _ _ _ => rw [hT] at h; cases h
             | vtableCall _ _ _ _ _ _ => rw [hT] at h; cases h
             | callIndirect _ _ _ _ _ _ => rw [hT] at h; cases h
-            | drop _ _ _ => rw [hT] at h; cases h
+            | drop _ _ _ | osSync _ _ _ _ _ => rw [hT] at h; cases h
             | unsupported => rw [hT] at h; cases h
 
 /-! ## Forcing intermediate states

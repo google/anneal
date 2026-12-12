@@ -1701,7 +1701,7 @@ private theorem callsAdmitted_of_noCall (p : Program) (body : Body)
       | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
       | assert _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
       | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
-      | drop _ _ _ =>
+      | drop _ _ _ | osSync _ _ _ _ _ =>
         rw [hTerm] at hAny
         exact ih hAny
   exact hAux body.basicBlocks hNoCall
