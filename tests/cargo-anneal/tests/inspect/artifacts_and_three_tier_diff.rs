@@ -176,3 +176,87 @@ fn verify_artifacts_and_three_tier_diff_enforced() {
     profile_v2::checks_profile_v2_receipts(&tmp, clean.clone(), clean_path.clone());
     kernels_specs_and_features::checks_kernels_specs_and_features(&tmp, clean, clean_path);
 }
+
+#[test]
+fn verify_artifacts_roots_roles_failures_and_renders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dp, art) = (tmp.path(), tmp.path().join("art"));
+    let (clean, ..) = sample_receipt_bundle(&art);
+    let (cp, tp) = (dp.join("c.json"), dp.join("t.json"));
+    let (cs, ts, as_) = (cp.to_str().unwrap(), tp.to_str().unwrap(), art.to_str().unwrap());
+    fs::write(&cp, serde_json::to_vec(&clean).unwrap()).unwrap();
+    let run_r = |p: &str, root: &str, ex: &str, rc: i32, pat: &str, cwd: &Path| {
+        let mut c = Command::new(cli_bin());
+        c.current_dir(cwd).args(["inspect", p, "--verify-artifacts", root]);
+        let o = c.args(ex.split_whitespace()).output().unwrap();
+        let m =
+            format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.code() == Some(rc) && pat.split(';').all(|q| m.contains(q)), "{pat}: {m}");
+    };
+    let run_a = |p: &str, ex: &str, rc: i32, pat: &str| run_r(p, as_, ex, rc, pat, dp);
+    let wr_a = |v: &Value, ex: &str, rc: i32, pat: &str| {
+        fs::write(&tp, serde_json::to_vec(v).unwrap()).unwrap();
+        run_a(ts, ex, rc, pat);
+    };
+    // `.` root (`cwd = art`), pass renders, and plain-file refusal.
+    run_r(cs, ".", "", 0, "verified (8 files at .)", &art);
+    run_a(cs, "--format markdown", 0, "| Artifacts Check | `pass` (8 files) |");
+    fs::write(dp.join("plain"), b"x").unwrap();
+    run_r(cs, dp.join("plain").to_str().unwrap(), "", 2, "non-symlink directory", dp);
+    // Stray `spec-surface.golden.json` needs `--require-exact-artifacts`.
+    fs::write(art.join("spec-surface.golden.json"), b"{}").unwrap();
+    run_a(cs, "", 0, "verified (8 files");
+    run_a(cs, "--require-exact-artifacts", 1, "unexpected `spec-surface.golden.json`");
+    fs::remove_file(art.join("spec-surface.golden.json")).unwrap();
+    // `Anneal`/`Anneal.*` map to `anneal/theory/`; bad roles/names fail.
+    let hx = sha256_hex(b"-- th\n");
+    let push_s = |v: &mut Value, m: &str, r: &str| {
+        let j = json!({"module": m, "role": r, "sourceSha256": hx});
+        v["audit"]["sources"].as_array_mut().unwrap().push(j);
+    };
+    fs::create_dir_all(art.join("anneal/theory/Anneal")).unwrap();
+    fs::write(art.join("anneal/theory/Anneal.lean"), b"-- th\n").unwrap();
+    fs::write(art.join("anneal/theory/Anneal/Extra.lean"), b"-- th\n").unwrap();
+    let mut th = clean.clone();
+    push_s(&mut th, "Anneal", "proof");
+    push_s(&mut th, "Anneal.Extra", "proof");
+    wr_a(&th, "--format json", 0, "\"checked_files\": 10");
+    for bad in "|Bad..Mod|Bad-Mod".split('|') {
+        let mut r = clean.clone();
+        push_s(&mut r, bad, "proof");
+        wr_a(&r, "", 1, "not a valid Lean module name");
+    }
+    let mut unk = clean.clone();
+    push_s(&mut unk, "GoodMod", "bogus");
+    wr_a(&unk, "", 1, "cannot map unknown audit.sources role");
+    for role in ["model", "specification", "capture"] {
+        let mut mr = clean.clone();
+        mr["audit"]["sources"].as_array_mut().unwrap().retain(|e| e["role"] != role);
+        wr_a(&mr, "", 1, "missing required");
+    }
+    let mut sh = clean.clone();
+    sh["capture_shards_sha256"] = json!(sha256_hex(b"{}"));
+    fs::write(art.join("capture/capture_shards.json"), b"{}").unwrap();
+    sh["shards"] = json!({"schema_version": 1, "scope": "crate", "total_bodies": 1, "total_sccs": 1, "cyclic_sccs": 0, "total_shards": 1, "is_lean_module": true, "id_tree_sha256": hx, "shards": [{"shard_idx": 0, "capture_module": "Bad..Shard", "proof_module": "Proof.S", "capture_sha256": hx, "num_bodies": 1, "ast_nodes": 1, "has_cycle": false, "oversized_scc": false, "scc_ids": [0], "callee_shards": [], "global_def_id_range": [0, 0], "identities": ["z"]}]});
+    wr_a(&sh, "", 1, "shards capture_module");
+    // Failure receipts verify retained `result.json` when present.
+    let fl_b = br#"{"schema_version":3,"status":"tool_failed","taint_reasons":[],"phase":"p","detail":"d"}"#;
+    fs::write(&tp, fl_b).unwrap();
+    fs::write(art.join("result.json"), fl_b).unwrap();
+    run_a(ts, "--passive", 0, "verified (1 files");
+    fs::write(art.join("result.json"), b"{}").unwrap();
+    run_a(ts, "--passive", 1, "result.json` SHA-256 mismatch");
+    // Failing renders (`human`/`ledger`/`markdown`) & leaf symlink refusal.
+    #[cfg(unix)]
+    {
+        let (sp, sc) = (art.join("authored/Spec.lean"), dp.join("spec_copy.lean"));
+        fs::rename(&sp, &sc).unwrap();
+        symlink(&sc, &sp).unwrap();
+        let h = format!(
+            "Artifacts Check: FAIL (7 files verified at {as_})\n  ! artifact `authored/Spec.lean` check failed:"
+        );
+        run_a(cs, "--format human", 1, &h);
+        run_a(cs, "--format ledger", 1, "artifacts.verified=false");
+        run_a(cs, "--format markdown", 1, "| Artifacts Check | `fail` (");
+    }
+}
