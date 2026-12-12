@@ -10,6 +10,8 @@
 
 #[path = "itree_differential/capture_and_schedule.rs"]
 mod capture_and_schedule;
+#[path = "itree_differential/outcome_ub_and_mir_eval_exit_edges.rs"]
+mod outcome_ub_and_mir_eval_exit_edges;
 #[path = "itree_differential/provenance_and_miri_framing.rs"]
 mod provenance_and_miri_framing;
 #[cfg(unix)]
@@ -161,6 +163,27 @@ fn caller_frame_law_detects_local_alloc_and_padding_violations() {
 #[test]
 fn miri_ub_anchoring_exit_mapping_and_unique_json_framing() {
     provenance_and_miri_framing::miri_ub_anchoring_exit_mapping_and_unique_json_framing();
+}
+
+#[test]
+fn corpus_seed_validation_and_cache_root_provenance_edges() {
+    outcome_ub_and_mir_eval_exit_edges::corpus_seed_validation_and_cache_root_provenance_edges();
+}
+
+#[test]
+fn outcome_mask_bits_enum_eq_disclosed_gap_and_ub_cause_edges() {
+    outcome_ub_and_mir_eval_exit_edges::outcome_mask_bits_enum_eq_disclosed_gap_and_ub_cause_edges(
+    );
+}
+
+#[test]
+fn four_way_o0_o2_miri_ub_guard_and_obs_erased_spine_edges() {
+    outcome_ub_and_mir_eval_exit_edges::four_way_o0_o2_miri_ub_guard_and_obs_erased_spine_edges();
+}
+
+#[test]
+fn mir_eval_protocol_exit_codes_scalar_masking_and_tuple_refusal_edges() {
+    outcome_ub_and_mir_eval_exit_edges::mir_eval_protocol_exit_codes_scalar_masking_and_tuple_refusal_edges();
 }
 
 #[test]
