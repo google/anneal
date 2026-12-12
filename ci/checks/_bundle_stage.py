@@ -50,7 +50,7 @@ def stage_omnibus_install_root(
     capture_bin = bundle_dir / "anneal-rustc-capture-v1/anneal-rustc-capture"
     rust_tc = _common.detect_rust_sysroot()
     lean_tc = lean_bin.parent.parent
-    jobs = str(min(4, max(1, os.cpu_count() or 1)))
+    jobs = str(min(16, max(1, os.cpu_count() or 1)))
 
     for p in (cache_root, prebuilt_cache, omnibus_work):
         shutil.rmtree(p, ignore_errors=True)

@@ -47,7 +47,7 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
     capture_bin = args.bundle_dir / "anneal-rustc-capture-v1/anneal-rustc-capture"
     oleans_archive = args.bundle_dir / "anneal-bundled-oleans-v1/bundled-oleans.tar.zst"
     lean_root = args.lean_bin.parent.parent
-    jobs = str(min(4, max(1, os.cpu_count() or 1)))
+    jobs = str(min(16, max(1, os.cpu_count() or 1)))
     opt_str = " ".join(f"'{a}'" for a in _bundle_stage.FULL_OPT_ARGS)
     offline_str = " ".join(f"'{a}'" for a in _common.cargo_offline_args(args.vendor_dir))
 

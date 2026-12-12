@@ -27,7 +27,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lean-only", action="store_true", help="Run all 1,010 Lean guards.")
     mode.add_argument("--suite", choices=("extract_guards",), help="Run Rust extract_guards suite.")
-    ap.add_argument("--jobs", type=int, default=16)
+    ap.add_argument("--jobs", type=int, default=64)
     ap.add_argument("--shard", default=None, help="Optional `<i/n>` shard (defaults to `ANNEAL_CI_SHARD`).")
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
