@@ -1500,7 +1500,8 @@ noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState
               | none => []
             .ok (argReads ++ opAccs ++ dstAccs)
         | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
-        | .callIndirect _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+        | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
+        | .unsupported =>
           .error .unsupported
       else
         .error .unsupported

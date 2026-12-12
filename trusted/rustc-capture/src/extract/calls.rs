@@ -82,6 +82,83 @@ pub(super) fn check_call_source(call_source: mir::CallSource) -> Result<()> {
     }
 }
 
+/// Classify a direct call to a crate-local futex declaration as an
+/// [`ir::FutexEff`] under `--concurrent` (`AliasingMode::ConcurrentV2`).
+///
+/// A callee is recognized by its definition path alone: it must be a
+/// crate-local foreign item whose path is, or ends at a `::` boundary in,
+/// `sys::futex::futex_wait` or `sys::futex::futex_wake`. Any other callee,
+/// and every callee outside `--concurrent`, returns `Ok(None)` and takes the
+/// ordinary call paths, which refuse a foreign call unless it is explicitly
+/// stubbed.
+///
+/// A recognized callee must then be a non-generic, non-variadic
+/// `extern "Rust"` declaration whose signature is exactly
+/// `futex_wait(&Atomic<u32>, u32, Option<u64>) -> bool` or
+/// `futex_wake(&Atomic<u32>) -> bool` ([`ir::FutexEff::arg_tys`]). A
+/// recognized callee with any other signature is an error rather than
+/// `Ok(None)`, so that an explicit stub cannot stand in for a futex
+/// declaration whose shape the model does not describe.
+fn os_sync_futex_eff<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    callee_did: DefId,
+) -> Result<Option<ir::FutexEff>> {
+    if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        || !callee_did.is_local()
+        || !tcx.is_foreign_item(callee_did)
+    {
+        return Ok(None);
+    }
+    let path = canonical_def_path(tcx, callee_did);
+    let Some(eff) = futex_eff_for_path(&path) else {
+        return Ok(None);
+    };
+    if !matches!(tcx.def_kind(callee_did), DefKind::Fn) {
+        return Err(format!("futex declaration `{path}` is not a function"));
+    }
+    if !tcx.generics_of(callee_did).own_params.is_empty() {
+        return Err(format!("generic futex declaration `{path}` is unsupported"));
+    }
+    let bound_sig = tcx.fn_sig(callee_did).instantiate_identity();
+    let normalized_sig = tcx
+        .try_normalize_erasing_regions(typing_env, bound_sig)
+        .map_err(|_| format!("failed to normalize futex declaration signature for `{path}`"))?;
+    let sig = tcx.instantiate_bound_regions_with_erased(normalized_sig);
+    if sig.abi() != ExternAbi::Rust || sig.c_variadic() {
+        return Err(format!(
+            "futex declaration `{path}` must be a non-variadic `extern \"Rust\"` function, got \
+             ABI {:?}",
+            sig.abi()
+        ));
+    }
+    let arg_tys = sig.inputs().iter().map(|input| ty(tcx, *input)).collect::<Result<Vec<_>>>()?;
+    let ret_ty = ty(tcx, sig.output())?;
+    let expected = eff.arg_tys();
+    if arg_tys != expected || ret_ty != ir::Ty::Bool {
+        return Err(format!(
+            "futex declaration `{path}` has signature {arg_tys:?} -> {ret_ty:?}, expected \
+             {expected:?} -> Bool"
+        ));
+    }
+    Ok(Some(eff))
+}
+
+/// Map a canonical definition path to the futex effect it names, matching
+/// `sys::futex::futex_wait` and `sys::futex::futex_wake` either exactly or as
+/// a suffix that starts at a `::` path-segment boundary.
+pub(super) fn futex_eff_for_path(path: &str) -> Option<ir::FutexEff> {
+    [
+        ("sys::futex::futex_wait", ir::FutexEff::FutexWait),
+        ("sys::futex::futex_wake", ir::FutexEff::FutexWake),
+    ]
+    .into_iter()
+    .find(|(suffix, _)| {
+        path.strip_suffix(suffix).is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("::"))
+    })
+    .map(|(_, eff)| eff)
+}
+
 /// Whether the current crate has no crate-local `#[panic_handler]` so
 /// admitted diverging `core::panicking::*` calls can lower to
 /// [`ir::CoreCallOp::PanicAbort`].
@@ -580,6 +657,15 @@ pub(super) fn terminator<'tcx>(
                     })
                     .collect::<Result<Vec<_>>>()?
             };
+            if let Some(eff) = os_sync_futex_eff(tcx, typing_env, callee_did)? {
+                return Ok(RawTerminator::Resolved(ir::Terminator::OsSync {
+                    eff,
+                    args,
+                    dst: place(tcx, destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
+                }));
+            }
             if let Some(callee) =
                 local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)?
             {

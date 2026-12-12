@@ -796,7 +796,7 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
   | .coreCall _ _ _ none _ | .sysrootCall _ _ _ none _
   | .call _ _ _ _ _ | .callNe _ _ _ _ _
   | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
-  | .callIndirect _ _ _ _ _ _ | .unsupported =>
+  | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-- Whether a function calling-convention ABI is admitted for execution in
@@ -2801,7 +2801,7 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
       | .error k => .fault k
       | .ok (_, _, _, lTags1, st1) => liftV2Step st1 lTags1 (Option.some dst.localId)
   | .drop _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
-  | .callIndirect _ _ _ _ _ _
+  | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _
   | .coreCall _ _ _ Option.none _
   | .sysrootCall _ _ _ Option.none _ | .call _ _ _ _ _ | .callNe _ _ _ _ _
   | .unsupported => .fault .unsupported

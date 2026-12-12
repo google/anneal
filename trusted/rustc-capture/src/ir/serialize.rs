@@ -880,6 +880,7 @@ impl Manifest {
                     | Terminator::SysrootCall { .. }
                     | Terminator::VtableCall { .. }
                     | Terminator::CallIndirect { .. }
+                    | Terminator::OsSync { .. }
                     | Terminator::Drop { .. }
                     | Terminator::Ret
                     | Terminator::UnwindResume

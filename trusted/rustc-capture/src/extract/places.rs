@@ -374,7 +374,8 @@ pub(super) fn promote_box_as_ref(
                     ir::Terminator::Assert { cond, .. } => {
                         operand_only_shared_deref_reads(cond, lid)
                     }
-                    ir::Terminator::CoreCall { args, dst, .. } => {
+                    ir::Terminator::CoreCall { args, dst, .. }
+                    | ir::Terminator::OsSync { args, dst, .. } => {
                         dst.local != lid
                             && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }

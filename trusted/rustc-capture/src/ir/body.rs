@@ -141,7 +141,7 @@ pub(super) fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool 
         | Terminator::Unsupported => false,
         Terminator::SwitchInt { operand, .. } => operand_mentions_local_v2(operand, lid),
         Terminator::Assert { cond, .. } => operand_mentions_local_v2(cond, lid),
-        Terminator::CoreCall { args, dst, .. } => {
+        Terminator::CoreCall { args, dst, .. } | Terminator::OsSync { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid))
                 || place_mentions_local_v2(dst, lid)
         }
@@ -958,6 +958,7 @@ impl Body {
                     record_move_operand(operand, &mut promoted_locals);
                 }
                 Terminator::CoreCall { args, .. }
+                | Terminator::OsSync { args, .. }
                 | Terminator::Call { args, .. }
                 | Terminator::SysrootCall { args, .. }
                 | Terminator::CallNe { args, .. }
@@ -3585,6 +3586,34 @@ impl Body {
                     check_normal_edge(block.cleanup, *target_block)?;
                     check_unwind(*unwind)?;
                 }
+                Terminator::OsSync { eff, args, dst, target, unwind } => {
+                    if mode != AliasingMode::ConcurrentV2 {
+                        return Err(format!(
+                            "OsSync {eff:?} requires AliasingMode::ConcurrentV2, got {mode:?}"
+                        ));
+                    }
+                    if !dst.projection.is_empty() {
+                        return Err("OsSync destination must be an unprojected local".into());
+                    }
+                    let dst_ty = check_local(&local_tys, dst.local, "OS sync destination")?.clone();
+                    let arg_tys = args
+                        .iter()
+                        .map(|op| check_operand(&local_tys, op))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if arg_tys != eff.arg_tys() || dst_ty != Ty::Bool {
+                        return Err(format!(
+                            "invalid OsSync {eff:?} arguments {arg_tys:?} -> {dst_ty:?}"
+                        ));
+                    }
+                    check_move_definitely_disjoint(args, dst.local)?;
+                    let Some(target_block) = target else {
+                        return Err(format!(
+                            "diverging OsSync {eff:?} without return target is unsupported"
+                        ));
+                    };
+                    check_normal_edge(block.cleanup, *target_block)?;
+                    check_unwind(*unwind)?;
+                }
                 Terminator::CallIndirect { abi, func, args, dst, target, unwind } => {
                     if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true })
                     {
@@ -4125,6 +4154,9 @@ impl Body {
                 Terminator::CallIndirect { .. } => {
                     return Some(format!("bb{bb} terminator: indirect fn-pointer call"));
                 }
+                Terminator::OsSync { eff, .. } => {
+                    return Some(format!("bb{bb} terminator: OS sync {eff:?}"));
+                }
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
@@ -4496,6 +4528,12 @@ impl Body {
                         | CoreCallOp::AtomicCompilerFence
                         | CoreCallOp::SpinLoop => {}
                     }
+                    for a in args {
+                        a.for_each_ty(f);
+                    }
+                    dst.for_each_ty(f);
+                }
+                Terminator::OsSync { args, dst, .. } => {
                     for a in args {
                         a.for_each_ty(f);
                     }

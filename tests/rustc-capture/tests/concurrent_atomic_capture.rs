@@ -241,3 +241,80 @@ fn refuses_concurrent_confinement_violations_and_flag_conflicts() {
     let out = conflict.run(&["--concurrent", "--experimental-tree-borrows", "--select=ok"]);
     assert!(!out.status.success(), "expected clap conflict with --experimental-tree-borrows");
 }
+
+/// `--concurrent` selection of every `Mutex` method in the futex corpora.
+const FUTEX_MUTEX_ARGS: [&str; 8] = [
+    "--concurrent",
+    "--select=sys::sync::mutex::futex::Mutex::new",
+    "--select=sys::sync::mutex::futex::Mutex::try_lock",
+    "--select=sys::sync::mutex::futex::Mutex::lock",
+    "--select=sys::sync::mutex::futex::Mutex::lock_contended",
+    "--select=sys::sync::mutex::futex::Mutex::spin",
+    "--select=sys::sync::mutex::futex::Mutex::unlock",
+    "--select=sys::sync::mutex::futex::Mutex::wake",
+];
+
+#[test]
+fn captures_futex_mutex_corpora_as_os_sync_and_elaborates_lean() {
+    for corpus in ["futex_mutex.rs", "futex_mutant_lost_wake.rs", "futex_mutant_relaxed.rs"] {
+        let fixture = Capture::from_corpus(&format!("tests/corpora/weakmem/{corpus}"));
+        let out = fixture.run(&FUTEX_MUTEX_ARGS);
+        assert!(
+            out.status.success(),
+            "{corpus} capture failed: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let manifest = fixture.manifest();
+        assert_eq!(manifest["configuration"]["concurrent"], Value::Bool(true));
+        let captured = fixture.output.join("Captured.lean");
+        let lean = std::fs::read_to_string(&captured).expect("read Captured.lean");
+        for eff in ["futexWait", "futexWake"] {
+            let needle =
+                format!("Trusted.MirAst.TerminatorKind.osSync Trusted.MirAst.FutexEff.{eff}");
+            assert!(lean.contains(&needle), "{corpus}: missing `{needle}`");
+        }
+        elaborate_captured_lean(&captured);
+    }
+}
+
+#[test]
+fn refuses_futex_calls_outside_concurrent_and_unauthenticated_declarations() {
+    // Without `--concurrent`, the futex corpus stays refused.
+    let sequential = Capture::from_corpus("tests/corpora/weakmem/futex_mutex.rs");
+    let out = sequential.run(&FUTEX_MUTEX_ARGS[1..]);
+    assert!(!out.status.success(), "expected sequential futex capture refusal");
+
+    // A declaration at the authenticated path with another signature.
+    let mismatched = Capture::new(
+        "use core::sync::atomic::AtomicU32;\n\
+         pub mod sys {\n\
+             pub mod futex {\n\
+                 use core::sync::atomic::AtomicU32;\n\
+                 unsafe extern \"Rust\" {\n\
+                     pub safe fn futex_wait(futex: &AtomicU32, expected: u64) -> bool;\n\
+                 }\n\
+             }\n\
+         }\n\
+         pub fn wait(f: &AtomicU32) -> bool {\n\
+             sys::futex::futex_wait(f, 2)\n\
+         }\n",
+    );
+    let out = mismatched.run(&["--concurrent", "--select=wait"]);
+    assert!(!out.status.success(), "expected mismatched futex signature refusal");
+
+    // The right signature at a path outside `sys::futex`.
+    let unauthenticated = Capture::new(
+        "use core::sync::atomic::AtomicU32;\n\
+         pub mod os {\n\
+             use core::sync::atomic::AtomicU32;\n\
+             unsafe extern \"Rust\" {\n\
+                 pub safe fn futex_wake(futex: &AtomicU32) -> bool;\n\
+             }\n\
+         }\n\
+         pub fn wake(f: &AtomicU32) -> bool {\n\
+             os::futex_wake(f)\n\
+         }\n",
+    );
+    let out = unauthenticated.run(&["--concurrent", "--select=wake"]);
+    assert!(!out.status.success(), "expected unauthenticated futex path refusal");
+}

@@ -1149,3 +1149,97 @@ fn array_index_range_and_range_from_validators_cover_ok_and_malformed_ir() {
     )
     .is_err());
 }
+
+/// A one-block body whose terminator is `OsSync { eff, .. }` over the given
+/// argument and destination types, validated under `mode`.
+fn os_sync_body(
+    eff: FutexEff,
+    arg_tys: Vec<Ty>,
+    dst_ty: Ty,
+    dst_projection: Vec<PlaceElem>,
+    target: Option<u32>,
+    mode: AliasingMode,
+) -> Result<Body, String> {
+    let arg_count = arg_tys.len();
+    let args = (1..=arg_count as u32).map(|local| Operand::Copy { local }).collect();
+    let mut local_tys = vec![dst_ty];
+    local_tys.extend(arg_tys);
+    Body::try_new_with_mode(
+        arg_count,
+        false,
+        local_tys,
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::OsSync {
+                    eff,
+                    args,
+                    dst: Place { local: 0, projection: dst_projection },
+                    target,
+                    unwind: UnwindAction::Unreachable,
+                },
+                cleanup: false,
+            },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+        ],
+        format!("rust-path-v1::os_sync_{eff:?}"),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        mode,
+    )
+}
+
+#[test]
+fn os_sync_futex_validation_and_lean_rendering() {
+    let concurrent = AliasingMode::ConcurrentV2;
+    for (eff, lean_eff) in [
+        (FutexEff::FutexWait, "Trusted.MirAst.FutexEff.futexWait"),
+        (FutexEff::FutexWake, "Trusted.MirAst.FutexEff.futexWake"),
+    ] {
+        let body = os_sync_body(eff, eff.arg_tys(), Ty::Bool, vec![], Some(1), concurrent)
+            .unwrap_or_else(|err| panic!("{eff:?} must validate under ConcurrentV2: {err}"));
+        let prog = Program::try_new_with_aliasing_mode(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            false,
+            PanicStrategy::Abort,
+            false,
+            concurrent,
+            vec![body],
+        )
+        .unwrap();
+        let lean = crate::lean::render(&prog);
+        let expected = format!("(Trusted.MirAst.TerminatorKind.osSync {lean_eff} ");
+        assert!(lean.contains(&expected), "{lean}");
+
+        // Every non-concurrent aliasing mode refuses the terminator.
+        for mode in [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3] {
+            assert!(
+                os_sync_body(eff, eff.arg_tys(), Ty::Bool, vec![], Some(1), mode).is_err(),
+                "{eff:?} must be refused under {mode:?}"
+            );
+        }
+
+        // The destination must be an unprojected `bool` local.
+        let err =
+            os_sync_body(eff, eff.arg_tys(), u32_ty(), vec![], Some(1), concurrent).unwrap_err();
+        assert!(err.contains("invalid OsSync"), "{err}");
+
+        // A diverging futex call has no model.
+        let err = os_sync_body(eff, eff.arg_tys(), Ty::Bool, vec![], None, concurrent).unwrap_err();
+        assert!(err.contains("without return target"), "{err}");
+    }
+
+    // Each effect accepts only its own declaration's argument list.
+    let wait_args = FutexEff::FutexWait.arg_tys();
+    let wake_args = FutexEff::FutexWake.arg_tys();
+    for (eff, bad_args) in [
+        (FutexEff::FutexWait, wake_args.clone()),
+        (FutexEff::FutexWake, wait_args.clone()),
+        (FutexEff::FutexWait, vec![wait_args[0].clone(), u32_ty(), u32_ty()]),
+        (FutexEff::FutexWake, vec![u32_ty()]),
+        (FutexEff::FutexWake, vec![]),
+    ] {
+        let err = os_sync_body(eff, bad_args, Ty::Bool, vec![], Some(1), concurrent).unwrap_err();
+        assert!(err.contains("invalid OsSync"), "{err}");
+    }
+}

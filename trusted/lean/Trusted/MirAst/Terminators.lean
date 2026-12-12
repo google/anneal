@@ -592,6 +592,28 @@ inductive CallAbi where
   | c (unwind : Bool)
   | system (unwind : Bool)
 
+/-- Futex effect of an OS synchronization call (`TerminatorKind.osSync`).
+Capture (`os_sync_futex_eff` in `trusted/rustc-capture/src/extract/calls.rs`)
+maps a direct call to one of these constructors only under `--concurrent`,
+and only when the callee is a crate-local `unsafe extern "Rust"` foreign
+declaration whose definition path ends in `sys::futex::futex_wait` or
+`sys::futex::futex_wake` with exactly the signature below. Every other
+foreign call remains refused by capture.
+
+- `.futexWait` is `futex_wait` with parameters `futex: &Atomic<u32>`,
+  `expected: u32`, and `timeout: Option<u64>`, returning `bool`.
+- `.futexWake` is `futex_wake` with parameter `futex: &Atomic<u32>`,
+  returning `bool`. -/
+inductive FutexEff where
+  | futexWait
+  | futexWake
+
+/-- Explicit structural equality on `FutexEff`. -/
+noncomputable def FutexEff.beq : FutexEff → FutexEff → Bool
+  | .futexWait, .futexWait => true
+  | .futexWake, .futexWake => true
+  | _, _ => false
+
 /-- A MIR basic-block terminator (`rustc_middle::mir::TerminatorKind` in
 `compiler/rustc_middle/src/mir/syntax.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -678,6 +700,11 @@ Constructor correspondence:
   (`ExternAbi::Rust`, `ExternAbi::C { unwind: false }`, or Linux
   `ExternAbi::System { unwind: false }`)
   (`Trusted.MirSemantics.evalCallIndirectV2`, `evalCallIndirectTb`).
+- `.osSync eff args dst target unwind` is a direct `FnDef`
+  `TerminatorKind::Call` of the crate-local `unsafe extern "Rust"` futex
+  declaration that `eff` names (`FutexEff`), captured only under
+  `--concurrent`. No profile executes it yet: every evaluator faults with
+  `.unsupported`.
 - `.unsupported` represents all other `TerminatorKind` variants
   (`UnwindTerminate`, other `Drop`s, unadmitted-ABI indirect or unverified
   external `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`,
@@ -704,6 +731,8 @@ inductive TerminatorKind where
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | callIndirect (abi : CallAbi) (func : Operand) (args : List Operand)
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | osSync (eff : FutexEff) (args : List Operand) (dst : Place)
+      (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 

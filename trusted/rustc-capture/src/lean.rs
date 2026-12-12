@@ -1382,6 +1382,14 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                 unwind.lean_expr(),
             )
         }
+        Terminator::OsSync { eff, args, dst, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.osSync {} {} {} {} {})",
+            eff.lean_expr(),
+            list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
+            place_at(tys, dst, indent + 2),
+            block_target_opt(*target),
+            unwind.lean_expr(),
+        ),
         Terminator::Drop { place, target, unwind } => format!(
             "(Trusted.MirAst.TerminatorKind.drop {} {target} {})",
             place_at(tys, place, indent + 2),

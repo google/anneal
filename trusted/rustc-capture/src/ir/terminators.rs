@@ -14,7 +14,7 @@ use super::{
     body::Body,
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
-    types::{IntTy, Mutability, Ty, is_unicode_scalar},
+    types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -127,6 +127,49 @@ impl AbiKind {
             Self::C { unwind: true } => "(Trusted.MirAst.CallAbi.c true)",
             Self::System { unwind: false } => "(Trusted.MirAst.CallAbi.system false)",
             Self::System { unwind: true } => "(Trusted.MirAst.CallAbi.system true)",
+        }
+    }
+}
+
+/// Futex effect of [`Terminator::OsSync`], matching
+/// `Trusted.MirAst.FutexEff` 1:1.
+///
+/// `extract::calls::os_sync_futex_eff` produces one only under `--concurrent`
+/// for a crate-local `unsafe extern "Rust"` declaration whose definition path
+/// ends in `sys::futex::futex_wait` or `sys::futex::futex_wake`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FutexEff {
+    /// `futex_wait` with parameters `futex: &Atomic<u32>`, `expected: u32`,
+    /// and `timeout: Option<u64>`, returning `bool`.
+    FutexWait,
+    /// `futex_wake` with parameter `futex: &Atomic<u32>`, returning `bool`.
+    FutexWake,
+}
+
+impl FutexEff {
+    pub const fn lean_expr(self) -> &'static str {
+        match self {
+            Self::FutexWait => "Trusted.MirAst.FutexEff.futexWait",
+            Self::FutexWake => "Trusted.MirAst.FutexEff.futexWake",
+        }
+    }
+
+    /// The exact argument types of the futex declaration that this effect
+    /// names. Both capture and IR validation compare against this list, and
+    /// the return type is always `bool`.
+    pub fn arg_tys(self) -> Vec<Ty> {
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let futex_ty = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Atomic { inner: Box::new(u32_ty.clone()) }),
+        };
+        match self {
+            Self::FutexWait => {
+                let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+                vec![futex_ty, u32_ty, Ty::Option { elem: Box::new(u64_ty) }]
+            }
+            Self::FutexWake => vec![futex_ty],
         }
     }
 }
@@ -754,6 +797,16 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
+    /// OS synchronization call to an authenticated crate-local futex
+    /// declaration (`Trusted.MirAst.TerminatorKind.osSync`), admitted only
+    /// under `AliasingMode::ConcurrentV2`.
+    OsSync {
+        eff: FutexEff,
+        args: Vec<Operand>,
+        dst: Place,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
     /// `Drop` of an unprojected local or `*r` dereference (`r: &mut Vec<T>` or
     /// `&mut Box<P>`) whose drop glue is admitted in Profile v2.
     Drop {
@@ -1070,6 +1123,9 @@ impl Terminator {
             Self::CallIndirect { func, args, .. } => {
                 2 + func.ast_nodes() + args.iter().map(Operand::ast_nodes).sum::<usize>()
             }
+            Self::OsSync { args, dst, .. } => {
+                2 + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
+            }
             Self::Drop { place, .. } => 2 + place.ast_nodes(),
         }
     }
@@ -1082,6 +1138,7 @@ impl Terminator {
             Self::SwitchInt { operand, .. } => operand.try_visit_fn_ptr_callees_mut(f),
             Self::Assert { cond, .. } => cond.try_visit_fn_ptr_callees_mut(f),
             Self::CoreCall { args, .. }
+            | Self::OsSync { args, .. }
             | Self::Call { args, .. }
             | Self::SysrootCall { args, .. }
             | Self::CallNe { args, .. }
@@ -1113,6 +1170,7 @@ impl Terminator {
             Self::SwitchInt { operand, .. } => operand.for_each_fn_ptr_callee(f),
             Self::Assert { cond, .. } => cond.for_each_fn_ptr_callee(f),
             Self::CoreCall { args, .. }
+            | Self::OsSync { args, .. }
             | Self::Call { args, .. }
             | Self::SysrootCall { args, .. }
             | Self::CallNe { args, .. }

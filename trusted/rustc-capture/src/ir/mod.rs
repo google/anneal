@@ -33,7 +33,7 @@ pub use serialize::{
     Unsupported,
 };
 pub use terminators::{
-    AbiKind, AssertKind, CallVia, CoreCallOp, SysrootNumKind, SysrootNumOp, Terminator,
+    AbiKind, AssertKind, CallVia, CoreCallOp, FutexEff, SysrootNumKind, SysrootNumOp, Terminator,
     UnwindAction, UnwindTerminateReason, VTableDesc, VTableMethodEntry,
 };
 #[cfg(test)]

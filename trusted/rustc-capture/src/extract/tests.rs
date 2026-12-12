@@ -2306,3 +2306,196 @@ fn panic_abort_fmt_refuses_local_panic_handler() {
         true,
     );
 }
+
+#[test]
+fn futex_paths_authenticate_only_at_segment_boundaries() {
+    assert_eq!(futex_eff_for_path("sys::futex::futex_wait"), Some(ir::FutexEff::FutexWait));
+    assert_eq!(futex_eff_for_path("sys::futex::futex_wake"), Some(ir::FutexEff::FutexWake));
+    assert_eq!(
+        futex_eff_for_path("std_mirror::sys::futex::futex_wake"),
+        Some(ir::FutexEff::FutexWake)
+    );
+    for path in [
+        "",
+        "futex_wait",
+        "futex::futex_wait",
+        "sys::futex",
+        "xsys::futex::futex_wait",
+        "sys::futex::futex_wait2",
+        "sys::futex::futex_wait::inner",
+        "sys::futex::futex_wake_all",
+    ] {
+        assert_eq!(futex_eff_for_path(path), None, "{path}");
+    }
+}
+
+#[test]
+fn futex_extern_calls_lower_to_os_sync_only_under_concurrent() {
+    let src = r#"
+use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Release}};
+
+pub mod sys {
+    pub mod futex {
+        use std::sync::atomic::AtomicU32;
+        pub type SmallFutex = AtomicU32;
+        unsafe extern "Rust" {
+            pub safe fn futex_wait(futex: &SmallFutex, expected: u32, timeout: Option<u64>)
+            -> bool;
+            pub safe fn futex_wake(futex: &SmallFutex) -> bool;
+        }
+    }
+}
+pub mod other {
+    use std::sync::atomic::AtomicU32;
+    unsafe extern "Rust" {
+        pub safe fn park(futex: &AtomicU32) -> bool;
+    }
+}
+pub mod bad {
+    pub mod sys {
+        pub mod futex {
+            use std::sync::atomic::AtomicU32;
+            unsafe extern "Rust" {
+                #[link_name = "bad_futex_wait"]
+                pub safe fn futex_wait(futex: &AtomicU32, expected: u64, timeout: Option<u64>)
+                -> bool;
+                #[link_name = "bad_futex_wake"]
+                pub safe fn futex_wake(futex: &mut AtomicU32) -> bool;
+            }
+        }
+    }
+}
+pub fn wait(f: &AtomicU32) -> bool { sys::futex::futex_wait(f, 2, None) }
+pub fn wake(f: &AtomicU32) -> bool { sys::futex::futex_wake(f) }
+pub fn other_park(f: &AtomicU32) -> bool { other::park(f) }
+pub fn bad_wait(f: &AtomicU32) -> bool { bad::sys::futex::futex_wait(f, 2, None) }
+pub fn bad_wake(f: &mut AtomicU32) -> bool { bad::sys::futex::futex_wake(f) }
+pub fn lock_contended(f: &AtomicU32) {
+    loop {
+        if f.swap(2, Acquire) == 0 {
+            return;
+        }
+        sys::futex::futex_wait(f, 2, None);
+    }
+}
+pub fn unlock(f: &AtomicU32) {
+    if f.swap(0, Release) == 2 {
+        sys::futex::futex_wake(f);
+    }
+}
+fn main() {}
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "futex_os_sync",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_def = |name: &str| {
+                tcx.hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("find {name}"))
+            };
+            // Lower the single `Call` terminator of the function `name`.
+            let lower_call = |name: &str| {
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(find_def(name)).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .unwrap_or_else(|| panic!("find call in {name}"))
+                    .kind
+                    .clone();
+                let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    mir::START_BLOCK,
+                    false,
+                    &call_term,
+                    &mut instances,
+                    &mut fn_ptr_refs,
+                    UnwindMode::RefuseCleanup,
+                    &mut temps,
+                )
+            };
+            let is_os_sync = |lowered: &super::Result<super::RawTerminator>| {
+                matches!(lowered, Ok(super::RawTerminator::Resolved(ir::Terminator::OsSync { .. })))
+            };
+
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::ConcurrentV2, || {
+                // Authenticated declarations lower to `OsSync`.
+                for (name, expected_eff, expected_args) in
+                    [("wait", ir::FutexEff::FutexWait, 3), ("wake", ir::FutexEff::FutexWake, 1)]
+                {
+                    match lower_call(name) {
+                        Ok(super::RawTerminator::Resolved(ir::Terminator::OsSync {
+                            eff,
+                            args,
+                            dst,
+                            target,
+                            ..
+                        })) => {
+                            assert_eq!(eff, expected_eff, "{name}");
+                            assert_eq!(args.len(), expected_args, "{name}");
+                            assert!(dst.projection.is_empty(), "{name}");
+                            assert!(target.is_some(), "{name}");
+                        }
+                        other => panic!("{name}: expected OsSync, got {other:?}"),
+                    }
+                }
+                // A foreign declaration outside `sys::futex` keeps the
+                // ordinary call path, which needs a body or an explicit stub.
+                let other = lower_call("other_park");
+                assert!(
+                    matches!(other, Ok(super::RawTerminator::LocalCall { .. })),
+                    "other_park: expected LocalCall, got {other:?}"
+                );
+                // An authenticated path with any other signature is refused.
+                for name in ["bad_wait", "bad_wake"] {
+                    let err = lower_call(name).expect_err("mismatched futex signature");
+                    assert!(err.contains("has signature"), "{name}: {err}");
+                }
+                // Whole bodies that call the declarations extract and pass IR
+                // validation.
+                for name in ["wait", "wake", "lock_contended", "unlock"] {
+                    let def = find_def(name);
+                    let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                    super::extract_body_with_aliasing(
+                        tcx,
+                        def,
+                        &mir_body,
+                        crate::capture::FeaturePolicy::Normal(&[]),
+                        false,
+                        crate::ir::AliasingMode::ConcurrentV2,
+                    )
+                    .unwrap_or_else(|err| panic!("{name} body extract failed: {err}"));
+                }
+            });
+
+            // Outside `--concurrent`, the same calls never become `OsSync`.
+            for mode in
+                [crate::ir::AliasingMode::NoAliasingV2, crate::ir::AliasingMode::TreeBorrowsV3]
+            {
+                super::types::with_aliasing_mode(mode, || {
+                    for name in ["wait", "wake"] {
+                        let lowered = lower_call(name);
+                        assert!(!is_os_sync(&lowered), "{name} under {mode:?}: {lowered:?}");
+                    }
+                });
+            }
+        },
+    );
+}

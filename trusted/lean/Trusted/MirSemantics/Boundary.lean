@@ -779,6 +779,7 @@ noncomputable def terminatorDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     operandDynTraitIdsAdmittedV2 vtables func &&
       operandListDynTraitIdsAdmittedV2 vtables args &&
       placeDynTraitIdsAdmittedV2 vtables dst
+  | .osSync _ _ _ _ _ => false
   | .drop place _ _ => placeDynTraitIdsAdmittedV2 vtables place
 
 /-- Check `stmtDynTraitIdsAdmittedV2` and `terminatorDynTraitIdsAdmittedV2` on
