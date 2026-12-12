@@ -52,6 +52,8 @@
 pub mod bundle;
 mod cargo_config;
 #[doc(hidden)]
+pub mod cargo_passthrough;
+#[doc(hidden)]
 pub mod cli;
 #[doc(hidden)]
 pub mod core;

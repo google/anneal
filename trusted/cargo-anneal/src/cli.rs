@@ -385,6 +385,9 @@ fn run(args: Vec<OsString>) -> Result<Action, Failure> {
 }
 
 pub fn main() -> ExitCode {
+    if crate::cargo_passthrough::recorder::is_recorder_invocation() {
+        return crate::cargo_passthrough::recorder::main_from_env();
+    }
     #[cfg(feature = "setup")]
     let outcome = run(env::args_os().collect(), setup::install_with_quiet);
     #[cfg(not(feature = "setup"))]

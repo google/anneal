@@ -91,6 +91,8 @@ fn assert_result(output: &Output, code: i32, stdout: &str, stderr: &str) {
 mod artifacts_and_overwrite;
 #[path = "cli/capture_request_binding.rs"]
 mod capture_request_binding;
+#[path = "cli/cargo_passthrough.rs"]
+mod cargo_passthrough;
 #[path = "cli/cargo_shortcut.rs"]
 mod cargo_shortcut;
 #[path = "cli/exclude_trait.rs"]
