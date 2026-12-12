@@ -54383,6 +54383,34 @@
         "vcs/github"
       ]
     },
+    "github-org-required-workflow-checkrun-appid": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "check_suite_id": "129005737865",
+            "repository": "google/zerocopy",
+            "revision": "491825bcdbd10e1357c10658819c148da26a9cdd",
+            "workflow_run_id": "47713978111"
+          },
+          "name": "GitHub Organization Required Workflow merge_group run on google/zerocopy"
+        },
+        {
+          "identity": {
+            "api_version": "2022-11-28",
+            "endpoint": "https://api.github.com/repos/{owner}/{repo}/commits/{ref}/check-runs"
+          },
+          "name": "GitHub REST API commits check-runs endpoint"
+        }
+      ],
+      "topics": [
+        "security/ci",
+        "security/supply-chain",
+        "vcs/github-rulesets",
+        "vcs/github-api",
+        "tooling/github-actions"
+      ]
+    },
     "github-org-required-workflows-fulcio-oidc-and-public-auditability": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -71835,6 +71863,34 @@
         "verification/iris",
         "verification/refinement",
         "lean/mechanization"
+      ]
+    },
+    "linux-bwrap-session-keyring-leak-and-seccomp-closure": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "kernel": "Linux 7.1.6 (x86_64)",
+            "machine": "x86_64",
+            "syscalls": "add_key (248), request_key (249), keyctl (250)"
+          },
+          "name": "Linux kernel keyrings, unprivileged user namespaces, and seccomp-bpf"
+        },
+        {
+          "identity": {
+            "repository": "containers/bubblewrap",
+            "sha256": "f61203cd78ded7831b60554e19cdb123383559ace8b0f8a86058f801936406dd",
+            "version": "0.12.0"
+          },
+          "name": "bubblewrap (bwrap)"
+        }
+      ],
+      "topics": [
+        "systems/linux",
+        "systems/bubblewrap",
+        "systems/seccomp",
+        "security/confinement",
+        "security/keyrings"
       ]
     },
     "linux-confinement-syscalls-aarch64-and-github-azure-runner-physics": {
