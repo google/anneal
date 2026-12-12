@@ -9,7 +9,13 @@
 name: CI (Trusted Impl)
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      manifest_path:
+        description: Path to the v2 CI manifest file
+        required: false
+        type: string
+        default: ci/checks.v2.toml
 
 permissions:
   contents: read # Minimal read-only default; write scopes granted solely to checkout-free publishers
@@ -61,6 +67,7 @@ jobs:
           BASE_REF: main
           TARGET_REF: ${{ github.ref }}
           TARGET_SHA: ${{ github.sha }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/plan-bundle/cached-claims"
@@ -72,7 +79,7 @@ jobs:
             --base "refs/remotes/origin/${BASE_REF}" \
             --commit "${TARGET_SHA}" \
             --event "${EVENT_NAME}" \
-            --manifest "ci/checks.v2.toml" \
+            --manifest "${MANIFEST_PATH}" \
             --manifest-out "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
             --cached-claims-out-dir "${RUNNER_TEMP}/plan-bundle/cached-claims" \
             --out "${RUNNER_TEMP}/plan-bundle/plan.json"
@@ -549,7 +556,7 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
-        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+        shard: ["1/16", "2/16", "3/16", "4/16", "5/16", "6/16", "7/16", "8/16", "9/16", "10/16", "11/16", "12/16", "13/16", "14/16", "15/16", "16/16"]
     steps:
       - name: Checkout planned commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -737,8 +744,8 @@ jobs:
             --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
             --meta-dir "${RUNNER_TEMP}/check-meta"
 
-  gate:
-    name: anneal-ci / gate
+  ci-gate:
+    name: ci-gate
     needs: [plan, preflight, publish-envs, publish-ws-caches, stage2-independent, ws-test, stage2-bundle-consumers, publish-receipts]
     if: always()
     runs-on: ubuntu-24.04
