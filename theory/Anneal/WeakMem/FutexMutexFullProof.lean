@@ -2026,14 +2026,16 @@ theorem hbPairLe_hbTick {pair : ThreadId × Nat} {clk : HbClock}
   | true =>
     have htid : tid = pair.1 := nat_beq_eq _ _ heq
     rw [htid]
-    unfold hbPairLe at h ⊢
+    unfold hbPairLe at h
+    unfold hbPairLe
     rw [hbGet_hbTick_same clk pair.1]
     exact nat_ble_succ_right _ _ h
   | false =>
     have hne : tid ≠ pair.1 := fun hsame => by
       rw [hsame, nat_beq_refl] at heq
       nomatch heq
-    unfold hbPairLe at h ⊢
+    unfold hbPairLe at h
+    unfold hbPairLe
     rw [hbGet_hbTick_ne clk hne]
     exact h
 
