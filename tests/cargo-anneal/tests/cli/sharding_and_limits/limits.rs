@@ -390,3 +390,6 @@ fn verify_ndjson_comparator_rejects_over_depth_and_over_length_exported_names() 
         assert!(!harness.kernels_ran(), "{label}: kernels ran despite rejected name");
     }
 }
+
+#[path = "limits/cli_parse_and_env_validation_edges.rs"]
+mod cli_parse_and_env_validation_edges;
