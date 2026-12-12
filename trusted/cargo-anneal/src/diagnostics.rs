@@ -45,13 +45,27 @@ const CARGO_RULES: &[DetailRule] = &[
         needle: "does not have feature",
         hint: "Check `[features]` in `Cargo.toml` and adjust `--features`.",
     },
+    // A required dependency is not optional, so no feature selection removes
+    // it. This rule must precede the feature-activated rule below, whose
+    // needle also matches this detail.
+    DetailRule {
+        needle: "Cargo shortcut requires a dependency-free crate (required",
+        hint: "Feature flags cannot remove a required dependency. Move the code to verify into \
+               a dependency-free crate. `--request` and `verify rustc` also require inputs that \
+               compile without external Cargo dependencies.",
+    },
+    DetailRule {
+        needle: "Cargo shortcut requires a dependency-free crate",
+        hint: "Use `--no-default-features` or adjust `--features` so that no feature activates \
+               the dependency, or move the code to verify into a dependency-free crate. \
+               `--request` and `verify rustc` also require inputs that compile without external \
+               Cargo dependencies.",
+    },
     DetailRule {
         needle: "Cargo shortcut",
         hint: "The `--manifest-path` Cargo shortcut supports single library or binary crates \
-               without active normal/build dependencies, build scripts, or proc-macros (use \
-               `--features`, `--all-features`, or `--no-default-features` to configure package \
-               features). For other crates, pass `--request <file>` (run `cargo anneal skill \
-               --example` for a template) or `verify rustc`.",
+               without build scripts or proc-macros. For other crates, pass `--request <file>` \
+               (run `cargo anneal skill --example` for a template) or `verify rustc`.",
     },
     DetailRule {
         needle: "cargo metadata probe directory",
@@ -765,11 +779,40 @@ mod tests {
         let shortcut_hint = hint_for_failure(
             "unsupported",
             "cargo",
-            "Cargo shortcut requires a dependency-free crate; pass `--request` for crates with dependencies",
+            "Cargo shortcut requires a dependency-free crate (required normal dependency \"dep\")",
         )
         .unwrap();
-        assert!(shortcut_hint.contains("--features"), "{shortcut_hint}");
-        assert!(shortcut_hint.contains("--request"), "{shortcut_hint}");
+        assert!(shortcut_hint.contains("cannot remove a required"), "{shortcut_hint}");
+        assert!(!shortcut_hint.contains("--no-default-features"), "{shortcut_hint}");
+        assert!(shortcut_hint.contains("code to verify into a dependency-free"), "{shortcut_hint}");
+        assert!(
+            shortcut_hint.contains("compile without external Cargo dependencies"),
+            "{shortcut_hint}"
+        );
+
+        for detail in [
+            "Cargo shortcut requires a dependency-free crate \
+             (feature `std` activates dependency `dep`)",
+            "Cargo shortcut requires a dependency-free crate \
+             (cannot activate dependency feature `dep/std`)",
+        ] {
+            let feature_hint = hint_for_failure("unsupported", "cargo", detail).unwrap();
+            assert!(feature_hint.contains("--no-default-features"), "{feature_hint}");
+            assert!(
+                feature_hint.contains("code to verify into a dependency-free"),
+                "{feature_hint}"
+            );
+            assert!(!feature_hint.contains("cannot remove"), "{feature_hint}");
+        }
+
+        let target_hint = hint_for_failure(
+            "unsupported",
+            "cargo",
+            "Cargo shortcut requires a single library or binary target",
+        )
+        .unwrap();
+        assert!(target_hint.contains("--request"), "{target_hint}");
+        assert!(!target_hint.contains("dependencies"), "{target_hint}");
 
         let compiled_hint = hint_for_failure(
             "unsupported",
