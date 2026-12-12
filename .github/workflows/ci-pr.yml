@@ -20,8 +20,8 @@ concurrency:
 
 jobs:
   ci-pr:
-    name: PR Verification Pipeline
+    name: anneal-ci
     permissions:
       contents: read # Fetch PR commits and manifests inside bare git planner
       packages: read # Pull verified OCI environments, blobs, and receipts from GHCR
-    uses: google/anneal/.github/workflows/_ci-pr-impl.yml@d371ed34768e080d86360c81b86e6588b52dea85
+    uses: google/anneal/.github/workflows/_ci-pr-impl.yml@6bfa75bb3564418d48fbc2607e4241d93eb2488a
