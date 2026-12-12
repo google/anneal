@@ -81,29 +81,6 @@ class _JobPermPolicy:
 # [main]` here and explicitly disclosed in the commit body and Review Receipt
 # rather than relaxing PR triggers or editing `AGENTS.md`.
 WORKFLOW_JOB_PERM_POLICIES: dict[tuple[str, str], _JobPermPolicy] = {
-    (".github/workflows/ci-core-pr.yml", "ci-core"): _JobPermPolicy(
-        allowed_events=frozenset({"pull_request"}),
-        main_only_events=frozenset(),
-        allowed_wr_workflows=frozenset(),
-        max_scopes={
-            "actions": "read",
-            "contents": "read",
-            "packages": "read",
-            "pull-requests": "read",
-        },
-    ),
-    (".github/workflows/ci-core-trusted.yml", "ci-core"): _JobPermPolicy(
-        allowed_events=frozenset({"merge_group", "push"}),
-        main_only_events=frozenset({"push"}),
-        allowed_wr_workflows=frozenset(),
-        max_scopes={
-            "actions": "read",
-            "contents": "read",
-            "id-token": "write",
-            "packages": "write",
-            "pull-requests": "read",
-        },
-    ),
     (".github/workflows/ci-pr.yml", "ci-pr"): _JobPermPolicy(
         allowed_events=frozenset({"pull_request"}),
         main_only_events=frozenset(),
@@ -470,7 +447,54 @@ def check_repo(repo_root: Path) -> list[str]:
         if cfg is not None and not isinstance(cfg, dict):
             errors.append("ci/checks.toml root must be a table")
             cfg = None
-        if isinstance(cfg, dict):
+        if isinstance(cfg, dict) and cfg.get("schema_version") == 2:
+            raw_checks_v2 = cfg.get("checks")
+            if not isinstance(raw_checks_v2, dict) or not raw_checks_v2:
+                errors.append("ci/checks.toml (v2) must define a non-empty `checks` table")
+                raw_checks_v2 = {}
+            for cid, entry in raw_checks_v2.items():
+                if not isinstance(entry, dict):
+                    errors.append(f"ci/checks.toml check `{cid}` must be a table")
+                    continue
+                if not _is_valid_command(entry.get("command")):
+                    errors.append(
+                        f"ci/checks.toml check `{cid}` missing non-empty command"
+                    )
+            repo_tbl = cfg.get("repo")
+            if isinstance(repo_tbl, dict):
+                twf = repo_tbl.get("trusted_workflow_path")
+                if not isinstance(twf, str) or not twf.strip():
+                    errors.append("ci/checks.toml `repo.trusted_workflow_path` missing")
+                else:
+                    twf_abs, twf_err = _resolve_in_repo(repo_abs, twf.strip())
+                    if twf_err:
+                        errors.append(f"ci/checks.toml trusted_workflow_path {twf_err}")
+                    elif twf_abs is not None and not twf_abs.is_file():
+                        errors.append(f"ci/checks.toml trusted_workflow_path missing: {twf}")
+            tcb_tbl = cfg.get("tcb")
+            if not isinstance(tcb_tbl, dict) or not tcb_tbl.get("owner_user_ids"):
+                errors.append("ci/checks.toml `tcb.owner_user_ids` must be non-empty")
+            envs = cfg.get("envs")
+            if not isinstance(envs, dict) or not envs:
+                errors.append("ci/checks.toml `envs` must be a non-empty table")
+            else:
+                for env_name, env_cfg in envs.items():
+                    if not isinstance(env_cfg, dict):
+                        errors.append(f"ci/checks.toml env `{env_name}` must be a table")
+                        continue
+                    df = env_cfg.get("dockerfile")
+                    if not isinstance(df, str) or not df.strip():
+                        errors.append(
+                            f"ci/checks.toml env `{env_name}` dockerfile "
+                            "must be a non-empty string"
+                        )
+                        continue
+                    df_abs, df_err = _resolve_in_repo(repo_abs, df.strip())
+                    if df_err:
+                        errors.append(f"ci/checks.toml env `{env_name}` dockerfile {df_err}")
+                    elif df_abs is not None and not df_abs.is_file():
+                        errors.append(f"ci/checks.toml env `{env_name}` dockerfile missing: {df}")
+        elif isinstance(cfg, dict):
             raw_checks = cfg.get("checks")
             if not isinstance(raw_checks, list) or not raw_checks:
                 errors.append("ci/checks.toml must define a non-empty `checks` array")
