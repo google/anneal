@@ -7088,27 +7088,26 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     };
     // Only validated declaration identifiers enter this fixed template. The
     // authored proof package never supplies an expected proposition or model.
-    let header = "-- Copyright 2026 The Fuchsia Authors\n--\n-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0\n-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT\n-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.\n-- This file may not be copied, modified, or distributed except according to\n-- those terms.\n\n";
     let expected = if is_envelope_request {
         if expected_is_module {
             format!(
-                "{header}module\nprelude\npublic import Trusted.MirSemantics\npublic import Trusted.Framework.Bridge\npublic import Captured\npublic import {spec_module}\n\n@[expose] public section\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.Framework.{root_name} (_root_.Trusted.Framework.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n\nend\n",
+                "module\nprelude\npublic import Trusted.MirSemantics\npublic import Trusted.Framework.Bridge\npublic import Captured\npublic import {spec_module}\n\n@[expose] public section\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.Framework.{root_name} (_root_.Trusted.Framework.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n\nend\n",
                 request.proof.specification
             )
         } else {
             format!(
-                "{header}prelude\nimport Trusted.MirSemantics\nimport Trusted.Framework.Bridge\nimport Captured\nimport {spec_module}\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.Framework.{root_name} (_root_.Trusted.Framework.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n",
+                "prelude\nimport Trusted.MirSemantics\nimport Trusted.Framework.Bridge\nimport Captured\nimport {spec_module}\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.Framework.{root_name} (_root_.Trusted.Framework.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n",
                 request.proof.specification
             )
         }
     } else if expected_is_module {
         format!(
-            "{header}module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import {spec_module}\n\n@[expose] public section\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.MirSemantics.{root_name} (_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n\nend\n",
+            "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import {spec_module}\n\n@[expose] public section\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.MirSemantics.{root_name} (_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n\nend\n",
             request.proof.specification
         )
     } else {
         format!(
-            "{header}prelude\nimport Trusted.MirSemantics\nimport Captured\nimport {spec_module}\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.MirSemantics.{root_name} (_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n",
+            "prelude\nimport Trusted.MirSemantics\nimport Captured\nimport {spec_module}\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.MirSemantics.{root_name} (_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n",
             request.proof.specification
         )
     };

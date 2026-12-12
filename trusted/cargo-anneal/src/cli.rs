@@ -256,10 +256,10 @@ fn scalar_example() -> String {
          ## `request.json`\n\n```json\n{request}```\n\n\
          ## `Spec.lean`\n\n```lean\n{spec}```\n\n\
          ## `Proof.lean`\n\n```lean\n{proof}```\n",
-        rust = include_str!("../assets/scalar/lib.rs"),
+        rust = init::strip_license_header(include_str!("../assets/scalar/lib.rs"), "//"),
         request = include_str!("../assets/scalar/request.json"),
-        spec = include_str!("../assets/scalar/Spec.lean"),
-        proof = include_str!("../assets/scalar/Proof.lean"),
+        spec = init::strip_license_header(include_str!("../assets/scalar/Spec.lean"), "--"),
+        proof = init::strip_license_header(include_str!("../assets/scalar/Proof.lean"), "--"),
     )
 }
 
@@ -272,10 +272,10 @@ fn profile_v2_example() -> String {
          ## `request.json`\n\n```json\n{request}```\n\n\
          ## `Spec.lean`\n\n```lean\n{spec}```\n\n\
          ## `Proof.lean`\n\n```lean\n{proof}```\n",
-        rust = include_str!("../assets/profile_v2/lib.rs"),
+        rust = init::strip_license_header(include_str!("../assets/profile_v2/lib.rs"), "//"),
         request = include_str!("../assets/profile_v2/request.json"),
-        spec = include_str!("../assets/profile_v2/Spec.lean"),
-        proof = include_str!("../assets/profile_v2/Proof.lean"),
+        spec = init::strip_license_header(include_str!("../assets/profile_v2/Spec.lean"), "--"),
+        proof = init::strip_license_header(include_str!("../assets/profile_v2/Proof.lean"), "--"),
     )
 }
 
@@ -894,8 +894,10 @@ mod tests {
         assert_eq!(print(&["cargo-anneal"]), cargo_anneal);
         assert_eq!(print(&["--example"]), scalar_example());
         assert_eq!(print(&["--example", "--profile", "v1"]), scalar_example());
+        assert!(!scalar_example().contains("Copyright"));
         let v2 = print(&["--example", "--profile", "v2"]);
         assert_eq!(v2, profile_v2_example());
+        assert!(!v2.contains("Copyright"));
         assert!(v2.contains("load_u32") && v2.contains("SpecsV2"), "{v2}");
         assert_eq!(
             print(&["spec-authoring"]),

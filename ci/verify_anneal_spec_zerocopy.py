@@ -502,19 +502,65 @@ def discover_crate_units(zerocopy_proofs_dir, src_dir):
 LEGACY_ZEROCOPY_PIN_REV = "491825bcdbd10e1357c10658819c148da26a9cdd"
 LEGACY_SAFETY_DOCS_ALLOWLIST = frozenset({"05_layout_add_scaled_metadata"})
 ZEROCOPY_DOGFOOD_PIN_PATH = Path(_CI_DIR) / "pins" / "zerocopy-dogfood.json"
+# Checked-in `Specs/zerocopy/*.lean` goldens at `LEGACY_ZEROCOPY_PIN_REV` were
+# generated before `anneal-spec-lower` stopped prepending the Fuchsia license
+# header. Strip only this exact block while pinned to `LEGACY_ZEROCOPY_PIN_REV`,
+# and fail closed automatically once `ci/pins/zerocopy-dogfood.json` advances.
+_LEGACY_FUCHSIA_LEAN_HEADER = (
+    "-- Copyright 2026 The Fuchsia Authors\n"
+    "--\n"
+    "-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, "
+    "Version 2.0\n"
+    "-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, "
+    "or the MIT\n"
+    "-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, "
+    "at your option.\n"
+    "-- This file may not be copied, modified, or distributed except "
+    "according to\n"
+    "-- those terms.\n\n"
+)
+
+
+def _is_legacy_zerocopy_pin(*, pin_path=None):
+    path = ZEROCOPY_DOGFOOD_PIN_PATH if pin_path is None else Path(pin_path)
+    if not path.is_file():
+        return False
+    pin = load_strict_json(path.read_text(encoding="utf-8"))
+    return pin.get("revision") == LEGACY_ZEROCOPY_PIN_REV
 
 
 def _safety_docs_args_for_crate_unit(unit_dir, *, pin_path=None):
     """Return `--safety-docs=allow` only for allowlisted units at the legacy pin."""
     if unit_dir.name not in LEGACY_SAFETY_DOCS_ALLOWLIST:
         return []
-    path = ZEROCOPY_DOGFOOD_PIN_PATH if pin_path is None else Path(pin_path)
-    if not path.is_file():
-        return []
-    pin = load_strict_json(path.read_text(encoding="utf-8"))
-    if pin.get("revision") == LEGACY_ZEROCOPY_PIN_REV:
+    if _is_legacy_zerocopy_pin(pin_path=pin_path):
         return ["--safety-docs=allow"]
     return []
+
+
+def _stage_legacy_header_stripped_v2_module_dir(
+    unit_dir, crate, claim, tmp_dir, *, pin_path=None
+):
+    """Return a staged copy without the legacy Fuchsia header, or None."""
+    if not _is_legacy_zerocopy_pin(pin_path=pin_path):
+        return None
+    rel_spec = Path("Specs") / crate / f"{claim}.lean"
+    spec_path = unit_dir / rel_spec
+    if not spec_path.is_file():
+        return None
+    spec_text = spec_path.read_text(encoding="utf-8")
+    if not spec_text.startswith(_LEGACY_FUCHSIA_LEAN_HEADER):
+        return None
+    stripped_spec = spec_text[len(_LEGACY_FUCHSIA_LEAN_HEADER) :]
+    staged = Path(tmp_dir)
+    dst_spec = staged / rel_spec
+    dst_spec.parent.mkdir(parents=True, exist_ok=True)
+    dst_spec.write_text(stripped_spec, encoding="utf-8")
+    sc_src = unit_dir / "spec-surface.golden.json"
+    if sc_src.is_file():
+        shutil.copy2(sc_src, staged / "spec-surface.golden.json")
+        _refresh_root_spec_closure_source(staged, stripped_spec)
+    return staged
 
 
 def check_crate_unit_freshness(
@@ -536,28 +582,35 @@ def check_crate_unit_freshness(
             fmt = "v2-module"
     safety_docs_args = _safety_docs_args_for_crate_unit(unit_dir)
     if fmt == "v2-module":
-        cmd = [
-            str(arguments.lower),
-            "--src-root",
-            str(arguments.src_dir.resolve(strict=True)),
-            "--format",
-            "v2-module",
-            "--crate-slug",
-            crate,
-            "--claim",
-            claim,
-            *safety_docs_args,
-            "--check",
-            str(unit_dir),
-            *files,
-        ]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=arguments.timeout,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(
+            prefix="anneal-legacy-spec-check-"
+        ) as tmp:
+            staged = _stage_legacy_header_stripped_v2_module_dir(
+                unit_dir, crate, claim, tmp
+            )
+            check_dir = staged if staged is not None else unit_dir
+            cmd = [
+                str(arguments.lower),
+                "--src-root",
+                str(arguments.src_dir.resolve(strict=True)),
+                "--format",
+                "v2-module",
+                "--crate-slug",
+                crate,
+                "--claim",
+                claim,
+                *safety_docs_args,
+                "--check",
+                str(check_dir),
+                *files,
+            ]
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=arguments.timeout,
+                check=False,
+            )
     elif fmt == "v2-specs":
         def run_lower(cap_args):
             return subprocess.run(

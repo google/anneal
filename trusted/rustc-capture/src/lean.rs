@@ -17,28 +17,9 @@ use crate::ir::{
     Rvalue, Statement, SysrootNumKind, Terminator, Ty, UnOp,
 };
 
-const LICENSE_PREAMBLE: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
--- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0\n\
--- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT\n\
--- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.\n\
--- This file may not be copied, modified, or distributed except according to\n\
--- those terms.\n\n";
+const HEADER: &str = "module\nprelude\npublic import Trusted.MirAst\n\n@[expose] public section\n\nnamespace Captured\n\n";
 
-const HEADER: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
--- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0\n\
--- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT\n\
--- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.\n\
--- This file may not be copied, modified, or distributed except according to\n\
--- those terms.\n\n\
-module\nprelude\npublic import Trusted.MirAst\n\n@[expose] public section\n\nnamespace Captured\n\n";
-
-const HEADER_V3: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
--- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0\n\
--- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT\n\
--- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.\n\
--- This file may not be copied, modified, or distributed except according to\n\
--- those terms.\n\n\
-module\nprelude\npublic import Trusted.MirAst\npublic import Trusted.MirSemantics.State\n\n@[expose] public section\n\nnamespace Captured\n\n";
+const HEADER_V3: &str = "module\nprelude\npublic import Trusted.MirAst\npublic import Trusted.MirSemantics.State\n\n@[expose] public section\n\nnamespace Captured\n\n";
 
 const MAX_LIST_CHUNK_LEN: usize = 16;
 
@@ -1797,7 +1778,7 @@ pub fn render(program: &ir::Program) -> String {
 /// inside `Proof/Shard_<k>.lean` with list literals `<= MAX_LIST_CHUNK_LEN`.
 pub(crate) fn render_shard_module(shard_idx: usize, bodies: &[ir::Body]) -> String {
     let shard_ns = format!("Captured.Shard_{shard_idx:03}");
-    let mut out = String::from(LICENSE_PREAMBLE);
+    let mut out = String::new();
     let _ = writeln!(
         out,
         "module\nprelude\npublic import Trusted.MirAst\n\n@[expose] public section\n\nnamespace {shard_ns}\n"
@@ -1837,8 +1818,7 @@ pub(crate) fn render_sharded_root(
         ir::Scope::Crate { .. } => "crate",
     };
     let panic_strategy = panic.as_str();
-    let mut out = String::from(LICENSE_PREAMBLE);
-    out.push_str("module\nprelude\npublic import Trusted.MirAst\n");
+    let mut out = String::from("module\nprelude\npublic import Trusted.MirAst\n");
     if profile_version == 3 {
         out.push_str("public import Trusted.MirSemantics.State\n");
     }
@@ -2535,6 +2515,50 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("Trusted.MirAst.StatementKind.nop"), "{rendered}");
+        assert!(rendered.starts_with("module\nprelude\n"), "{rendered}");
+        assert!(!rendered.contains("Copyright"), "{rendered}");
+        assert!(!rendered.contains("The Fuchsia Authors"), "{rendered}");
+    }
+
+    #[test]
+    fn sharded_render_omits_copyright_header() {
+        let body = Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit],
+            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            "rust-path-v1::noop".into(),
+        )
+        .unwrap();
+        let shard_lean = super::render_shard_module(0, std::slice::from_ref(&body));
+        assert!(shard_lean.starts_with("module\nprelude\n"), "{shard_lean}");
+        assert!(!shard_lean.contains("Copyright"), "{shard_lean}");
+        let shard_entry = crate::shard::CaptureShardEntry {
+            shard_idx: 0,
+            capture_module: "Captured.Shard_000".into(),
+            proof_module: "Proof.Shard_000".into(),
+            capture_sha256: "0".repeat(64),
+            num_bodies: 1,
+            ast_nodes: 1,
+            has_cycle: false,
+            oversized_scc: false,
+            scc_ids: vec![0],
+            callee_shards: vec![],
+            global_def_id_range: [0, 0],
+            identities: vec!["rust-path-v1::noop".into()],
+        };
+        let root_lean = super::render_sharded_root(
+            &Scope::Crate { excluded_traits: BTreeSet::new() },
+            2,
+            false,
+            crate::ir::PanicStrategy::Abort,
+            false,
+            &[],
+            &[shard_entry],
+            &[body],
+        );
+        assert!(root_lean.starts_with("module\nprelude\n"), "{root_lean}");
+        assert!(!root_lean.contains("Copyright"), "{root_lean}");
     }
 
     #[test]

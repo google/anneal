@@ -100,23 +100,69 @@ fn claim_units() -> Vec<ClaimUnit> {
 
 const LEGACY_ZEROCOPY_PIN_REV: &str = "491825bcdbd10e1357c10658819c148da26a9cdd";
 const LEGACY_SAFETY_DOCS_CLAIM: &str = "zc05_layout_add_scaled_metadata";
+const LEGACY_FUCHSIA_LEAN_HEADER: &str = "\
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+";
+
+fn is_legacy_zerocopy_pin() -> bool {
+    let pin_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/pins/zerocopy-dogfood.json");
+    fs::read_to_string(&pin_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["revision"].as_str().map(str::to_owned))
+        .is_some_and(|rev| rev == LEGACY_ZEROCOPY_PIN_REV)
+}
 
 fn safety_docs_policy_for_zerocopy_unit(claim: &str) -> anneal_spec_lower::SafetyDocsPolicy {
     if claim != LEGACY_SAFETY_DOCS_CLAIM {
         return anneal_spec_lower::SafetyDocsPolicy::Error;
     }
-    let pin_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/pins/zerocopy-dogfood.json");
-    let is_legacy_pin = fs::read_to_string(&pin_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v["revision"].as_str().map(str::to_owned))
-        .is_some_and(|rev| rev == LEGACY_ZEROCOPY_PIN_REV);
-    if is_legacy_pin {
+    if is_legacy_zerocopy_pin() {
         anneal_spec_lower::SafetyDocsPolicy::Allow
     } else {
         anneal_spec_lower::SafetyDocsPolicy::Error
     }
+}
+
+/// Pinned `google/zerocopy` at `LEGACY_ZEROCOPY_PIN_REV` carries checked-in
+/// `Specs/zerocopy/*.lean` goldens generated before `anneal-spec-lower`
+/// stopped prepending the Fuchsia copyright header. Strip only that exact
+/// leading header block (and refresh `root_spec_module` in
+/// `spec-surface.golden.json`) while pinned to that revision; fail closed once
+/// `ci/pins/zerocopy-dogfood.json` advances.
+fn normalize_legacy_zerocopy_golden(spec_lean: &str, spec_closure: &str) -> (String, String) {
+    if !is_legacy_zerocopy_pin() {
+        return (spec_lean.to_owned(), spec_closure.to_owned());
+    }
+    let Some(stripped_spec) = spec_lean.strip_prefix(LEGACY_FUCHSIA_LEAN_HEADER) else {
+        return (spec_lean.to_owned(), spec_closure.to_owned());
+    };
+    let mut closure: serde_json::Value = serde_json::from_str(spec_closure).unwrap();
+    let trailing_newline = stripped_spec.ends_with('\n');
+    let body = stripped_spec.strip_suffix('\n').unwrap_or(stripped_spec);
+    let lines: Vec<serde_json::Value> = if body.is_empty() && !trailing_newline {
+        Vec::new()
+    } else {
+        body.split('\n').map(|line| serde_json::Value::String(line.to_owned())).collect()
+    };
+    let root = closure["root_spec_module"].as_object_mut().unwrap();
+    root.insert(
+        "sha256".into(),
+        serde_json::Value::String(anneal_spec_lower::closure::sha256_hex(stripped_spec.as_bytes())),
+    );
+    root.insert("trailing_newline".into(), serde_json::Value::Bool(trailing_newline));
+    root.insert("lines".into(), serde_json::Value::Array(lines));
+    let mut normalized_closure = serde_json::to_string_pretty(&closure).unwrap();
+    normalized_closure.push('\n');
+    (stripped_spec.to_owned(), normalized_closure)
 }
 
 #[test]
@@ -146,13 +192,12 @@ fn zerocopy_units_match_checked_in_goldens() {
         };
         let l = lower_with(&sources, &opts)
             .unwrap_or_else(|e| panic!("{}: {}", unit.claim, e[0].render(&sources)));
-        assert_eq!(l.spec_lean, fs::read_to_string(unit.module()).unwrap(), "{}", unit.claim);
-        assert_eq!(
-            l.spec_closure,
-            fs::read_to_string(unit.dir.join("spec-surface.golden.json")).unwrap(),
-            "{}",
-            unit.claim
+        let (expected_spec, expected_closure) = normalize_legacy_zerocopy_golden(
+            &fs::read_to_string(unit.module()).unwrap(),
+            &fs::read_to_string(unit.dir.join("spec-surface.golden.json")).unwrap(),
         );
+        assert_eq!(l.spec_lean, expected_spec, "{}", unit.claim);
+        assert_eq!(l.spec_closure, expected_closure, "{}", unit.claim);
     }
 }
 
@@ -177,8 +222,24 @@ fn cli_check_accepts_goldens_and_rejects_stale_output() {
         cmd.arg("--check").arg(dir).args(&unit.files).output().unwrap()
     };
     let units = claim_units();
-    for unit in &units {
-        let out = check(unit, &unit.dir);
+    for (idx, unit) in units.iter().enumerate() {
+        let out = if is_legacy_zerocopy_pin() {
+            let raw_spec = fs::read_to_string(unit.module()).unwrap();
+            let raw_closure =
+                fs::read_to_string(unit.dir.join("spec-surface.golden.json")).unwrap();
+            let (norm_spec, norm_closure) =
+                normalize_legacy_zerocopy_golden(&raw_spec, &raw_closure);
+            let tmp = std::env::temp_dir()
+                .join(format!("anneal-spec-legacy-pin-{}-{idx}", std::process::id()));
+            fs::create_dir_all(tmp.join("Specs/zerocopy")).unwrap();
+            fs::write(tmp.join(format!("Specs/zerocopy/{}.lean", unit.claim)), norm_spec).unwrap();
+            fs::write(tmp.join("spec-surface.golden.json"), norm_closure).unwrap();
+            let out = check(unit, &tmp);
+            fs::remove_dir_all(&tmp).unwrap();
+            out
+        } else {
+            check(unit, &unit.dir)
+        };
         assert!(out.status.success(), "{}: --check failed; regenerate with --out-dir", unit.claim);
     }
     let tmp = std::env::temp_dir().join(format!("anneal-spec-stale-{}", std::process::id()));

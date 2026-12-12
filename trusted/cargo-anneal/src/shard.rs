@@ -21,13 +21,7 @@ pub const DEFAULT_SHARD_MIN_BODIES: usize = 20;
 pub const DEFAULT_SHARD_MAX_BODIES: usize = 20;
 pub const DEFAULT_SHARD_MAX_AST_NODES: usize = 2_500;
 
-const ID_TREE_PREAMBLE: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
--- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0\n\
--- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT\n\
--- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.\n\
--- This file may not be copied, modified, or distributed except according to\n\
--- those terms.\n\n\
-module\nprelude\npublic import Anneal.SccSharding.BinChunkTree\n\n\
+const ID_TREE_PREAMBLE: &str = "module\nprelude\npublic import Anneal.SccSharding.BinChunkTree\n\n\
 @[expose] public section\n\nnamespace Proof.IdTree\n\n";
 
 fn parse_positive_usize(raw: &str) -> Result<usize, String> {
@@ -889,5 +883,14 @@ mod tests {
         }
         let lex_tree = ByteDecisionTree::build(&tag_collide).unwrap();
         assert!(lex_tree.depth() <= 12, "unexpected depth {}", lex_tree.depth());
+    }
+
+    #[test]
+    fn id_tree_module_omits_copyright_header() {
+        let lean = render_id_tree_module(&["rust-path-v1::a".into(), "rust-path-v1::b".into()])
+            .unwrap();
+        assert!(lean.starts_with("module\nprelude\n"), "{lean}");
+        assert!(!lean.contains("Copyright"), "{lean}");
+        assert!(!lean.contains("The Fuchsia Authors"), "{lean}");
     }
 }

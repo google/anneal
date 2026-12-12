@@ -243,6 +243,9 @@ fn positive_c11_pair_with_maybe_uninit_tail_padding_and_lean_export() {
         &outcome.matched_records,
     )
     .expect("lean emit");
+    assert!(lean.starts_with("module\nprelude\n"));
+    assert!(!lean.contains("Copyright"));
+    assert!(!lean.contains("The Fuchsia Authors"));
     assert!(lean.contains("public import Trusted.CppAst"));
     assert!(lean.contains("public import Anneal.RepAlgebra"));
     assert!(lean.contains("List.foldr"));

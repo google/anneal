@@ -110,20 +110,6 @@ LEAN_COMPILE_FLAGS: tuple[str, ...] = (
     "-Ddebug.skipKernelTC=false",
 )
 
-EXPECTED_LICENSE_HEADER = (
-    "-- Copyright 2026 The Fuchsia Authors\n"
-    "--\n"
-    "-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, "
-    "Version 2.0\n"
-    "-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, "
-    "or the MIT\n"
-    "-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, "
-    "at your option.\n"
-    "-- This file may not be copied, modified, or distributed except "
-    "according to\n"
-    "-- those terms.\n\n"
-)
-
 IMPORT_LINE_RE = re.compile(
     r"^\s*(?:(?:public|meta)\s+)*import\s+(?:all\s+)?([A-Za-z0-9_.]+)",
     re.MULTILINE,
@@ -576,7 +562,6 @@ def render_expected_lean(
     )
     if expected_is_module:
         return (
-            f"{EXPECTED_LICENSE_HEADER}"
             "module\nprelude\n"
             "public import Trusted.MirSemantics\n"
             "public import Captured\n"
@@ -587,7 +572,6 @@ def render_expected_lean(
             "end Expected\n\nend\n"
         )
     return (
-        f"{EXPECTED_LICENSE_HEADER}"
         "prelude\n"
         "import Trusted.MirSemantics\n"
         "import Captured\n"

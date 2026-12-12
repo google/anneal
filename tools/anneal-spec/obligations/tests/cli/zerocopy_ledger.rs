@@ -118,9 +118,35 @@ fn zerocopy_overlapping_units_bind_receipts_to_their_own_contracts() {
 
     // Unit 03's checked-in generated Lean module must hash to the exact
     // `specification_manifest_sha256` that `--spec util/macros.rs` expects.
-    let spec03_lean =
-        fs::read(root.join("proofs/03_macros_unsafe/Specs/zerocopy/zc03_macros_unsafe.lean"))
-            .unwrap();
+    // While `ci/pins/zerocopy-dogfood.json` remains at `491825bcdbd1...`,
+    // strip the legacy Fuchsia header emitted before `anneal-spec-lower`
+    // stopped prepending it; fail closed once the pin advances.
+    let spec03_raw = fs::read_to_string(
+        root.join("proofs/03_macros_unsafe/Specs/zerocopy/zc03_macros_unsafe.lean"),
+    )
+    .unwrap();
+    let pin_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/pins/zerocopy-dogfood.json");
+    let is_legacy_pin = fs::read_to_string(&pin_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v["revision"].as_str().map(str::to_owned))
+        .is_some_and(|rev| rev == "491825bcdbd10e1357c10658819c148da26a9cdd");
+    const LEGACY_FUCHSIA_LEAN_HEADER: &str = "\
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+";
+    let spec03_lean = if is_legacy_pin {
+        spec03_raw.strip_prefix(LEGACY_FUCHSIA_LEAN_HEADER).unwrap_or(&spec03_raw).as_bytes()
+    } else {
+        spec03_raw.as_bytes()
+    };
     let sha256_cmd = |bytes: &[u8]| -> String {
         use std::io::Write as _;
         let mut child = std::process::Command::new("sha256sum")
