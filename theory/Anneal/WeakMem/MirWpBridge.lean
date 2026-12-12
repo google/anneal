@@ -754,6 +754,109 @@ theorem applyLoadViewUpdate_seqCst_vprop {M : Type} {pcm : ResPCM M}
   exact mutex_acquire_transfer (moViewSet th.moCur addr msg.toTs, th.hbClocks.hbCur)
     (msgRelView msg) Inv m hMsg
 
+/-! ### Fail-Closed `SeqCst` Gate (`scGate`) Bridges -/
+
+/-- A successful gated transition is exactly a successful core transition: the
+gate adds no successful transition. -/
+theorem scGate_ok_elim {α : Type} {mixed fenced : Bool}
+    {core demoted : Option (Except FaultKind α)} {x : α}
+    (h : scGate mixed fenced core demoted = some (.ok x)) : core = some (.ok x) := by
+  cases core with
+  | some r =>
+    cases mixed with
+    | false => exact h
+    | true =>
+      cases fenced with
+      | false => exact h
+      | true => nomatch h
+  | none =>
+    cases mixed with
+    | false => nomatch h
+    | true =>
+      cases fenced with
+      | true => nomatch h
+      | false =>
+        cases demoted with
+        | none => nomatch h
+        | some _ => nomatch h
+
+/-- While no non-`SeqCst` atomic access is involved, the gate is the identity
+(all-`SeqCst` programs keep the exact `Op-SC2'` transitions and never fault
+through the gate). -/
+theorem scGate_unmixed_eq {α : Type} (fenced : Bool)
+    (core demoted : Option (Except FaultKind α)) :
+    scGate false fenced core demoted = core := by
+  cases core with
+  | some _ => rfl
+  | none => rfl
+
+/-- Once a non-`SeqCst` atomic access is involved, a rejection that the
+`SeqCst`-demoted transition does not share is never silent: it faults. -/
+theorem scGate_mixed_reject_faults {α : Type} (fenced : Bool)
+    {demoted : Option (Except FaultKind α)} (hDemoted : demoted.isSome = true) :
+    scGate true fenced none demoted = some (.error .unsupported) := by
+  cases fenced with
+  | true => rfl
+  | false =>
+    cases demoted with
+    | none => nomatch hDemoted
+    | some _ => rfl
+
+/-- After a view-raising `SeqCst` fence, every atomic access involving a
+non-`SeqCst` access faults, whatever the core transition returns. -/
+theorem scGate_mixed_fenced_faults {α : Type}
+    (core demoted : Option (Except FaultKind α)) :
+    scGate true true core demoted = some (.error .unsupported) := rfl
+
+theorem applyAtomicLoadGated_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
+    {aid : AllocId} {off sz msgIdx : Nat} {s : ConcurrentState} {th : ConcThreadState}
+    {x : List AllocByte × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicLoadGated tid ord aid off sz msgIdx s th = some (.ok x)) :
+    applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th = some (.ok x) :=
+  scGate_ok_elim h
+
+theorem applyAtomicStoreGated_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
+    {aid : AllocId} {off sz : Nat} {fromTs toTs : DenseTime} {newBytes : List AllocByte}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {x : MemoryState × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicStoreGated tid ord aid off sz fromTs toTs newBytes s th = some (.ok x)) :
+    applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes s th = some (.ok x) :=
+  scGate_ok_elim h
+
+theorem applyAtomicRmwGated_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
+    {aid : AllocId} {off sz msgIdx : Nat} {toTs : DenseTime}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {x : List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicRmwGated tid ord aid off sz msgIdx toTs computeNext s th = some (.ok x)) :
+    applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th = some (.ok x) :=
+  scGate_ok_elim h
+
+theorem applyAtomicCasGated_ok_elim {isWeak : Bool} {tid : ThreadId}
+    {succOrd failOrd : AtomicOrdering} {aid : AllocId} {off sz msgIdx : Nat}
+    {toTs : DenseTime} {spuriousFail : Bool}
+    {bytesMatch : List AllocByte → Except FaultKind Bool} {newBytes : List AllocByte}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {x : Bool × List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicCasGated isWeak tid succOrd failOrd aid off sz msgIdx toTs spuriousFail
+      bytesMatch newBytes s th = some (.ok x)) :
+    applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs spuriousFail
+      bytesMatch newBytes s th = some (.ok x) :=
+  scGate_ok_elim h
+
+/-- A `SeqCst` load that only the `SeqCst` bounds reject (the `Acquire` load of
+the same message is not rejected) faults once any thread has executed a
+non-`SeqCst` atomic access. -/
+theorem applyAtomicLoadGated_mixed_sc_reject_faults {tid : ThreadId}
+    {aid : AllocId} {off sz msgIdx : Nat} {s : ConcurrentState} {th : ConcThreadState}
+    (hMixed : scAnyMixed s.threads = true)
+    (hCore : applyAtomicLoadOrc11 tid .seqCst aid off sz msgIdx s th = none)
+    (hDemoted : (applyAtomicLoadOrc11 tid .acquire aid off sz msgIdx s th).isSome = true) :
+    applyAtomicLoadGated tid .seqCst aid off sz msgIdx s th = some (.error .unsupported) := by
+  dsimp only [applyAtomicLoadGated, scDemoteLoadOrd]
+  rw [hMixed, hCore]
+  exact scGate_mixed_reject_faults _ hDemoted
+
 theorem applyAtomicLoadOrc11_release_ub (tid : ThreadId) (aid : AllocId)
     (off sz msgIdx : Nat) (s : ConcurrentState) (th : ConcThreadState) :
     applyAtomicLoadOrc11 tid .release aid off sz msgIdx s th = some (.error .undefined) := rfl
@@ -945,7 +1048,11 @@ theorem commitAtomicStoreMsg_eq (ord : AtomicOrdering) (aid : AllocId) (off sz :
     let (mem', ex') := appendAtomicMsg aid off sz
       (storeCommittedMsg ord aid off fromTs toTs newBytes sGlobalSc th) mem ex pool
     commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool sGlobalSc th =
-      (mem', ex', { th with moCur := moViewSet th.moCur (aid, off) toTs, sHbCur := sHbCur' }, sGlobalSc') :=
+      (mem', ex',
+       { th with
+         moCur := moViewSet th.moCur (aid, off) toTs, sHbCur := sHbCur'
+         scMixed := th.scMixed || !isSc },
+       sGlobalSc') :=
   rfl
 
 theorem commitAtomicStoreMsg_cur_mono (ord : AtomicOrdering) (aid : AllocId) (off sz : Nat)
@@ -1234,7 +1341,8 @@ theorem commitAtomicRmwMsg_eq (ord : AtomicOrdering) (aid : AllocId) (off sz : N
         sHbCur := sHbCur'
         sHbAcq := moViewJoin th.sHbAcq msg.sRel
         hbClocks := { th.hbClocks with
-          hbCur := hbCurRead, hbFenceAcq := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock } },
+          hbCur := hbCurRead, hbFenceAcq := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock }
+        scMixed := th.scMixed || !isSc },
        sGlobalSc') :=
   rfl
 

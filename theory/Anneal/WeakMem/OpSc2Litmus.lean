@@ -31,8 +31,9 @@ open Anneal.WeakMem.MirWpBridge
 # Kernel-Checked `Op-SC2'` Litmus Gate (`Anneal.WeakMem.OpSc2Litmus`)
 
 Direct operational litmus verification over `Trusted.Concurrency`'s real
-`ORC11` + `Op-SC2'` transitions (`applyAtomicLoadOrc11`,
-`applyAtomicStoreOrc11`, `applyAtomicRmwOrc11`, `applyFenceOrc11`,
+`ORC11` + `Op-SC2'` transitions behind the fail-closed `SeqCst` gate
+(`applyAtomicLoadGated`, `applyAtomicStoreGated`, `applyAtomicRmwGated`,
+`applyFenceOrc11`,
 `applyNaWriteRange`, `applyNaReadRange`, `ConcurrentState`, `ConcThreadState`).
 Zero toy copies, zero `sorry`, zero banned tactics, zero `._unsafe_rec`,
 standard axioms only.
@@ -63,6 +64,27 @@ standard axioms only.
      forbidden.
    - `wrc_rel_acq_forbidden` & `wrc_sc_forbidden`: `WRC` `(1, 1, 0)` forbidden.
    - `lb_rlx_forbidden`: `LB+rlx` out-of-thin-air `(1, 1)` forbidden.
+3. **Fail-closed `SeqCst` gate (`scGate`) canaries:** `Op-SC2'` orders `SeqCst`
+   accesses by execution, which RC11 does not require once `SeqCst` is mixed
+   with other orderings. Section 6 checks that such executions fault instead
+   of being dropped:
+   - `mp_sc_data_rlx_flag_stale_sc_load_faults`: after `r0 = 1`, the stale
+     `R_sc(x)` of the RC11-allowed `(r0 = 1, r1 = 0)` execution
+     (`Rc11DeclarativeCanaries.mp_sc_data_rlx_flag_allows_weak_drf`) is
+     rejected by the core load and faults through `applyAtomicLoadGated`.
+   - `iriw_rlx_writes_sc_reads_stale_sc_load_faults`: the last stale `R_sc(x)`
+     of `IRIW+rlx_writes+sc_reads` `(1, 0, 1, 0)` faults likewise. That
+     outcome is unreachable here (`iriw_rlx_writes_sc_reads_forbidden`), but
+     `Trusted.Correspondence.Rc11Declarative` relates `SeqCst` events on one
+     location through `mo ∪ rb` only, and `R_sc ; rb ; W_rlx ; rf ; R_sc` is
+     not such an edge.
+   - `sb_rlx_sc_fence_raised_view_faults` and
+     `rlx_chain_sc_fence_stale_load_faults`: a `fence(SeqCst)` that raises its
+     thread's view above what the thread itself observed, combined with
+     `Relaxed` accesses, faults at the next atomic access.
+   - `sb_sc_stale_sc_load_rejects_without_fault` and
+     `mp_sc_data_rlx_flag_fresh_allowed`: all-`SeqCst` rejections stay silent
+     and non-rejected mixed paths stay reachable.
 -/
 
 /-! ## 1. `DenseTime`, `List`, and Pool Helpers -/
@@ -398,8 +420,9 @@ for each atomic location `1 .. numLocs` and `numThreads` freshly initialized
     regs := replicateEmptyRegs numThreads }
 
 /-- Single operational litmus step invoking `Trusted.Concurrency`'s real
-`ORC11` + `Op-SC2'` transitions (`applyAtomicLoadOrc11`,
-`applyAtomicStoreOrc11`, `applyAtomicRmwOrc11`, `applyFenceOrc11`). -/
+`ORC11` + `Op-SC2'` transitions behind the fail-closed `SeqCst` gate
+(`applyAtomicLoadGated`, `applyAtomicStoreGated`, `applyAtomicRmwGated`,
+`applyFenceOrc11`). A faulting transition has no successor state. -/
 @[expose] noncomputable def litmusStep (prog : List (List LitmusInstr))
     (s : LitmusState) (tid : ThreadId) (act : ConcThreadAction) : Option LitmusState :=
   match listGet? prog tid, listGet? s.pcs tid, listGet? s.conc.threads tid, listGet? s.regs tid with
@@ -409,7 +432,7 @@ for each atomic location `1 .. numLocs` and `numThreads` freshly initialized
     | some (.load ord aid reg) =>
       match act with
       | .atomicSelect msgIdx _ _ _ =>
-        match applyAtomicLoadOrc11 tid ord aid 0 1 msgIdx s.conc th with
+        match applyAtomicLoadGated tid ord aid 0 1 msgIdx s.conc th with
         | some (.ok ([.init v _], exs', th', g')) =>
           some
             { conc := { s.conc with
@@ -423,7 +446,7 @@ for each atomic location `1 .. numLocs` and `numThreads` freshly initialized
     | some (.store ord aid val) =>
       match act with
       | .atomicSelect _ fromTs toTs _ =>
-        match applyAtomicStoreOrc11 tid ord aid 0 1 fromTs toTs (bVal val) s.conc th with
+        match applyAtomicStoreGated tid ord aid 0 1 fromTs toTs (bVal val) s.conc th with
         | some (.ok (mem', exs', th', g')) =>
           some
             { conc := { s.conc with
@@ -438,7 +461,7 @@ for each atomic location `1 .. numLocs` and `numThreads` freshly initialized
     | some (.rmwSwap ord aid val reg) =>
       match act with
       | .atomicSelect msgIdx _ toTs _ =>
-        match applyAtomicRmwOrc11 tid ord aid 0 1 msgIdx toTs
+        match applyAtomicRmwGated tid ord aid 0 1 msgIdx toTs
             (fun _ => .ok (bVal val)) s.conc th with
         | some (.ok ([.init oldV _], mem', exs', th', g')) =>
           some
@@ -859,11 +882,11 @@ private theorem litmusStep_load_props {prog : List (List LitmusInstr)}
   | stepNormal => nomatch hStep
   | atomicSelect msgIdx _ _ _ =>
     dsimp only at hStep
-    cases hLd : applyAtomicLoadOrc11 tid ord aid 0 1 msgIdx s.conc th with
-    | none => rw [hLd] at hStep; nomatch hStep
+    cases hG : applyAtomicLoadGated tid ord aid 0 1 msgIdx s.conc th with
+    | none => rw [hG] at hStep; nomatch hStep
     | some r =>
       cases r with
-      | error _ => rw [hLd] at hStep; nomatch hStep
+      | error _ => rw [hG] at hStep; nomatch hStep
       | ok tup =>
         cases tup with
         | mk bs rest1 =>
@@ -871,7 +894,8 @@ private theorem litmusStep_load_props {prog : List (List LitmusInstr)}
           | mk exs' rest2 =>
             cases rest2 with
             | mk th' g' =>
-              rw [hLd] at hStep
+              rw [hG] at hStep
+              have hLd := applyAtomicLoadGated_ok_elim hG
               cases bs with
               | nil => nomatch hStep
               | cons b0 restB =>
@@ -1010,11 +1034,11 @@ private theorem litmusStep_store_props {prog : List (List LitmusInstr)}
   | stepNormal => nomatch hStep
   | atomicSelect _ fromTs toTs _ =>
     dsimp only at hStep
-    cases hSt : applyAtomicStoreOrc11 tid ord aid 0 1 fromTs toTs (bVal val) s.conc th with
-    | none => rw [hSt] at hStep; nomatch hStep
+    cases hG : applyAtomicStoreGated tid ord aid 0 1 fromTs toTs (bVal val) s.conc th with
+    | none => rw [hG] at hStep; nomatch hStep
     | some r =>
       cases r with
-      | error _ => rw [hSt] at hStep; nomatch hStep
+      | error _ => rw [hG] at hStep; nomatch hStep
       | ok tup =>
         cases tup with
         | mk mem' rest1 =>
@@ -1022,7 +1046,8 @@ private theorem litmusStep_store_props {prog : List (List LitmusInstr)}
           | mk exs' rest2 =>
             cases rest2 with
             | mk th' g' =>
-              rw [hSt] at hStep; dsimp only at hStep
+              rw [hG] at hStep; dsimp only at hStep
+              have hSt := applyAtomicStoreGated_ok_elim hG
               injection hStep with hEq; subst hEq
               let ⟨_, alloc, ex1, reframed, ex2, pool, ex3,
                 hAlloc, hWr, hPrep, hLt1, hLt2, hDisj, hSc, hCom, hExsEq⟩ :=
@@ -1160,12 +1185,12 @@ private theorem litmusStep_rmw_props {prog : List (List LitmusInstr)}
   | stepNormal => nomatch hStep
   | atomicSelect msgIdx _ toTs _ =>
     dsimp only at hStep
-    cases hRmw : applyAtomicRmwOrc11 tid ord aid 0 1 msgIdx toTs
+    cases hG : applyAtomicRmwGated tid ord aid 0 1 msgIdx toTs
         (fun _ => .ok (bVal val)) s.conc th with
-    | none => rw [hRmw] at hStep; nomatch hStep
+    | none => rw [hG] at hStep; nomatch hStep
     | some r =>
       cases r with
-      | error _ => rw [hRmw] at hStep; nomatch hStep
+      | error _ => rw [hG] at hStep; nomatch hStep
       | ok tup =>
         cases tup with
         | mk oldBs rest1 =>
@@ -1175,7 +1200,8 @@ private theorem litmusStep_rmw_props {prog : List (List LitmusInstr)}
             | mk exs' rest3 =>
               cases rest3 with
               | mk th' g' =>
-                rw [hRmw] at hStep
+                rw [hG] at hStep
+                have hRmw := applyAtomicRmwGated_ok_elim hG
                 cases oldBs with
                 | nil => nomatch hStep
                 | cons b0 restB =>
@@ -3428,6 +3454,136 @@ theorem lb_rlx_forbidden :
             · intro ⟨a, b⟩; rw [getReg_same_regs hRegs'] at a b; exact hNoBoth ⟨a, b⟩
           | succ _ => dsimp only [listGet?] at hInstr; nomatch hInstr
       | succ _ => dsimp only [progLbRlx, listGet?] at hProg; nomatch hProg
+
+/-! ## 6. Fail-Closed `SeqCst` Gate Canaries (`scGate`) -/
+
+/-- `MP+sc_data+rlx_flag` (`x = y = 0`):
+- `T0`: `W_sc(x, 1); W_rlx(y, 1)`
+- `T1`: `r0 = R_rlx(y); r1 = R_sc(x)`
+
+RC11 allows `(r0 = 1, r1 = 0)`: the `Relaxed` `rf` edge on `y` creates no `hb`
+or `psc` edge from `W_sc(x)` to `R_sc(x)`
+(`Rc11DeclarativeCanaries.mp_sc_data_rlx_flag_allows_weak_drf`). `Op-SC2'`
+orders `SeqCst` accesses
+by execution, and `r0 = 1` forces `W_sc(x)` to execute before `R_sc(x)`, so the
+core load rejects the stale message. The gated load must fault rather than
+drop the execution. -/
+@[expose] def progMpScDataRlxFlag : List (List LitmusInstr) :=
+  [ [.store .seqCst locX 1, .store .relaxed locY 1],
+    [.load .relaxed locY 0, .load .seqCst locX 1] ]
+
+/-- `T0` runs to completion, then `T1` reads `y = 1`. -/
+@[expose] noncomputable def traceMpScDataRlxFlagPrefix : List (ThreadId × ConcThreadAction) :=
+  [ (0, .atomicSelect 0 tInit tStep1 false),
+    (0, .atomicSelect 0 tInit tStep1 false),
+    (1, .atomicSelect 1 .bot .bot false) ]
+
+/-- `traceMpScDataRlxFlagPrefix` followed by `T1` reading the fresh `x = 1`. -/
+@[expose] noncomputable def traceMpScDataRlxFlagFresh : List (ThreadId × ConcThreadAction) :=
+  [ (0, .atomicSelect 0 tInit tStep1 false),
+    (0, .atomicSelect 0 tInit tStep1 false),
+    (1, .atomicSelect 1 .bot .bot false),
+    (1, .atomicSelect 1 .bot .bot false) ]
+
+/-- After `r0 = 1`, selecting the stale `x = 0` message for `R_sc(x)` is
+rejected by the core load (`none`) and faults through the gated load
+(`.error .unsupported`): the RC11-allowed `(r0 = 1, r1 = 0)` execution is
+never dropped silently. -/
+theorem mp_sc_data_rlx_flag_stale_sc_load_faults :
+    ∃ s th, LitmusReaches progMpScDataRlxFlag (initLitmusState 2 2) s ∧
+      getReg s 1 0 = some 1 ∧
+      listGet? s.conc.threads 1 = some th ∧
+      applyAtomicLoadOrc11 1 .seqCst locX 0 1 0 s.conc th = none ∧
+      applyAtomicLoadGated 1 .seqCst locX 0 1 0 s.conc th = some (.error .unsupported) := by
+  refine ⟨_, _, litmusReaches_of_runTrace traceMpScDataRlxFlagPrefix rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The gate does not disturb the non-rejected path: `(r0 = 1, r1 = 1)` stays
+reachable. -/
+theorem mp_sc_data_rlx_flag_fresh_allowed :
+    ∃ s, LitmusReaches progMpScDataRlxFlag (initLitmusState 2 2) s ∧
+      getReg s 1 0 = some 1 ∧ getReg s 1 1 = some 1 := by
+  refine ⟨_, litmusReaches_of_runTrace traceMpScDataRlxFlagFresh rfl, rfl, rfl⟩
+
+/-- `IRIW+rlx_writes+sc_reads` prefix: both `Relaxed` stores, `T2` reads
+`x = 1, y = 0`, and `T3` reads `y = 1`. -/
+@[expose] noncomputable def traceIriwRlxWritesScReadsPrefix :
+    List (ThreadId × ConcThreadAction) :=
+  [ (0, .atomicSelect 0 tInit tStep1 false),
+    (1, .atomicSelect 0 tInit tStep1 false),
+    (2, .atomicSelect 1 .bot .bot false),
+    (2, .atomicSelect 0 .bot .bot false),
+    (3, .atomicSelect 1 .bot .bot false) ]
+
+/-- The last stale `R_sc(x)` of `IRIW+rlx_writes+sc_reads` `(1, 0, 1, 0)` is
+rejected by the core load and faults through the gated load. -/
+theorem iriw_rlx_writes_sc_reads_stale_sc_load_faults :
+    ∃ s th, LitmusReaches (progIriw .relaxed) (initLitmusState 4 2) s ∧
+      getReg s 2 0 = some 1 ∧ getReg s 2 1 = some 0 ∧ getReg s 3 0 = some 1 ∧
+      listGet? s.conc.threads 3 = some th ∧
+      applyAtomicLoadOrc11 3 .seqCst locX 0 1 0 s.conc th = none ∧
+      applyAtomicLoadGated 3 .seqCst locX 0 1 0 s.conc th = some (.error .unsupported) := by
+  refine ⟨_, _, litmusReaches_of_runTrace traceIriwRlxWritesScReadsPrefix rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- All-`SeqCst` contrast: in `SB+sc`, after both stores, the stale `R_sc(y)`
+is rejected without a fault. Execution order is a valid `SeqCst` order for
+all-`SeqCst` programs, so the gate stays the identity. -/
+theorem sb_sc_stale_sc_load_rejects_without_fault :
+    ∃ s th, LitmusReaches progSbSc (initLitmusState 2 2) s ∧
+      listGet? s.conc.threads 0 = some th ∧
+      applyAtomicLoadGated 0 .seqCst locY 0 1 0 s.conc th = none := by
+  refine ⟨_, _, litmusReaches_of_runTrace
+    [(0, .atomicSelect 0 tInit tStep1 false), (1, .atomicSelect 0 tInit tStep1 false)] rfl,
+    rfl, rfl⟩
+
+/-- `SB+rlx+sc_fence`:
+- `T0`: `W_rlx(x, 1); fence(SeqCst); r0 = R_rlx(y)`
+- `T1`: `W_rlx(y, 1); fence(SeqCst); r1 = R_rlx(x)` -/
+@[expose] def progSbRlxScFence : List (List LitmusInstr) :=
+  [ [.store .relaxed locX 1, .fence .seqCst, .load .relaxed locY 0],
+    [.store .relaxed locY 1, .fence .seqCst, .load .relaxed locX 0] ]
+
+/-- `T1`'s `fence(SeqCst)` runs after `T0`'s and joins `sGlobalSc` (`x -> 1`)
+into a view that did not contain it. With `Relaxed` accesses present, that
+raised view may reject loads RC11 allows in another `SeqCst` order, so every
+later atomic access faults, whichever message it selects. -/
+theorem sb_rlx_sc_fence_raised_view_faults :
+    ∃ s th, LitmusReaches progSbRlxScFence (initLitmusState 2 2) s ∧
+      listGet? s.conc.threads 1 = some th ∧
+      th.scFenced = true ∧
+      applyAtomicLoadGated 1 .relaxed locX 0 1 0 s.conc th = some (.error .unsupported) ∧
+      applyAtomicLoadGated 1 .relaxed locX 0 1 1 s.conc th = some (.error .unsupported) := by
+  refine ⟨_, _, litmusReaches_of_runTrace
+    [(0, .atomicSelect 0 tInit tStep1 false), (0, .stepNormal),
+     (1, .atomicSelect 0 tInit tStep1 false), (1, .stepNormal)] rfl,
+    rfl, rfl, rfl, rfl⟩
+
+/-- `WRC+rlx+sc_fence` chain (all accesses `Relaxed`):
+- `T0`: `W(z, 1); fence(SeqCst); W(x, 1)`
+- `T1`: `a = R(x); W(y, 1)`
+- `T2`: `b = R(y); fence(SeqCst); c = R(z)` -/
+@[expose] def progRlxChainScFence : List (List LitmusInstr) :=
+  [ [.store .relaxed locZ 1, .fence .seqCst, .store .relaxed locX 1],
+    [.load .relaxed locX 0, .store .relaxed locY 1],
+    [.load .relaxed locY 0, .fence .seqCst, .load .relaxed locZ 1] ]
+
+/-- `a = 1, b = 1` forces `T2`'s `fence(SeqCst)` to execute after `T0`'s, and
+the fence then raises `T2`'s view past `z = 0`: the core load rejects the
+stale `z = 0` message through the ordinary coherence check. No `psc` path
+leads from `T0`'s fence to `T2`'s (`hb ; eco ; hb ; eco ; hb` is not a
+`psc_f` edge), so RC11 does not require that order; the gated load faults. -/
+theorem rlx_chain_sc_fence_stale_load_faults :
+    ∃ s th, LitmusReaches progRlxChainScFence (initLitmusState 3 3) s ∧
+      getReg s 1 0 = some 1 ∧ getReg s 2 0 = some 1 ∧
+      listGet? s.conc.threads 2 = some th ∧
+      applyAtomicLoadOrc11 2 .relaxed locZ 0 1 0 s.conc th = none ∧
+      applyAtomicLoadGated 2 .relaxed locZ 0 1 0 s.conc th = some (.error .unsupported) := by
+  refine ⟨_, _, litmusReaches_of_runTrace
+    [(0, .atomicSelect 0 tInit tStep1 false), (0, .stepNormal),
+     (0, .atomicSelect 0 tInit tStep1 false),
+     (1, .atomicSelect 1 .bot .bot false), (1, .atomicSelect 0 tInit tStep1 false),
+     (2, .atomicSelect 1 .bot .bot false), (2, .stepNormal)] rfl,
+    rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.OpSc2Litmus
 

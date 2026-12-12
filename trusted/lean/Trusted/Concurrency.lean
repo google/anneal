@@ -41,6 +41,11 @@ Standalone Ring-0 operational weak-memory foundation (Wave 1, Layer 1
 - Core `ConcurrentState` and `ORC11` + `Op-SC2'` fence/load/store/RMW/CAS
   transitions plus fail-closed stuck-thread step and reachability predicates
   (`ConcStepCore`, `ConcReachesCore`, `ConcAllFinished`).
+- Fail-closed `SeqCst` gate (`scGate`, `applyAtomic{Load,Store,Rmw,Cas}Gated`):
+  `Op-SC2'` is exact while every atomic access is `SeqCst`; once `SeqCst` is
+  mixed with other orderings, a rejection that may stem from tying the
+  `SeqCst` order to execution order faults (`.unsupported`) instead of
+  silently dropping an RC11-consistent execution.
 
 Pure tactic-free kernel definitions: zero `by`, zero `termination_by`, zero
 `partial`, zero `sorry`, zero `._unsafe_rec`, and zero `Anneal.*`/`Miri.*`
@@ -447,7 +452,12 @@ inductive ConcThreadStatus where
   | active
   | finished (out : TerminalOut)
 
-/-- Per-thread machine state in `ConcurrentState`. -/
+/-- Per-thread machine state in `ConcurrentState`.
+
+`scMixed` and `scFenced` are monotone fail-closed `SeqCst` gate flags (see
+`scGate`): `scMixed` records that this thread executed a non-`SeqCst` atomic
+access, and `scFenced` records that it executed a `SeqCst` fence whose
+`sGlobalSc` join exceeded its own `moCur ⊔ moAcq` view. -/
 structure ConcThreadState where
   tid : ThreadId
   frames : List FrameState
@@ -459,6 +469,8 @@ structure ConcThreadState where
   sHbRel : MoView
   hbClocks : ThreadClockSet
   status : ConcThreadStatus
+  scMixed : Bool
+  scFenced : Bool
 
 /-- Core multi-thread weak-memory state combining Profile v2 `MemoryState`
 with per-allocation `ORC11` race/pool metadata, per-thread views/clocks, and
@@ -487,7 +499,8 @@ noncomputable def initConcThreadState (tid : ThreadId)
     (frames : List FrameState) : ConcThreadState :=
   { tid := tid, frames := frames, moCur := [], moAcq := [], moRel := []
     sHbCur := [], sHbAcq := [], sHbRel := []
-    hbClocks := initThreadClockSet tid, status := .active }
+    hbClocks := initThreadClockSet tid, status := .active
+    scMixed := false, scFenced := false }
 
 noncomputable def initConcThreadsAux : Nat → List (List FrameState) → List ConcThreadState
   | _, [] => []
@@ -510,7 +523,8 @@ noncomputable def lookupLiveAllocRange (m : MemoryState) (aid : AllocId)
 
 /-- Core `ORC11` + `Op-SC2'` hardware fence (`core::sync::atomic::fence`):
 rejects `.relaxed` (`.undefined`) and updates `mo`/`sHb`/`hb` views plus
-`sGlobalSc` on `.seqCst`. -/
+`sGlobalSc` on `.seqCst`. A `.seqCst` fence whose `sGlobalSc` join exceeds the
+thread's own `moCur ⊔ moAcq` view sets `scFenced` (see `scGate`). -/
 noncomputable def applyFenceOrc11 (ord : AtomicOrdering) (sGlobalSc : MoView)
     (th : ConcThreadState) : Except FaultKind (ConcThreadState × MoView) :=
   match ord with
@@ -544,7 +558,8 @@ noncomputable def applyFenceOrc11 (ord : AtomicOrdering) (sGlobalSc : MoView)
     .ok ({ th with
       moCur := g', moRel := g'
       sHbCur := sc, sHbRel := sc
-      hbClocks := { th.hbClocks with hbCur := hc, hbFenceRel := hc } },
+      hbClocks := { th.hbClocks with hbCur := hc, hbFenceRel := hc }
+      scFenced := th.scFenced || !moViewLe sGlobalSc mc },
       g')
 
 /-- Core `ORC11` + `Op-SC2'` compiler fence: validates ordering, no
@@ -581,7 +596,8 @@ noncomputable def applyLoadViewUpdate (ord : AtomicOrdering) (addr : AllocAddr)
   ({ th with
      moCur := moCur', moAcq := moAcq'
      sHbCur := sHbCur', sHbAcq := sHbAcq'
-     hbClocks := { th.hbClocks with hbCur := hbCur', hbFenceAcq := hbAcq' } },
+     hbClocks := { th.hbClocks with hbCur := hbCur', hbFenceAcq := hbAcq' }
+     scMixed := th.scMixed || !isSc },
    sGlobalSc')
 
 /-- Append `newMsg` to `pool`, sync flat bytes if MO max, bump high-water. -/
@@ -618,7 +634,9 @@ noncomputable def commitAtomicStoreMsg (ord : AtomicOrdering) (aid : AllocId)
     { fromTs := fromTs, toTs := toTs, bytes := newBytes
       relMoView := pubMo, relHbClock := pubHb, sRel := pubSRel }
   let (mem', ex') := appendAtomicMsg aid off sz newMsg mem ex pool
-  (mem', ex', { th with moCur := moCur', sHbCur := sHbCur' }, sGlobalSc')
+  (mem', ex',
+   { th with moCur := moCur', sHbCur := sHbCur', scMixed := th.scMixed || !isSc },
+   sGlobalSc')
 
 /-- Commit an `ORC11` + `Op-SC2'` atomic RMW extending `msg` at
 `(msg.toTs, toTs]` with `P0982R1` release-sequence preservation. -/
@@ -654,7 +672,8 @@ noncomputable def commitAtomicRmwMsg (ord : AtomicOrdering) (aid : AllocId)
    { th with
      moCur := moCur', moAcq := moAcq'
      sHbCur := sHbCur', sHbAcq := sHbAcq'
-     hbClocks := { th.hbClocks with hbCur := hbCurRead, hbFenceAcq := hbAcq' } },
+     hbClocks := { th.hbClocks with hbCur := hbCurRead, hbFenceAcq := hbAcq' }
+     scMixed := th.scMixed || !isSc },
    sGlobalSc')
 
 /-- Core `ORC11` + `Op-SC2'` atomic load on `[aid, off .. off + sz)` selecting
@@ -811,6 +830,150 @@ noncomputable def applyAtomicCasOrc11 (isWeak : Bool) (tid : ThreadId)
                 some (.ok (false, msg.bytes, s.mem,
                   setExtra s.concExtras (bumpHighWaterRange ex2r off sz msg.toTs),
                   th', sGlobalSc'))
+
+/-! ### Fail-Closed `SeqCst` Gate (`scGate`)
+
+`Op-SC2'` realizes the `SeqCst` total order `S` as the machine's own execution
+order (`sGlobalSc`). RC11 only requires `S` to extend `psc`, while execution
+order must also extend `po ∪ rf`. For race-free executions whose atomic
+accesses are all `SeqCst`, the two orders can be chosen equal (argument
+below) and `Op-SC2'` is exact. Once a non-`SeqCst` atomic access
+exists, `po ∪ rf ∪ psc` can be cyclic while `psc` is acyclic, and then some
+RC11-consistent executions have no execution order in which every `SeqCst`
+bound passes. Example (`x = y = 0`):
+`T0: x.store(1, SeqCst); y.store(1, Relaxed)` and
+`T1: r0 = y.load(Relaxed); r1 = x.load(SeqCst)` may end with
+`r0 = 1, r1 = 0` under RC11, yet the core transitions reject the stale
+`SeqCst` load.
+
+The gated entry points below (`applyAtomic{Load,Store,Rmw,Cas}Gated`) never
+drop such an execution silently. They report `.error .unsupported` whenever a
+core rejection may come from the execution-order tie rather than from RC11
+coherence:
+
+1. *Mixed `SeqCst` rejection.* Some thread has executed a non-`SeqCst` atomic
+   access (`scAnyMixed`), the core transition rejects, and the same
+   transition with `SeqCst` demoted to `Acquire`/`Release`/`AcqRel` is not
+   rejected. Only a `SeqCst` bound separates the two.
+2. *Mixed view-raising `SeqCst` fence.* A `SeqCst` fence has raised a thread's
+   `moCur` above its own `moCur ⊔ moAcq` view (`scAnyFenced`), and a
+   non-`SeqCst` atomic access has executed or is being attempted. The raised
+   view then rejects through the ordinary coherence checks, which the core
+   transitions cannot tell apart from RC11 coherence, so every atomic access
+   faults.
+
+Why no RC11-consistent execution is dropped (informal; not kernel-checked,
+and relative to the `ORC11` machine realizing every race-free execution once
+`SeqCst` is demoted): in a race-free execution whose atomic accesses are all
+`SeqCst`, every `po ∪ rf` path between `SeqCst` events is a `psc` path, and
+every `SeqCst` bound the machine checks follows a `psc` path, so running the
+events in a `po ∪ rf ∪ psc` order rejects nothing. For a mixed execution, run
+first, in such an order, the events that do not depend through `po ∪ rf` on a
+non-`SeqCst` atomic access; they form an all-`SeqCst` execution. Every
+remaining event runs after a non-`SeqCst` access. From then on a thread's
+coherence views equal the demoted machine's views unless a `SeqCst` fence
+raised one, so a rejection is either a `SeqCst` bound (rule 1) or follows a
+view-raising fence (rule 2), and both fault.
+
+While every executed atomic access is `SeqCst` the gate is the identity, so
+all-`SeqCst` programs keep the exact `Op-SC2'` behavior and never fault here.
+The gate never adds a successful transition. It is deliberately coarse: mixed
+programs fault on executions that a machine tracking `psc` itself would
+accept or reject precisely. -/
+
+/-- Whether any thread has executed a non-`SeqCst` atomic access. -/
+noncomputable def scAnyMixed (threads : List ConcThreadState) : Bool :=
+  threads.any (fun t => t.scMixed)
+
+/-- Whether any thread has executed a view-raising `SeqCst` fence. -/
+noncomputable def scAnyFenced (threads : List ConcThreadState) : Bool :=
+  threads.any (fun t => t.scFenced)
+
+/-- Load ordering with `SeqCst` demoted to its `ORC11` strength (`Acquire`). -/
+noncomputable def scDemoteLoadOrd : AtomicOrdering → AtomicOrdering
+  | .relaxed => .relaxed
+  | .release => .release
+  | .acquire => .acquire
+  | .acqRel => .acqRel
+  | .seqCst => .acquire
+
+/-- Store ordering with `SeqCst` demoted to its `ORC11` strength (`Release`). -/
+noncomputable def scDemoteStoreOrd : AtomicOrdering → AtomicOrdering
+  | .relaxed => .relaxed
+  | .release => .release
+  | .acquire => .acquire
+  | .acqRel => .acqRel
+  | .seqCst => .release
+
+/-- RMW ordering with `SeqCst` demoted to its `ORC11` strength (`AcqRel`). -/
+noncomputable def scDemoteRmwOrd : AtomicOrdering → AtomicOrdering
+  | .relaxed => .relaxed
+  | .release => .release
+  | .acquire => .acquire
+  | .acqRel => .acqRel
+  | .seqCst => .acqRel
+
+/-- Fail-closed `SeqCst` gate over a `core` transition result and the result
+`demoted` of the same transition with `SeqCst` demoted. -/
+noncomputable def scGate {α : Type} (mixed fenced : Bool)
+    (core demoted : Option (Except FaultKind α)) : Option (Except FaultKind α) :=
+  if mixed && fenced then some (.error .unsupported)
+  else match core with
+    | some r => some r
+    | none => if mixed && demoted.isSome then some (.error .unsupported) else none
+
+/-- Fail-closed `SeqCst`-gated atomic load (`scGate` over
+`applyAtomicLoadOrc11`). -/
+noncomputable def applyAtomicLoadGated (tid : ThreadId) (ord : AtomicOrdering)
+    (aid : AllocId) (off sz msgIdx : Nat) (s : ConcurrentState)
+    (th : ConcThreadState) :
+    Option (Except FaultKind (List AllocByte × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate (scAnyMixed s.threads || th.scMixed || !AtomicOrdering.beq ord .seqCst)
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th)
+    (applyAtomicLoadOrc11 tid (scDemoteLoadOrd ord) aid off sz msgIdx s th)
+
+/-- Fail-closed `SeqCst`-gated atomic store (`scGate` over
+`applyAtomicStoreOrc11`). -/
+noncomputable def applyAtomicStoreGated (tid : ThreadId) (ord : AtomicOrdering)
+    (aid : AllocId) (off sz : Nat) (fromTs toTs : DenseTime)
+    (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState) :
+    Option (Except FaultKind (MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate (scAnyMixed s.threads || th.scMixed || !AtomicOrdering.beq ord .seqCst)
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes s th)
+    (applyAtomicStoreOrc11 tid (scDemoteStoreOrd ord) aid off sz fromTs toTs newBytes s th)
+
+/-- Fail-closed `SeqCst`-gated atomic RMW (`scGate` over
+`applyAtomicRmwOrc11`). -/
+noncomputable def applyAtomicRmwGated (tid : ThreadId) (ord : AtomicOrdering)
+    (aid : AllocId) (off sz msgIdx : Nat) (toTs : DenseTime)
+    (computeNext : List AllocByte → Except FaultKind (List AllocByte))
+    (s : ConcurrentState) (th : ConcThreadState) :
+    Option (Except FaultKind
+      (List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate (scAnyMixed s.threads || th.scMixed || !AtomicOrdering.beq ord .seqCst)
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th)
+    (applyAtomicRmwOrc11 tid (scDemoteRmwOrd ord) aid off sz msgIdx toTs computeNext s th)
+
+/-- Fail-closed `SeqCst`-gated atomic compare-exchange (`scGate` over
+`applyAtomicCasOrc11`). -/
+noncomputable def applyAtomicCasGated (isWeak : Bool) (tid : ThreadId)
+    (succOrd failOrd : AtomicOrdering) (aid : AllocId) (off sz msgIdx : Nat)
+    (toTs : DenseTime) (spuriousFail : Bool)
+    (bytesMatch : List AllocByte → Except FaultKind Bool)
+    (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState) :
+    Option (Except FaultKind
+      (Bool × List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate
+    (scAnyMixed s.threads || th.scMixed ||
+      !(AtomicOrdering.beq succOrd .seqCst && AtomicOrdering.beq failOrd .seqCst))
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs spuriousFail
+      bytesMatch newBytes s th)
+    (applyAtomicCasOrc11 isWeak tid (scDemoteRmwOrd succOrd) (scDemoteLoadOrd failOrd)
+      aid off sz msgIdx toTs spuriousFail bytesMatch newBytes s th)
 
 /-! ## 5. Fail-Closed Core Scheduler Step & Reachability Relations -/
 
@@ -1382,7 +1545,7 @@ noncomputable def finishAtomicConcStepV2 (tid : ThreadId) (body : Body)
           sGlobalSc := sGlobalScPost }
 
 /-- Execute one atomic fetch-RMW (`fetch_{add,sub,and,or,xor,max,min}`) step
-via `applyAtomicRmwOrc11` (supporting all `ORC11` + `Op-SC2'` orderings). -/
+via `applyAtomicRmwGated` (supporting all `ORC11` + `Op-SC2'` orderings). -/
 noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
     (tid : ThreadId) (body : Body) (frame : FrameState) (s : ConcurrentState)
     (th : ConcThreadState) (act : ConcThreadAction) (locals1 : List LocalSlot)
@@ -1417,7 +1580,7 @@ noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
                 encodeValV2 profileV2TargetEndian inner (.scalar nextSv)
             | .ok (some _) => .error .undefined
           let s1 := { s with mem := mem1 }
-          match applyAtomicRmwOrc11 tid ord aid p.offsetBytes.toNat lay.size
+          match applyAtomicRmwGated tid ord aid p.offsetBytes.toNat lay.size
               msgIdx toTs computeNext s1 th with
           | none => none
           | some (.error k) => some (.fault k)
@@ -1434,7 +1597,7 @@ noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
 /-- Execute one synchronizing `CoreCallOp` (`atomicLoad`, `atomicStore`,
 `atomicSwap`, `atomicCompareExchange`, `atomicCompareExchangeWeak`,
 `atomicFetch*`, `atomicFence`, `atomicCompilerFence`) via `ORC11` + `Op-SC2'`
-primitives (including `Ordering::SeqCst`). -/
+primitives (including `Ordering::SeqCst`) behind the fail-closed `scGate`. -/
 noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
     (frame : FrameState) (s : ConcurrentState) (th : ConcThreadState)
     (act : ConcThreadAction) (op : CoreCallOp) (args : List Operand)
@@ -1487,7 +1650,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         | .ok (), some aid, some lay =>
           match act with
           | .atomicSelect msgIdx _ _ _ =>
-            match applyAtomicLoadOrc11 tid ord aid p.offsetBytes.toNat
+            match applyAtomicLoadGated tid ord aid p.offsetBytes.toNat
                 lay.size msgIdx s1 th with
             | none => none
             | some (.error k) => some (.fault k)
@@ -1516,7 +1679,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         | .ok (), some aid, some lay, .ok newBytes =>
           match act with
           | .atomicSelect _ fromTs toTs _ =>
-            match applyAtomicStoreOrc11 tid ord aid p.offsetBytes.toNat
+            match applyAtomicStoreGated tid ord aid p.offsetBytes.toNat
                 lay.size fromTs toTs newBytes s1 th with
             | none => none
             | some (.error k) => some (.fault k)
@@ -1541,7 +1704,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         | .ok (), some aid, some lay, .ok newBytes =>
           match act with
           | .atomicSelect msgIdx _ toTs _ =>
-            match applyAtomicRmwOrc11 tid ord aid p.offsetBytes.toNat lay.size
+            match applyAtomicRmwGated tid ord aid p.offsetBytes.toNat lay.size
                 msgIdx toTs (fun _ => .ok newBytes) s1 th with
             | none => none
             | some (.error k) => some (.fault k)
@@ -1587,7 +1750,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
                 match atomicValsEqual curVal expVal with
                 | none => .error .unsupported
                 | some matched => .ok matched
-            match applyAtomicCasOrc11 isWeak tid succOrd failOrd aid
+            match applyAtomicCasGated isWeak tid succOrd failOrd aid
                 p.offsetBytes.toNat lay.size msgIdx toTs spuriousFail
                 bytesMatch newBytes s1 th with
             | none => none
