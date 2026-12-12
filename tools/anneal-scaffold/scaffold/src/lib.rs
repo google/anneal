@@ -362,6 +362,7 @@ const TERMINATOR_EDGES: &[(&str, &[(&str, Edge)])] = &[
     ("call_via", &[("target", Edge::OptionalBlock)]),
     ("vtable_call", &[("target", Edge::OptionalBlock)]),
     ("call_indirect", &[("target", Edge::OptionalBlock)]),
+    ("os_sync", &[("target", Edge::OptionalBlock)]),
     ("drop", &[("target", Edge::Block)]),
     ("ret", &[]),
     ("unreachable", &[]),

@@ -2570,6 +2570,10 @@ def inspectStrictPreAction (prog : Program) (extCallees : List String) (st : Sta
             -- function pointer, which the call-event bookkeeping does not model.
             | .callIndirect _ _ _ _ _ _ =>
               .unsupportedTerminator "callIndirect unsupported in StrictVerbatim"
+            -- Fail closed: `osSync` requires the concurrent futex machine, which
+            -- the sequential StrictVerbatim runner does not model.
+            | .osSync _ _ _ _ _ =>
+              .unsupportedTerminator "osSync unsupported in StrictVerbatim"
             | .return_ =>
               if callers.isEmpty then
                 .none
@@ -3242,6 +3246,12 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
           | .callIndirect _ _ _ _ _ _ =>
             finishJson "fault_unsupported" "null"
               "callIndirect unsupported in CompositionalITree"
+              origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+          -- Fail closed: `osSync` requires the concurrent futex machine, which
+          -- the sequential CompositionalITree runner does not model.
+          | .osSync _ _ _ _ _ =>
+            finishJson "fault_unsupported" "null"
+              "osSync unsupported in CompositionalITree"
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
 
 end
