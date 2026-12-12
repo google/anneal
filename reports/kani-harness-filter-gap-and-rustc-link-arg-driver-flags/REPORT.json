@@ -1,0 +1,26 @@
+{
+  "topics": [
+    "verification/certificate-contracts",
+    "verification/anti-vacuity",
+    "rustc",
+    "rustc/linking",
+    "security/isolation"
+  ],
+  "subjects": [
+    {
+      "name": "Kani Rust Verifier (cargo-kani 0.67.0)",
+      "identity": {
+        "version": "0.67.0",
+        "sha256": "5cfeb6fc8ab0130f354fe66985489a32f6fb524289cb42dc8668cebc8c8429e3"
+      }
+    },
+    {
+      "name": "rustc (1.102.0-nightly)",
+      "identity": {
+        "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)",
+        "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
