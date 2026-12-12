@@ -3085,4 +3085,257 @@ theorem same_thread_write_breaks_rs :
     | inl hp => exact rank_pairs_lt (fun x => x) rfl hp
     | inr hr => exact rank_pairs_lt (fun x => x) rfl hr
 
+/-! ## Section 10: `SeqCst` Mixed With `Relaxed` (MP With `SeqCst` Data and
+`Relaxed` Flag) -/
+
+/-- MP with `SeqCst` data and `Relaxed` flag, weak outcome
+`r_flag = 1, r_data = 0`:
+- `0`: `init(x, 0)`, `1`: `init(y, 0)`
+- T1: `2`: `write(x, 1, seqCst)` `-po->` `3`: `write(y, 1, relaxed)`
+- T2: `4`: `read(y, 1, relaxed)` (`rf 3 4`) `-po->` `5`: `read(x, 0, seqCst)`
+  (`rf 0 5`).
+
+`g.sc` orders the stale read before the write (`sc 5 2`). -/
+def mpScDataRlxFlagEvents : List Event := [
+  ⟨0, none, .init locX 0⟩,
+  ⟨1, none, .init locY 0⟩,
+  ⟨2, some 1, .write locX 1 .seqCst⟩,
+  ⟨3, some 1, .write locY 1 .relaxed⟩,
+  ⟨4, some 2, .read locY 1 .relaxed⟩,
+  ⟨5, some 2, .read locX 0 .seqCst⟩
+]
+
+def mpScRlxPoPs : List (EventId × EventId) := [(2, 3), (4, 5)]
+def mpScRlxRfPs : List (EventId × EventId) := [(3, 4), (0, 5)]
+def mpScRlxMoPs : List (EventId × EventId) := [(0, 2), (1, 3)]
+def mpScRlxScPs : List (EventId × EventId) := [(5, 2)]
+
+def mpScDataRlxFlagGraph : ExecGraph := {
+  events := mpScDataRlxFlagEvents
+  po := relOfPairs mpScRlxPoPs
+  rf := relOfPairs mpScRlxRfPs
+  mo := relOfPairs mpScRlxMoPs
+  sc := relOfPairs mpScRlxScPs
+  futexSw := relOfPairs []
+}
+
+/-- `eco` rank: `rb 5 2` places the stale read before the `SeqCst` write. -/
+private def mpScRlxEcoRank : EventId → Nat
+  | 0 => 0
+  | 1 => 0
+  | 5 => 1
+  | 3 => 1
+  | 2 => 2
+  | 4 => 2
+  | _ => 3
+
+/-- `scb` rank: `po 4 5`, `rb 5 2`, and `po 2 3` all ascend. -/
+private def mpScRlxScbRank : EventId → Nat
+  | 0 => 0
+  | 1 => 0
+  | 4 => 0
+  | 5 => 1
+  | 2 => 2
+  | 3 => 3
+  | _ => 4
+
+/-- **`SeqCst` data with `Relaxed` flag admits the weak outcome:** the
+`Relaxed` `rf 3 4` edge is not `sw`, so there is no `hb` and no `psc` edge
+from the `SeqCst` write `2` to the `SeqCst` read `5`. The only `psc` edge
+between them is `rb 5 2`, and `r_flag = 1, r_data = 0` is `Rc11Consistent`
+and `DataRaceFree` with `sc 5 2`. An operational model that orders `SeqCst`
+events by execution cannot produce this execution, because `po ∪ rf` forces
+`2` to execute before `5`. -/
+theorem mp_sc_data_rlx_flag_allows_weak_drf :
+    Rc11Consistent mpScDataRlxFlagGraph ∧
+    DataRaceFree mpScDataRlxFlagGraph ∧
+    mpScDataRlxFlagGraph.sc 5 2 ∧
+    ¬ hb mpScDataRlxFlagGraph 2 5 := by
+  have hwf : WellFormedExec mpScDataRlxFlagGraph :=
+    wfExec_of_boolCheck mpScDataRlxFlagEvents mpScRlxPoPs mpScRlxRfPs
+      mpScRlxMoPs mpScRlxScPs [] rfl
+  have hnoFence : ∀ a, ¬ isFence mpScDataRlxFlagGraph a := by
+    intro a hf
+    cases hf with
+    | intro ev h =>
+      have hc : listAll (fun e => !e.label.isFence) mpScDataRlxFlagEvents = true := rfl
+      have h1 := listAll_findEvent hc h.1
+      rw [h.2] at h1; exact Bool.noConfusion h1
+  have hnoRmw : ∀ a, ¬ isRmw mpScDataRlxFlagGraph a := no_rmw_of_bool rfl
+  have hnoSw : ∀ a b, ¬ sw mpScDataRlxFlagGraph a b := by
+    intro a b hsw
+    cases hsw with
+    | inr hf => exact Bool.noConfusion hf
+    | inl hat =>
+      cases hat with
+      | intro w0 hat =>
+        cases hat with
+        | intro w hat =>
+          cases hat with
+          | intro r hat =>
+            have ha_eq : w0 = a := by
+              cases hat.1.2 with
+              | inl h1 => exact h1.2
+              | inr h2 => exact False.elim (hnoFence a h2.1)
+            have hb_eq : r = b := by
+              cases hat.2.2.2.2 with
+              | inl h1 => exact h1.2
+              | inr h2 => exact False.elim (hnoFence b h2.2.2)
+            subst ha_eq; subst hb_eq
+            -- The `Relaxed` read `4` is not an acquire event.
+            have hr4 : r ≠ 4 := by
+              intro hr
+              cases hat.2.2.2.1 with
+              | intro ev hacq =>
+                cases hacq with
+                | intro ord hacq =>
+                  have hc : listAll (fun e => !evIsAcquire e || !Nat.beq e.id 4)
+                      mpScDataRlxFlagEvents = true := rfl
+                  have h1 := listAll_findEvent hc hacq.1
+                  dsimp only [evIsAcquire] at h1
+                  rw [hacq.2.1] at h1; dsimp only at h1; rw [hacq.2.2] at h1
+                  have hid : ev.id = r := findEvent_id_eq hacq.1
+                  rw [hid, hr] at h1
+                  exact Bool.noConfusion h1
+            -- So `rf w r` is `rf 0 5`: it reads from `init(x)`.
+            have hw0 : w = 0 := by
+              have hc : listAll (fun p => Nat.beq p.2 4 || Nat.beq p.1 0)
+                  mpScRlxRfPs = true := rfl
+              cases bool_or_elim (listAll_mem_pair hc hat.2.2.1) with
+              | inl hbeq => exact False.elim (hr4 (nat_eq_of_beq hbeq))
+              | inr hbeq => exact nat_eq_of_beq hbeq
+            subst hw0
+            have hw0_eq : w0 = 0 := by
+              cases hat.2.1.2 with
+              | inl heq => exact heq
+              | inr htc =>
+                cases htc with
+                | single hst => exact False.elim (hnoRmw _ hst.2)
+                | step hst _ => exact False.elim (hnoRmw _ hst.2)
+            -- `init(x)` is not a release event.
+            cases hat.1.1 with
+            | intro ev hrel =>
+              cases hrel with
+              | intro ord hrel =>
+                have hc : listAll (fun e => !evIsRelease e || !Nat.beq e.id 0)
+                    mpScDataRlxFlagEvents = true := rfl
+                have h1 := listAll_findEvent hc hrel.1
+                dsimp only [evIsRelease] at h1
+                rw [hrel.2.1] at h1; dsimp only at h1; rw [hrel.2.2] at h1
+                have hid : ev.id = w0 := findEvent_id_eq hrel.1
+                rw [hid, hw0_eq] at h1
+                exact Bool.noConfusion h1
+  have hhb_no_sameLoc : ∀ a b,
+      hb mpScDataRlxFlagGraph a b → sameLoc mpScDataRlxFlagGraph a b → False :=
+    fun a b hhb hsl => no_hb_sameLoc_of_no_sw rfl hnoSw hwf.poTrans rfl hhb hsl
+  have hhb_step : ∀ a b,
+      Rel.union mpScDataRlxFlagGraph.po (sw mpScDataRlxFlagGraph) a b → a < b := by
+    intro a b h
+    cases h with
+    | inl hp => exact rank_pairs_lt (fun x => x) rfl hp
+    | inr hs => exact False.elim (hnoSw a b hs)
+  have heco_step : ∀ a b,
+      Rel.union mpScDataRlxFlagGraph.rf
+        (Rel.union mpScDataRlxFlagGraph.mo (rb mpScDataRlxFlagGraph)) a b →
+      mpScRlxEcoRank a < mpScRlxEcoRank b := by
+    intro a b h
+    cases h with
+    | inl hrf => exact rank_pairs_lt mpScRlxEcoRank rfl hrf
+    | inr h =>
+      cases h with
+      | inl hmo => exact rank_pairs_lt mpScRlxEcoRank rfl hmo
+      | inr hrb => exact rank_rb_lt mpScRlxEcoRank rfl hrb
+  have hscb_lt : ∀ a b, scb mpScDataRlxFlagGraph a b →
+      mpScRlxScbRank a < mpScRlxScbRank b := by
+    intro a b hscb
+    cases hscb with
+    | inl hp => exact rank_pairs_lt mpScRlxScbRank rfl hp
+    | inr h =>
+      cases h with
+      | inl hcomp =>
+        cases hcomp with
+        | intro x hx =>
+          cases hx.2 with
+          | intro y hy =>
+            have hxy : mpScDataRlxFlagGraph.po x y :=
+              hb_subset_po_of_no_sw hnoSw hwf.poTrans hy.1
+            exact Nat.lt_trans (rank_pairs_lt mpScRlxScbRank rfl hx.1.1)
+              (Nat.lt_trans (rank_pairs_lt mpScRlxScbRank rfl hxy)
+                (rank_pairs_lt mpScRlxScbRank rfl hy.2.1))
+      | inr h =>
+        cases h with
+        | inl hhbl => exact False.elim (hhb_no_sameLoc a b hhbl.1 hhbl.2)
+        | inr h =>
+          cases h with
+          | inl hmo => exact rank_pairs_lt mpScRlxScbRank rfl hmo
+          | inr hrb => exact rank_rb_lt mpScRlxScbRank rfl hrb
+  have hpsc_lt : ∀ a b, psc mpScDataRlxFlagGraph a b →
+      mpScRlxScbRank a < mpScRlxScbRank b := by
+    intro a b hp
+    cases hp with
+    | inr hf => exact False.elim (hnoFence a hf.1.1)
+    | inl hbase =>
+      cases hbase with
+      | intro x hx =>
+        cases hx.2 with
+        | intro y hy =>
+          have hax : a = x := by
+            cases hx.1 with
+            | inl h => exact h.2
+            | inr h => exact False.elim (hnoFence a h.1.1)
+          have hyb : y = b := by
+            cases hy.2 with
+            | inl h => exact h.2
+            | inr h => exact False.elim (hnoFence b h.2.1)
+          subst hax; subst hyb
+          exact hscb_lt _ _ hy.1
+  have hpsc_sub_sc : Rel.sub (psc mpScDataRlxFlagGraph) mpScDataRlxFlagGraph.sc := by
+    intro a b hp
+    have hlt : mpScRlxScbRank a < mpScRlxScbRank b := hpsc_lt a b hp
+    have hne : a ≠ b := fun heq => by
+      subst heq; exact Nat.lt_irrefl (mpScRlxScbRank a) hlt
+    have hsca : isSeqCst mpScDataRlxFlagGraph a := by
+      cases hp with
+      | inr hf => exact hf.1.2
+      | inl hbase =>
+        cases hbase with
+        | intro x hx =>
+          cases hx.1 with
+          | inl h => exact h.1
+          | inr h => exact h.1.2
+    have hscb : isSeqCst mpScDataRlxFlagGraph b := by
+      cases hp with
+      | inr hf => exact hf.2.1.2
+      | inl hbase =>
+        cases hbase with
+        | intro x hx =>
+          cases hx.2 with
+          | intro y hy =>
+            cases hy.2 with
+            | inl h => exact h.1
+            | inr h => exact h.2.2
+    cases hwf.scTotal a b hsca hscb hne with
+    | inl hab => exact hab
+    | inr hba =>
+      have hba_lt : mpScRlxScbRank b < mpScRlxScbRank a :=
+        rank_pairs_lt mpScRlxScbRank rfl hba
+      exact False.elim (Nat.lt_irrefl (mpScRlxScbRank a) (Nat.lt_trans hlt hba_lt))
+  have hnhb25 : ¬ hb mpScDataRlxFlagGraph 2 5 := fun h =>
+    hhb_no_sameLoc 2 5 h
+      ⟨⟨2, some 1, .write locX 1 .seqCst⟩, ⟨5, some 2, .read locX 0 .seqCst⟩,
+        locX, rfl, rfl, rfl, rfl⟩
+  refine ⟨?_, ?_, rfl, hnhb25⟩
+  · constructor
+    · exact hwf
+    · exact coherence_of_ranks hwf (fun x => x) mpScRlxEcoRank hhb_step heco_step
+        (fun a b hhb hsl => False.elim (hhb_no_sameLoc a b hhb hsl))
+    · exact atomicity_of_no_rmw hnoRmw
+    · exact ⟨acyclic_of_rank mpScRlxScbRank hpsc_lt, hpsc_sub_sc⟩
+    · apply acyclic_of_rank (fun x => x)
+      intro a b h
+      cases h with
+      | inl hp => exact rank_pairs_lt (fun x => x) rfl hp
+      | inr hr => exact rank_pairs_lt (fun x => x) rfl hr
+  · exact drf_of_boolCheck [] (fun _ _ h => Bool.noConfusion h) rfl
+
 end Anneal.MirCorrespondence.Rc11DeclarativeCanaries

@@ -31,6 +31,12 @@ and the operational `DenseTime` `ORC11` machine (`Trusted.Concurrency`), scoped
 strictly to the non-`SeqCst` fragment (`NonAtomic`, `Relaxed`, `Acquire`,
 `Release`, `AcqRel`). `SeqCst` events and futex events are out of scope.
 
+The machine also carries `Op-SC2'` state for `SeqCst` accesses: the global
+bound `sGlobalSc`, the per-thread `sHbCur` / `sHbAcq` / `sHbRel` views, the
+per-message `sRel` view, and the `scMixed` / `scFenced` gate flags. The
+non-`SeqCst` transitions treated here return `sGlobalSc` unchanged, and the
+simulation relation does not constrain any of this state.
+
 ## What Is Proved (kernel-checked, `0` `sorry`)
 
 1. **Fragment (`SeqCstFree`, `Orc11Consistent`):** on `SeqCst`-free graphs the
@@ -57,7 +63,7 @@ strictly to the non-`SeqCst` fragment (`NonAtomic`, `Relaxed`, `Acquire`,
    `orc11_store_admitted_by_conc`, `orc11_rmw_admitted_by_conc`,
    `orc11_fence_admitted_by_conc`): in a related state, the operational
    transition function for the next graph event returns `some (.ok _)`
-   (`.ok _` for fences).
+   (`.ok _` for fences) and leaves `sGlobalSc` unchanged.
 7. **Single-step preservation** (`conc_fence_step_preserves_sim`,
    `conc_load_step_preserves_sim`, `conc_store_step_preserves_sim`,
    `conc_rmw_step_preserves_sim`, and `conc_view_stable_step_preserves_sim`
@@ -101,6 +107,12 @@ strictly to the non-`SeqCst` fragment (`NonAtomic`, `Relaxed`, `Acquire`,
   linearization (the `hfront` hypotheses), are not proved.
 - **`SeqCst`, futex events, and compare-exchange** (`applyAtomicCasOrc11`)
   are out of scope.
+- **Fail-closed `SeqCst` gate.** The theorems are about the core transitions
+  `applyAtomic{Load,Store,Rmw}Orc11`. `ConcStepV2` calls them through
+  `applyAtomic{Load,Store,Rmw}Gated` (`scGate`), which faults on every
+  non-`SeqCst` access once some thread has set `scFenced`. Only a `SeqCst`
+  fence sets that flag, but this module does not prove that it stays unset
+  on `SeqCst`-free runs.
 -/
 
 /-! ## 1. Boolean and Closure Helpers -/
@@ -267,12 +279,13 @@ theorem orc11_admits_valid_label (lbl : EventLabel) (ord : DeclOrdering)
   | futexWake l c => nomatch hop
 
 /-- A declaratively valid non-`SeqCst` fence steps successfully under the
-operational `applyFenceOrc11` (it neither faults nor fails closed). -/
+operational `applyFenceOrc11` (it neither faults nor fails closed) and
+returns the `SeqCst` bound `sg` unchanged. -/
 theorem orc11_fence_admitted_by_conc (ord : DeclOrdering) (ao : OpOrdering)
-    (th : ConcThreadState)
+    (sg : MoView) (th : ConcThreadState)
     (hv : (EventLabel.fence ord).validOrdering = true)
     (hsc : ord.isSeqCst = false) (hao : ordToAtomic ord = some ao) :
-    ∃ th', Trusted.Concurrency.applyFenceOrc11 ao th = .ok th' := by
+    ∃ th', Trusted.Concurrency.applyFenceOrc11 ao sg th = .ok (th', sg) := by
   cases ord with
   | nonAtomic => nomatch hao
   | relaxed => nomatch hv
@@ -1016,13 +1029,13 @@ fence event `f` of thread `t` (`hfront`: every executed event of `t` is
 theorem fence_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
     {lay : ConcLayout} {done : EventId → Prop} {t : DeclTid}
     {th th' : ConcThreadState} {f : EventId} {ev : Event}
-    {ord : DeclOrdering} {ao : OpOrdering}
+    {ord : DeclOrdering} {ao : OpOrdering} {sg sg' : MoView}
     (hsim : ThreadSim g emb lay done t th)
     (hfront : ∀ p, done p → ThreadOf g p t → g.po p f)
     (hthr : ThreadOf g f t)
     (hfind : g.findEvent? f = some ev) (hlbl : ev.label = .fence ord)
-    (hao : ordToAtomic ord = some ao)
-    (hstep : Trusted.Concurrency.applyFenceOrc11 ao th = .ok th') :
+    (hsc : ord.isSeqCst = false) (hao : ordToAtomic ord = some ao)
+    (hstep : Trusted.Concurrency.applyFenceOrc11 ao sg th = .ok (th', sg')) :
     ThreadSim g emb lay (Extend done f) t th' := by
   have hfence : isFence g f :=
     Exists.intro ev (And.intro hfind (by rw [hlbl]; rfl))
@@ -1037,9 +1050,10 @@ theorem fence_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
   cases ord with
   | nonAtomic => nomatch hao
   | relaxed => injection hao with hao; subst hao; nomatch hstep
-  | seqCst => injection hao with hao; subst hao; nomatch hstep
+  | seqCst => nomatch hsc
   | acquire =>
     injection hao with hao; subst hao
+    injection hstep with hstep
     injection hstep with hstep; subst hstep
     have hisAcq : isAcquire g f :=
       Exists.intro ev (Exists.intro .acquire (And.intro hfind
@@ -1050,6 +1064,7 @@ theorem fence_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
     exact ThreadSim.mk (moViewJoin_sat _ _ hcur hacqSeen) hacq hrel
   | release =>
     injection hao with hao; subst hao
+    injection hstep with hstep
     injection hstep with hstep; subst hstep
     have hisRel : isRelease g f :=
       Exists.intro ev (Exists.intro .release (And.intro hfind
@@ -1061,6 +1076,7 @@ theorem fence_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
             (And.intro hisRel (And.intro hfence h))))) hcurSeen)
   | acqRel =>
     injection hao with hao; subst hao
+    injection hstep with hstep
     injection hstep with hstep; subst hstep
     have hisAcq : isAcquire g f :=
       Exists.intro ev (Exists.intro .acqRel (And.intro hfind
@@ -1086,7 +1102,7 @@ read `r` of thread `t` reads the message of write `w` to `l`. -/
 theorem load_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
     {lay : ConcLayout} {done : EventId → Prop} {t : DeclTid}
     {th : ConcThreadState} {r w : EventId} {l : Location}
-    {msg : AtomicMsgInterval} {ao : OpOrdering}
+    {msg : AtomicMsgInterval} {ao : OpOrdering} {sg : MoView}
     (hsim : ThreadSim g emb lay done t th)
     (hthr : ThreadOf g r t) (hrf : g.rf w r) (hwl : WriteAt g w l)
     (hread : isAtomicRead g r)
@@ -1095,7 +1111,8 @@ theorem load_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
     (hmv : EntriesSat (ViewEntry g emb lay (fun w' => MsgViewJust g w' w))
       msg.relMoView) :
     ThreadSim g emb lay (Extend done r) t
-      (Trusted.Concurrency.applyLoadViewUpdate ao (lay.addrOf l) msg th) := by
+      (Trusted.Concurrency.applyLoadViewUpdate ao (lay.addrOf l) msg sg
+        th).1 := by
   have hcur0 : EntriesSat (ViewEntry g emb lay (CurJust g (Extend done r) t))
       (moViewSet th.moCur (lay.addrOf l) msg.toTs) :=
     moViewSet_sat _ _ _
@@ -1131,7 +1148,8 @@ theorem load_preserves_threadSim {g : ExecGraph} {emb : MoEmbedding g}
         hacq hrel
 
 
-/-- The message appended to the pool by `commitAtomicStoreMsg`. -/
+/-- The message appended to the pool by a non-`SeqCst`
+`commitAtomicStoreMsg`. -/
 noncomputable def storeMsg (ao : OpOrdering) (addr : AllocAddr)
     (fromTs toTs : DenseTime) (newBytes : List AllocByte)
     (th : ConcThreadState) : AtomicMsgInterval :=
@@ -1143,20 +1161,28 @@ noncomputable def storeMsg (ao : OpOrdering) (addr : AllocAddr)
     relHbClock :=
       if Trusted.MirAst.AtomicOrdering.beq ao .release = true then
         th.hbClocks.hbCur
-      else th.hbClocks.hbFenceRel }
+      else th.hbClocks.hbFenceRel
+    sRel :=
+      if Trusted.MirAst.AtomicOrdering.beq ao .release = true then
+        th.sHbCur
+      else th.sHbRel }
 
-/-- `commitAtomicStoreMsg` appends `storeMsg` and advances `moCur`. -/
+/-- A non-`SeqCst` `commitAtomicStoreMsg` appends `storeMsg`, advances
+`moCur`, sets `scMixed`, and returns the `SeqCst` bound `sg` unchanged. -/
 theorem commitAtomicStoreMsg_eq (ao : OpOrdering) (aid off sz : Nat)
     (fromTs toTs : DenseTime) (newBytes : List AllocByte) (mem : MemoryState)
-    (ex : AllocConcExtra) (pool : AtomicPoolEntry) (th : ConcThreadState)
-    (h : ao = .relaxed ∨ ao = .release) :
+    (ex : AllocConcExtra) (pool : AtomicPoolEntry) (sg : MoView)
+    (th : ConcThreadState) (h : ao = .relaxed ∨ ao = .release) :
     Trusted.Concurrency.commitAtomicStoreMsg ao aid off sz fromTs toTs
-        newBytes mem ex pool th =
+        newBytes mem ex pool sg th =
       ((Trusted.Concurrency.appendAtomicMsg aid off sz
           (storeMsg ao (aid, off) fromTs toTs newBytes th) mem ex pool).1,
        (Trusted.Concurrency.appendAtomicMsg aid off sz
           (storeMsg ao (aid, off) fromTs toTs newBytes th) mem ex pool).2,
-       { th with moCur := moViewSet th.moCur (aid, off) toTs }) := by
+       { th with
+         moCur := moViewSet th.moCur (aid, off) toTs
+         scMixed := th.scMixed || true },
+       sg) := by
   cases h with
   | inl h => subst h; rfl
   | inr h => subst h; rfl
@@ -1235,18 +1261,23 @@ noncomputable def rmwRelView (ao : OpOrdering) (addr : AllocAddr)
        rmwCur ao addr toTs msg th
      else th.moRel)
 
-/-- Thread-view projections of `commitAtomicRmwMsg`. -/
+/-- Thread-view projections of a non-`SeqCst` `commitAtomicRmwMsg`. -/
 theorem commitAtomicRmwMsg_views (ao : OpOrdering) (aid off sz : Nat)
     (toTs : DenseTime) (msg : AtomicMsgInterval) (newBytes : List AllocByte)
     (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
-    (th : ConcThreadState) :
+    (sg : MoView) (th : ConcThreadState) (hsc : ao ≠ .seqCst) :
     (Trusted.Concurrency.commitAtomicRmwMsg ao aid off sz toTs msg newBytes
-        mem ex pool th).2.2.moCur = rmwCur ao (aid, off) toTs msg th ∧
+        mem ex pool sg th).2.2.1.moCur = rmwCur ao (aid, off) toTs msg th ∧
     (Trusted.Concurrency.commitAtomicRmwMsg ao aid off sz toTs msg newBytes
-        mem ex pool th).2.2.moAcq = moViewJoin th.moAcq msg.relMoView ∧
+        mem ex pool sg th).2.2.1.moAcq = moViewJoin th.moAcq msg.relMoView ∧
     (Trusted.Concurrency.commitAtomicRmwMsg ao aid off sz toTs msg newBytes
-        mem ex pool th).2.2.moRel = th.moRel :=
-  And.intro rfl (And.intro rfl rfl)
+        mem ex pool sg th).2.2.1.moRel = th.moRel := by
+  cases ao with
+  | seqCst => exact absurd rfl hsc
+  | relaxed => exact And.intro rfl (And.intro rfl rfl)
+  | acquire => exact And.intro rfl (And.intro rfl rfl)
+  | release => exact And.intro rfl (And.intro rfl rfl)
+  | acqRel => exact And.intro rfl (And.intro rfl rfl)
 
 /-- **RMW step.** For a non-`SeqCst` RMW `u` of thread `t` reading the
 message of `w`, the views computed by `commitAtomicRmwMsg` are justified:
@@ -1423,8 +1454,8 @@ allocation lookup (`lookupLiveAllocRange`), the race detector
 `HbClock`s or `MemoryCellClocks` to the declarative graph. -/
 
 
-/-- `applyAtomicLoadOrc11` succeeds once its layer checks pass and the
-`moCur` guard holds. -/
+/-- A non-`SeqCst` `applyAtomicLoadOrc11` succeeds once its layer checks
+pass and the `moCur` guard holds, and it returns `sGlobalSc` unchanged. -/
 theorem applyAtomicLoadOrc11_enabled {tid aid off sz msgIdx : Nat}
     {ao : OpOrdering} {s : ConcurrentState} {th : ConcThreadState}
     {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {reframed : Bool}
@@ -1439,7 +1470,8 @@ theorem applyAtomicLoadOrc11_enabled {tid aid off sz msgIdx : Nat}
     applyAtomicLoadOrc11 tid ao aid off sz msgIdx s th =
       some (.ok (msg.bytes,
         setExtra s.concExtras (bumpHighWaterRange ex2 off sz msg.toTs),
-        applyLoadViewUpdate ao (aid, off) msg th)) := by
+        (applyLoadViewUpdate ao (aid, off) msg s.sGlobalSc th).1,
+        s.sGlobalSc)) := by
   cases hord with
   | inl h =>
     subst h
@@ -1452,8 +1484,9 @@ theorem applyAtomicLoadOrc11_enabled {tid aid off sz msgIdx : Nat}
     simp only [halloc, hrace, hprep, hmsg, hview]
     rfl
 
-/-- `applyAtomicStoreOrc11` succeeds once its layer checks pass and the
-timestamp, `moCur`, and pool-disjointness guards hold. -/
+/-- A non-`SeqCst` `applyAtomicStoreOrc11` succeeds once its layer checks
+pass and the timestamp, `moCur`, and pool-disjointness guards hold, and it
+returns `sGlobalSc` unchanged. -/
 theorem applyAtomicStoreOrc11_enabled {tid aid off sz : Nat}
     {ao : OpOrdering} {s : ConcurrentState} {th : ConcThreadState}
     {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {reframed : Bool}
@@ -1471,12 +1504,13 @@ theorem applyAtomicStoreOrc11_enabled {tid aid off sz : Nat}
     applyAtomicStoreOrc11 tid ao aid off sz fromTs toTs newBytes s th =
       some (.ok
         ((commitAtomicStoreMsg ao aid off sz fromTs toTs newBytes s.mem ex2
-            pool th).1,
+            pool s.sGlobalSc th).1,
          setExtra s.concExtras
            (commitAtomicStoreMsg ao aid off sz fromTs toTs newBytes s.mem
-             ex2 pool th).2.1,
+             ex2 pool s.sGlobalSc th).2.1,
          (commitAtomicStoreMsg ao aid off sz fromTs toTs newBytes s.mem ex2
-            pool th).2.2)) := by
+            pool s.sGlobalSc th).2.2.1,
+         s.sGlobalSc)) := by
   cases hord with
   | inl h =>
     subst h
@@ -1489,8 +1523,9 @@ theorem applyAtomicStoreOrc11_enabled {tid aid off sz : Nat}
     simp only [hlen, halloc, hrace, hprep, hg1, hg2, hg3]
     rfl
 
-/-- `applyAtomicRmwOrc11` succeeds once its layer checks pass and the
-`moCur`, timestamp, and pool-disjointness guards hold. -/
+/-- A non-`SeqCst` `applyAtomicRmwOrc11` succeeds once its layer checks
+pass and the `moCur`, timestamp, and pool-disjointness guards hold, and it
+returns `sGlobalSc` unchanged. -/
 theorem applyAtomicRmwOrc11_enabled {tid aid off sz msgIdx : Nat}
     {ao : OpOrdering} {s : ConcurrentState} {th : ConcThreadState}
     {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {reframed : Bool}
@@ -1511,12 +1546,13 @@ theorem applyAtomicRmwOrc11_enabled {tid aid off sz msgIdx : Nat}
     applyAtomicRmwOrc11 tid ao aid off sz msgIdx toTs computeNext s th =
       some (.ok (msg.bytes,
         (commitAtomicRmwMsg ao aid off sz toTs msg newBytes s.mem ex2 pool
-            th).1,
+            s.sGlobalSc th).1,
         setExtra s.concExtras
           (commitAtomicRmwMsg ao aid off sz toTs msg newBytes s.mem ex2 pool
-            th).2.1,
+            s.sGlobalSc th).2.1,
         (commitAtomicRmwMsg ao aid off sz toTs msg newBytes s.mem ex2 pool
-            th).2.2)) := by
+            s.sGlobalSc th).2.2.1,
+        s.sGlobalSc)) := by
   cases ao with
   | seqCst => exact absurd rfl hsc
   | relaxed =>
@@ -1560,7 +1596,8 @@ theorem orc11_load_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
     applyAtomicLoadOrc11 tid ao aid off sz msgIdx s th =
       some (.ok (msg.bytes,
         setExtra s.concExtras (bumpHighWaterRange ex2 off sz msg.toTs),
-        applyLoadViewUpdate ao (aid, off) msg th)) :=
+        (applyLoadViewUpdate ao (aid, off) msg s.sGlobalSc th).1,
+        s.sGlobalSc)) :=
   applyAtomicLoadOrc11_enabled hord halloc hrace hprep hmsg
     (by
       rw [← haddr, hts]
@@ -1592,12 +1629,13 @@ theorem orc11_store_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
         newBytes s th =
       some (.ok
         ((commitAtomicStoreMsg ao aid off sz (emb.fromTs w) (emb.ts w)
-            newBytes s.mem ex2 pool th).1,
+            newBytes s.mem ex2 pool s.sGlobalSc th).1,
          setExtra s.concExtras
            (commitAtomicStoreMsg ao aid off sz (emb.fromTs w) (emb.ts w)
-             newBytes s.mem ex2 pool th).2.1,
+             newBytes s.mem ex2 pool s.sGlobalSc th).2.1,
          (commitAtomicStoreMsg ao aid off sz (emb.fromTs w) (emb.ts w)
-            newBytes s.mem ex2 pool th).2.2)) :=
+            newBytes s.mem ex2 pool s.sGlobalSc th).2.2.1,
+         s.sGlobalSc)) :=
   applyAtomicStoreOrc11_enabled hord hlen halloc hrace hprep
     (fromTs_lt_ts emb w)
     (by
@@ -1637,12 +1675,13 @@ theorem orc11_rmw_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
         th =
       some (.ok (msg.bytes,
         (commitAtomicRmwMsg ao aid off sz (emb.ts u) msg newBytes s.mem ex2
-            pool th).1,
+            pool s.sGlobalSc th).1,
         setExtra s.concExtras
           (commitAtomicRmwMsg ao aid off sz (emb.ts u) msg newBytes s.mem ex2
-            pool th).2.1,
+            pool s.sGlobalSc th).2.1,
         (commitAtomicRmwMsg ao aid off sz (emb.ts u) msg newBytes s.mem ex2
-            pool th).2.2)) :=
+            pool s.sGlobalSc th).2.2.1,
+        s.sGlobalSc)) :=
   applyAtomicRmwOrc11_enabled hsc halloc hrace hprep hmsg
     (by
       rw [← haddr, hts]
@@ -2018,18 +2057,18 @@ theorem pools_after_append {g : ExecGraph} {emb : MoEmbedding g}
           (hsim.pools l pool hfind))
         hnew)
 
-/-- **Fence step preserves the simulation.** -/
+/-- **Fence step preserves the simulation** (non-`SeqCst` fence). -/
 theorem conc_fence_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     {lay : ConcLayout} {done : EventId → Prop} {s s' : ConcurrentState}
     {t : DeclTid} {th th' thF : ConcThreadState} {f : EventId} {ev : Event}
-    {ord : DeclOrdering} {ao : OpOrdering}
+    {ord : DeclOrdering} {ao : OpOrdering} {sg sg' : MoView}
     (hsim : ConcRc11SimRel g emb lay done s)
     (hth : listGet? s.threads t = some th)
     (hfront : ∀ p, done p → ThreadOf g p t → g.po p f)
     (hthr : ThreadOf g f t)
     (hfind : g.findEvent? f = some ev) (hlbl : ev.label = .fence ord)
-    (hao : ordToAtomic ord = some ao)
-    (hstep : Trusted.Concurrency.applyFenceOrc11 ao th = .ok th')
+    (hsc : ord.isSeqCst = false) (hao : ordToAtomic ord = some ao)
+    (hstep : Trusted.Concurrency.applyFenceOrc11 ao sg th = .ok (th', sg'))
     (hthreads : s'.threads = listSet s.threads t thF)
     (hextras : s'.concExtras = s.concExtras)
     (hviews : thF.moCur = th'.moCur ∧ thF.moAcq = th'.moAcq ∧
@@ -2038,7 +2077,7 @@ theorem conc_fence_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
   concRc11SimRel_step hsim hthreads
     (threadSim_of_views_eq
       (fence_preserves_threadSim (hsim.threads t th hth) hfront hthr hfind
-        hlbl hao hstep)
+        hlbl hsc hao hstep)
       hviews.1 hviews.2.1 hviews.2.2)
     (fun l' pool' hp => by
       rw [hextras] at hp
@@ -2050,6 +2089,7 @@ theorem conc_load_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     {lay : ConcLayout} {done : EventId → Prop} {s s' : ConcurrentState}
     {t : DeclTid} {th thF : ConcThreadState} {r w : EventId} {l : Location}
     {msg : AtomicMsgInterval} {ao : OpOrdering} {ex2 : AllocConcExtra}
+    {sg : MoView}
     (hsim : ConcRc11SimRel g emb lay done s)
     (hth : listGet? s.threads t = some th)
     (hthr : ThreadOf g r t) (hrf : g.rf w r) (hwl : WriteAt g w l)
@@ -2065,9 +2105,12 @@ theorem conc_load_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     (hextras : s'.concExtras = setExtra s.concExtras
       (bumpHighWaterRange ex2 (lay.addrOf l).2 (lay.sizeOf l) msg.toTs))
     (hviews :
-      thF.moCur = (applyLoadViewUpdate ao (lay.addrOf l) msg th).moCur ∧
-      thF.moAcq = (applyLoadViewUpdate ao (lay.addrOf l) msg th).moAcq ∧
-      thF.moRel = (applyLoadViewUpdate ao (lay.addrOf l) msg th).moRel) :
+      thF.moCur =
+        (applyLoadViewUpdate ao (lay.addrOf l) msg sg th).1.moCur ∧
+      thF.moAcq =
+        (applyLoadViewUpdate ao (lay.addrOf l) msg sg th).1.moAcq ∧
+      thF.moRel =
+        (applyLoadViewUpdate ao (lay.addrOf l) msg sg th).1.moRel) :
     ConcRc11SimRel g emb lay (Extend done r) s' := by
   have hf := bumpHighWaterRange_fields (lay.sizeOf l) ex2 (lay.addrOf l).2
     msg.toTs
@@ -2078,8 +2121,8 @@ theorem conc_load_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     fun off' sz' => findPool_congr (Eq.trans hf.1 hex2pools) off' sz'
   exact concRc11SimRel_step hsim hthreads
     (threadSim_of_views_eq
-      (load_preserves_threadSim (hsim.threads t th hth) hthr hrf hwl hread
-        hord hts hmv)
+      (load_preserves_threadSim (sg := sg) (hsim.threads t th hth) hthr hrf
+        hwl hread hord hts hmv)
       hviews.1 hviews.2.1 hviews.2.2)
     (fun l' pool' hp => by
       rw [hextras] at hp
@@ -2096,7 +2139,7 @@ theorem conc_store_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     {lay : ConcLayout} {done : EventId → Prop} {s s' : ConcurrentState}
     {t : DeclTid} {th thF : ConcThreadState} {w : EventId} {l : Location}
     {ao : OpOrdering} {ex2 : AllocConcExtra} {pool : AtomicPoolEntry}
-    {newBytes : List AllocByte}
+    {newBytes : List AllocByte} {sg : MoView}
     (hsim : ConcRc11SimRel g emb lay done s)
     (hth : listGet? s.threads t = some th)
     (hfront : ∀ p, done p → ThreadOf g p t → g.po p w)
@@ -2111,23 +2154,23 @@ theorem conc_store_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     (hextras : s'.concExtras = setExtra s.concExtras
       (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
         (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
-        th).2.1)
+        sg th).2.1)
     (hviews :
       thF.moCur = (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
         (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
-        th).2.2.moCur ∧
+        sg th).2.2.1.moCur ∧
       thF.moAcq = (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
         (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
-        th).2.2.moAcq ∧
+        sg th).2.2.1.moAcq ∧
       thF.moRel = (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
         (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
-        th).2.2.moRel) :
+        sg th).2.2.1.moRel) :
     ConcRc11SimRel g emb lay (Extend done w) s' := by
   have hord' : ao = .relaxed ∨ ao = .release := by
     cases hord with
     | inl h => exact Or.inl h
     | inr h => exact Or.inr h.1
-  rw [commitAtomicStoreMsg_eq _ _ _ _ _ _ _ _ _ _ _ hord'] at hextras hviews
+  rw [commitAtomicStoreMsg_eq _ _ _ _ _ _ _ _ _ _ _ _ hord'] at hextras hviews
   exact concRc11SimRel_step hsim hthreads
     (threadSim_of_views_eq
       (store_preserves_threadSim (hsim.threads t th hth) hthr hwl)
@@ -2138,7 +2181,8 @@ theorem conc_store_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
         (storeMsg_sim newBytes (hsim.threads t th hth) hfront hwl haw hord)
         l' pool' hp)
 
-/-- The message appended to the pool by `commitAtomicRmwMsg`. -/
+/-- The message appended to the pool by a non-`SeqCst`
+`commitAtomicRmwMsg`. -/
 noncomputable def rmwMsg (ao : OpOrdering) (addr : AllocAddr)
     (toTs : DenseTime) (msg : AtomicMsgInterval) (newBytes : List AllocByte)
     (th : ConcThreadState) : AtomicMsgInterval :=
@@ -2152,29 +2196,46 @@ noncomputable def rmwMsg (ao : OpOrdering) (addr : AllocAddr)
                 Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true then
               Trusted.Concurrency.hbJoin th.hbClocks.hbCur msg.relHbClock
             else th.hbClocks.hbCur)
-         else th.hbClocks.hbFenceRel) }
+         else th.hbClocks.hbFenceRel)
+    sRel :=
+      moViewJoin msg.sRel
+        (if (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+             Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true then
+           (if (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+                Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true then
+              moViewJoin th.sHbCur msg.sRel
+            else th.sHbCur)
+         else th.sHbRel) }
 
-/-- `commitAtomicRmwMsg` appends `rmwMsg` to the pool. -/
+/-- A non-`SeqCst` `commitAtomicRmwMsg` appends `rmwMsg` to the pool. -/
 theorem commitAtomicRmwMsg_extra (ao : OpOrdering) (aid off sz : Nat)
     (toTs : DenseTime) (msg : AtomicMsgInterval) (newBytes : List AllocByte)
     (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
-    (th : ConcThreadState) :
-    (commitAtomicRmwMsg ao aid off sz toTs msg newBytes mem ex pool th).2.1 =
+    (sg : MoView) (th : ConcThreadState) (hsc : ao ≠ .seqCst) :
+    (commitAtomicRmwMsg ao aid off sz toTs msg newBytes mem ex pool sg
+        th).2.1 =
       (appendAtomicMsg aid off sz
-        (rmwMsg ao (aid, off) toTs msg newBytes th) mem ex pool).2 := rfl
+        (rmwMsg ao (aid, off) toTs msg newBytes th) mem ex pool).2 := by
+  cases ao with
+  | seqCst => exact absurd rfl hsc
+  | relaxed => rfl
+  | acquire => rfl
+  | release => rfl
+  | acqRel => rfl
 
-/-- **RMW step preserves the simulation** (steady-state pools). -/
+/-- **RMW step preserves the simulation** (non-`SeqCst` RMW, steady-state
+pools). -/
 theorem conc_rmw_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     {lay : ConcLayout} {done : EventId → Prop} {s s' : ConcurrentState}
     {t : DeclTid} {th thF : ConcThreadState} {u w : EventId} {l : Location}
     {msg : AtomicMsgInterval} {ao : OpOrdering} {ex2 : AllocConcExtra}
-    {pool : AtomicPoolEntry} {newBytes : List AllocByte}
+    {pool : AtomicPoolEntry} {newBytes : List AllocByte} {sg : MoView}
     (hsim : ConcRc11SimRel g emb lay done s)
     (hth : listGet? s.threads t = some th)
     (hfront : ∀ p, done p → ThreadOf g p t → g.po p u)
     (hthr : ThreadOf g u t) (hrf : g.rf w u) (hu : isRmw g u)
     (hul : WriteAt g u l) (hread : isAtomicRead g u)
-    (haw : isAtomicWrite g u)
+    (haw : isAtomicWrite g u) (hsc : ao ≠ .seqCst)
     (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
         Trusted.MirAst.AtomicOrdering.beq ao .acqRel) = true →
       isAcquire g u)
@@ -2192,20 +2253,22 @@ theorem conc_rmw_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
     (hthreads : s'.threads = listSet s.threads t thF)
     (hextras : s'.concExtras = setExtra s.concExtras
       (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
-        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool th).2.1)
+        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool sg th).2.1)
     (hviews :
       thF.moCur = (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
-        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool th).2.2.moCur ∧
+        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool sg
+        th).2.2.1.moCur ∧
       thF.moAcq = (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
-        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool th).2.2.moAcq ∧
+        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool sg
+        th).2.2.1.moAcq ∧
       thF.moRel = (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
-        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool
-        th).2.2.moRel) :
+        (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool sg
+        th).2.2.1.moRel) :
     ConcRc11SimRel g emb lay (Extend done u) s' := by
   have hv := rmw_views_sim (hsim.threads t th hth) hfront hthr hrf hu hul
     hread haw hacq hrel hmv
   have hc := commitAtomicRmwMsg_views ao (lay.addrOf l).1 (lay.addrOf l).2
-    (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool th
+    (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool sg th hsc
   have hthF : ThreadSim g emb lay (Extend done u) t thF :=
     ThreadSim.mk (by rw [hviews.1, hc.1]; exact hv.1)
       (by rw [hviews.2.1, hc.2.1]; exact hv.2.1)
@@ -2219,7 +2282,8 @@ theorem conc_rmw_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
         (And.intro rfl hv.2.2.2))))
   exact concRc11SimRel_step hsim hthreads hthF
     (fun l' pool' hp => by
-      rw [hextras, commitAtomicRmwMsg_extra] at hp
+      rw [hextras,
+        commitAtomicRmwMsg_extra _ _ _ _ _ _ _ _ _ _ _ _ hsc] at hp
       exact pools_after_append u s.mem hsim hex2id hex2pools hfind hnew
         l' pool' hp)
 
@@ -2509,13 +2573,14 @@ theorem orc11_fence_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
     (hfind : g.findEvent? f = some ev) (hlbl : ev.label = .fence ord)
     (hv : (EventLabel.fence ord).validOrdering = true)
     (hsc : ord.isSeqCst = false) (hao : ordToAtomic ord = some ao) :
-    ∃ th', Trusted.Concurrency.applyFenceOrc11 ao th = .ok th' ∧
+    ∃ th', Trusted.Concurrency.applyFenceOrc11 ao s.sGlobalSc th =
+        .ok (th', s.sGlobalSc) ∧
       ConcRc11SimRel g emb lay (Extend done f)
         { s with threads := listSet s.threads t th' } := by
-  cases orc11_fence_admitted_by_conc ord ao th hv hsc hao with
+  cases orc11_fence_admitted_by_conc ord ao s.sGlobalSc th hv hsc hao with
   | intro th' hstep =>
     exact Exists.intro th' (And.intro hstep
-      (conc_fence_step_preserves_sim hsim hth hfront hthr hfind hlbl hao
+      (conc_fence_step_preserves_sim hsim hth hfront hthr hfind hlbl hsc hao
         hstep rfl rfl (And.intro rfl (And.intro rfl rfl))))
 
 /-- **Load step diagram.** -/
@@ -2543,7 +2608,7 @@ theorem orc11_load_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
     ∃ extras' th',
       applyAtomicLoadOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
           (lay.sizeOf l) msgIdx s th =
-        some (.ok (msg.bytes, extras', th')) ∧
+        some (.ok (msg.bytes, extras', th', s.sGlobalSc)) ∧
       ConcRc11SimRel g emb lay (Extend done r)
         { s with concExtras := extras'
                  threads := listSet s.threads t th' } := by
@@ -2557,8 +2622,9 @@ theorem orc11_load_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
   exact Exists.intro _ (Exists.intro _ (And.intro
     (orc11_load_admitted_by_conc hcons hsim hth hfront hrf hwl hord' rfl
       halloc hrace hst.1 hmsg hts)
-    (conc_load_step_preserves_sim hsim hth hthr hrf hwl hread hord hts hmv
-      hst.2.1 hst.2.2 rfl rfl (And.intro rfl (And.intro rfl rfl)))))
+    (conc_load_step_preserves_sim (sg := s.sGlobalSc) hsim hth hthr hrf hwl
+      hread hord hts hmv hst.2.1 hst.2.2 rfl rfl
+      (And.intro rfl (And.intro rfl rfl)))))
 
 /-- **Store step diagram.** -/
 theorem orc11_store_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
@@ -2584,7 +2650,7 @@ theorem orc11_store_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
     ∃ mem' extras' th',
       applyAtomicStoreOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
           (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s th =
-        some (.ok (mem', extras', th')) ∧
+        some (.ok (mem', extras', th', s.sGlobalSc)) ∧
       ConcRc11SimRel g emb lay (Extend done w)
         { s with mem := mem', concExtras := extras'
                  threads := listSet s.threads t th' } := by
@@ -2596,8 +2662,9 @@ theorem orc11_store_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
   exact Exists.intro _ (Exists.intro _ (Exists.intro _ (And.intro
     (orc11_store_admitted_by_conc hcons hsim hth hfront hnd hwl hord' hlen
       rfl halloc hrace hst.1 (hsim.pools l pool hfind))
-    (conc_store_step_preserves_sim hsim hth hfront hthr hwl haw hord
-      hst.2.1 hst.2.2 hfind rfl rfl (And.intro rfl (And.intro rfl rfl))))))
+    (conc_store_step_preserves_sim (sg := s.sGlobalSc) hsim hth hfront hthr
+      hwl haw hord hst.2.1 hst.2.2 hfind rfl rfl
+      (And.intro rfl (And.intro rfl rfl))))))
 
 /-- **RMW step diagram.** -/
 theorem orc11_rmw_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
@@ -2634,7 +2701,7 @@ theorem orc11_rmw_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
     ∃ mem' extras' th',
       applyAtomicRmwOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
           (lay.sizeOf l) msgIdx (emb.ts u) computeNext s th =
-        some (.ok (msg.bytes, mem', extras', th')) ∧
+        some (.ok (msg.bytes, mem', extras', th', s.sGlobalSc)) ∧
       ConcRc11SimRel g emb lay (Extend done u)
         { s with mem := mem', concExtras := extras'
                  threads := listSet s.threads t th' } := by
@@ -2644,8 +2711,8 @@ theorem orc11_rmw_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
   exact Exists.intro _ (Exists.intro _ (Exists.intro _ (And.intro
     (orc11_rmw_admitted_by_conc hcons hsim hth hfront hrf hu hwl hul hnd hsc
       rfl halloc hrace hst.1 hmsg hts (hsim.pools l pool hfind) hnext hlen)
-    (conc_rmw_step_preserves_sim hsim hth hfront hthr hrf hu hul hread haw
-      hacq hrel hts hmv hst.2.1 hst.2.2 hfind rfl rfl
-      (And.intro rfl (And.intro rfl rfl))))))
+    (conc_rmw_step_preserves_sim (sg := s.sGlobalSc) hsim hth hfront hthr
+      hrf hu hul hread haw hsc hacq hrel hts hmv hst.2.1 hst.2.2 hfind rfl
+      rfl (And.intro rfl (And.intro rfl rfl))))))
 
 end Anneal.MirCorrespondence.ConcRc11Sim

@@ -627,62 +627,92 @@ theorem concViewLe_hbMono {v₁ v₂ : ConcView} (hle : concViewModel.le v₁ v�
 @[expose] noncomputable def msgRelView (msg : AtomicMsgInterval) : ConcView :=
   (msg.relMoView, msg.relHbClock)
 
-theorem applyFenceOrc11_relaxed_ub (th : ConcThreadState) :
-    applyFenceOrc11 .relaxed th = .error .undefined := rfl
-
-theorem applyFenceOrc11_seqCst_unsupported (th : ConcThreadState) :
-    applyFenceOrc11 .seqCst th = .error .unsupported := rfl
+theorem applyFenceOrc11_relaxed_ub (sGlobalSc : MoView) (th : ConcThreadState) :
+    applyFenceOrc11 .relaxed sGlobalSc th = .error .undefined := rfl
 
 /-- Direct bridge for `applyFenceOrc11 .acquire`: discharges `fslAcqMod` into
 `P` at the post-fence thread view (and preserves `P` across `tickThreadHb`). -/
 theorem applyFenceOrc11_acquire_vprop {M : Type} {pcm : ResPCM M}
-    {th th' : ConcThreadState} (hFence : applyFenceOrc11 .acquire th = .ok th')
+    {sGlobalSc g' : MoView} {th th' : ConcThreadState}
+    (hFence : applyFenceOrc11 .acquire sGlobalSc th = .ok (th', g'))
     (P : VProp concViewModel pcm) (m : M)
     (hPending : (fslAcqMod (threadFenceStateOf th).acq P).holds (threadFenceStateOf th).cur m) :
+    g' = sGlobalSc ∧
     P.holds (threadFenceStateOf th').cur m ∧
     P.holds (threadFenceStateOf (tickThreadHb th')).cur m := by
   dsimp only [applyFenceOrc11] at hFence
-  injection hFence with hEq; subst hEq
+  injection hFence with hPair
+  injection hPair with hEq hG; subst hEq; subst hG
   have hAcq : P.holds (threadFenceStateOf
       { th with moCur := moViewJoin th.moCur th.moAcq
+                sHbCur := moViewJoin th.sHbCur th.sHbAcq
                 hbClocks := { th.hbClocks with
                   hbCur := hbJoin th.hbClocks.hbCur th.hbClocks.hbFenceAcq } }).cur m :=
     fslAcq_fence_acquire (threadFenceStateOf th) P m hPending
-  exact ⟨hAcq, P.upClosed _ _ m m (concViewLe_hbTick _ th.tid) (ResSub.refl pcm m) hAcq⟩
+  exact ⟨rfl, hAcq, P.upClosed _ _ m m (concViewLe_hbTick _ th.tid) (ResSub.refl pcm m) hAcq⟩
 
 /-- Direct bridge for `applyFenceOrc11 .release`: snapshots `cur` into `rel`,
 establishing `fslRelMod` for subsequent `Relaxed` stores. -/
 theorem applyFenceOrc11_release_fslRel {M : Type} {pcm : ResPCM M}
-    {th th' : ConcThreadState} (hFence : applyFenceOrc11 .release th = .ok th')
+    {sGlobalSc g' : MoView} {th th' : ConcThreadState}
+    (hFence : applyFenceOrc11 .release sGlobalSc th = .ok (th', g'))
     (P : VProp concViewModel pcm) (m : M)
     (hP : P.holds (threadFenceStateOf th).cur m) :
+    g' = sGlobalSc ∧
     threadFenceStateOf th' = (threadFenceStateOf th).applyRelFence ∧
     (fslRelMod concViewModel pcm (threadFenceStateOf th').rel P).holds
       (threadFenceStateOf th').cur m := by
   dsimp only [applyFenceOrc11] at hFence
-  injection hFence with hEq; subst hEq
-  exact ⟨rfl, fslRel_fence_release (threadFenceStateOf th) P m hP⟩
+  injection hFence with hPair
+  injection hPair with hEq hG; subst hEq; subst hG
+  exact ⟨rfl, rfl, fslRel_fence_release (threadFenceStateOf th) P m hP⟩
 
 /-- Direct bridge for `applyFenceOrc11 .acqRel`: discharges `fslAcqMod` and
 immediately snapshots the acquired view into `fslRelMod`. -/
 theorem applyFenceOrc11_acqRel_vprop {M : Type} {pcm : ResPCM M}
-    {th th' : ConcThreadState} (hFence : applyFenceOrc11 .acqRel th = .ok th')
+    {sGlobalSc g' : MoView} {th th' : ConcThreadState}
+    (hFence : applyFenceOrc11 .acqRel sGlobalSc th = .ok (th', g'))
     (P : VProp concViewModel pcm) (m : M)
     (hPending : (fslAcqMod (threadFenceStateOf th).acq P).holds (threadFenceStateOf th).cur m) :
+    g' = sGlobalSc ∧
     P.holds (threadFenceStateOf th').cur m ∧
     (fslRelMod concViewModel pcm (threadFenceStateOf th').rel P).holds
       (threadFenceStateOf th').cur m := by
   dsimp only [applyFenceOrc11] at hFence
-  injection hFence with hEq; subst hEq
+  injection hFence with hPair
+  injection hPair with hEq hG; subst hEq; subst hG
   have hAcq := fslAcq_fence_acquire (threadFenceStateOf th) P m hPending
-  exact ⟨hAcq, ⟨concViewModel.le_refl _, hAcq⟩⟩
+  exact ⟨rfl, hAcq, ⟨concViewModel.le_refl _, hAcq⟩⟩
+
+/-- Direct bridge for `applyFenceOrc11 .seqCst`: joins `sGlobalSc`, discharges
+`fslAcqMod` into `P`, and snapshots the post-fence view into `fslRelMod`. -/
+theorem applyFenceOrc11_seqCst_vprop {M : Type} {pcm : ResPCM M}
+    {sGlobalSc g' : MoView} {th th' : ConcThreadState}
+    (hFence : applyFenceOrc11 .seqCst sGlobalSc th = .ok (th', g'))
+    (P : VProp concViewModel pcm) (m : M)
+    (hPending : (fslAcqMod (threadFenceStateOf th).acq P).holds (threadFenceStateOf th).cur m) :
+    g' = moViewJoin sGlobalSc (moViewJoin th.moCur th.moAcq) ∧
+    P.holds (threadFenceStateOf th').cur m ∧
+    (fslRelMod concViewModel pcm (threadFenceStateOf th').rel P).holds
+      (threadFenceStateOf th').cur m := by
+  dsimp only [applyFenceOrc11] at hFence
+  injection hFence with hPair
+  injection hPair with hEq hG; subst hEq; subst hG
+  have hAcq := fslAcq_fence_acquire (threadFenceStateOf th) P m hPending
+  have hLe : concViewModel.le
+      ((threadFenceStateOf th).applyAcqFence concViewModel).cur
+      (moViewJoin sGlobalSc (moViewJoin th.moCur th.moAcq),
+       hbJoin th.hbClocks.hbCur th.hbClocks.hbFenceAcq) :=
+    ⟨concMoViewLe_join_right _ _, concHbViewModel.le_refl _⟩
+  have hP' := P.upClosed _ _ m m hLe (ResSub.refl pcm m) hAcq
+  exact ⟨rfl, hP', ⟨concViewModel.le_refl _, hP'⟩⟩
 
 theorem applyLoadViewUpdate_cur_mono (ord : AtomicOrdering) (addr : AllocAddr)
-    (msg : AtomicMsgInterval) (th : ConcThreadState) :
+    (msg : AtomicMsgInterval) (sGlobalSc : MoView) (th : ConcThreadState) :
     concViewModel.le (threadFenceStateOf th).cur
-      (threadFenceStateOf (applyLoadViewUpdate ord addr msg th)).cur := by
+      (threadFenceStateOf (applyLoadViewUpdate ord addr msg sGlobalSc th).1).cur := by
   dsimp only [applyLoadViewUpdate, threadFenceStateOf]
-  cases AtomicOrdering.beq ord .acquire with
+  cases (AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .seqCst) with
   | true =>
     rw [ite_true_eq]
     exact ⟨concMoViewLe_trans (concMoViewLe_set_right th.moCur addr msg.toTs)
@@ -692,42 +722,152 @@ theorem applyLoadViewUpdate_cur_mono (ord : AtomicOrdering) (addr : AllocAddr)
     exact concViewLe_moViewSet (threadFenceStateOf th).cur addr msg.toTs
 
 theorem applyLoadViewUpdate_relaxed_fslAcq {M : Type} {pcm : ResPCM M}
-    (addr : AllocAddr) (msg : AtomicMsgInterval) (th : ConcThreadState)
+    (addr : AllocAddr) (msg : AtomicMsgInterval) (sGlobalSc : MoView) (th : ConcThreadState)
     (P : VProp concViewModel pcm) (m : M)
     (hMsg : (vAt (msgRelView msg) P).holds (threadFenceStateOf th).cur m) :
-    (fslAcqMod (threadFenceStateOf (applyLoadViewUpdate .relaxed addr msg th)).acq P).holds
-      (threadFenceStateOf (applyLoadViewUpdate .relaxed addr msg th)).cur m := by
+    (fslAcqMod (threadFenceStateOf (applyLoadViewUpdate .relaxed addr msg sGlobalSc th).1).acq P).holds
+      (threadFenceStateOf (applyLoadViewUpdate .relaxed addr msg sGlobalSc th).1).cur m := by
   intro v' _ hReq
   exact P.upClosed (msgRelView msg) v' m m
     (concViewModel.le_trans (concViewModel.le_join_right (threadFenceStateOf th).acq (msgRelView msg)) hReq)
     (ResSub.refl pcm m) hMsg
 
 theorem applyLoadViewUpdate_acquire_vprop {M : Type} {pcm : ResPCM M}
-    (addr : AllocAddr) (msg : AtomicMsgInterval) (th : ConcThreadState)
+    (addr : AllocAddr) (msg : AtomicMsgInterval) (sGlobalSc : MoView) (th : ConcThreadState)
     (Inv : VProp concViewModel pcm) (m : M)
     (hMsg : (vAt (msgRelView msg) Inv).holds (threadFenceStateOf th).cur m) :
-    Inv.holds (threadFenceStateOf (applyLoadViewUpdate .acquire addr msg th)).cur m := by
+    Inv.holds (threadFenceStateOf (applyLoadViewUpdate .acquire addr msg sGlobalSc th).1).cur m := by
   dsimp only [applyLoadViewUpdate, threadFenceStateOf]
-  have hEq : AtomicOrdering.beq .acquire .acquire = true := rfl
+  have hEq : (AtomicOrdering.beq .acquire .acquire || AtomicOrdering.beq .acquire .seqCst) = true := rfl
   rw [dec_ite_bool_true hEq]
   exact mutex_acquire_transfer (moViewSet th.moCur addr msg.toTs, th.hbClocks.hbCur)
     (msgRelView msg) Inv m hMsg
 
-theorem applyAtomicLoadOrc11_seqCst_unsupported (tid : ThreadId) (aid : AllocId)
-    (off sz msgIdx : Nat) (s : ConcurrentState) (th : ConcThreadState) :
-    applyAtomicLoadOrc11 tid .seqCst aid off sz msgIdx s th = some (.error .unsupported) := rfl
+theorem applyLoadViewUpdate_seqCst_vprop {M : Type} {pcm : ResPCM M}
+    (addr : AllocAddr) (msg : AtomicMsgInterval) (sGlobalSc : MoView) (th : ConcThreadState)
+    (Inv : VProp concViewModel pcm) (m : M)
+    (hMsg : (vAt (msgRelView msg) Inv).holds (threadFenceStateOf th).cur m) :
+    Inv.holds (threadFenceStateOf (applyLoadViewUpdate .seqCst addr msg sGlobalSc th).1).cur m := by
+  dsimp only [applyLoadViewUpdate, threadFenceStateOf]
+  have hEq : (AtomicOrdering.beq .seqCst .acquire || AtomicOrdering.beq .seqCst .seqCst) = true := rfl
+  rw [dec_ite_bool_true hEq]
+  exact mutex_acquire_transfer (moViewSet th.moCur addr msg.toTs, th.hbClocks.hbCur)
+    (msgRelView msg) Inv m hMsg
+
+/-! ### Fail-Closed `SeqCst` Gate (`scGate`) Bridges -/
+
+/-- A successful gated transition is exactly a successful core transition: the
+gate adds no successful transition. -/
+theorem scGate_ok_elim {α : Type} {mixed fenced : Bool}
+    {core demoted : Option (Except FaultKind α)} {x : α}
+    (h : scGate mixed fenced core demoted = some (.ok x)) : core = some (.ok x) := by
+  cases core with
+  | some r =>
+    cases mixed with
+    | false => exact h
+    | true =>
+      cases fenced with
+      | false => exact h
+      | true => nomatch h
+  | none =>
+    cases mixed with
+    | false => nomatch h
+    | true =>
+      cases fenced with
+      | true => nomatch h
+      | false =>
+        cases demoted with
+        | none => nomatch h
+        | some _ => nomatch h
+
+/-- While no non-`SeqCst` atomic access is involved, the gate is the identity
+(all-`SeqCst` programs keep the exact `Op-SC2'` transitions and never fault
+through the gate). -/
+theorem scGate_unmixed_eq {α : Type} (fenced : Bool)
+    (core demoted : Option (Except FaultKind α)) :
+    scGate false fenced core demoted = core := by
+  cases core with
+  | some _ => rfl
+  | none => rfl
+
+/-- Once a non-`SeqCst` atomic access is involved, a rejection that the
+`SeqCst`-demoted transition does not share is never silent: it faults. -/
+theorem scGate_mixed_reject_faults {α : Type} (fenced : Bool)
+    {demoted : Option (Except FaultKind α)} (hDemoted : demoted.isSome = true) :
+    scGate true fenced none demoted = some (.error .unsupported) := by
+  cases fenced with
+  | true => rfl
+  | false =>
+    cases demoted with
+    | none => nomatch hDemoted
+    | some _ => rfl
+
+/-- After a view-raising `SeqCst` fence, every atomic access involving a
+non-`SeqCst` access faults, whatever the core transition returns. -/
+theorem scGate_mixed_fenced_faults {α : Type}
+    (core demoted : Option (Except FaultKind α)) :
+    scGate true true core demoted = some (.error .unsupported) := rfl
+
+theorem applyAtomicLoadGated_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
+    {aid : AllocId} {off sz msgIdx : Nat} {s : ConcurrentState} {th : ConcThreadState}
+    {x : List AllocByte × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicLoadGated tid ord aid off sz msgIdx s th = some (.ok x)) :
+    applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th = some (.ok x) :=
+  scGate_ok_elim h
+
+theorem applyAtomicStoreGated_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
+    {aid : AllocId} {off sz : Nat} {fromTs toTs : DenseTime} {newBytes : List AllocByte}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {x : MemoryState × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicStoreGated tid ord aid off sz fromTs toTs newBytes s th = some (.ok x)) :
+    applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes s th = some (.ok x) :=
+  scGate_ok_elim h
+
+theorem applyAtomicRmwGated_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
+    {aid : AllocId} {off sz msgIdx : Nat} {toTs : DenseTime}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {x : List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicRmwGated tid ord aid off sz msgIdx toTs computeNext s th = some (.ok x)) :
+    applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th = some (.ok x) :=
+  scGate_ok_elim h
+
+theorem applyAtomicCasGated_ok_elim {isWeak : Bool} {tid : ThreadId}
+    {succOrd failOrd : AtomicOrdering} {aid : AllocId} {off sz msgIdx : Nat}
+    {toTs : DenseTime} {spuriousFail : Bool}
+    {bytesMatch : List AllocByte → Except FaultKind Bool} {newBytes : List AllocByte}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {x : Bool × List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView}
+    (h : applyAtomicCasGated isWeak tid succOrd failOrd aid off sz msgIdx toTs spuriousFail
+      bytesMatch newBytes s th = some (.ok x)) :
+    applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs spuriousFail
+      bytesMatch newBytes s th = some (.ok x) :=
+  scGate_ok_elim h
+
+/-- A `SeqCst` load that only the `SeqCst` bounds reject (the `Acquire` load of
+the same message is not rejected) faults once any thread has executed a
+non-`SeqCst` atomic access. -/
+theorem applyAtomicLoadGated_mixed_sc_reject_faults {tid : ThreadId}
+    {aid : AllocId} {off sz msgIdx : Nat} {s : ConcurrentState} {th : ConcThreadState}
+    (hMixed : scAnyMixed s.threads = true)
+    (hCore : applyAtomicLoadOrc11 tid .seqCst aid off sz msgIdx s th = none)
+    (hDemoted : (applyAtomicLoadOrc11 tid .acquire aid off sz msgIdx s th).isSome = true) :
+    applyAtomicLoadGated tid .seqCst aid off sz msgIdx s th = some (.error .unsupported) := by
+  dsimp only [applyAtomicLoadGated, scDemoteLoadOrd]
+  rw [hMixed, hCore]
+  exact scGate_mixed_reject_faults _ hDemoted
 
 theorem applyAtomicLoadOrc11_release_ub (tid : ThreadId) (aid : AllocId)
     (off sz msgIdx : Nat) (s : ConcurrentState) (th : ConcThreadState) :
     applyAtomicLoadOrc11 tid .release aid off sz msgIdx s th = some (.error .undefined) := rfl
 
 /-- Exact operational decomposition of a successful `applyAtomicLoadOrc11`
-transition. -/
+transition (including `Op-SC2'` `.seqCst` bounds). -/
 theorem applyAtomicLoadOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
     {aid : AllocId} {off sz msgIdx : Nat} {s : ConcurrentState} {th th' : ConcThreadState}
-    {bs : List AllocByte} {exs' : List AllocConcExtra}
-    (hLoad : applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th = some (.ok (bs, exs', th'))) :
-    (ord = .relaxed ∨ ord = .acquire) ∧
+    {bs : List AllocByte} {exs' : List AllocConcExtra} {g' : MoView}
+    (hLoad : applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th = some (.ok (bs, exs', th', g'))) :
+    (ord = .relaxed ∨ ord = .acquire ∨ ord = .seqCst) ∧
     ∃ alloc ex1 reframed ex2 pool msg,
       lookupLiveAllocRange s.mem aid off sz = some alloc ∧
       applyAtomicReadRange tid th.hbClocks.hbCur off sz (getExtra s.concExtras aid) =
@@ -735,10 +875,13 @@ theorem applyAtomicLoadOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
       prepareAtomicPool alloc ex1 reframed off sz = (ex2, pool) ∧
       listGet? pool.msgs msgIdx = some msg ∧
       ConcDenseLe (moViewGet th.moCur (aid, off)) msg.toTs ∧
+      (ord = .seqCst →
+        ConcDenseLe (moViewGet s.sGlobalSc (aid, off)) msg.toTs ∧
+        ConcDenseLe (moViewGet th.sHbCur (aid, off)) msg.toTs) ∧
       bs = msg.bytes ∧
-      th' = applyLoadViewUpdate ord (aid, off) msg th := by
+      (th', g') = applyLoadViewUpdate ord (aid, off) msg s.sGlobalSc th := by
   cases ord with
-  | release | acqRel | seqCst => dsimp only [applyAtomicLoadOrc11] at hLoad; nomatch hLoad
+  | release | acqRel => dsimp only [applyAtomicLoadOrc11] at hLoad; nomatch hLoad
   | relaxed | acquire =>
     dsimp only [applyAtomicLoadOrc11] at hLoad
     cases hAlloc : lookupLiveAllocRange s.mem aid off sz with
@@ -762,29 +905,100 @@ theorem applyAtomicLoadOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
               | false => rw [hLe] at hLoad; nomatch hLoad
               | true =>
                 rw [hLe] at hLoad
-                rw [dec_ite_bool_false (c := !true) rfl] at hLoad
-                injection hLoad with hOk; injection hOk with hTuple
-                injection hTuple with hBs hRest; injection hRest with _ hTh
-                first
-                | exact ⟨Or.inl rfl, alloc, ex1, reframed, ex2, pool, msg,
-                    rfl, rfl, hPool, hMsg, hLe, hBs.symm, hTh.symm⟩
-                | exact ⟨Or.inr rfl, alloc, ex1, reframed, ex2, pool, msg,
-                    rfl, rfl, hPool, hMsg, hLe, hBs.symm, hTh.symm⟩
+                rw [dec_ite_bool_false (c := AtomicOrdering.beq _ .seqCst) rfl] at hLoad
+                rw [dec_ite_bool_false (c := !true || !true) rfl] at hLoad
+                cases hUpd : applyLoadViewUpdate _ (aid, off) msg s.sGlobalSc th with
+                | mk th1 g1 =>
+                  rw [hUpd] at hLoad; dsimp only at hLoad
+                  injection hLoad with hOk; injection hOk with hTuple
+                  injection hTuple with hBs hRest1
+                  injection hRest1 with _ hRest2
+                  injection hRest2 with hTh hG
+                  subst hTh; subst hG
+                  first
+                  | exact ⟨Or.inl rfl, alloc, ex1, reframed, ex2, pool, msg,
+                      rfl, rfl, hPool, hMsg, hLe, (fun h => by nomatch h), hBs.symm, hUpd.symm⟩
+                  | exact ⟨Or.inr (Or.inl rfl), alloc, ex1, reframed, ex2, pool, msg,
+                      rfl, rfl, hPool, hMsg, hLe, (fun h => by nomatch h), hBs.symm, hUpd.symm⟩
+  | seqCst =>
+    dsimp only [applyAtomicLoadOrc11] at hLoad
+    cases hAlloc : lookupLiveAllocRange s.mem aid off sz with
+    | none => rw [hAlloc] at hLoad; nomatch hLoad
+    | some alloc =>
+      rw [hAlloc] at hLoad; dsimp only at hLoad
+      cases hRd : applyAtomicReadRange tid th.hbClocks.hbCur off sz (getExtra s.concExtras aid) with
+      | error _ => rw [hRd] at hLoad; nomatch hLoad
+      | ok p1 =>
+        cases p1 with
+        | mk ex1 reframed =>
+          rw [hRd] at hLoad; dsimp only at hLoad
+          cases hPool : prepareAtomicPool alloc ex1 reframed off sz with
+          | mk ex2 pool =>
+            rw [hPool] at hLoad; dsimp only at hLoad
+            cases hMsg : listGet? pool.msgs msgIdx with
+            | none => rw [hMsg] at hLoad; nomatch hLoad
+            | some msg =>
+              rw [hMsg] at hLoad; dsimp only at hLoad
+              cases hLe : DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs with
+              | false => rw [hLe] at hLoad; nomatch hLoad
+              | true =>
+                rw [hLe] at hLoad
+                cases hSc1 : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs with
+                | false => rw [hSc1] at hLoad; nomatch hLoad
+                | true =>
+                  rw [hSc1] at hLoad
+                  cases hSc2 : DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs with
+                  | false => rw [hSc2] at hLoad; nomatch hLoad
+                  | true =>
+                    rw [hSc2] at hLoad
+                    rw [dec_ite_bool_true (c := AtomicOrdering.beq .seqCst .seqCst) rfl] at hLoad
+                    rw [dec_ite_bool_false (c := !true || !(true && true)) rfl] at hLoad
+                    cases hUpd : applyLoadViewUpdate .seqCst (aid, off) msg s.sGlobalSc th with
+                    | mk th1 g1 =>
+                      rw [hUpd] at hLoad; dsimp only at hLoad
+                      injection hLoad with hOk; injection hOk with hTuple
+                      injection hTuple with hBs hRest1
+                      injection hRest1 with _ hRest2
+                      injection hRest2 with hTh hG
+                      subst hTh; subst hG
+                      exact ⟨Or.inr (Or.inr rfl), alloc, ex1, reframed, ex2, pool, msg,
+                        rfl, rfl, hPool, hMsg, hLe, (fun _ => ⟨hSc1, hSc2⟩), hBs.symm, hUpd.symm⟩
 
 /-- Direct operational bridge: an `Acquire` `applyAtomicLoadOrc11` transfers any
 message-carried invariant `Inv` into the post-load thread view `th'`. -/
 theorem applyAtomicLoadOrc11_acquire_vprop {M : Type} {pcm : ResPCM M}
     {tid : ThreadId} {aid : AllocId} {off sz msgIdx : Nat}
     {s : ConcurrentState} {th th' : ConcThreadState}
-    {bs : List AllocByte} {exs' : List AllocConcExtra}
+    {bs : List AllocByte} {exs' : List AllocConcExtra} {g' : MoView}
     {Inv : VProp concViewModel pcm} {m : M}
-    (hLoad : applyAtomicLoadOrc11 tid .acquire aid off sz msgIdx s th = some (.ok (bs, exs', th')))
+    (hLoad : applyAtomicLoadOrc11 tid .acquire aid off sz msgIdx s th =
+      some (.ok (bs, exs', th', g')))
     (hPoolInv : ∀ msg : AtomicMsgInterval, msg.bytes = bs →
       (vAt (msgRelView msg) Inv).holds (threadFenceStateOf th).cur m) :
     Inv.holds (threadFenceStateOf th').cur m := by
-  let ⟨_, _, _, _, _, _, msg, _, _, _, _, _, hBs, hTh⟩ := applyAtomicLoadOrc11_ok_elim hLoad
+  let ⟨_, _, _, _, _, _, msg, _, _, _, _, _, _, hBs, hUpd⟩ := applyAtomicLoadOrc11_ok_elim hLoad
+  have hTh : th' = (applyLoadViewUpdate .acquire (aid, off) msg s.sGlobalSc th).1 :=
+    congrArg Prod.fst hUpd
   rw [hTh]
-  exact applyLoadViewUpdate_acquire_vprop (aid, off) msg th Inv m (hPoolInv msg hBs.symm)
+  exact applyLoadViewUpdate_acquire_vprop (aid, off) msg s.sGlobalSc th Inv m (hPoolInv msg hBs.symm)
+
+/-- Direct operational bridge: a `SeqCst` `applyAtomicLoadOrc11` transfers any
+message-carried invariant `Inv` into the post-load thread view `th'`. -/
+theorem applyAtomicLoadOrc11_seqCst_vprop {M : Type} {pcm : ResPCM M}
+    {tid : ThreadId} {aid : AllocId} {off sz msgIdx : Nat}
+    {s : ConcurrentState} {th th' : ConcThreadState}
+    {bs : List AllocByte} {exs' : List AllocConcExtra} {g' : MoView}
+    {Inv : VProp concViewModel pcm} {m : M}
+    (hLoad : applyAtomicLoadOrc11 tid .seqCst aid off sz msgIdx s th =
+      some (.ok (bs, exs', th', g')))
+    (hPoolInv : ∀ msg : AtomicMsgInterval, msg.bytes = bs →
+      (vAt (msgRelView msg) Inv).holds (threadFenceStateOf th).cur m) :
+    Inv.holds (threadFenceStateOf th').cur m := by
+  let ⟨_, _, _, _, _, _, msg, _, _, _, _, _, _, hBs, hUpd⟩ := applyAtomicLoadOrc11_ok_elim hLoad
+  have hTh : th' = (applyLoadViewUpdate .seqCst (aid, off) msg s.sGlobalSc th).1 :=
+    congrArg Prod.fst hUpd
+  rw [hTh]
+  exact applyLoadViewUpdate_seqCst_vprop (aid, off) msg s.sGlobalSc th Inv m (hPoolInv msg hBs.symm)
 
 /-- Direct operational bridge: a `Relaxed` `applyAtomicLoadOrc11` records any
 message-carried invariant `P` into `fslAcqMod` at `th'.acq`, ready for
@@ -792,50 +1006,84 @@ message-carried invariant `P` into `fslAcqMod` at `th'.acq`, ready for
 theorem applyAtomicLoadOrc11_relaxed_fslAcq {M : Type} {pcm : ResPCM M}
     {tid : ThreadId} {aid : AllocId} {off sz msgIdx : Nat}
     {s : ConcurrentState} {th th' : ConcThreadState}
-    {bs : List AllocByte} {exs' : List AllocConcExtra}
+    {bs : List AllocByte} {exs' : List AllocConcExtra} {g' : MoView}
     {P : VProp concViewModel pcm} {m : M}
-    (hLoad : applyAtomicLoadOrc11 tid .relaxed aid off sz msgIdx s th = some (.ok (bs, exs', th')))
+    (hLoad : applyAtomicLoadOrc11 tid .relaxed aid off sz msgIdx s th =
+      some (.ok (bs, exs', th', g')))
     (hPoolInv : ∀ msg : AtomicMsgInterval, msg.bytes = bs →
       (vAt (msgRelView msg) P).holds (threadFenceStateOf th).cur m) :
     (fslAcqMod (threadFenceStateOf th').acq P).holds (threadFenceStateOf th').cur m := by
-  let ⟨_, _, _, _, _, _, msg, _, _, _, _, _, hBs, hTh⟩ := applyAtomicLoadOrc11_ok_elim hLoad
+  let ⟨_, _, _, _, _, _, msg, _, _, _, _, _, _, hBs, hUpd⟩ := applyAtomicLoadOrc11_ok_elim hLoad
+  have hTh : th' = (applyLoadViewUpdate .relaxed (aid, off) msg s.sGlobalSc th).1 :=
+    congrArg Prod.fst hUpd
   rw [hTh]
-  exact applyLoadViewUpdate_relaxed_fslAcq (aid, off) msg th P m (hPoolInv msg hBs.symm)
+  exact applyLoadViewUpdate_relaxed_fslAcq (aid, off) msg s.sGlobalSc th P m (hPoolInv msg hBs.symm)
 
 /-- Published message constructed by `commitAtomicStoreMsg`. -/
 @[expose] noncomputable def storeCommittedMsg (ord : AtomicOrdering) (aid : AllocId)
     (off : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
-    (th : ConcThreadState) : AtomicMsgInterval :=
+    (sGlobalSc : MoView) (th : ConcThreadState) : AtomicMsgInterval :=
+  let isSc := AtomicOrdering.beq ord .seqCst
+  let writesRel := AtomicOrdering.beq ord .release || isSc
   let moCur' := moViewSet th.moCur (aid, off) toTs
-  let pub := if AtomicOrdering.beq ord .release then (moCur', th.hbClocks.hbCur)
-             else (th.moRel, th.hbClocks.hbFenceRel)
-  { fromTs := fromTs, toTs := toTs, bytes := newBytes, relMoView := pub.1, relHbClock := pub.2 }
+  let sGlobalSc' :=
+    if isSc then moViewSet sGlobalSc (aid, off) toTs
+    else sGlobalSc
+  let sHbCur' :=
+    if isSc then moViewSet (moViewJoin th.sHbCur sGlobalSc') (aid, off) toTs
+    else th.sHbCur
+  let (pubMo, pubHb, pubSRel) :=
+    if writesRel then (moCur', th.hbClocks.hbCur, sHbCur')
+    else (th.moRel, th.hbClocks.hbFenceRel, th.sHbRel)
+  { fromTs := fromTs, toTs := toTs, bytes := newBytes
+    relMoView := pubMo, relHbClock := pubHb, sRel := pubSRel }
 
 theorem commitAtomicStoreMsg_eq (ord : AtomicOrdering) (aid : AllocId) (off sz : Nat)
     (fromTs toTs : DenseTime) (newBytes : List AllocByte)
-    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry) (th : ConcThreadState) :
-    commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool th =
-      let (mem', ex') := appendAtomicMsg aid off sz
-        (storeCommittedMsg ord aid off fromTs toTs newBytes th) mem ex pool
-      (mem', ex', { th with moCur := moViewSet th.moCur (aid, off) toTs }) :=
+    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
+    (sGlobalSc : MoView) (th : ConcThreadState) :
+    let isSc := AtomicOrdering.beq ord .seqCst
+    let sGlobalSc' := if isSc then moViewSet sGlobalSc (aid, off) toTs else sGlobalSc
+    let sHbCur' := if isSc then moViewSet (moViewJoin th.sHbCur sGlobalSc') (aid, off) toTs else th.sHbCur
+    let (mem', ex') := appendAtomicMsg aid off sz
+      (storeCommittedMsg ord aid off fromTs toTs newBytes sGlobalSc th) mem ex pool
+    commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool sGlobalSc th =
+      (mem', ex',
+       { th with
+         moCur := moViewSet th.moCur (aid, off) toTs, sHbCur := sHbCur'
+         scMixed := th.scMixed || !isSc },
+       sGlobalSc') :=
   rfl
 
 theorem commitAtomicStoreMsg_cur_mono (ord : AtomicOrdering) (aid : AllocId) (off sz : Nat)
     (fromTs toTs : DenseTime) (newBytes : List AllocByte)
-    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry) (th : ConcThreadState) :
+    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
+    (sGlobalSc : MoView) (th : ConcThreadState) :
     concViewModel.le (threadFenceStateOf th).cur
       (threadFenceStateOf
-        (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool th).2.2).cur := by
+        (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool sGlobalSc th).2.2.1).cur := by
   rw [commitAtomicStoreMsg_eq]
   exact concViewLe_moViewSet (threadFenceStateOf th).cur (aid, off) toTs
 
 theorem commitAtomicStoreMsg_release_vprop {M : Type} {pcm : ResPCM M}
     (aid : AllocId) (off : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
-    (th : ConcThreadState) (Inv : VProp concViewModel pcm) (m : M)
+    (sGlobalSc : MoView) (th : ConcThreadState) (Inv : VProp concViewModel pcm) (m : M)
     (hInv : Inv.holds (threadFenceStateOf th).cur m) :
-    Inv.holds (msgRelView (storeCommittedMsg .release aid off fromTs toTs newBytes th)) m := by
+    Inv.holds (msgRelView (storeCommittedMsg .release aid off fromTs toTs newBytes sGlobalSc th)) m := by
   dsimp only [storeCommittedMsg, msgRelView]
-  have hEq : AtomicOrdering.beq .release .release = true := rfl
+  have hEq : (AtomicOrdering.beq .release .release || AtomicOrdering.beq .release .seqCst) = true := rfl
+  rw [dec_ite_bool_true hEq]
+  have hPub := mutex_release_publish (threadFenceStateOf th) Inv m hInv
+  exact Inv.upClosed (threadFenceStateOf th).cur _ m m
+    (concViewLe_moViewSet (threadFenceStateOf th).cur (aid, off) toTs) (ResSub.refl pcm m) hPub
+
+theorem commitAtomicStoreMsg_seqCst_vprop {M : Type} {pcm : ResPCM M}
+    (aid : AllocId) (off : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
+    (sGlobalSc : MoView) (th : ConcThreadState) (Inv : VProp concViewModel pcm) (m : M)
+    (hInv : Inv.holds (threadFenceStateOf th).cur m) :
+    Inv.holds (msgRelView (storeCommittedMsg .seqCst aid off fromTs toTs newBytes sGlobalSc th)) m := by
+  dsimp only [storeCommittedMsg, msgRelView]
+  have hEq : (AtomicOrdering.beq .seqCst .release || AtomicOrdering.beq .seqCst .seqCst) = true := rfl
   rw [dec_ite_bool_true hEq]
   have hPub := mutex_release_publish (threadFenceStateOf th) Inv m hInv
   exact Inv.upClosed (threadFenceStateOf th).cur _ m m
@@ -843,20 +1091,14 @@ theorem commitAtomicStoreMsg_release_vprop {M : Type} {pcm : ResPCM M}
 
 theorem commitAtomicStoreMsg_relaxed_fslRel {M : Type} {pcm : ResPCM M}
     (aid : AllocId) (off : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
-    (th : ConcThreadState) (P : VProp concViewModel pcm) (m : M)
+    (sGlobalSc : MoView) (th : ConcThreadState) (P : VProp concViewModel pcm) (m : M)
     (hRel : (fslRelMod concViewModel pcm (threadFenceStateOf th).rel P).holds
       (threadFenceStateOf th).cur m) :
-    P.holds (msgRelView (storeCommittedMsg .relaxed aid off fromTs toTs newBytes th)) m := by
+    P.holds (msgRelView (storeCommittedMsg .relaxed aid off fromTs toTs newBytes sGlobalSc th)) m := by
   dsimp only [storeCommittedMsg, msgRelView]
-  have hEq : AtomicOrdering.beq .relaxed .release = false := rfl
+  have hEq : (AtomicOrdering.beq .relaxed .release || AtomicOrdering.beq .relaxed .seqCst) = false := rfl
   rw [dec_ite_bool_false hEq]
   exact fslRel_publish_relaxed_store (threadFenceStateOf th) P m hRel
-
-theorem applyAtomicStoreOrc11_seqCst_unsupported (tid : ThreadId) (aid : AllocId)
-    (off sz : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
-    (s : ConcurrentState) (th : ConcThreadState) :
-    applyAtomicStoreOrc11 tid .seqCst aid off sz fromTs toTs newBytes s th =
-      some (.error .unsupported) := rfl
 
 theorem applyAtomicStoreOrc11_acquire_ub (tid : ThreadId) (aid : AllocId)
     (off sz : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
@@ -865,14 +1107,14 @@ theorem applyAtomicStoreOrc11_acquire_ub (tid : ThreadId) (aid : AllocId)
       some (.error .undefined) := rfl
 
 /-- Exact operational decomposition of a successful `applyAtomicStoreOrc11`
-transition. -/
+transition (including `Op-SC2'` `.seqCst` bounds). -/
 theorem applyAtomicStoreOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
     {aid : AllocId} {off sz : Nat} {fromTs toTs : DenseTime} {newBytes : List AllocByte}
     {s : ConcurrentState} {th th' : ConcThreadState}
-    {mem' : MemoryState} {exs' : List AllocConcExtra}
+    {mem' : MemoryState} {exs' : List AllocConcExtra} {g' : MoView}
     (hStore : applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes s th =
-      some (.ok (mem', exs', th'))) :
-    (ord = .relaxed ∨ ord = .release) ∧
+      some (.ok (mem', exs', th', g'))) :
+    (ord = .relaxed ∨ ord = .release ∨ ord = .seqCst) ∧
     ∃ alloc ex1 reframed ex2 pool ex3,
       lookupLiveAllocRange s.mem aid off sz = some alloc ∧
       applyAtomicWriteRange tid false th.hbClocks.hbCur off sz (getExtra s.concExtras aid) =
@@ -881,11 +1123,12 @@ theorem applyAtomicStoreOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
       ConcDenseLt fromTs toTs ∧
       ConcDenseLt (moViewGet th.moCur (aid, off)) toTs ∧
       disjointFromPool fromTs toTs pool.msgs = true ∧
-      commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes s.mem ex2 pool th =
-        (mem', ex3, th') ∧
+      (ord = .seqCst → ConcDenseLt (moViewGet s.sGlobalSc (aid, off)) toTs) ∧
+      commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th =
+        (mem', ex3, th', g') ∧
       exs' = setExtra s.concExtras ex3 := by
   cases ord with
-  | acquire | acqRel | seqCst => dsimp only [applyAtomicStoreOrc11] at hStore; nomatch hStore
+  | acquire | acqRel => dsimp only [applyAtomicStoreOrc11] at hStore; nomatch hStore
   | relaxed | release =>
     dsimp only [applyAtomicStoreOrc11] at hStore
     cases hLen : Nat.beq newBytes.length sz with
@@ -918,20 +1161,75 @@ theorem applyAtomicStoreOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
                   | false => rw [hDisj] at hStore; nomatch hStore
                   | true =>
                     rw [hDisj] at hStore
-                    rw [dec_ite_bool_false (c := !true || !true || !true) rfl] at hStore
-                    cases hCom : commitAtomicStoreMsg _ aid off sz fromTs toTs newBytes s.mem ex2 pool th with
+                    rw [dec_ite_bool_false (c := AtomicOrdering.beq _ .seqCst) rfl] at hStore
+                    rw [dec_ite_bool_false (c := !true || !true || !true || !true) rfl] at hStore
+                    cases hCom : commitAtomicStoreMsg _ aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th with
                     | mk m1 rest1 =>
                       cases rest1 with
-                      | mk ex3 th1 =>
-                        rw [hCom] at hStore; dsimp only at hStore
-                        injection hStore with hOk; injection hOk with hTuple
-                        injection hTuple with hM hR; injection hR with hE hT
-                        subst hM; subst hE; subst hT
-                        first
-                        | exact ⟨Or.inl rfl, alloc, ex1, reframed, ex2, pool, ex3,
-                            rfl, rfl, hPool, hLt1, hLt2, hDisj, hCom, rfl⟩
-                        | exact ⟨Or.inr rfl, alloc, ex1, reframed, ex2, pool, ex3,
-                            rfl, rfl, hPool, hLt1, hLt2, hDisj, hCom, rfl⟩
+                      | mk ex3 rest2 =>
+                        cases rest2 with
+                        | mk th1 g1 =>
+                          rw [hCom] at hStore; dsimp only at hStore
+                          injection hStore with hOk; injection hOk with hTuple
+                          injection hTuple with hM hR1; injection hR1 with hE hR2
+                          injection hR2 with hT hG
+                          subst hM; subst hE; subst hT; subst hG
+                          first
+                          | exact ⟨Or.inl rfl, alloc, ex1, reframed, ex2, pool, ex3,
+                              rfl, rfl, hPool, hLt1, hLt2, hDisj, (fun h => by nomatch h), hCom, rfl⟩
+                          | exact ⟨Or.inr (Or.inl rfl), alloc, ex1, reframed, ex2, pool, ex3,
+                              rfl, rfl, hPool, hLt1, hLt2, hDisj, (fun h => by nomatch h), hCom, rfl⟩
+  | seqCst =>
+    dsimp only [applyAtomicStoreOrc11] at hStore
+    cases hLen : Nat.beq newBytes.length sz with
+    | false => rw [hLen] at hStore; nomatch hStore
+    | true =>
+      rw [hLen] at hStore; rw [dec_ite_bool_false (c := !true) rfl] at hStore
+      cases hAlloc : lookupLiveAllocRange s.mem aid off sz with
+      | none => rw [hAlloc] at hStore; nomatch hStore
+      | some alloc =>
+        rw [hAlloc] at hStore; dsimp only at hStore
+        cases hWr : applyAtomicWriteRange tid false th.hbClocks.hbCur off sz
+            (getExtra s.concExtras aid) with
+        | error _ => rw [hWr] at hStore; nomatch hStore
+        | ok p1 =>
+          cases p1 with
+          | mk ex1 reframed =>
+            rw [hWr] at hStore; dsimp only at hStore
+            cases hPool : prepareAtomicPool alloc ex1 reframed off sz with
+            | mk ex2 pool =>
+              rw [hPool] at hStore; dsimp only at hStore
+              cases hLt1 : DenseTime.lt fromTs toTs with
+              | false => rw [hLt1] at hStore; nomatch hStore
+              | true =>
+                rw [hLt1] at hStore
+                cases hLt2 : DenseTime.lt (moViewGet th.moCur (aid, off)) toTs with
+                | false => rw [hLt2] at hStore; nomatch hStore
+                | true =>
+                  rw [hLt2] at hStore
+                  cases hDisj : disjointFromPool fromTs toTs pool.msgs with
+                  | false => rw [hDisj] at hStore; nomatch hStore
+                  | true =>
+                    rw [hDisj] at hStore
+                    cases hSc : DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs with
+                    | false => rw [hSc] at hStore; nomatch hStore
+                    | true =>
+                      rw [hSc] at hStore
+                      rw [dec_ite_bool_true (c := AtomicOrdering.beq .seqCst .seqCst) rfl] at hStore
+                      rw [dec_ite_bool_false (c := !true || !true || !true || !true) rfl] at hStore
+                      cases hCom : commitAtomicStoreMsg .seqCst aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th with
+                      | mk m1 rest1 =>
+                        cases rest1 with
+                        | mk ex3 rest2 =>
+                          cases rest2 with
+                          | mk th1 g1 =>
+                            rw [hCom] at hStore; dsimp only at hStore
+                            injection hStore with hOk; injection hOk with hTuple
+                            injection hTuple with hM hR1; injection hR1 with hE hR2
+                            injection hR2 with hT hG
+                            subst hM; subst hE; subst hT; subst hG
+                            exact ⟨Or.inr (Or.inr rfl), alloc, ex1, reframed, ex2, pool, ex3,
+                              rfl, rfl, hPool, hLt1, hLt2, hDisj, (fun _ => hSc), hCom, rfl⟩
 
 /-- Direct operational bridge: a `Release` `applyAtomicStoreOrc11` publishes a
 committed message carrying `Inv` at `msgRelView` and monotonically updates
@@ -939,90 +1237,134 @@ committed message carrying `Inv` at `msgRelView` and monotonically updates
 theorem applyAtomicStoreOrc11_release_vprop {M : Type} {pcm : ResPCM M}
     {tid : ThreadId} {aid : AllocId} {off sz : Nat} {fromTs toTs : DenseTime}
     {newBytes : List AllocByte} {s : ConcurrentState} {th th' : ConcThreadState}
-    {mem' : MemoryState} {exs' : List AllocConcExtra}
+    {mem' : MemoryState} {exs' : List AllocConcExtra} {g' : MoView}
     (Inv : VProp concViewModel pcm) (m : M)
     (hStore : applyAtomicStoreOrc11 tid .release aid off sz fromTs toTs newBytes s th =
-      some (.ok (mem', exs', th')))
+      some (.ok (mem', exs', th', g')))
     (hInv : Inv.holds (threadFenceStateOf th).cur m) :
-    let committed := storeCommittedMsg .release aid off fromTs toTs newBytes th
+    let committed := storeCommittedMsg .release aid off fromTs toTs newBytes s.sGlobalSc th
     Inv.holds (msgRelView committed) m ∧
     concViewModel.le (threadFenceStateOf th).cur (threadFenceStateOf th').cur := by
-  let ⟨_, _, _, _, ex2, pool, ex3, _, _, _, _, _, _, hCom, _⟩ :=
+  let ⟨_, _, _, _, ex2, pool, ex3, _, _, _, _, _, _, _, hCom, _⟩ :=
     applyAtomicStoreOrc11_ok_elim hStore
-  have hTh : th' = (commitAtomicStoreMsg .release aid off sz fromTs toTs newBytes s.mem ex2 pool th).2.2 := by
+  have hTh : th' = (commitAtomicStoreMsg .release aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th).2.2.1 := by
     rw [hCom]
   rw [hTh]
-  exact ⟨commitAtomicStoreMsg_release_vprop aid off fromTs toTs newBytes th Inv m hInv,
-    commitAtomicStoreMsg_cur_mono .release aid off sz fromTs toTs newBytes s.mem ex2 pool th⟩
+  exact ⟨commitAtomicStoreMsg_release_vprop aid off fromTs toTs newBytes s.sGlobalSc th Inv m hInv,
+    commitAtomicStoreMsg_cur_mono .release aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th⟩
+
+/-- Direct operational bridge: a `SeqCst` `applyAtomicStoreOrc11` publishes a
+committed message carrying `Inv` at `msgRelView` and monotonically updates
+`th'`. -/
+theorem applyAtomicStoreOrc11_seqCst_vprop {M : Type} {pcm : ResPCM M}
+    {tid : ThreadId} {aid : AllocId} {off sz : Nat} {fromTs toTs : DenseTime}
+    {newBytes : List AllocByte} {s : ConcurrentState} {th th' : ConcThreadState}
+    {mem' : MemoryState} {exs' : List AllocConcExtra} {g' : MoView}
+    (Inv : VProp concViewModel pcm) (m : M)
+    (hStore : applyAtomicStoreOrc11 tid .seqCst aid off sz fromTs toTs newBytes s th =
+      some (.ok (mem', exs', th', g')))
+    (hInv : Inv.holds (threadFenceStateOf th).cur m) :
+    let committed := storeCommittedMsg .seqCst aid off fromTs toTs newBytes s.sGlobalSc th
+    Inv.holds (msgRelView committed) m ∧
+    concViewModel.le (threadFenceStateOf th).cur (threadFenceStateOf th').cur := by
+  let ⟨_, _, _, _, ex2, pool, ex3, _, _, _, _, _, _, _, hCom, _⟩ :=
+    applyAtomicStoreOrc11_ok_elim hStore
+  have hTh : th' = (commitAtomicStoreMsg .seqCst aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th).2.2.1 := by
+    rw [hCom]
+  rw [hTh]
+  exact ⟨commitAtomicStoreMsg_seqCst_vprop aid off fromTs toTs newBytes s.sGlobalSc th Inv m hInv,
+    commitAtomicStoreMsg_cur_mono .seqCst aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th⟩
 
 /-- Direct operational bridge: a `Relaxed` `applyAtomicStoreOrc11` publishes any
 `fslRelMod`-prepared `P` from the thread's prior `fence(Release)` snapshot. -/
 theorem applyAtomicStoreOrc11_relaxed_fslRel {M : Type} {pcm : ResPCM M}
     {tid : ThreadId} {aid : AllocId} {off sz : Nat} {fromTs toTs : DenseTime}
     {newBytes : List AllocByte} {s : ConcurrentState} {th th' : ConcThreadState}
-    {mem' : MemoryState} {exs' : List AllocConcExtra}
+    {mem' : MemoryState} {exs' : List AllocConcExtra} {g' : MoView}
     (P : VProp concViewModel pcm) (m : M)
     (hStore : applyAtomicStoreOrc11 tid .relaxed aid off sz fromTs toTs newBytes s th =
-      some (.ok (mem', exs', th')))
+      some (.ok (mem', exs', th', g')))
     (hRel : (fslRelMod concViewModel pcm (threadFenceStateOf th).rel P).holds
       (threadFenceStateOf th).cur m) :
-    let committed := storeCommittedMsg .relaxed aid off fromTs toTs newBytes th
+    let committed := storeCommittedMsg .relaxed aid off fromTs toTs newBytes s.sGlobalSc th
     P.holds (msgRelView committed) m ∧
     concViewModel.le (threadFenceStateOf th).cur (threadFenceStateOf th').cur := by
-  let ⟨_, _, _, _, ex2, pool, ex3, _, _, _, _, _, _, hCom, _⟩ :=
+  let ⟨_, _, _, _, ex2, pool, ex3, _, _, _, _, _, _, _, hCom, _⟩ :=
     applyAtomicStoreOrc11_ok_elim hStore
-  have hTh : th' = (commitAtomicStoreMsg .relaxed aid off sz fromTs toTs newBytes s.mem ex2 pool th).2.2 := by
+  have hTh : th' = (commitAtomicStoreMsg .relaxed aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th).2.2.1 := by
     rw [hCom]
   rw [hTh]
-  exact ⟨commitAtomicStoreMsg_relaxed_fslRel aid off fromTs toTs newBytes th P m hRel,
-    commitAtomicStoreMsg_cur_mono .relaxed aid off sz fromTs toTs newBytes s.mem ex2 pool th⟩
+  exact ⟨commitAtomicStoreMsg_relaxed_fslRel aid off fromTs toTs newBytes s.sGlobalSc th P m hRel,
+    commitAtomicStoreMsg_cur_mono .relaxed aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th⟩
 
 /-- Published message constructed by `commitAtomicRmwMsg` (`P0982R1` release
-sequence). -/
+sequence + `Op-SC2'` `sRel`). -/
 @[expose] noncomputable def rmwCommittedMsg (ord : AtomicOrdering) (aid : AllocId)
     (off : Nat) (toTs : DenseTime) (msg : AtomicMsgInterval) (newBytes : List AllocByte)
-    (th : ConcThreadState) : AtomicMsgInterval :=
-  let readsAcq := AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel
-  let writesRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel
+    (sGlobalSc : MoView) (th : ConcThreadState) : AtomicMsgInterval :=
+  let isSc := AtomicOrdering.beq ord .seqCst
+  let readsAcq := AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel || isSc
+  let writesRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel || isSc
   let moCurRead := if readsAcq then moViewJoin th.moCur msg.relMoView else th.moCur
   let hbCurRead := if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock else th.hbClocks.hbCur
+  let sHbCurRead := if readsAcq then moViewJoin th.sHbCur msg.sRel else th.sHbCur
   let moCur' := moViewSet moCurRead (aid, off) toTs
+  let sGlobalSc' :=
+    if isSc then moViewSet sGlobalSc (aid, off) toTs
+    else sGlobalSc
+  let sHbCur' :=
+    if isSc then moViewSet (moViewJoin sHbCurRead sGlobalSc') (aid, off) toTs
+    else sHbCurRead
   let relMo' := moViewJoin msg.relMoView (if writesRel then moCur' else th.moRel)
   let relHb' := hbJoin msg.relHbClock (if writesRel then hbCurRead else th.hbClocks.hbFenceRel)
-  { fromTs := msg.toTs, toTs := toTs, bytes := newBytes, relMoView := relMo', relHbClock := relHb' }
+  let sRel' := moViewJoin msg.sRel (if writesRel then sHbCur' else th.sHbRel)
+  { fromTs := msg.toTs, toTs := toTs, bytes := newBytes
+    relMoView := relMo', relHbClock := relHb', sRel := sRel' }
 
 theorem commitAtomicRmwMsg_eq (ord : AtomicOrdering) (aid : AllocId) (off sz : Nat)
     (toTs : DenseTime) (msg : AtomicMsgInterval) (newBytes : List AllocByte)
-    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry) (th : ConcThreadState) :
-    let readsAcq := AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel
+    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
+    (sGlobalSc : MoView) (th : ConcThreadState) :
+    let isSc := AtomicOrdering.beq ord .seqCst
+    let readsAcq := AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel || isSc
     let moCurRead := if readsAcq then moViewJoin th.moCur msg.relMoView else th.moCur
     let hbCurRead := if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock else th.hbClocks.hbCur
+    let sHbCurRead := if readsAcq then moViewJoin th.sHbCur msg.sRel else th.sHbCur
+    let sGlobalSc' := if isSc then moViewSet sGlobalSc (aid, off) toTs else sGlobalSc
+    let sHbCur' := if isSc then moViewSet (moViewJoin sHbCurRead sGlobalSc') (aid, off) toTs else sHbCurRead
     let (mem', ex') := appendAtomicMsg aid off sz
-      (rmwCommittedMsg ord aid off toTs msg newBytes th) mem ex pool
-    commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool th =
+      (rmwCommittedMsg ord aid off toTs msg newBytes sGlobalSc th) mem ex pool
+    commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool sGlobalSc th =
       (mem', ex', { th with
         moCur := moViewSet moCurRead (aid, off) toTs
         moAcq := moViewJoin th.moAcq msg.relMoView
+        sHbCur := sHbCur'
+        sHbAcq := moViewJoin th.sHbAcq msg.sRel
         hbClocks := { th.hbClocks with
-          hbCur := hbCurRead, hbFenceAcq := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock } }) :=
+          hbCur := hbCurRead, hbFenceAcq := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock }
+        scMixed := th.scMixed || !isSc },
+       sGlobalSc') :=
   rfl
 
 /-- `commitAtomicRmwMsg` publishes a view dominating
-`ThreadFenceState.rmwPubView` for every `ORC11` ordering (`P0982R1`
+`ThreadFenceState.rmwPubView` for every `ORC11` + `Op-SC2'` ordering (`P0982R1`
 release-sequence preservation). -/
 theorem rmwCommittedMsg_dominates_rmwPubView (ord : AtomicOrdering) (aid : AllocId)
     (off : Nat) (toTs : DenseTime) (msg : AtomicMsgInterval) (newBytes : List AllocByte)
-    (th : ConcThreadState) :
-    let isRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel
+    (sGlobalSc : MoView) (th : ConcThreadState) :
+    let isRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel ||
+      AtomicOrdering.beq ord .seqCst
     concViewModel.le
       ((threadFenceStateOf th).rmwPubView concViewModel (msgRelView msg) isRel)
-      (msgRelView (rmwCommittedMsg ord aid off toTs msg newBytes th)) := by
+      (msgRelView (rmwCommittedMsg ord aid off toTs msg newBytes sGlobalSc th)) := by
   dsimp only [ThreadFenceState.rmwPubView, ThreadFenceState.storePubView,
     rmwCommittedMsg, msgRelView, threadFenceStateOf, concViewModel, prodViewModel]
   have hMoCur : ConcMoViewLe th.moCur
-      (moViewSet (if (AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel) = true
+      (moViewSet (if (AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel ||
+          AtomicOrdering.beq ord .seqCst) = true
         then moViewJoin th.moCur msg.relMoView else th.moCur) (aid, off) toTs) := by
-    cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel with
+    cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel ||
+        AtomicOrdering.beq ord .seqCst with
     | true =>
       rw [ite_true_eq]
       exact concMoViewLe_trans (concMoViewLe_join_left _ _) (concMoViewLe_set_right _ _ _)
@@ -1030,12 +1372,15 @@ theorem rmwCommittedMsg_dominates_rmwPubView (ord : AtomicOrdering) (aid : Alloc
       rw [ite_false_eq]
       exact concMoViewLe_set_right _ _ _
   have hHbCur : ConcHbLe th.hbClocks.hbCur
-      (if (AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel) = true
+      (if (AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel ||
+          AtomicOrdering.beq ord .seqCst) = true
         then hbJoin th.hbClocks.hbCur msg.relHbClock else th.hbClocks.hbCur) := by
-    cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel with
+    cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel ||
+        AtomicOrdering.beq ord .seqCst with
     | true => rw [ite_true_eq]; exact concHbViewModel.le_join_left _ _
     | false => rw [ite_false_eq]; exact concHbViewModel.le_refl _
-  cases AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel with
+  cases AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel ||
+      AtomicOrdering.beq ord .seqCst with
   | true =>
     rw [ite_true_eq, ite_true_eq, ite_true_eq]
     exact ⟨concMoViewModel.join_mono_right _ hMoCur, concHbViewModel.join_mono_right _ hHbCur⟩
@@ -1050,26 +1395,29 @@ committing `rmwCommittedMsg` extending `msg` (`P₁`) with thread contribution
 recover `P₁ ∗ P₂`. -/
 theorem commitAtomicRmwMsg_release_seq_chain {M : Type} {pcm : ResPCM M}
     (ord : AtomicOrdering) (aid : AllocId) (off : Nat) (toTs : DenseTime)
-    (msg : AtomicMsgInterval) (newBytes : List AllocByte)
-    (th reader readerAfterFence : ConcThreadState)
+    (msg : AtomicMsgInterval) (newBytes : List AllocByte) (sGlobalSc : MoView)
+    (th reader readerAfterFence : ConcThreadState) (gAfter : MoView)
     (P₁ P₂ : VProp concViewModel pcm) (m₁ m₂ mComb : M)
     (hop : pcm.op m₁ m₂ = some mComb)
     (h₁ : P₁.holds (msgRelView msg) m₁)
     (h₂ : P₂.holds ((threadFenceStateOf th).storePubView
-      (AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel)) m₂)
-    (hFence : applyFenceOrc11 .acquire
+      (AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel ||
+        AtomicOrdering.beq ord .seqCst)) m₂)
+    (hFence : applyFenceOrc11 .acquire sGlobalSc
       (applyLoadViewUpdate .relaxed (aid, off)
-        (rmwCommittedMsg ord aid off toTs msg newBytes th) reader) = .ok readerAfterFence) :
+        (rmwCommittedMsg ord aid off toTs msg newBytes sGlobalSc th) sGlobalSc reader).1 =
+        .ok (readerAfterFence, gAfter)) :
     (vSep P₁ P₂).holds (threadFenceStateOf readerAfterFence).cur mComb := by
-  let isRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel
-  let newMsg := rmwCommittedMsg ord aid off toTs msg newBytes th
+  let isRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel ||
+    AtomicOrdering.beq ord .seqCst
+  let newMsg := rmwCommittedMsg ord aid off toTs msg newBytes sGlobalSc th
   have hSep := rmw_release_seq_chain (threadFenceStateOf th) (msgRelView msg) isRel
     P₁ P₂ m₁ m₂ mComb hop h₁ h₂ (threadFenceStateOf reader)
   dsimp only [applyFenceOrc11, applyLoadViewUpdate] at hFence
-  have hEq0 : AtomicOrdering.beq .relaxed .acquire = false := rfl
+  have hEq0 : (AtomicOrdering.beq .relaxed .acquire || AtomicOrdering.beq .relaxed .seqCst) = false := rfl
   rw [dec_ite_bool_false hEq0] at hFence
-  injection hFence with hEq; subst hEq
-  have hDom := rmwCommittedMsg_dominates_rmwPubView ord aid off toTs msg newBytes th
+  injection hFence with hPair; injection hPair with hEq _; subst hEq
+  have hDom := rmwCommittedMsg_dominates_rmwPubView ord aid off toTs msg newBytes sGlobalSc th
   have hCurLe : concViewModel.le
       (((threadFenceStateOf reader).accumMsgAcq concViewModel
         ((threadFenceStateOf th).rmwPubView concViewModel (msgRelView msg) isRel)).applyAcqFence
@@ -1088,23 +1436,16 @@ theorem commitAtomicRmwMsg_release_seq_chain {M : Type} {pcm : ResPCM M}
     exact concViewModel.join_mono hL hR
   exact (vSep P₁ P₂).upClosed _ _ mComb mComb hCurLe (ResSub.refl pcm mComb) hSep
 
-theorem applyAtomicRmwOrc11_seqCst_unsupported (tid : ThreadId) (aid : AllocId)
-    (off sz msgIdx : Nat) (toTs : DenseTime)
-    (computeNext : List AllocByte → Except FaultKind (List AllocByte))
-    (s : ConcurrentState) (th : ConcThreadState) :
-    applyAtomicRmwOrc11 tid .seqCst aid off sz msgIdx toTs computeNext s th =
-      some (.error .unsupported) := rfl
-
 /-- Exact operational decomposition of a successful `applyAtomicRmwOrc11`
-transition. -/
+transition (including `Op-SC2'` `.seqCst` bounds). -/
 theorem applyAtomicRmwOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
     {aid : AllocId} {off sz msgIdx : Nat} {toTs : DenseTime}
     {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
     {s : ConcurrentState} {th th' : ConcThreadState}
     {oldBytes : List AllocByte} {mem' : MemoryState} {exs' : List AllocConcExtra}
+    {g' : MoView}
     (hRmw : applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th =
-      some (.ok (oldBytes, mem', exs', th'))) :
-    ord ≠ .seqCst ∧
+      some (.ok (oldBytes, mem', exs', th', g'))) :
     ∃ alloc ex1 reframed ex2 pool msg newBytes ex3,
       lookupLiveAllocRange s.mem aid off sz = some alloc ∧
       applyAtomicWriteRange tid true th.hbClocks.hbCur off sz (getExtra s.concExtras aid) =
@@ -1114,46 +1455,51 @@ theorem applyAtomicRmwOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
       ConcDenseLe (moViewGet th.moCur (aid, off)) msg.toTs ∧
       ConcDenseLt msg.toTs toTs ∧
       disjointFromPool msg.toTs toTs pool.msgs = true ∧
+      (ord = .seqCst →
+        ConcDenseLe (moViewGet s.sGlobalSc (aid, off)) msg.toTs ∧
+        ConcDenseLe (moViewGet th.sHbCur (aid, off)) msg.toTs ∧
+        ConcDenseLt (moViewGet s.sGlobalSc (aid, off)) toTs) ∧
       computeNext msg.bytes = .ok newBytes ∧
       oldBytes = msg.bytes ∧
-      commitAtomicRmwMsg ord aid off sz toTs msg newBytes s.mem ex2 pool th =
-        (mem', ex3, th') ∧
+      commitAtomicRmwMsg ord aid off sz toTs msg newBytes s.mem ex2 pool s.sGlobalSc th =
+        (mem', ex3, th', g') ∧
       exs' = setExtra s.concExtras ex3 := by
-  cases ord with
-  | seqCst => dsimp only [applyAtomicRmwOrc11] at hRmw; nomatch hRmw
-  | relaxed | acquire | release | acqRel =>
-    dsimp only [applyAtomicRmwOrc11] at hRmw
-    cases hAlloc : lookupLiveAllocRange s.mem aid off sz with
-    | none => rw [hAlloc] at hRmw; nomatch hRmw
-    | some alloc =>
-      rw [hAlloc] at hRmw; dsimp only at hRmw
-      cases hWr : applyAtomicWriteRange tid true th.hbClocks.hbCur off sz
-          (getExtra s.concExtras aid) with
-      | error _ => rw [hWr] at hRmw; nomatch hRmw
-      | ok p1 =>
-        cases p1 with
-        | mk ex1 reframed =>
-          rw [hWr] at hRmw; dsimp only at hRmw
-          cases hPool : prepareAtomicPool alloc ex1 reframed off sz with
-          | mk ex2 pool =>
-            rw [hPool] at hRmw; dsimp only at hRmw
-            cases hMsg : listGet? pool.msgs msgIdx with
-            | none => rw [hMsg] at hRmw; nomatch hRmw
-            | some msg =>
-              rw [hMsg] at hRmw; dsimp only at hRmw
-              cases hLe : DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs with
-              | false => rw [hLe] at hRmw; nomatch hRmw
+  dsimp only [applyAtomicRmwOrc11] at hRmw
+  cases hAlloc : lookupLiveAllocRange s.mem aid off sz with
+  | none => rw [hAlloc] at hRmw; nomatch hRmw
+  | some alloc =>
+    rw [hAlloc] at hRmw; dsimp only at hRmw
+    cases hWr : applyAtomicWriteRange tid true th.hbClocks.hbCur off sz
+        (getExtra s.concExtras aid) with
+    | error _ => rw [hWr] at hRmw; nomatch hRmw
+    | ok p1 =>
+      cases p1 with
+      | mk ex1 reframed =>
+        rw [hWr] at hRmw; dsimp only at hRmw
+        cases hPool : prepareAtomicPool alloc ex1 reframed off sz with
+        | mk ex2 pool =>
+          rw [hPool] at hRmw; dsimp only at hRmw
+          cases hMsg : listGet? pool.msgs msgIdx with
+          | none => rw [hMsg] at hRmw; nomatch hRmw
+          | some msg =>
+            rw [hMsg] at hRmw; dsimp only at hRmw
+            cases hLe : DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs with
+            | false => rw [hLe] at hRmw; nomatch hRmw
+            | true =>
+              rw [hLe] at hRmw
+              cases hLt : DenseTime.lt msg.toTs toTs with
+              | false => rw [hLt] at hRmw; nomatch hRmw
               | true =>
-                rw [hLe] at hRmw
-                cases hLt : DenseTime.lt msg.toTs toTs with
-                | false => rw [hLt] at hRmw; nomatch hRmw
+                rw [hLt] at hRmw
+                cases hDisj : disjointFromPool msg.toTs toTs pool.msgs with
+                | false => rw [hDisj] at hRmw; nomatch hRmw
                 | true =>
-                  rw [hLt] at hRmw
-                  cases hDisj : disjointFromPool msg.toTs toTs pool.msgs with
-                  | false => rw [hDisj] at hRmw; nomatch hRmw
-                  | true =>
-                    rw [hDisj] at hRmw
-                    rw [dec_ite_bool_false (c := !true || !true || !true) rfl] at hRmw
+                  rw [hDisj] at hRmw
+                  cases hOrd : ord with
+                  | relaxed | acquire | release | acqRel =>
+                    subst hOrd
+                    rw [dec_ite_bool_false (c := AtomicOrdering.beq _ .seqCst) rfl] at hRmw
+                    rw [dec_ite_bool_false (c := !true || !true || !true || !true) rfl] at hRmw
                     cases hComp : computeNext msg.bytes with
                     | error _ => rw [hComp] at hRmw; nomatch hRmw
                     | ok newBytes =>
@@ -1163,18 +1509,59 @@ theorem applyAtomicRmwOrc11_ok_elim {tid : ThreadId} {ord : AtomicOrdering}
                       | true =>
                         rw [hLen] at hRmw
                         rw [dec_ite_bool_false (c := !true) rfl] at hRmw
-                        cases hCom : commitAtomicRmwMsg _ aid off sz toTs msg newBytes s.mem ex2 pool th with
+                        cases hCom : commitAtomicRmwMsg _ aid off sz toTs msg newBytes s.mem ex2 pool s.sGlobalSc th with
                         | mk m1 rest1 =>
                           cases rest1 with
-                          | mk ex3 th1 =>
-                            rw [hCom] at hRmw; dsimp only at hRmw
-                            injection hRmw with hOk; injection hOk with hTuple
-                            injection hTuple with hOld hR1; injection hR1 with hM hR2
-                            injection hR2 with hE hT
-                            subst hM; subst hE; subst hT
-                            exact ⟨(fun h => by nomatch h), alloc, ex1, reframed, ex2, pool, msg,
-                              newBytes, ex3, rfl, rfl, hPool, hMsg, hLe, hLt, hDisj, hComp,
-                              hOld.symm, hCom, rfl⟩
+                          | mk ex3 rest2 =>
+                            cases rest2 with
+                            | mk th1 g1 =>
+                              rw [hCom] at hRmw; dsimp only at hRmw
+                              injection hRmw with hOk; injection hOk with hTuple
+                              injection hTuple with hOld hR1; injection hR1 with hM hR2
+                              injection hR2 with hE hR3; injection hR3 with hT hG
+                              subst hM; subst hE; subst hT; subst hG
+                              exact ⟨alloc, ex1, reframed, ex2, pool, msg,
+                                newBytes, ex3, rfl, rfl, hPool, hMsg, hLe, hLt, hDisj,
+                                (fun h => by nomatch h), hComp, hOld.symm, hCom, rfl⟩
+                  | seqCst =>
+                    subst hOrd
+                    cases hSc1 : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs with
+                    | false => rw [hSc1] at hRmw; nomatch hRmw
+                    | true =>
+                      rw [hSc1] at hRmw
+                      cases hSc2 : DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs with
+                      | false => rw [hSc2] at hRmw; nomatch hRmw
+                      | true =>
+                        rw [hSc2] at hRmw
+                        cases hSc3 : DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs with
+                        | false => rw [hSc3] at hRmw; nomatch hRmw
+                        | true =>
+                          rw [hSc3] at hRmw
+                          rw [dec_ite_bool_true (c := AtomicOrdering.beq .seqCst .seqCst) rfl] at hRmw
+                          rw [dec_ite_bool_false (c := !true || !true || !true || !(true && true && true)) rfl] at hRmw
+                          cases hComp : computeNext msg.bytes with
+                          | error _ => rw [hComp] at hRmw; nomatch hRmw
+                          | ok newBytes =>
+                            rw [hComp] at hRmw; dsimp only at hRmw
+                            cases hLen : Nat.beq newBytes.length sz with
+                            | false => rw [hLen] at hRmw; nomatch hRmw
+                            | true =>
+                              rw [hLen] at hRmw
+                              rw [dec_ite_bool_false (c := !true) rfl] at hRmw
+                              cases hCom : commitAtomicRmwMsg .seqCst aid off sz toTs msg newBytes s.mem ex2 pool s.sGlobalSc th with
+                              | mk m1 rest1 =>
+                                cases rest1 with
+                                | mk ex3 rest2 =>
+                                  cases rest2 with
+                                  | mk th1 g1 =>
+                                    rw [hCom] at hRmw; dsimp only at hRmw
+                                    injection hRmw with hOk; injection hOk with hTuple
+                                    injection hTuple with hOld hR1; injection hR1 with hM hR2
+                                    injection hR2 with hE hR3; injection hR3 with hT hG
+                                    subst hM; subst hE; subst hT; subst hG
+                                    exact ⟨alloc, ex1, reframed, ex2, pool, msg,
+                                      newBytes, ex3, rfl, rfl, hPool, hMsg, hLe, hLt, hDisj,
+                                      (fun _ => ⟨hSc1, hSc2, hSc3⟩), hComp, hOld.symm, hCom, rfl⟩
 
 /-- Direct operational bridge: a successful `applyAtomicRmwOrc11` preserves the
 `P0982R1` release sequence, so a subsequent relaxed load + `fence(Acquire)` on
@@ -1184,31 +1571,35 @@ theorem applyAtomicRmwOrc11_release_seq_chain {M : Type} {pcm : ResPCM M}
     {toTs : DenseTime} {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
     {s : ConcurrentState} {th th' : ConcThreadState}
     {oldBytes : List AllocByte} {mem' : MemoryState} {exs' : List AllocConcExtra}
+    {g' : MoView}
     (reader : ConcThreadState) (P₁ P₂ : VProp concViewModel pcm) (m₁ m₂ mComb : M)
     (hop : pcm.op m₁ m₂ = some mComb)
     (hRmw : applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th =
-      some (.ok (oldBytes, mem', exs', th')))
+      some (.ok (oldBytes, mem', exs', th', g')))
     (hPrev : ∀ msg : AtomicMsgInterval, msg.bytes = oldBytes → P₁.holds (msgRelView msg) m₁)
     (hCur : P₂.holds ((threadFenceStateOf th).storePubView
-      (AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel)) m₂) :
+      (AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel ||
+        AtomicOrdering.beq ord .seqCst)) m₂) :
     ∃ (msg : AtomicMsgInterval) (newBytes : List AllocByte) (readerAfterFence : ConcThreadState),
       msg.bytes = oldBytes ∧
       computeNext msg.bytes = .ok newBytes ∧
-      applyFenceOrc11 .acquire
+      applyFenceOrc11 .acquire s.sGlobalSc
         (applyLoadViewUpdate .relaxed (aid, off)
-          (rmwCommittedMsg ord aid off toTs msg newBytes th) reader) = .ok readerAfterFence ∧
+          (rmwCommittedMsg ord aid off toTs msg newBytes s.sGlobalSc th) s.sGlobalSc reader).1 =
+        .ok (readerAfterFence, s.sGlobalSc) ∧
       (vSep P₁ P₂).holds (threadFenceStateOf readerAfterFence).cur mComb := by
-  let ⟨_, _, _, _, _, _, msg, newBytes, _, _, _, _, _, _, _, _, hComp, hOld, _, _⟩ :=
+  let ⟨_, _, _, _, _, msg, newBytes, _, _, _, _, _, _, _, _, _, hComp, hOld, _, _⟩ :=
     applyAtomicRmwOrc11_ok_elim hRmw
-  let r1 := applyLoadViewUpdate .relaxed (aid, off)
-    (rmwCommittedMsg ord aid off toTs msg newBytes th) reader
+  let r1 := (applyLoadViewUpdate .relaxed (aid, off)
+    (rmwCommittedMsg ord aid off toTs msg newBytes s.sGlobalSc th) s.sGlobalSc reader).1
   let r2 : ConcThreadState :=
     { r1 with
       moCur := moViewJoin r1.moCur r1.moAcq
+      sHbCur := moViewJoin r1.sHbCur r1.sHbAcq
       hbClocks := { r1.hbClocks with hbCur := hbJoin r1.hbClocks.hbCur r1.hbClocks.hbFenceAcq } }
   refine ⟨msg, newBytes, r2, hOld.symm, hComp, rfl, ?_⟩
-  exact commitAtomicRmwMsg_release_seq_chain ord aid off toTs msg newBytes th reader r2
-    P₁ P₂ m₁ m₂ mComb hop (hPrev msg hOld.symm) hCur rfl
+  exact commitAtomicRmwMsg_release_seq_chain ord aid off toTs msg newBytes s.sGlobalSc th reader r2
+    s.sGlobalSc P₁ P₂ m₁ m₂ mComb hop (hPrev msg hOld.symm) hCur rfl
 
 /-! ## 3. Non-Atomic Cell Ownership & Data-Race Freedom -/
 

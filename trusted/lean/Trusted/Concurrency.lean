@@ -29,21 +29,28 @@ open Trusted.MirSemantics
 /-!
 # Core Weak-Memory Concurrency Machine (`Trusted.Concurrency`)
 
-Standalone Ring-0 operational weak-memory foundation (Wave 1, Layer 1 `T1a`):
-- `ORC11` orderings (`Relaxed`/`Acquire`/`Release`/`AcqRel` + fences; `SeqCst`
-  fails closed with `.unsupported` until `T1c` adds `Op-SC2'`).
+Standalone Ring-0 operational weak-memory foundation (Wave 1, Layer 1
+`T1a`–`T1c`):
+- `ORC11` + `Op-SC2'` orderings (`Relaxed`/`Acquire`/`Release`/`AcqRel`/`SeqCst`
+  and fences, C++20 `P0668R5` + `P0982R1` `MoView`-valued `S`-bounds).
 - Quotient-free dense timestamps (`PosDyadic`/`DenseTime`), coherence views
-  (`MoView`), and happens-before vector clocks (`HbClock`, `ThreadClockSet`).
+  (`MoView`), `Op-SC2'` `S`-bound views (`sRel`, `sHbCur`, `sHbAcq`, `sHbRel`,
+  `sGlobalSc`), and happens-before vector clocks (`HbClock`, `ThreadClockSet`).
 - Symmetric per-byte race clocks (`MemoryCellClocks`), atomic word pools, and
   monotone `moHighWater` re-seeding (`(hw, stepRight hw]`).
-- Core `ConcurrentState` and `ORC11` fence/load/store/RMW/CAS transitions plus
-  fail-closed stuck-thread step and reachability predicates (`ConcStepCore`,
-  `ConcReachesCore`, `ConcAllFinished`).
+- Core `ConcurrentState` and `ORC11` + `Op-SC2'` fence/load/store/RMW/CAS
+  transitions plus fail-closed stuck-thread step and reachability predicates
+  (`ConcStepCore`, `ConcReachesCore`, `ConcAllFinished`).
+- Fail-closed `SeqCst` gate (`scGate`, `applyAtomic{Load,Store,Rmw,Cas}Gated`):
+  `Op-SC2'` is exact while every atomic access is `SeqCst`; once `SeqCst` is
+  mixed with other orderings, a rejection that may stem from tying the
+  `SeqCst` order to execution order faults (`.unsupported`) instead of
+  silently dropping an RC11-consistent execution.
 
 Pure tactic-free kernel definitions: zero `by`, zero `termination_by`, zero
 `partial`, zero `sorry`, zero `._unsafe_rec`, and zero `Anneal.*`/`Miri.*`
-imports. OS `futex` (`FutexSlot`, `waitEpisodeDepth`, deadlock predicates) and
-`MirAst`/`TrustedBoundary` wiring are staged in follow-up layers.
+imports. OS `futex` (`FutexSlot`, `waitEpisodeDepth`, deadlock predicates) is
+staged in follow-up layers.
 -/
 
 /-! ## 1. Shared Identifiers, List Primitives, and `ORC11` Orderings -/
@@ -82,13 +89,15 @@ noncomputable def atomicOpValidOrderings : AtomicOpKind → AtomicOrdering → B
   | .fence, .acquire | .fence, .release | .fence, .acqRel | .fence, .seqCst => true
   | _, _ => false
 
-/-- Combined `ORC11` validity & `T1a` support (`.seqCst` waits for `T1c`). -/
-noncomputable def orc11OpAdmitted (op : AtomicOpKind) : AtomicOrdering → Bool
-  | .seqCst => false
-  | ord => atomicOpValidOrderings op ord
+/-- Combined `ORC11` + `Op-SC2'` validity & support (including `.seqCst`). -/
+noncomputable def orc11OpAdmitted (op : AtomicOpKind) (ord : AtomicOrdering) : Bool :=
+  atomicOpValidOrderings op ord
 
-theorem orc11_rejects_seqCst (op : AtomicOpKind) :
-    orc11OpAdmitted op .seqCst = false := rfl
+theorem orc11_admits_seqCst : ∀ op : AtomicOpKind, orc11OpAdmitted op .seqCst = true
+  | .load => rfl
+  | .store => rfl
+  | .rmw => rfl
+  | .fence => rfl
 
 /-! ## 2. Countable Dense Timestamps (`DenseTime`), `MoView`, and `HbClock` -/
 
@@ -220,6 +229,7 @@ structure AtomicMsgInterval where
   bytes : List AllocByte
   relMoView : MoView
   relHbClock : HbClock
+  sRel : MoView
 
 /-- Modification-order message pool for atomic word `[off .. off + size)`. -/
 structure AtomicPoolEntry where
@@ -385,7 +395,7 @@ noncomputable def ensureSeededPool (alloc : Allocation)
     let seedTo := DenseTime.stepRight hw
     let msg : AtomicMsgInterval :=
       { fromTs := hw, toTs := seedTo, bytes := (alloc.bytes.drop off).take sz
-        relMoView := [], relHbClock := [] }
+        relMoView := [], relHbClock := [], sRel := [] }
     let pool : AtomicPoolEntry := { off := off, size := sz, msgs := [msg] }
     (bumpHighWaterRange (setPool extra pool) off sz seedTo, pool)
 
@@ -442,24 +452,35 @@ inductive ConcThreadStatus where
   | active
   | finished (out : TerminalOut)
 
-/-- Per-thread machine state in `ConcurrentState`. -/
+/-- Per-thread machine state in `ConcurrentState`.
+
+`scMixed` and `scFenced` are monotone fail-closed `SeqCst` gate flags (see
+`scGate`): `scMixed` records that this thread executed a non-`SeqCst` atomic
+access, and `scFenced` records that it executed a `SeqCst` fence whose
+`sGlobalSc` join exceeded its own `moCur ⊔ moAcq` view. -/
 structure ConcThreadState where
   tid : ThreadId
   frames : List FrameState
   moCur : MoView
   moAcq : MoView
   moRel : MoView
+  sHbCur : MoView
+  sHbAcq : MoView
+  sHbRel : MoView
   hbClocks : ThreadClockSet
   status : ConcThreadStatus
+  scMixed : Bool
+  scFenced : Bool
 
 /-- Core multi-thread weak-memory state combining Profile v2 `MemoryState`
-with per-allocation `ORC11` race/pool metadata and per-thread views/clocks
-(`SeqCst` `S`-bounds wait for `T1c`; `FutexSlot` waits for `T2`). -/
+with per-allocation `ORC11` race/pool metadata, per-thread views/clocks, and
+global `Op-SC2'` `SeqCst` bound `sGlobalSc` (`FutexSlot` waits for `T2`). -/
 structure ConcurrentState where
   mem : MemoryState
   callerMem : CallerMemory
   concExtras : List AllocConcExtra
   threads : List ConcThreadState
+  sGlobalSc : MoView
 
 /-- Nondeterministic thread-action choice payload for core `ORC11` steps. -/
 inductive ConcThreadAction where
@@ -477,7 +498,9 @@ noncomputable def tickThreadHb (th : ConcThreadState) : ConcThreadState :=
 noncomputable def initConcThreadState (tid : ThreadId)
     (frames : List FrameState) : ConcThreadState :=
   { tid := tid, frames := frames, moCur := [], moAcq := [], moRel := []
-    hbClocks := initThreadClockSet tid, status := .active }
+    sHbCur := [], sHbAcq := [], sHbRel := []
+    hbClocks := initThreadClockSet tid, status := .active
+    scMixed := false, scFenced := false }
 
 noncomputable def initConcThreadsAux : Nat → List (List FrameState) → List ConcThreadState
   | _, [] => []
@@ -490,7 +513,7 @@ noncomputable def initConcStateCore (cm : CallerMemory)
   else
     let mem0 := entryMemoryWithCaller cm
     .ok { mem := mem0, callerMem := cm, concExtras := syncExtrasWithMem mem0 []
-          threads := initConcThreadsAux 0 threadFrames }
+          threads := initConcThreadsAux 0 threadFrames, sGlobalSc := [] }
 
 noncomputable def lookupLiveAllocRange (m : MemoryState) (aid : AllocId)
     (off sz : Nat) : Option Allocation :=
@@ -498,45 +521,84 @@ noncomputable def lookupLiveAllocRange (m : MemoryState) (aid : AllocId)
   | none => none
   | some alloc => if alloc.live && isInBounds alloc off sz then some alloc else none
 
-/-- Core `ORC11` hardware fence (`core::sync::atomic::fence`): rejects
-`.relaxed` (`.undefined`) and fails closed on `.seqCst` (`.unsupported`). -/
-noncomputable def applyFenceOrc11 (ord : AtomicOrdering) (th : ConcThreadState) :
-    Except FaultKind ConcThreadState :=
+/-- Core `ORC11` + `Op-SC2'` hardware fence (`core::sync::atomic::fence`):
+rejects `.relaxed` (`.undefined`) and updates `mo`/`sHb`/`hb` views plus
+`sGlobalSc` on `.seqCst`. A `.seqCst` fence whose `sGlobalSc` join exceeds the
+thread's own `moCur ⊔ moAcq` view sets `scFenced` (see `scGate`). -/
+noncomputable def applyFenceOrc11 (ord : AtomicOrdering) (sGlobalSc : MoView)
+    (th : ConcThreadState) : Except FaultKind (ConcThreadState × MoView) :=
   match ord with
   | .relaxed => .error .undefined
-  | .seqCst => .error .unsupported
   | .acquire =>
-    .ok { th with
+    .ok ({ th with
       moCur := moViewJoin th.moCur th.moAcq
-      hbClocks := { th.hbClocks with hbCur := hbJoin th.hbClocks.hbCur th.hbClocks.hbFenceAcq } }
+      sHbCur := moViewJoin th.sHbCur th.sHbAcq
+      hbClocks := { th.hbClocks with hbCur := hbJoin th.hbClocks.hbCur th.hbClocks.hbFenceAcq } },
+      sGlobalSc)
   | .release =>
-    .ok { th with moRel := th.moCur, hbClocks := { th.hbClocks with hbFenceRel := th.hbClocks.hbCur } }
+    .ok ({ th with
+      moRel := th.moCur
+      sHbRel := th.sHbCur
+      hbClocks := { th.hbClocks with hbFenceRel := th.hbClocks.hbCur } },
+      sGlobalSc)
   | .acqRel =>
     let mc := moViewJoin th.moCur th.moAcq
+    let sc := moViewJoin th.sHbCur th.sHbAcq
     let hc := hbJoin th.hbClocks.hbCur th.hbClocks.hbFenceAcq
-    .ok { th with moCur := mc, moRel := mc
-                  hbClocks := { th.hbClocks with hbCur := hc, hbFenceRel := hc } }
+    .ok ({ th with
+      moCur := mc, moRel := mc
+      sHbCur := sc, sHbRel := sc
+      hbClocks := { th.hbClocks with hbCur := hc, hbFenceRel := hc } },
+      sGlobalSc)
+  | .seqCst =>
+    let mc := moViewJoin th.moCur th.moAcq
+    let g' := moViewJoin sGlobalSc mc
+    let sc := moViewJoin (moViewJoin th.sHbCur th.sHbAcq) g'
+    let hc := hbJoin th.hbClocks.hbCur th.hbClocks.hbFenceAcq
+    .ok ({ th with
+      moCur := g', moRel := g'
+      sHbCur := sc, sHbRel := sc
+      hbClocks := { th.hbClocks with hbCur := hc, hbFenceRel := hc }
+      scFenced := th.scFenced || !moViewLe sGlobalSc mc },
+      g')
 
-/-- Core `ORC11` compiler fence: validates ordering, no cross-thread sync. -/
+/-- Core `ORC11` + `Op-SC2'` compiler fence: validates ordering, no
+cross-thread sync. -/
 noncomputable def applyCompilerFenceOrc11 (ord : AtomicOrdering)
     (th : ConcThreadState) : Except FaultKind ConcThreadState :=
   match ord with
   | .relaxed => .error .undefined
-  | .seqCst => .error .unsupported
-  | .acquire | .release | .acqRel => .ok th
+  | .acquire | .release | .acqRel | .seqCst => .ok th
 
-/-- Apply `ORC11` load view/clock update after reading `msg` at `addr`. -/
+/-- Apply `ORC11` + `Op-SC2'` load view/clock/`sGlobalSc` update after reading
+`msg` at `addr`. -/
 noncomputable def applyLoadViewUpdate (ord : AtomicOrdering) (addr : AllocAddr)
-    (msg : AtomicMsgInterval) (th : ConcThreadState) : ConcThreadState :=
+    (msg : AtomicMsgInterval) (sGlobalSc : MoView) (th : ConcThreadState) :
+    ConcThreadState × MoView :=
+  let isSc := AtomicOrdering.beq ord .seqCst
+  let readsAcq := AtomicOrdering.beq ord .acquire || isSc
   let moCur0 := moViewSet th.moCur addr msg.toTs
   let moAcq' := moViewJoin th.moAcq msg.relMoView
   let hbAcq' := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock
-  let (moCur', hbCur') :=
-    if AtomicOrdering.beq ord .acquire then
-      (moViewJoin moCur0 msg.relMoView, hbJoin th.hbClocks.hbCur msg.relHbClock)
-    else (moCur0, th.hbClocks.hbCur)
-  { th with moCur := moCur', moAcq := moAcq'
-            hbClocks := { th.hbClocks with hbCur := hbCur', hbFenceAcq := hbAcq' } }
+  let sHbAcq' := moViewJoin th.sHbAcq msg.sRel
+  let (moCur', hbCur', sHbCur0) :=
+    if readsAcq then
+      (moViewJoin moCur0 msg.relMoView,
+       hbJoin th.hbClocks.hbCur msg.relHbClock,
+       moViewJoin th.sHbCur msg.sRel)
+    else (moCur0, th.hbClocks.hbCur, th.sHbCur)
+  let sHbCur' :=
+    if isSc then moViewSet (moViewJoin sHbCur0 sGlobalSc) addr msg.toTs
+    else sHbCur0
+  let sGlobalSc' :=
+    if isSc then moViewSet sGlobalSc addr msg.toTs
+    else sGlobalSc
+  ({ th with
+     moCur := moCur', moAcq := moAcq'
+     sHbCur := sHbCur', sHbAcq := sHbAcq'
+     hbClocks := { th.hbClocks with hbCur := hbCur', hbFenceAcq := hbAcq' }
+     scMixed := th.scMixed || !isSc },
+   sGlobalSc')
 
 /-- Append `newMsg` to `pool`, sync flat bytes if MO max, bump high-water. -/
 noncomputable def appendAtomicMsg (aid : AllocId) (off sz : Nat)
@@ -549,53 +611,80 @@ noncomputable def appendAtomicMsg (aid : AllocId) (off sz : Nat)
   let pool' := { pool with msgs := pool.msgs ++ [newMsg] }
   (mem', bumpHighWaterRange (setPool ex pool') off sz newMsg.toTs)
 
-/-- Commit an `ORC11` atomic store message `(fromTs, toTs]` at `ord`. -/
+/-- Commit an `ORC11` + `Op-SC2'` atomic store message `(fromTs, toTs]` at
+`ord`. -/
 noncomputable def commitAtomicStoreMsg (ord : AtomicOrdering) (aid : AllocId)
     (off sz : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
     (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
-    (th : ConcThreadState) : MemoryState × AllocConcExtra × ConcThreadState :=
+    (sGlobalSc : MoView) (th : ConcThreadState) :
+    MemoryState × AllocConcExtra × ConcThreadState × MoView :=
+  let isSc := AtomicOrdering.beq ord .seqCst
+  let writesRel := AtomicOrdering.beq ord .release || isSc
   let moCur' := moViewSet th.moCur (aid, off) toTs
-  let (pubMo, pubHb) :=
-    if AtomicOrdering.beq ord .release then (moCur', th.hbClocks.hbCur)
-    else (th.moRel, th.hbClocks.hbFenceRel)
+  let sGlobalSc' :=
+    if isSc then moViewSet sGlobalSc (aid, off) toTs
+    else sGlobalSc
+  let sHbCur' :=
+    if isSc then moViewSet (moViewJoin th.sHbCur sGlobalSc') (aid, off) toTs
+    else th.sHbCur
+  let (pubMo, pubHb, pubSRel) :=
+    if writesRel then (moCur', th.hbClocks.hbCur, sHbCur')
+    else (th.moRel, th.hbClocks.hbFenceRel, th.sHbRel)
   let newMsg : AtomicMsgInterval :=
     { fromTs := fromTs, toTs := toTs, bytes := newBytes
-      relMoView := pubMo, relHbClock := pubHb }
+      relMoView := pubMo, relHbClock := pubHb, sRel := pubSRel }
   let (mem', ex') := appendAtomicMsg aid off sz newMsg mem ex pool
-  (mem', ex', { th with moCur := moCur' })
+  (mem', ex',
+   { th with moCur := moCur', sHbCur := sHbCur', scMixed := th.scMixed || !isSc },
+   sGlobalSc')
 
-/-- Commit an `ORC11` atomic RMW extending `msg` at `(msg.toTs, toTs]` with
-`P0982R1` release-sequence preservation. -/
+/-- Commit an `ORC11` + `Op-SC2'` atomic RMW extending `msg` at
+`(msg.toTs, toTs]` with `P0982R1` release-sequence preservation. -/
 noncomputable def commitAtomicRmwMsg (ord : AtomicOrdering) (aid : AllocId)
     (off sz : Nat) (toTs : DenseTime) (msg : AtomicMsgInterval)
     (newBytes : List AllocByte) (mem : MemoryState) (ex : AllocConcExtra)
-    (pool : AtomicPoolEntry) (th : ConcThreadState) :
-    MemoryState × AllocConcExtra × ConcThreadState :=
-  let readsAcq := AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel
-  let writesRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel
+    (pool : AtomicPoolEntry) (sGlobalSc : MoView) (th : ConcThreadState) :
+    MemoryState × AllocConcExtra × ConcThreadState × MoView :=
+  let isSc := AtomicOrdering.beq ord .seqCst
+  let readsAcq := AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .acqRel || isSc
+  let writesRel := AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel || isSc
   let moAcq' := moViewJoin th.moAcq msg.relMoView
   let hbAcq' := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock
+  let sHbAcq' := moViewJoin th.sHbAcq msg.sRel
   let moCurRead := if readsAcq then moViewJoin th.moCur msg.relMoView else th.moCur
   let hbCurRead := if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock else th.hbClocks.hbCur
+  let sHbCurRead := if readsAcq then moViewJoin th.sHbCur msg.sRel else th.sHbCur
   let moCur' := moViewSet moCurRead (aid, off) toTs
+  let sGlobalSc' :=
+    if isSc then moViewSet sGlobalSc (aid, off) toTs
+    else sGlobalSc
+  let sHbCur' :=
+    if isSc then moViewSet (moViewJoin sHbCurRead sGlobalSc') (aid, off) toTs
+    else sHbCurRead
   let relMo' := moViewJoin msg.relMoView (if writesRel then moCur' else th.moRel)
   let relHb' := hbJoin msg.relHbClock (if writesRel then hbCurRead else th.hbClocks.hbFenceRel)
+  let sRel' := moViewJoin msg.sRel (if writesRel then sHbCur' else th.sHbRel)
   let newMsg : AtomicMsgInterval :=
     { fromTs := msg.toTs, toTs := toTs, bytes := newBytes
-      relMoView := relMo', relHbClock := relHb' }
+      relMoView := relMo', relHbClock := relHb', sRel := sRel' }
   let (mem', ex') := appendAtomicMsg aid off sz newMsg mem ex pool
-  (mem', ex', { th with moCur := moCur', moAcq := moAcq'
-                        hbClocks := { th.hbClocks with hbCur := hbCurRead, hbFenceAcq := hbAcq' } })
+  (mem', ex',
+   { th with
+     moCur := moCur', moAcq := moAcq'
+     sHbCur := sHbCur', sHbAcq := sHbAcq'
+     hbClocks := { th.hbClocks with hbCur := hbCurRead, hbFenceAcq := hbAcq' }
+     scMixed := th.scMixed || !isSc },
+   sGlobalSc')
 
-/-- Core `ORC11` atomic load on `[aid, off .. off + sz)` selecting `msgIdx`. -/
+/-- Core `ORC11` + `Op-SC2'` atomic load on `[aid, off .. off + sz)` selecting
+`msgIdx`. -/
 noncomputable def applyAtomicLoadOrc11 (tid : ThreadId) (ord : AtomicOrdering)
     (aid : AllocId) (off sz msgIdx : Nat) (s : ConcurrentState)
     (th : ConcThreadState) :
-    Option (Except FaultKind (List AllocByte × List AllocConcExtra × ConcThreadState)) :=
+    Option (Except FaultKind (List AllocByte × List AllocConcExtra × ConcThreadState × MoView)) :=
   match ord with
   | .release | .acqRel => some (.error .undefined)
-  | .seqCst => some (.error .unsupported)
-  | .relaxed | .acquire =>
+  | .relaxed | .acquire | .seqCst =>
     match lookupLiveAllocRange s.mem aid off sz with
     | none => some (.error .undefined)
     | some alloc =>
@@ -606,20 +695,27 @@ noncomputable def applyAtomicLoadOrc11 (tid : ThreadId) (ord : AtomicOrdering)
         match listGet? pool.msgs msgIdx with
         | none => none
         | some msg =>
-          if !DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs then none
-          else some (.ok (msg.bytes,
-            setExtra s.concExtras (bumpHighWaterRange ex2 off sz msg.toTs),
-            applyLoadViewUpdate ord (aid, off) msg th))
+          let scOk :=
+            if AtomicOrdering.beq ord .seqCst then
+              DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs
+            else true
+          if !DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs || !scOk then none
+          else
+            let (th', sGlobalSc') := applyLoadViewUpdate ord (aid, off) msg s.sGlobalSc th
+            some (.ok (msg.bytes,
+              setExtra s.concExtras (bumpHighWaterRange ex2 off sz msg.toTs),
+              th', sGlobalSc'))
 
-/-- Core `ORC11` atomic store on `[aid, off..off+sz)` at `(fromTs, toTs]`. -/
+/-- Core `ORC11` + `Op-SC2'` atomic store on `[aid, off..off+sz)` at
+`(fromTs, toTs]`. -/
 noncomputable def applyAtomicStoreOrc11 (tid : ThreadId) (ord : AtomicOrdering)
     (aid : AllocId) (off sz : Nat) (fromTs toTs : DenseTime)
     (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState) :
-    Option (Except FaultKind (MemoryState × List AllocConcExtra × ConcThreadState)) :=
+    Option (Except FaultKind (MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
   match ord with
   | .acquire | .acqRel => some (.error .undefined)
-  | .seqCst => some (.error .unsupported)
-  | .relaxed | .release =>
+  | .relaxed | .release | .seqCst =>
     if !Nat.beq newBytes.length sz then some (.error .unsupported)
     else match lookupLiveAllocRange s.mem aid off sz with
     | none => some (.error .undefined)
@@ -628,57 +724,65 @@ noncomputable def applyAtomicStoreOrc11 (tid : ThreadId) (ord : AtomicOrdering)
       | .error k => some (.error k)
       | .ok (ex1, reframed) =>
         let (ex2, pool) := prepareAtomicPool alloc ex1 reframed off sz
+        let scOk :=
+          if AtomicOrdering.beq ord .seqCst then
+            DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+          else true
         if !DenseTime.lt fromTs toTs || !DenseTime.lt (moViewGet th.moCur (aid, off)) toTs ||
-           !disjointFromPool fromTs toTs pool.msgs then none
+           !disjointFromPool fromTs toTs pool.msgs || !scOk then none
         else
-          let (mem', ex3, th') :=
-            commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes s.mem ex2 pool th
-          some (.ok (mem', setExtra s.concExtras ex3, th'))
+          let (mem', ex3, th', sGlobalSc') :=
+            commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes s.mem ex2 pool s.sGlobalSc th
+          some (.ok (mem', setExtra s.concExtras ex3, th', sGlobalSc'))
 
-/-- Core `ORC11` atomic RMW extending `pool.msgs[msgIdx]` at `toTs`. -/
+/-- Core `ORC11` + `Op-SC2'` atomic RMW extending `pool.msgs[msgIdx]` at
+`toTs`. -/
 noncomputable def applyAtomicRmwOrc11 (tid : ThreadId) (ord : AtomicOrdering)
     (aid : AllocId) (off sz msgIdx : Nat) (toTs : DenseTime)
     (computeNext : List AllocByte → Except FaultKind (List AllocByte))
     (s : ConcurrentState) (th : ConcThreadState) :
     Option (Except FaultKind
-      (List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState)) :=
-  match ord with
-  | .seqCst => some (.error .unsupported)
-  | .relaxed | .acquire | .release | .acqRel =>
-    match lookupLiveAllocRange s.mem aid off sz with
-    | none => some (.error .undefined)
-    | some alloc =>
-      match applyAtomicWriteRange tid true th.hbClocks.hbCur off sz (getExtra s.concExtras aid) with
-      | .error k => some (.error k)
-      | .ok (ex1, reframed) =>
-        let (ex2, pool) := prepareAtomicPool alloc ex1 reframed off sz
-        match listGet? pool.msgs msgIdx with
-        | none => none
-        | some msg =>
-          if !DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs ||
-             !DenseTime.lt msg.toTs toTs ||
-             !disjointFromPool msg.toTs toTs pool.msgs then none
-          else match computeNext msg.bytes with
-          | .error k => some (.error k)
-          | .ok newBytes =>
-            if !Nat.beq newBytes.length sz then some (.error .unsupported)
-            else
-              let (mem', ex3, th') :=
-                commitAtomicRmwMsg ord aid off sz toTs msg newBytes s.mem ex2 pool th
-              some (.ok (msg.bytes, mem', setExtra s.concExtras ex3, th'))
+      (List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  match lookupLiveAllocRange s.mem aid off sz with
+  | none => some (.error .undefined)
+  | some alloc =>
+    match applyAtomicWriteRange tid true th.hbClocks.hbCur off sz (getExtra s.concExtras aid) with
+    | .error k => some (.error k)
+    | .ok (ex1, reframed) =>
+      let (ex2, pool) := prepareAtomicPool alloc ex1 reframed off sz
+      match listGet? pool.msgs msgIdx with
+      | none => none
+      | some msg =>
+        let scOk :=
+          if AtomicOrdering.beq ord .seqCst then
+            DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+              DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs &&
+              DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+          else true
+        if !DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs ||
+           !DenseTime.lt msg.toTs toTs ||
+           !disjointFromPool msg.toTs toTs pool.msgs || !scOk then none
+        else match computeNext msg.bytes with
+        | .error k => some (.error k)
+        | .ok newBytes =>
+          if !Nat.beq newBytes.length sz then some (.error .unsupported)
+          else
+            let (mem', ex3, th', sGlobalSc') :=
+              commitAtomicRmwMsg ord aid off sz toTs msg newBytes s.mem ex2 pool s.sGlobalSc th
+            some (.ok (msg.bytes, mem', setExtra s.concExtras ex3, th', sGlobalSc'))
 
-/-- Core `ORC11` atomic compare-exchange (strong when `isWeak = false`). -/
+/-- Core `ORC11` + `Op-SC2'` atomic compare-exchange (strong when
+`isWeak = false`). -/
 noncomputable def applyAtomicCasOrc11 (isWeak : Bool) (tid : ThreadId)
     (succOrd failOrd : AtomicOrdering) (aid : AllocId) (off sz msgIdx : Nat)
     (toTs : DenseTime) (spuriousFail : Bool)
     (bytesMatch : List AllocByte → Except FaultKind Bool)
     (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState) :
     Option (Except FaultKind
-      (Bool × List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState)) :=
-  match succOrd, failOrd with
-  | _, .release | _, .acqRel => some (.error .undefined)
-  | .seqCst, _ | _, .seqCst => some (.error .unsupported)
-  | _, _ =>
+      (Bool × List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  match failOrd with
+  | .release | .acqRel => some (.error .undefined)
+  | .relaxed | .acquire | .seqCst =>
     if !Nat.beq newBytes.length sz then some (.error .unsupported)
     else if !isWeak && spuriousFail then none
     else match lookupLiveAllocRange s.mem aid off sz with
@@ -697,19 +801,179 @@ noncomputable def applyAtomicCasOrc11 (isWeak : Bool) (tid : ThreadId)
           | .error k => some (.error k)
           | .ok matched =>
             if matched && !spuriousFail then
-              match applyAtomicWriteRange tid true th.hbClocks.hbCur off sz ex2r with
+              let scSuccOk :=
+                if AtomicOrdering.beq succOrd .seqCst then
+                  DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                    DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs &&
+                    DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+                else true
+              if !scSuccOk then none
+              else match applyAtomicWriteRange tid true th.hbClocks.hbCur off sz ex2r with
               | .error k => some (.error k)
               | .ok (ex1w, reframedW) =>
                 let (ex2w, poolW) := prepareAtomicPool alloc ex1w reframedW off sz
                 if !DenseTime.lt msg.toTs toTs ||
                    !disjointFromPool msg.toTs toTs poolW.msgs then none
                 else
-                  let (mem', ex3, th') :=
-                    commitAtomicRmwMsg succOrd aid off sz toTs msg newBytes s.mem ex2w poolW th
-                  some (.ok (true, msg.bytes, mem', setExtra s.concExtras ex3, th'))
-            else some (.ok (false, msg.bytes, s.mem,
-              setExtra s.concExtras (bumpHighWaterRange ex2r off sz msg.toTs),
-              applyLoadViewUpdate failOrd (aid, off) msg th))
+                  let (mem', ex3, th', sGlobalSc') :=
+                    commitAtomicRmwMsg succOrd aid off sz toTs msg newBytes s.mem ex2w poolW s.sGlobalSc th
+                  some (.ok (true, msg.bytes, mem', setExtra s.concExtras ex3, th', sGlobalSc'))
+            else
+              let scFailOk :=
+                if AtomicOrdering.beq failOrd .seqCst then
+                  DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                    DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs
+                else true
+              if !scFailOk then none
+              else
+                let (th', sGlobalSc') := applyLoadViewUpdate failOrd (aid, off) msg s.sGlobalSc th
+                some (.ok (false, msg.bytes, s.mem,
+                  setExtra s.concExtras (bumpHighWaterRange ex2r off sz msg.toTs),
+                  th', sGlobalSc'))
+
+/-! ### Fail-Closed `SeqCst` Gate (`scGate`)
+
+`Op-SC2'` realizes the `SeqCst` total order `S` as the machine's own execution
+order (`sGlobalSc`). RC11 only requires `S` to extend `psc`, while execution
+order must also extend `po ∪ rf`. For race-free executions whose atomic
+accesses are all `SeqCst`, the two orders can be chosen equal (argument
+below) and `Op-SC2'` is exact. Once a non-`SeqCst` atomic access
+exists, `po ∪ rf ∪ psc` can be cyclic while `psc` is acyclic, and then some
+RC11-consistent executions have no execution order in which every `SeqCst`
+bound passes. Example (`x = y = 0`):
+`T0: x.store(1, SeqCst); y.store(1, Relaxed)` and
+`T1: r0 = y.load(Relaxed); r1 = x.load(SeqCst)` may end with
+`r0 = 1, r1 = 0` under RC11, yet the core transitions reject the stale
+`SeqCst` load.
+
+The gated entry points below (`applyAtomic{Load,Store,Rmw,Cas}Gated`) never
+drop such an execution silently. They report `.error .unsupported` whenever a
+core rejection may come from the execution-order tie rather than from RC11
+coherence:
+
+1. *Mixed `SeqCst` rejection.* Some thread has executed a non-`SeqCst` atomic
+   access (`scAnyMixed`), the core transition rejects, and the same
+   transition with `SeqCst` demoted to `Acquire`/`Release`/`AcqRel` is not
+   rejected. Only a `SeqCst` bound separates the two.
+2. *Mixed view-raising `SeqCst` fence.* A `SeqCst` fence has raised a thread's
+   `moCur` above its own `moCur ⊔ moAcq` view (`scAnyFenced`), and a
+   non-`SeqCst` atomic access has executed or is being attempted. The raised
+   view then rejects through the ordinary coherence checks, which the core
+   transitions cannot tell apart from RC11 coherence, so every atomic access
+   faults.
+
+Why no RC11-consistent execution is dropped (informal; not kernel-checked,
+and relative to the `ORC11` machine realizing every race-free execution once
+`SeqCst` is demoted): in a race-free execution whose atomic accesses are all
+`SeqCst`, every `po ∪ rf` path between `SeqCst` events is a `psc` path, and
+every `SeqCst` bound the machine checks follows a `psc` path, so running the
+events in a `po ∪ rf ∪ psc` order rejects nothing. For a mixed execution, run
+first, in such an order, the events that do not depend through `po ∪ rf` on a
+non-`SeqCst` atomic access; they form an all-`SeqCst` execution. Every
+remaining event runs after a non-`SeqCst` access. From then on a thread's
+coherence views equal the demoted machine's views unless a `SeqCst` fence
+raised one, so a rejection is either a `SeqCst` bound (rule 1) or follows a
+view-raising fence (rule 2), and both fault.
+
+While every executed atomic access is `SeqCst` the gate is the identity, so
+all-`SeqCst` programs keep the exact `Op-SC2'` behavior and never fault here.
+The gate never adds a successful transition. It is deliberately coarse: mixed
+programs fault on executions that a machine tracking `psc` itself would
+accept or reject precisely. -/
+
+/-- Whether any thread has executed a non-`SeqCst` atomic access. -/
+noncomputable def scAnyMixed (threads : List ConcThreadState) : Bool :=
+  threads.any (fun t => t.scMixed)
+
+/-- Whether any thread has executed a view-raising `SeqCst` fence. -/
+noncomputable def scAnyFenced (threads : List ConcThreadState) : Bool :=
+  threads.any (fun t => t.scFenced)
+
+/-- Load ordering with `SeqCst` demoted to its `ORC11` strength (`Acquire`). -/
+noncomputable def scDemoteLoadOrd : AtomicOrdering → AtomicOrdering
+  | .relaxed => .relaxed
+  | .release => .release
+  | .acquire => .acquire
+  | .acqRel => .acqRel
+  | .seqCst => .acquire
+
+/-- Store ordering with `SeqCst` demoted to its `ORC11` strength (`Release`). -/
+noncomputable def scDemoteStoreOrd : AtomicOrdering → AtomicOrdering
+  | .relaxed => .relaxed
+  | .release => .release
+  | .acquire => .acquire
+  | .acqRel => .acqRel
+  | .seqCst => .release
+
+/-- RMW ordering with `SeqCst` demoted to its `ORC11` strength (`AcqRel`). -/
+noncomputable def scDemoteRmwOrd : AtomicOrdering → AtomicOrdering
+  | .relaxed => .relaxed
+  | .release => .release
+  | .acquire => .acquire
+  | .acqRel => .acqRel
+  | .seqCst => .acqRel
+
+/-- Fail-closed `SeqCst` gate over a `core` transition result and the result
+`demoted` of the same transition with `SeqCst` demoted. -/
+noncomputable def scGate {α : Type} (mixed fenced : Bool)
+    (core demoted : Option (Except FaultKind α)) : Option (Except FaultKind α) :=
+  if mixed && fenced then some (.error .unsupported)
+  else match core with
+    | some r => some r
+    | none => if mixed && demoted.isSome then some (.error .unsupported) else none
+
+/-- Fail-closed `SeqCst`-gated atomic load (`scGate` over
+`applyAtomicLoadOrc11`). -/
+noncomputable def applyAtomicLoadGated (tid : ThreadId) (ord : AtomicOrdering)
+    (aid : AllocId) (off sz msgIdx : Nat) (s : ConcurrentState)
+    (th : ConcThreadState) :
+    Option (Except FaultKind (List AllocByte × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate (scAnyMixed s.threads || th.scMixed || !AtomicOrdering.beq ord .seqCst)
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th)
+    (applyAtomicLoadOrc11 tid (scDemoteLoadOrd ord) aid off sz msgIdx s th)
+
+/-- Fail-closed `SeqCst`-gated atomic store (`scGate` over
+`applyAtomicStoreOrc11`). -/
+noncomputable def applyAtomicStoreGated (tid : ThreadId) (ord : AtomicOrdering)
+    (aid : AllocId) (off sz : Nat) (fromTs toTs : DenseTime)
+    (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState) :
+    Option (Except FaultKind (MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate (scAnyMixed s.threads || th.scMixed || !AtomicOrdering.beq ord .seqCst)
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes s th)
+    (applyAtomicStoreOrc11 tid (scDemoteStoreOrd ord) aid off sz fromTs toTs newBytes s th)
+
+/-- Fail-closed `SeqCst`-gated atomic RMW (`scGate` over
+`applyAtomicRmwOrc11`). -/
+noncomputable def applyAtomicRmwGated (tid : ThreadId) (ord : AtomicOrdering)
+    (aid : AllocId) (off sz msgIdx : Nat) (toTs : DenseTime)
+    (computeNext : List AllocByte → Except FaultKind (List AllocByte))
+    (s : ConcurrentState) (th : ConcThreadState) :
+    Option (Except FaultKind
+      (List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate (scAnyMixed s.threads || th.scMixed || !AtomicOrdering.beq ord .seqCst)
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th)
+    (applyAtomicRmwOrc11 tid (scDemoteRmwOrd ord) aid off sz msgIdx toTs computeNext s th)
+
+/-- Fail-closed `SeqCst`-gated atomic compare-exchange (`scGate` over
+`applyAtomicCasOrc11`). -/
+noncomputable def applyAtomicCasGated (isWeak : Bool) (tid : ThreadId)
+    (succOrd failOrd : AtomicOrdering) (aid : AllocId) (off sz msgIdx : Nat)
+    (toTs : DenseTime) (spuriousFail : Bool)
+    (bytesMatch : List AllocByte → Except FaultKind Bool)
+    (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState) :
+    Option (Except FaultKind
+      (Bool × List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)) :=
+  scGate
+    (scAnyMixed s.threads || th.scMixed ||
+      !(AtomicOrdering.beq succOrd .seqCst && AtomicOrdering.beq failOrd .seqCst))
+    (scAnyFenced s.threads || th.scFenced)
+    (applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs spuriousFail
+      bytesMatch newBytes s th)
+    (applyAtomicCasOrc11 isWeak tid (scDemoteRmwOrd succOrd) (scDemoteLoadOrd failOrd)
+      aid off sz msgIdx toTs spuriousFail bytesMatch newBytes s th)
 
 /-! ## 5. Fail-Closed Core Scheduler Step & Reachability Relations -/
 
@@ -1262,7 +1526,8 @@ noncomputable def finishAtomicConcStepV2 (tid : ThreadId) (body : Body)
     (locals1 : List LocalSlot) (argReadAccs : List MemAccess)
     (dst : Place) (target : Option BasicBlockId) (retVal : Val)
     (memPost : MemoryState) (extrasPost : List AllocConcExtra)
-    (thPost : ConcThreadState) : StepResult ConcurrentState TerminalOut :=
+    (thPost : ConcThreadState) (sGlobalScPost : MoView) :
+    StepResult ConcurrentState TerminalOut :=
   match applyMemAccesses tid th.hbClocks.hbCur argReadAccs extrasPost with
   | .error k => .fault k
   | .ok ex1 =>
@@ -1276,10 +1541,11 @@ noncomputable def finishAtomicConcStepV2 (tid : ThreadId) (body : Body)
         .step { s with
           mem := memFinal
           concExtras := syncExtrasWithMem memFinal ex2
-          threads := listSet s.threads tid thFinal }
+          threads := listSet s.threads tid thFinal
+          sGlobalSc := sGlobalScPost }
 
 /-- Execute one atomic fetch-RMW (`fetch_{add,sub,and,or,xor,max,min}`) step
-via `applyAtomicRmwOrc11` (failing closed on `Ordering::SeqCst` until `T1c`). -/
+via `applyAtomicRmwGated` (supporting all `ORC11` + `Op-SC2'` orderings). -/
 noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
     (tid : ThreadId) (body : Body) (frame : FrameState) (s : ConcurrentState)
     (th : ConcThreadState) (act : ConcThreadAction) (locals1 : List LocalSlot)
@@ -1314,24 +1580,24 @@ noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
                 encodeValV2 profileV2TargetEndian inner (.scalar nextSv)
             | .ok (some _) => .error .undefined
           let s1 := { s with mem := mem1 }
-          match applyAtomicRmwOrc11 tid ord aid p.offsetBytes.toNat lay.size
+          match applyAtomicRmwGated tid ord aid p.offsetBytes.toNat lay.size
               msgIdx toTs computeNext s1 th with
           | none => none
           | some (.error k) => some (.fault k)
-          | some (.ok (oldBs, mem2, ex2, th')) =>
+          | some (.ok (oldBs, mem2, ex2, th', sGlobalSc')) =>
             match decodeValV2 profileV2TargetEndian inner oldBs with
             | .error k => some (.fault k)
             | .ok none => some (.fault .undefined)
             | .ok (some curVal) =>
               some (finishAtomicConcStepV2 tid body frame s th locals1
-                argReadAccs dst target curVal mem2 ex2 th')
+                argReadAccs dst target curVal mem2 ex2 th' sGlobalSc')
         | _ => none
   | _, _, _ => some (.fault .unsupported)
 
 /-- Execute one synchronizing `CoreCallOp` (`atomicLoad`, `atomicStore`,
 `atomicSwap`, `atomicCompareExchange`, `atomicCompareExchangeWeak`,
-`atomicFetch*`, `atomicFence`, `atomicCompilerFence`) via `T1a`'s `ORC11`
-primitives (`Ordering::SeqCst` fails closed `.unsupported` until `T1c`). -/
+`atomicFetch*`, `atomicFence`, `atomicCompilerFence`) via `ORC11` + `Op-SC2'`
+primitives (including `Ordering::SeqCst`) behind the fail-closed `scGate`. -/
 noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
     (frame : FrameState) (s : ConcurrentState) (th : ConcThreadState)
     (act : ConcThreadAction) (op : CoreCallOp) (args : List Operand)
@@ -1352,11 +1618,11 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
       | .ok ord =>
         match act with
         | .stepNormal | .atomicSelect _ _ _ _ =>
-          match applyFenceOrc11 ord th with
+          match applyFenceOrc11 ord s.sGlobalSc th with
           | .error k => some (.fault k)
-          | .ok th' =>
+          | .ok (th', sGlobalSc') =>
             some (finishAtomicConcStepV2 tid body frame s th locals1
-              argReadAccs dst target .unit mem1 s.concExtras th')
+              argReadAccs dst target .unit mem1 s.concExtras th' sGlobalSc')
     | .atomicCompilerFence, [(.enum _, ordVal)] =>
       if !MirTy.beq dstTy .unit then some (.fault .unsupported)
       else match decodeAtomicOrdV2 ordVal with
@@ -1368,7 +1634,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
           | .error k => some (.fault k)
           | .ok th' =>
             some (finishAtomicConcStepV2 tid body frame s th locals1
-              argReadAccs dst target .unit mem1 s.concExtras th')
+              argReadAccs dst target .unit mem1 s.concExtras th' s.sGlobalSc)
     | .atomicLoad inner, [(.ref .shared (.atomic argInner), .ptr p), (.enum _, ordVal)] =>
       if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
           !MirTy.beq dstTy inner then
@@ -1384,17 +1650,17 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         | .ok (), some aid, some lay =>
           match act with
           | .atomicSelect msgIdx _ _ _ =>
-            match applyAtomicLoadOrc11 tid ord aid p.offsetBytes.toNat
+            match applyAtomicLoadGated tid ord aid p.offsetBytes.toNat
                 lay.size msgIdx s1 th with
             | none => none
             | some (.error k) => some (.fault k)
-            | some (.ok (bs, ex2, th')) =>
+            | some (.ok (bs, ex2, th', sGlobalSc')) =>
               match decodeValV2 profileV2TargetEndian inner bs with
               | .error k => some (.fault k)
               | .ok none => some (.fault .undefined)
               | .ok (some v) =>
                 some (finishAtomicConcStepV2 tid body frame s th locals1
-                  argReadAccs dst target v mem1 ex2 th')
+                  argReadAccs dst target v mem1 ex2 th' sGlobalSc')
           | _ => none
     | .atomicStore inner,
         [(.ref .shared (.atomic argInner), .ptr p), (valTy, newVal), (.enum _, ordVal)] =>
@@ -1413,13 +1679,13 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         | .ok (), some aid, some lay, .ok newBytes =>
           match act with
           | .atomicSelect _ fromTs toTs _ =>
-            match applyAtomicStoreOrc11 tid ord aid p.offsetBytes.toNat
+            match applyAtomicStoreGated tid ord aid p.offsetBytes.toNat
                 lay.size fromTs toTs newBytes s1 th with
             | none => none
             | some (.error k) => some (.fault k)
-            | some (.ok (mem2, ex2, th')) =>
+            | some (.ok (mem2, ex2, th', sGlobalSc')) =>
               some (finishAtomicConcStepV2 tid body frame s th locals1
-                argReadAccs dst target .unit mem2 ex2 th')
+                argReadAccs dst target .unit mem2 ex2 th' sGlobalSc')
           | _ => none
     | .atomicSwap inner,
         [(.ref .shared (.atomic argInner), .ptr p), (valTy, newVal), (.enum _, ordVal)] =>
@@ -1438,17 +1704,17 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         | .ok (), some aid, some lay, .ok newBytes =>
           match act with
           | .atomicSelect msgIdx _ toTs _ =>
-            match applyAtomicRmwOrc11 tid ord aid p.offsetBytes.toNat lay.size
+            match applyAtomicRmwGated tid ord aid p.offsetBytes.toNat lay.size
                 msgIdx toTs (fun _ => .ok newBytes) s1 th with
             | none => none
             | some (.error k) => some (.fault k)
-            | some (.ok (oldBs, mem2, ex2, th')) =>
+            | some (.ok (oldBs, mem2, ex2, th', sGlobalSc')) =>
               match decodeValV2 profileV2TargetEndian inner oldBs with
               | .error k => some (.fault k)
               | .ok none => some (.fault .undefined)
               | .ok (some curVal) =>
                 some (finishAtomicConcStepV2 tid body frame s th locals1
-                  argReadAccs dst target curVal mem2 ex2 th')
+                  argReadAccs dst target curVal mem2 ex2 th' sGlobalSc')
           | _ => none
     | .atomicCompareExchange inner,
         [(.ref .shared (.atomic argInner), .ptr p), (expTy, expVal),
@@ -1484,12 +1750,12 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
                 match atomicValsEqual curVal expVal with
                 | none => .error .unsupported
                 | some matched => .ok matched
-            match applyAtomicCasOrc11 isWeak tid succOrd failOrd aid
+            match applyAtomicCasGated isWeak tid succOrd failOrd aid
                 p.offsetBytes.toNat lay.size msgIdx toTs spuriousFail
                 bytesMatch newBytes s1 th with
             | none => none
             | some (.error k) => some (.fault k)
-            | some (.ok (succeeded, oldBs, mem2, ex2, th')) =>
+            | some (.ok (succeeded, oldBs, mem2, ex2, th', sGlobalSc')) =>
               match decodeValV2 profileV2TargetEndian inner oldBs with
               | .error k => some (.fault k)
               | .ok none => some (.fault .undefined)
@@ -1498,7 +1764,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
                   if succeeded then .adtVal 0 (.tuple [curVal])
                   else .adtVal 1 (.tuple [curVal])
                 some (finishAtomicConcStepV2 tid body frame s th locals1
-                  argReadAccs dst target retVal mem2 ex2 th')
+                  argReadAccs dst target retVal mem2 ex2 th' sGlobalSc')
           | _ => none
     | .atomicFetchAdd inner,
         [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal), (.enum _, ordVal)] =>
