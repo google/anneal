@@ -24,6 +24,6 @@ jobs:
     permissions:
       contents: read # Fetch PR commits and manifests inside bare git planner
       packages: read # Pull verified OCI environments, blobs, and receipts from GHCR
-    uses: google/anneal/.github/workflows/_ci-pr-impl.yml@6bfa75bb3564418d48fbc2607e4241d93eb2488a
+    uses: google/anneal/.github/workflows/_ci-pr-impl.yml@0f248456d318d051cdfba1030df382f32dbfc9a8
     with:
       manifest_path: ci/checks.toml
