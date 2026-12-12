@@ -21,7 +21,7 @@ plus precondition non-vacuity checks:
    unsatisfiable `behaviorPre`/`safetyPre` preconditions, then kernel-checks
    `NonVacuity.witness` against a generated `Trusted.*`-only
    `AuditSpecNvClaim.claim` binding `SpecsPreInhabited`/`SpecsPreInhabitedV2`,
-   all discovered named contracts.
+   all discovered named contracts, and `MirEnvelopeSpec` entry non-vacuity.
 2. Pole A (clean negative pipeline rejection): running `cargo-anneal verify`
    on `(P_mut, Spec, pi_shipped)` cleanly fails verification: a Receipt v3
    envelope (`schema_version == 3`, empty `taint_reasons`, OS elaboration
@@ -29,8 +29,13 @@ plus precondition non-vacuity checks:
    no resource-limit `reason`, empty stderr, and zero crash markers.
 3. Pole B (discriminative kernel refutation): staging exported `Expected` and
    `Captured` `.olean` artifacts alongside `Anneal.Diag.ConcreteRefute`, a
-   concrete refutation proof kernel-certifies `¬ Expected.claim` against
-   `P_mut` and the locked `Spec`.
+   concrete refutation proof kernel-certifies functional inadequacy against
+   `P_mut` and the locked `Spec`. In default `--audit-mode functional`,
+   `Specs`/`SpecsV2` targets refute `Spec.specs.property Captured.program`
+   with fault-witness and fault-elimination dependencies forbidden, while
+   `MirEnvelopeSpec` targets refute behavioral `AuditSpecPoleBClaim.claim`
+   (omitting `WellFormed` and `NonVacuousEntry`); explicit `--audit-mode
+   safety` refutes `Expected.claim` for unsafe safety checks.
 
 The baseline and mutant requests must agree on everything except the Rust
 program: scope, semantic compilation flags, specification and theorem
@@ -155,7 +160,9 @@ LEAN_IDENT_RE = re.compile(
 )
 CASE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 INSPECTOR_LINE_PREFIX = "AUDIT_SPEC_AXIOMS:"
+FAULT_BAN_LINE_PREFIX = "AUDIT_SPEC_FAULT_BAN:"
 CONTRACT_INSPECTOR_PREFIX = "AUDIT_SPEC_CONTRACTS:"
+VALID_AUDIT_MODES = ("functional", "safety")
 # Lean's tokenizer only treats these characters as whitespace.
 LEAN_WHITESPACE = " \t\r\n"
 # User modules may only import the exported target modules and the bundled
@@ -362,9 +369,183 @@ def auditDeps (ci : ConstantInfo) : NameSet := Id.run do
 
 def auditFail (msg : String) : IO α := throw (IO.userError msg)
 
+def auditFailFaultBan (nonce msg : String) : IO α := do
+  IO.println s!"AUDIT_SPEC_FAULT_BAN:{nonce}:{msg}"
+  auditFail msg
+
 def auditModuleOf (env : Environment) (n : Name) : Option Name := do
   let idx ← env.getModuleIdxFor? n
   env.header.moduleNames[idx.toNat]?
+
+def auditSafePositiveAnnealConsts : NameSet :=
+  [`Anneal.MirWp.wpProg, `Anneal.MirWp.wpState,
+   `Anneal.MirWp.execProg, `Anneal.MirWp.execState,
+   `Anneal.MirWp.wpProg_iff_execProg, `Anneal.MirWp.wpProg_of_execProg,
+   `Anneal.MirWp.wpProg_mono, `Anneal.MirWp.not_diverges_of_wpProg,
+   `Anneal.MirWp.wellFormed_and_spec_of_wp_base,
+   `Anneal.MirWp.spec_and_behavior_of_wp_eq,
+   `Anneal.MirWp.positiveCanary_of_wp, `Anneal.MirWp.positiveCanary_of_exec,
+   `Anneal.MirWp.execProgV2, `Anneal.MirWp.execStateV2,
+   `Anneal.MirWp.spec_and_behaviorV2_of_exec_eq,
+   `Anneal.MirWp.wellFormed_and_spec_of_execV2_base,
+   `Anneal.MirWp.safeContract_soundness_of_execV2_base,
+   `Anneal.MirWp.RunsV2, `Anneal.MirWp.runsV2_step, `Anneal.MirWp.runsV2_done,
+   `Anneal.MirWp.execProgV2_of_runsV2,
+   `Anneal.MirWp.RunsToV2, `Anneal.MirWp.RunsToV2.refl, `Anneal.MirWp.RunsToV2.step,
+   `Anneal.MirWp.runsToV2_trans, `Anneal.MirWp.runsToV2_runsV2,
+   `Anneal.MirWp.wellFormedV2_of_runsV2,
+   `Anneal.MirWp.wellFormed_and_behaviorV2_of_runsV2,
+   `Anneal.MirWp.behaviorV2_eq_of_runsV2,
+   `Anneal.MirWp.bodyProg, `Anneal.MirWp.Reach,
+   `Anneal.MirWp.Reach.refl, `Anneal.MirWp.Reach.next,
+   `Anneal.MirWp.ReturnsFrom, `Anneal.MirWp.Returns,
+   `Anneal.MirWp.RunsFrom, `Anneal.MirWp.Runs,
+   `Anneal.MirWp.Executes, `Anneal.MirWp.Executes.ret, `Anneal.MirWp.Executes.next,
+   `Anneal.MirWp.executes_iff_wpState, `Anneal.MirWp.executes_returns,
+   `Anneal.MirWp.executes_unique, `Anneal.MirWp.run_executes,
+   `Anneal.MirWp.run_result_unique, `Anneal.MirWp.behavior_of_returns,
+   `Anneal.MirWp.returns_of_behavior, `Anneal.MirWp.not_behavior_of_no_done,
+   `Anneal.MirWp.diverges_of_productiveInvariant,
+   `Anneal.Diag.ConcreteRefute.AllBodiesAt,
+   `Anneal.Diag.ConcreteRefute.behavior_unique_of_exec,
+   `Anneal.Diag.ConcreteRefute.behavior_returned_unique,
+   `Anneal.Diag.ConcreteRefute.refute_bodyContractSatisfied_of_execReturn,
+   `Anneal.Diag.ConcreteRefute.refute_bodyContractSatisfied_of_execAbort,
+   `Anneal.Diag.ConcreteRefute.refute_bodyContractSatisfied_of_execUnwind,
+   `Anneal.Diag.ConcreteRefute.refute_bodySatisfiesContractEntry_of_allBodiesAt,
+   `Anneal.Diag.ConcreteRefute.refute_contractEntriesSatisfied_head,
+   `Anneal.Diag.ConcreteRefute.refute_contractEntriesSatisfied_tail,
+   `Anneal.Diag.ConcreteRefute.refute_contractSpecs_of_not_entries,
+   `Anneal.Diag.ConcreteRefute.refute_unitTheorem_of_not_property,
+   `Anneal.Diag.ConcreteRefute.refute_crateTheorem_of_not_property,
+   `Anneal.Diag.ConcreteRefute.behaviorV2_unique_of_exec,
+   `Anneal.Diag.ConcreteRefute.refute_bodySatisfiesSafeContractV2_of_execReturn,
+   `Anneal.Diag.ConcreteRefute.refute_unitTheoremV2_of_not_property,
+   `Anneal.Diag.ConcreteRefute.refute_crateTheoremV2_of_not_property].foldl
+    (·.insert ·) {}
+
+def auditIsForbiddenFaultDep (u : Name) : Bool :=
+  let s := u.toString
+  u == `Trusted.MirSemantics.FaultKind ||
+    s.startsWith "Trusted.MirSemantics.FaultKind." ||
+    u == `Trusted.CppSemantics.CppFaultKind ||
+    s.startsWith "Trusted.CppSemantics.CppFaultKind." ||
+    (s.startsWith "Trusted.MirSemantics.StepResult." &&
+      u != `Trusted.MirSemantics.StepResult.step &&
+      !s.startsWith "Trusted.MirSemantics.StepResult.step." &&
+      u != `Trusted.MirSemantics.StepResult.done &&
+      !s.startsWith "Trusted.MirSemantics.StepResult.done.") ||
+    (s.startsWith "Trusted.CppSemantics.CppStepResult." &&
+      u != `Trusted.CppSemantics.CppStepResult.step &&
+      !s.startsWith "Trusted.CppSemantics.CppStepResult.step." &&
+      u != `Trusted.CppSemantics.CppStepResult.done &&
+      !s.startsWith "Trusted.CppSemantics.CppStepResult.done.") ||
+    (s.startsWith "Except." &&
+      u != `Except.ok && !s.startsWith "Except.ok.") ||
+    u == `Trusted.MirSemantics.corePanicTrap ||
+    u == `Trusted.MirSemantics.evalCorePanicAbort ||
+    u == `Trusted.MirSemantics.evalAssertFailure ||
+    u == `Anneal.MirWp.evalAssertFailure_any_ps_rel ||
+    u == `Anneal.WlpStepV2.evalAssertFailure_cases ||
+    u == `Anneal.CallStackUnwind.evalAssertFailure_unwind_fault ||
+    u == `Anneal.CallStackUnwind.evalAssertFailure_done_cases ||
+    u == `Trusted.MirSemantics.WpFaultSoundnessClaim ||
+    u == `Trusted.MirSemantics.NegativeCanaryClaim ||
+    u == `Anneal.MirWp.wpOutcomeState ||
+    u == `Anneal.MirWp.execOutcomeState ||
+    u == `Anneal.MirWp.execOutcomeStateV2 ||
+    u == `Anneal.MirWp.wpFaultState ||
+    u == `Anneal.MirWp.wpFaultProg ||
+    u == `Anneal.MirWp.execFaultState ||
+    u == `Anneal.MirWp.execFaultProg ||
+    u == `Anneal.MirWp.not_diverges_of_wpFaultProg ||
+    u == `Anneal.MirWp.reaches_fault_and_exclusive_of_wpFault ||
+    u == `Anneal.MirWp.reaches_fault_and_exclusive_of_wpFault_base ||
+    u == `Anneal.Framework.StepWp.wpStepPred ||
+    u == `Anneal.Framework.StepWp.execStepPred ||
+    u == `Anneal.Framework.StepWp.wpStepOutcome ||
+    u == `Anneal.Framework.StepWp.execStepOutcome
+
+def auditExprMentionsFaultCarrier (e : Expr) : Bool :=
+  e.getUsedConstants.any fun k =>
+    let ks := k.toString
+    k == ``Except || ks.startsWith "Except." ||
+      k == ``MonadExcept || ks.startsWith "MonadExcept." ||
+      k == ``MonadExceptOf || ks.startsWith "MonadExceptOf." ||
+      k == `Trusted.MirSemantics.FaultKind ||
+      ks.startsWith "Trusted.MirSemantics.FaultKind." ||
+      k == `Trusted.MirSemantics.StepResult ||
+      ks.startsWith "Trusted.MirSemantics.StepResult." ||
+      k == `Trusted.CppSemantics.CppFaultKind ||
+      ks.startsWith "Trusted.CppSemantics.CppFaultKind." ||
+      k == `Trusted.CppSemantics.CppStepResult ||
+      ks.startsWith "Trusted.CppSemantics.CppStepResult."
+
+partial def auditResultTypeIsFaultKind : Expr → Bool
+  | .forallE _ _ b _ => auditResultTypeIsFaultKind b
+  | .mdata _ b => auditResultTypeIsFaultKind b
+  | e =>
+    match e.getAppFn.constName? with
+    | some `Trusted.MirSemantics.FaultKind => true
+    | some `Trusted.CppSemantics.CppFaultKind => true
+    | _ => false
+
+def auditSysConstShouldInspect (u : Name) (c : ConstantInfo) : Bool :=
+  let us := u.toString
+  if u == ``Except || u == ``Except.ok || us.startsWith "Except.ok." then
+    false
+  else
+    match c with
+    | .inductInfo _ => false
+    | _ =>
+      us.startsWith "MonadExcept" || us.startsWith "Except" ||
+        us.startsWith "EStateM" || us.startsWith "ExceptT" ||
+        us == "throw" || us == "throwThe" ||
+        us == "tryCatch" || us == "tryCatchThe" ||
+        us.startsWith "instMonadExcept" ||
+        auditExprMentionsFaultCarrier c.type
+
+def auditCheckForbidFaults (env : Environment)
+    (sysrootMods trustedMods annealMods allMatchers : NameSet)
+    (nonce : String) (allowSafeAnneal : Bool) (rootDecl : Name) : IO Unit := do
+  let mut visited : NameSet := {}
+  let mut stack : List Name := [rootDecl]
+  repeat
+    match stack with
+    | [] => break
+    | n :: tl =>
+      stack := tl
+      if visited.contains n then continue
+      visited := visited.insert n
+      let userName := privateToUserName n
+      if auditIsForbiddenFaultDep userName then
+        auditFailFaultBan nonce (s!"functional Pole B cannot depend on fault witness " ++
+          s!"or fault-elimination helper {userName}")
+      let some mod := auditModuleOf env n
+        | auditFail s!"constant {n} has no defining module"
+      if allowSafeAnneal && annealMods.contains mod && n == userName &&
+          auditSafePositiveAnnealConsts.contains userName then
+        continue
+      if mod == `Captured then continue
+      let some c := env.find? n | auditFail s!"dangling constant {n}"
+      if sysrootMods.contains mod then
+        unless auditSysConstShouldInspect userName c do continue
+      else if trustedMods.contains mod then
+        if (allMatchers.contains n || userName.toString.contains ".match_") &&
+            auditExprMentionsFaultCarrier c.type then
+          auditFailFaultBan nonce (s!"functional Pole B cannot depend on fault witness " ++
+            s!"or fault-elimination helper {userName}")
+        if auditResultTypeIsFaultKind c.type then
+          auditFailFaultBan nonce (s!"functional Pole B cannot depend on fault witness " ++
+            s!"or fault-elimination helper {userName}")
+        continue
+      for d in auditDeps c do
+        let ud := privateToUserName d
+        if auditIsForbiddenFaultDep ud then
+          auditFailFaultBan nonce (s!"functional Pole B cannot depend on fault witness " ++
+            s!"or fault-elimination helper {ud}")
+        unless visited.contains d do
+          stack := d :: stack
 
 def auditWhnf (env : Environment) (lctx : LocalContext) (e : Expr) : Expr :=
   match Kernel.whnf env lctx e with
@@ -737,7 +918,7 @@ def auditParseSpecMods (specOrigin : String) (extra? : Option String) : NameSet 
   return mods
 
 def auditRunSpecContracts (env : Environment)
-    (specOrigin progOrigin _claimKind : String)
+    (specOrigin progOrigin claimKind : String)
     (specModsCsv? : Option String) (nonce : String) : IO Unit := do
   let sc ← auditCheckOrigin env specOrigin
   let pc ← auditCheckOrigin env progOrigin
@@ -748,86 +929,110 @@ def auditRunSpecContracts (env : Environment)
   let mut inlineHits : Array String := #[]
   let mut namedRecords : Array (String × String × Option Nat × Option String) := #[]
   let mut seenNamed : NameSet := {}
-  let isSpecConst (n : Name) : Bool :=
-    match auditModuleOf env n with
-    | some m => specMods.contains m
-    | none => false
-  let mut visited : NameSet := {}; let mut stack : List Name := [sc]; let mut hits : Array AuditContractHit := #[]
-  repeat
-    match stack with
-    | [] => break
-    | n :: tl =>
-      stack := tl
-      if visited.contains n || !isSpecConst n then continue
-      visited := visited.insert n
-      if let some ci := env.find? n then
-        let ty := ci.type; let cExpr := mkConst n
-        let mut isDirectContract := false
-        let alreadyHit := hits.any (fun h => h.namedConst? == some n)
-        if env.contains `Trusted.MirSemantics.FnContract && auditIsTypeDefEq env ty (mkConst `Trusted.MirSemantics.FnContract) then
-          isDirectContract := true
-          if !alreadyHit then
-            hits := hits.push { kind := "fn_contract", label := n.toString, safetyPre? := some (Expr.proj `Trusted.MirSemantics.FnContract 0 cExpr), behaviorPre := Expr.proj `Trusted.MirSemantics.FnContract 1 cExpr, defId? := none, identity? := none, namedConst? := some n }
-        else if env.contains `Trusted.MirSemantics.SafeContractV2 && auditIsTypeDefEq env ty (mkConst `Trusted.MirSemantics.SafeContractV2) then
-          isDirectContract := true
-          if !alreadyHit then
-            hits := hits.push { kind := "safe_contract_v2", label := n.toString, safetyPre? := none, behaviorPre := Expr.proj `Trusted.MirSemantics.SafeContractV2 0 cExpr, defId? := none, identity? := none, namedConst? := some n }
-        else if env.contains `Trusted.MirSemantics.ContractEntry && auditIsTypeDefEq env ty (mkConst `Trusted.MirSemantics.ContractEntry) then
-          isDirectContract := true
-          if !alreadyHit then
-            let idOpt := auditExtractStringLit? env {} (Expr.proj `Trusted.MirSemantics.ContractEntry 0 cExpr)
-            let fc := Expr.proj `Trusted.MirSemantics.ContractEntry 1 cExpr
-            hits := hits.push { kind := "contract_entry", label := n.toString, safetyPre? := some (Expr.proj `Trusted.MirSemantics.FnContract 0 fc), behaviorPre := Expr.proj `Trusted.MirSemantics.FnContract 1 fc, defId? := none, identity? := idOpt, namedConst? := some n }
-        else if env.contains `Trusted.MirSemantics.ContractEntry && auditIsTypeDefEq env ty (mkApp (mkConst ``List [Level.zero]) (mkConst `Trusted.MirSemantics.ContractEntry)) then
-          isDirectContract := true
-          if !seenNamed.contains n then
-            seenNamed := seenNamed.insert n
-            namedRecords := namedRecords.push (n.toString, "contract_entry_list", none, none)
-          let elemExprs ← match auditListElems? env {} cExpr 100000 with
-            | .ok xs => pure xs
-            | .error err => auditFail s!"unreducible ContractEntry list `{n}`: {err}"
-          for eIdx in [:elemExprs.size] do
-            let eExpr := elemExprs[eIdx]!
-            let idOpt := auditExtractStringLit? env {} (Expr.proj `Trusted.MirSemantics.ContractEntry 0 eExpr)
-            let fc := Expr.proj `Trusted.MirSemantics.ContractEntry 1 eExpr
-            hits := hits.push { kind := "contract_entry_elem", label := s!"{n}[{eIdx}]", safetyPre? := some (Expr.proj `Trusted.MirSemantics.FnContract 0 fc), behaviorPre := Expr.proj `Trusted.MirSemantics.FnContract 1 fc, defId? := none, identity? := idOpt, namedConst? := none }
-        if !isDirectContract then
-          if let some val := ci.value? true then hits := auditCollectExprContracts env val hits
-        for d in auditDeps ci do if !visited.contains d && isSpecConst d then stack := d :: stack
-  let mut defIdsByConst : Std.HashMap Name (Array Nat) := {}
-  for h in hits do
-    if let (some cn, some did) := (h.namedConst?, h.defId?) then
-      let prev := defIdsByConst.get? cn |>.getD #[]
-      if !prev.contains did then defIdsByConst := defIdsByConst.insert cn (prev.push did)
-  for h in hits do
-    if h.namedConst?.isNone && h.kind != "contract_entry_elem" && !inlineHits.contains h.label then
-      inlineHits := inlineHits.push h.label
-    if let some cn := h.namedConst? then
-      if isSpecConst cn && !seenNamed.contains cn then
-        seenNamed := seenNamed.insert cn
-        let dids := (defIdsByConst.get? cn |>.getD #[]).qsort (· < ·)
-        if dids.isEmpty then namedRecords := namedRecords.push (cn.toString, h.kind, none, h.identity?)
-        else for did in dids do namedRecords := namedRecords.push (cn.toString, h.kind, some did, h.identity?)
-    let hitPinEmpty := h.kind != "safe_contract_v2"
-    let cands : Array AuditBodySummary := (match h.defId?, h.identity? with
-      | some did, _ => nonExtBodies.filter (fun b : AuditBodySummary => b.defId == did)
-      | none, some idStr => nonExtBodies.filter (fun b : AuditBodySummary => b.identityText == some idStr)
-      | none, none => nonExtBodies).filter (fun b : AuditBodySummary => !b.hasNeverParam)
-    if !cands.isEmpty then
-      let vac ← if h.defId?.isSome || h.identity?.isSome
-        then cands.anyM (auditCheckPreOnBody env h.behaviorPre h.safetyPre? · hitPinEmpty)
-        else cands.allM (auditCheckPreOnBody env h.behaviorPre h.safetyPre? · hitPinEmpty)
-      if vac then
-        vacReasons := vacReasons.push s!"{h.label} precondition (behaviorPre/safetyPre) reduces to trivially unsatisfiable proposition"
-  if !inlineHits.isEmpty then
-    auditFail s!"inline/applied contract(s) without named module constant cannot be kernel-checked in AuditSpecNvClaim: {String.intercalate \", \" inlineHits.toList}; bind each FnContract/SafeContractV2 to a named public constant or ContractEntry list"
-  let optNatLt : Option Nat → Option Nat → Bool
-    | none, some _ => true | some x, some y => x < y | _, _ => false
-  let sortedNamed := (namedRecords.qsort fun a b =>
-    if a.1 != b.1 then a.1 < b.1 else if a.2.1 != b.2.1 then a.2.1 < b.2.1 else optNatLt a.2.2.1 b.2.2.1).map fun (cname, ckind, did?, id?) =>
-      Json.mkObj [("const", Json.str cname), ("kind", Json.str ckind),
-        ("def_id", match did? with | some d => Json.num d | none => Json.null),
-        ("identity", match id? with | some s => Json.str s | none => Json.null)]
+  let sortedNamed ← if claimKind == "envelope" then
+    unless env.contains `Trusted.Framework.MirEnvelopeSpec.entries do
+      auditFail "missing Trusted.Framework.MirEnvelopeSpec.entries for envelope spec_contracts check"
+    let entryExprs ← match auditListElems? env {} (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.entries) (mkConst sc)) 100000 with
+      | .ok xs => pure xs
+      | .error err => auditFail s!"unreducible MirEnvelopeSpec.entries list: {err}"
+    for idx in [:entryExprs.size] do
+      let eExpr := entryExprs[idx]!
+      let idOpt := auditExtractStringLit? env {} (Expr.proj `Trusted.Framework.VerifiedEntry 0 eExpr)
+      let isUnsafeOpt := auditExtractBoolLit? env {} (Expr.proj `Trusted.Framework.MirSignature 0 (Expr.proj `Trusted.Framework.VerifiedEntry 1 eExpr))
+      let cExpr := Expr.proj `Trusted.Framework.VerifiedEntry 2 eExpr
+      let lbl := idOpt.getD s!"entry#{idx}"
+      let matching : Array AuditBodySummary := match idOpt with | some idStr => nonExtBodies.filter (fun b : AuditBodySummary => b.identityText == some idStr) | none => nonExtBodies
+      if matching.isEmpty then
+        vacReasons := vacReasons.push s!"MirEnvelopeSpec entry `{lbl}` does not match any non-external captured body"
+      else
+        let checkEntry := fun (b : AuditBodySummary) =>
+          let bCheck := match isUnsafeOpt with | some u => { b with isUnsafe := u } | none => b
+          auditCheckPreOnBody env (Expr.proj `Trusted.Framework.FnContract 1 cExpr) (some (Expr.proj `Trusted.Framework.FnContract 0 cExpr)) bCheck false
+        let vac ← if idOpt.isSome then matching.anyM checkEntry else matching.allM checkEntry
+        if vac then
+          vacReasons := vacReasons.push s!"MirEnvelopeSpec entry `{lbl}` has trivially unsatisfiable safetyPre/behaviorPre"
+    pure #[]
+  else
+    let isSpecConst (n : Name) : Bool :=
+      match auditModuleOf env n with
+      | some m => specMods.contains m
+      | none => false
+    let mut visited : NameSet := {}; let mut stack : List Name := [sc]; let mut hits : Array AuditContractHit := #[]
+    repeat
+      match stack with
+      | [] => break
+      | n :: tl =>
+        stack := tl
+        if visited.contains n || !isSpecConst n then continue
+        visited := visited.insert n
+        if let some ci := env.find? n then
+          let ty := ci.type; let cExpr := mkConst n
+          let mut isDirectContract := false
+          let alreadyHit := hits.any (fun h => h.namedConst? == some n)
+          if env.contains `Trusted.MirSemantics.FnContract && auditIsTypeDefEq env ty (mkConst `Trusted.MirSemantics.FnContract) then
+            isDirectContract := true
+            if !alreadyHit then
+              hits := hits.push { kind := "fn_contract", label := n.toString, safetyPre? := some (Expr.proj `Trusted.MirSemantics.FnContract 0 cExpr), behaviorPre := Expr.proj `Trusted.MirSemantics.FnContract 1 cExpr, defId? := none, identity? := none, namedConst? := some n }
+          else if env.contains `Trusted.MirSemantics.SafeContractV2 && auditIsTypeDefEq env ty (mkConst `Trusted.MirSemantics.SafeContractV2) then
+            isDirectContract := true
+            if !alreadyHit then
+              hits := hits.push { kind := "safe_contract_v2", label := n.toString, safetyPre? := none, behaviorPre := Expr.proj `Trusted.MirSemantics.SafeContractV2 0 cExpr, defId? := none, identity? := none, namedConst? := some n }
+          else if env.contains `Trusted.MirSemantics.ContractEntry && auditIsTypeDefEq env ty (mkConst `Trusted.MirSemantics.ContractEntry) then
+            isDirectContract := true
+            if !alreadyHit then
+              let idOpt := auditExtractStringLit? env {} (Expr.proj `Trusted.MirSemantics.ContractEntry 0 cExpr)
+              let fc := Expr.proj `Trusted.MirSemantics.ContractEntry 1 cExpr
+              hits := hits.push { kind := "contract_entry", label := n.toString, safetyPre? := some (Expr.proj `Trusted.MirSemantics.FnContract 0 fc), behaviorPre := Expr.proj `Trusted.MirSemantics.FnContract 1 fc, defId? := none, identity? := idOpt, namedConst? := some n }
+          else if env.contains `Trusted.MirSemantics.ContractEntry && auditIsTypeDefEq env ty (mkApp (mkConst ``List [Level.zero]) (mkConst `Trusted.MirSemantics.ContractEntry)) then
+            isDirectContract := true
+            if !seenNamed.contains n then
+              seenNamed := seenNamed.insert n
+              namedRecords := namedRecords.push (n.toString, "contract_entry_list", none, none)
+            let elemExprs ← match auditListElems? env {} cExpr 100000 with
+              | .ok xs => pure xs
+              | .error err => auditFail s!"unreducible ContractEntry list `{n}`: {err}"
+            for eIdx in [:elemExprs.size] do
+              let eExpr := elemExprs[eIdx]!
+              let idOpt := auditExtractStringLit? env {} (Expr.proj `Trusted.MirSemantics.ContractEntry 0 eExpr)
+              let fc := Expr.proj `Trusted.MirSemantics.ContractEntry 1 eExpr
+              hits := hits.push { kind := "contract_entry_elem", label := s!"{n}[{eIdx}]", safetyPre? := some (Expr.proj `Trusted.MirSemantics.FnContract 0 fc), behaviorPre := Expr.proj `Trusted.MirSemantics.FnContract 1 fc, defId? := none, identity? := idOpt, namedConst? := none }
+          if !isDirectContract then
+            if let some val := ci.value? true then hits := auditCollectExprContracts env val hits
+          for d in auditDeps ci do if !visited.contains d && isSpecConst d then stack := d :: stack
+    let mut defIdsByConst : Std.HashMap Name (Array Nat) := {}
+    for h in hits do
+      if let (some cn, some did) := (h.namedConst?, h.defId?) then
+        let prev := defIdsByConst.get? cn |>.getD #[]
+        if !prev.contains did then defIdsByConst := defIdsByConst.insert cn (prev.push did)
+    for h in hits do
+      if h.namedConst?.isNone && h.kind != "contract_entry_elem" && !inlineHits.contains h.label then
+        inlineHits := inlineHits.push h.label
+      if let some cn := h.namedConst? then
+        if isSpecConst cn && !seenNamed.contains cn then
+          seenNamed := seenNamed.insert cn
+          let dids := (defIdsByConst.get? cn |>.getD #[]).qsort (· < ·)
+          if dids.isEmpty then namedRecords := namedRecords.push (cn.toString, h.kind, none, h.identity?)
+          else for did in dids do namedRecords := namedRecords.push (cn.toString, h.kind, some did, h.identity?)
+      let hitPinEmpty := h.kind != "safe_contract_v2"
+      let cands : Array AuditBodySummary := (match h.defId?, h.identity? with
+        | some did, _ => nonExtBodies.filter (fun b : AuditBodySummary => b.defId == did)
+        | none, some idStr => nonExtBodies.filter (fun b : AuditBodySummary => b.identityText == some idStr)
+        | none, none => nonExtBodies).filter (fun b : AuditBodySummary => !b.hasNeverParam)
+      if !cands.isEmpty then
+        let vac ← if h.defId?.isSome || h.identity?.isSome
+          then cands.anyM (auditCheckPreOnBody env h.behaviorPre h.safetyPre? · hitPinEmpty)
+          else cands.allM (auditCheckPreOnBody env h.behaviorPre h.safetyPre? · hitPinEmpty)
+        if vac then
+          vacReasons := vacReasons.push s!"{h.label} precondition (behaviorPre/safetyPre) reduces to trivially unsatisfiable proposition"
+    if !inlineHits.isEmpty then
+      auditFail s!"inline/applied contract(s) without named module constant cannot be kernel-checked in AuditSpecNvClaim: {String.intercalate \", \" inlineHits.toList}; bind each FnContract/SafeContractV2 to a named public constant or ContractEntry list"
+    let optNatLt : Option Nat → Option Nat → Bool
+      | none, some _ => true | some x, some y => x < y | _, _ => false
+    pure <| (namedRecords.qsort fun a b =>
+      if a.1 != b.1 then a.1 < b.1 else if a.2.1 != b.2.1 then a.2.1 < b.2.1 else optNatLt a.2.2.1 b.2.2.1).map fun (cname, ckind, did?, id?) =>
+        Json.mkObj [("const", Json.str cname), ("kind", Json.str ckind),
+          ("def_id", match did? with | some d => Json.num d | none => Json.null),
+          ("identity", match id? with | some s => Json.str s | none => Json.null)]
   IO.println s!"AUDIT_SPEC_CONTRACTS:{nonce}:{(Json.mkObj [("vacuous_reasons", Json.arr (vacReasons.map Json.str)), ("named_contracts", Json.arr sortedNamed)]).compress}"
 
 def main (args : List String) : IO Unit := do
@@ -842,6 +1047,7 @@ def main (args : List String) : IO Unit := do
     auditFail "module/data array alignment failure"
   let mut sysrootMods : NameSet := {}
   let mut trustedMods : NameSet := {}
+  let mut annealCandMods : Array Name := #[]
   for i in [:env.header.modules.size] do
     let m := env.header.modules[i]!.module
     let d := env.header.moduleData[i]!
@@ -858,6 +1064,8 @@ def main (args : List String) : IO Unit := do
         auditFail s!"non-sysroot module {m} uses reserved sysroot prefix"
       if m == `Trusted || mRoot == `Trusted then
         trustedMods := trustedMods.insert m
+      if m == `Anneal || mRoot == `Anneal then
+        annealCandMods := annealCandMods.push m
   for (k, c) in env.checked.get.constants do
     if k.isAnonymous || c.name.isAnonymous || k != c.name then
       auditFail s!"mismatched checked environment key {k} for {c.name}"
@@ -876,18 +1084,31 @@ def main (args : List String) : IO Unit := do
     auditFail s!"{declStr} is not a universe-monomorphic theorem"
   unless auditModuleOf env decl == some modStr.toName do
     auditFail s!"{declStr} is not declared in {modStr}"
+  let mut forbidFaults := false
+  let mut specRoot? : Option Name := none
   let mut specMods : NameSet := {}
   let expected ← match mode, rest with
     | "not_claim", [claim] => do
       let c ← auditCheckOrigin env claim
       pure (mkApp (mkConst ``Not) (mkConst c))
+    | "not_spec_prop", [propField, specOrigin, progOrigin]
+    | "not_spec_prop", [propField, specOrigin, progOrigin, _] => do
+      let pf ← auditCheckOrigin env propField
+      let sc ← auditCheckOrigin env specOrigin
+      let pc ← auditCheckOrigin env progOrigin
+      forbidFaults := true
+      specRoot? := some sc
+      specMods := auditParseSpecMods specOrigin (rest[3]?)
+      pure (mkApp (mkConst ``Not) (mkApp (mkApp (mkConst pf) (mkConst sc)) (mkConst pc)))
     | "app2", [f, a, b] => do
       let fc ← auditCheckOrigin env f
       let ac ← auditCheckOrigin env a
       let bc ← auditCheckOrigin env b
       pure (mkApp2 (mkConst fc) (mkConst ac) (mkConst bc))
     | "nv_claim", [claimConst, specOrigin, progOrigin]
-    | "nv_claim", [claimConst, specOrigin, progOrigin, _] => do
+    | "nv_claim_not", [claimConst, specOrigin, progOrigin]
+    | "nv_claim", [claimConst, specOrigin, progOrigin, _]
+    | "nv_claim_not", [claimConst, specOrigin, progOrigin, _] => do
       let cc ← auditCheckOrigin env claimConst
       let sc ← auditCheckOrigin env specOrigin
       let pc ← auditCheckOrigin env progOrigin
@@ -909,10 +1130,22 @@ def main (args : List String) : IO Unit := do
           unless ok do
             auditFail s!"{claimConst} references untrusted {u} from {mod}"
         | none => auditFail s!"{claimConst} references non-imported {u}"
-      pure (mkConst cc)
+      if mode == "nv_claim_not" then
+        forbidFaults := true
+        specRoot? := some sc
+        pure (mkApp (mkConst ``Not) (mkConst cc))
+      else
+        pure (mkConst cc)
     | _, _ => auditFail s!"unknown mode {mode}"
   unless ci.type == expected do
     auditFail s!"{declStr} has unexpected type {ci.type}"
+  let mut annealMods : NameSet := {}
+  for m in annealCandMods do
+    if m != modStr.toName && m != `Captured && m != `Expected &&
+        m != `PoleBRefute && m != `NonVacuity &&
+        m != `PoleBVerify && m != `NonVacuityVerify &&
+        !specMods.contains m then
+      annealMods := annealMods.insert m
   let allMatchers := auditCollectAllMatchers env
   let isSysConst (k : Name) : Bool :=
     match auditModuleOf env k with
@@ -921,6 +1154,10 @@ def main (args : List String) : IO Unit := do
   let isTrustedConst (k : Name) : Bool :=
     match auditModuleOf env k with
     | some m => trustedMods.contains m
+    | none => false
+  let isAnnealConst (k : Name) : Bool :=
+    match auditModuleOf env k with
+    | some m => annealMods.contains m
     | none => false
   let mut visited : NameSet := {}
   let mut closure : Std.HashMap Name ConstantInfo := {}
@@ -961,6 +1198,9 @@ def main (args : List String) : IO Unit := do
         if !trustedMods.contains mod && userRoot == `Trusted &&
             !auditIsCompilerHelper env allMatchers isTrustedConst c then
           auditFail s!"non-Trusted module {mod} cannot declare {n} in Trusted"
+        if !annealMods.contains mod && userRoot == `Anneal &&
+            !auditIsCompilerHelper env allMatchers isAnnealConst c then
+          auditFail s!"non-Anneal module {mod} cannot declare {n} in Anneal"
         if auditKernelAcceleratedNames.contains userName ||
             (auditReservedKernelRoots.contains userRoot &&
               !auditIsCompilerHelper env allMatchers isSysConst c) then
@@ -969,6 +1209,10 @@ def main (args : List String) : IO Unit := do
       closure := closure.insert n c
       for d in auditDeps c do
         unless visited.contains d do stack := d :: stack
+  if forbidFaults then
+    if let some sc := specRoot? then
+      auditCheckForbidFaults env sysrootMods trustedMods annealMods allMatchers nonce false sc
+    auditCheckForbidFaults env sysrootMods trustedMods annealMods allMatchers nonce true decl
   let kenv ← (← mkEmptyEnvironment).toKernelEnv.replay closure
   for (n, _) in closure.toList do
     unless (kenv.find? n).isSome do
@@ -1152,6 +1396,7 @@ class CaseResult:
     pole_a: dict[str, Any]
     pole_b: dict[str, Any]
     nonvacuity: dict[str, Any] | None = None
+    audit_mode: str = "functional"
     claim_kind: str = ""
 
 
@@ -2138,16 +2383,18 @@ def _build_concrete_refute_stage(
     return is_module_mode
 
 
-def _run_axiom_inspector(
+def _run_axiom_inspector_classified(
     *,
     stage: _LeanStage,
     module_name: str,
     decl: str,
     inspector_spec: tuple[str, ...],
-) -> tuple[tuple[str, ...] | None, str]:
+) -> tuple[tuple[str, ...] | None, str, bool]:
     """Check `decl`'s type, axioms, and kernel replay in a separate process.
 
-    Returns `(axioms, "")` on success or `(None, reason)` on failure.
+    Returns `(axioms, "", False)` on success, `(None, reason, True)` when
+    rejected semantically by the functional-mode fault ban, or `(None, reason,
+    False)` on other inspector/replay failures.
     """
     insp_dir = stage.stage_dir / "inspect"
     insp_dir.mkdir(exist_ok=True)
@@ -2172,12 +2419,33 @@ def _run_axiom_inspector(
         lean_path=None,
     )
     if proc.returncode != 0:
+        fault_prefix = f"{FAULT_BAN_LINE_PREFIX}{nonce}:"
+        is_fault_ban = any(
+            ln.startswith(fault_prefix) for ln in proc.stdout.splitlines()
+        )
         err = (proc.stderr or proc.stdout).strip()[:400]
-        return None, f"axiom inspector rejected {decl}: {err}"
+        return None, f"axiom inspector rejected {decl}: {err}", is_fault_ban
     axioms = parse_inspector_output(proc.stdout, nonce)
     if axioms is None:
-        return None, f"malformed axiom inspector output for {decl}"
-    return axioms, ""
+        return None, f"malformed axiom inspector output for {decl}", False
+    return axioms, "", False
+
+
+def _run_axiom_inspector(
+    *,
+    stage: _LeanStage,
+    module_name: str,
+    decl: str,
+    inspector_spec: tuple[str, ...],
+) -> tuple[tuple[str, ...] | None, str]:
+    """Check `decl`'s type, axioms, and kernel replay in a separate process."""
+    axioms, err, _ = _run_axiom_inspector_classified(
+        stage=stage,
+        module_name=module_name,
+        decl=decl,
+        inspector_spec=inspector_spec,
+    )
+    return axioms, err
 
 
 def _lean_escape_str(value: str) -> str:
@@ -2190,25 +2458,21 @@ def _lean_escape_str(value: str) -> str:
     )
 
 
+_ENVELOPE_THEOREM_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])"
+    r"(?:CrateMirEnvelopeTheorem|UnitMirEnvelopeTheorem|MirEnvelopeTheorem)"
+    r"(?![A-Za-z0-9_'])"
+)
 _V2_THEOREM_RE = re.compile(
     r"(?<![A-Za-z0-9_'])(?:CrateTheoremV2|UnitTheoremV2)(?![A-Za-z0-9_'])"
 )
 
 
-_ENVELOPE_THEOREM_RE = re.compile(
-    r"(?<![A-Za-z0-9_'])(?:CrateMirEnvelopeTheorem|UnitMirEnvelopeTheorem)(?![A-Za-z0-9_'])"
-)
-
-
-def _is_envelope_claim(expected_text: str) -> bool:
-    code, _ = _strip_lean_comments(expected_text, allow_strings=True)
-    scan = code if code is not None else expected_text
-    return _ENVELOPE_THEOREM_RE.search(scan) is not None
-
-
 def _detect_claim_kind(expected_text: str) -> str:
     code, _ = _strip_lean_comments(expected_text, allow_strings=True)
     scan = code if code is not None else expected_text
+    if _ENVELOPE_THEOREM_RE.search(scan):
+        return "envelope"
     if _V2_THEOREM_RE.search(scan):
         return "v2"
     return "v1"
@@ -2276,74 +2540,163 @@ def _render_nonvacuity_claim_module(
     kind = claim_kind or ("v2" if is_v2 else "v1")
     imp = "public import" if is_module_mode else "import"
     ordered_spec_mods = tuple(dict.fromkeys((spec_mod, *spec_mods)))
-    mods = ("Trusted.MirAst", "Trusted.MirModel", "Trusted.MirSemantics", "Captured", *ordered_spec_mods)
+    extra_fw = ("Trusted.Framework", "Trusted.Framework.Instances", "Trusted.Framework.Bridge") if kind == "envelope" else ()
+    mods = ("Trusted.MirAst", "Trusted.MirModel", "Trusted.MirSemantics", *extra_fw, "Captured", *ordered_spec_mods)
     imports = "".join(f"{imp} {mod}\n" for mod in mods)
     expose = "@[expose] " if is_module_mode else ""
-    v1_binder = "args : _root_.List _root_.Trusted.MirSemantics.Val"
-    v1_valid = "_root_.Trusted.MirSemantics.ValidEntryArgs body args"
-    v1_q = "(_root_.Trusted.MirSemantics.Query.mk args (_root_.Trusted.MirSemantics.CallerMemory.mk _root_.List.nil))"
-    v1_uninhabited = f"(∀ ({v1_binder}), ¬ ({v1_valid}))"
-    b_binder, b_valid, b_arg = (
-        ("q : _root_.Trusted.MirSemantics.Query", "_root_.Trusted.MirSemantics.ValidEntryArgsV2 body q", "q")
-        if kind == "v2" else (v1_binder, v1_valid, "args")
-    )
-    base_claim = (
-        "  (∀ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
-        "    _root_.Trusted.MirSemantics.getElem? _root_.Captured.program.bodies defId = _root_.Option.some body →\n"
-        f"    ∃ ({b_binder}), {b_valid} ∧\n"
-        f"      (body.isUnsafe = _root_.Bool.true → (_root_.{spec_decl}).safety body.identity {b_arg}))\n"
-    )
-    def fn_pre(prefix: str) -> str:
-        return (
-            f"∃ ({v1_binder}), {v1_valid} ∧ "
-            f"{prefix}.effectiveBehaviorPre body.isUnsafe {v1_q} ∧ "
-            f"{prefix}.effectiveSafetyPre body.isUnsafe {v1_q}"
-        )
-    clauses: list[str] = []
-    for entry in named_contracts:
-        cname = str(entry["const"])
-        if not is_lean_ident(cname):
-            raise ValueError(f"invalid contract constant name: {cname!r}")
-        ckind = str(entry["kind"])
-        if ckind == "contract_entry_list":
-            clauses.append(
-                "  (∀ (e : _root_.Trusted.MirSemantics.ContractEntry),\n"
-                f"    _root_.List.Mem e (_root_.{cname}) →\n"
-                "    ∃ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
-                "      _root_.Trusted.MirSemantics.getElem? _root_.Captured.program.bodies defId = _root_.Option.some body ∧\n"
-                "      body.isExternal = _root_.Bool.false ∧ body.identity = e.identity ∧\n"
-                f"      (({fn_pre('e.contract')}) ∨ {v1_uninhabited}))\n"
-            )
-            continue
-        filters = ""
-        if entry.get("def_id") is not None:
-            filters += f"      defId = {int(entry['def_id'])} ∧\n"
-        elif entry.get("identity") is not None:
-            filters += f'      body.identity = "{_lean_escape_str(str(entry["identity"]))}" ∧\n'
-        if ckind == "safe_contract_v2":
-            q_pred = (
-                "∃ (q : _root_.Trusted.MirSemantics.Query),\n"
-                f"        _root_.Trusted.MirSemantics.ValidEntryArgsV2 body q ∧ (_root_.{cname}).behaviorPre q"
-            )
-        elif ckind == "contract_entry":
-            if entry.get("identity") is None:
-                filters += f"      body.identity = (_root_.{cname}).identity ∧\n"
-            q_pred = f"(({fn_pre(f'(_root_.{cname}).contract')}) ∨ {v1_uninhabited})"
-        else:
-            q_pred = fn_pre(f"(_root_.{cname})")
-        clauses.append(
-            "    (∃ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
+    if kind == "envelope":
+        body_claim = (
+            "  ∀ (e : _root_.Trusted.Framework.MirVerifiedEntry),\n"
+            f"    _root_.List.Mem e (_root_.{spec_decl}).entries →\n"
+            "    ∃ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
             "      _root_.Trusted.MirSemantics.getElem? _root_.Captured.program.bodies defId = _root_.Option.some body ∧\n"
-            "      body.isExternal = _root_.Bool.false ∧\n"
-            + filters + f"      {q_pred})\n"
+            "      body.isExternal = _root_.Bool.false ∧ body.identity = e.identity ∧\n"
+            "      _root_.Trusted.Framework.NonVacuousEntry\n"
+            "        (_root_.Trusted.Framework.mirEnvelopeModel _root_.Captured.program)\n"
+            "        body (e.contract.effectiveBehaviorPre body.isUnsafe) ∧\n"
+            "      (body.isUnsafe = _root_.Bool.true →\n"
+            "        _root_.Trusted.Framework.NonVacuousEntry\n"
+            "          (_root_.Trusted.Framework.mirEnvelopeModel _root_.Captured.program)\n"
+            "          body (e.contract.effectiveSafetyPre body.isUnsafe))\n"
         )
-    body_claim = f"  ({base_claim.strip()} ∧\n  " + " ∧\n  ".join(clauses) + ")\n" if clauses else base_claim
+    else:
+        v1_binder = "args : _root_.List _root_.Trusted.MirSemantics.Val"
+        v1_valid = "_root_.Trusted.MirSemantics.ValidEntryArgs body args"
+        v1_q = "(_root_.Trusted.MirSemantics.Query.mk args (_root_.Trusted.MirSemantics.CallerMemory.mk _root_.List.nil))"
+        v1_uninhabited = f"(∀ ({v1_binder}), ¬ ({v1_valid}))"
+        b_binder, b_valid, b_arg = (
+            ("q : _root_.Trusted.MirSemantics.Query", "_root_.Trusted.MirSemantics.ValidEntryArgsV2 body q", "q")
+            if kind == "v2" else (v1_binder, v1_valid, "args")
+        )
+        base_claim = (
+            "  (∀ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
+            "    _root_.Trusted.MirSemantics.getElem? _root_.Captured.program.bodies defId = _root_.Option.some body →\n"
+            f"    ∃ ({b_binder}), {b_valid} ∧\n"
+            f"      (body.isUnsafe = _root_.Bool.true → (_root_.{spec_decl}).safety body.identity {b_arg}))\n"
+        )
+        def fn_pre(prefix: str) -> str:
+            return (
+                f"∃ ({v1_binder}), {v1_valid} ∧ "
+                f"{prefix}.effectiveBehaviorPre body.isUnsafe {v1_q} ∧ "
+                f"{prefix}.effectiveSafetyPre body.isUnsafe {v1_q}"
+            )
+        clauses: list[str] = []
+        for entry in named_contracts:
+            cname = str(entry["const"])
+            if not is_lean_ident(cname):
+                raise ValueError(f"invalid contract constant name: {cname!r}")
+            ckind = str(entry["kind"])
+            if ckind == "contract_entry_list":
+                clauses.append(
+                    "  (∀ (e : _root_.Trusted.MirSemantics.ContractEntry),\n"
+                    f"    _root_.List.Mem e (_root_.{cname}) →\n"
+                    "    ∃ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
+                    "      _root_.Trusted.MirSemantics.getElem? _root_.Captured.program.bodies defId = _root_.Option.some body ∧\n"
+                    "      body.isExternal = _root_.Bool.false ∧ body.identity = e.identity ∧\n"
+                    f"      (({fn_pre('e.contract')}) ∨ {v1_uninhabited}))\n"
+                )
+                continue
+            filters = ""
+            if entry.get("def_id") is not None:
+                filters += f"      defId = {int(entry['def_id'])} ∧\n"
+            elif entry.get("identity") is not None:
+                filters += f'      body.identity = "{_lean_escape_str(str(entry["identity"]))}" ∧\n'
+            if ckind == "safe_contract_v2":
+                q_pred = (
+                    "∃ (q : _root_.Trusted.MirSemantics.Query),\n"
+                    f"        _root_.Trusted.MirSemantics.ValidEntryArgsV2 body q ∧ (_root_.{cname}).behaviorPre q"
+                )
+            elif ckind == "contract_entry":
+                if entry.get("identity") is None:
+                    filters += f"      body.identity = (_root_.{cname}).identity ∧\n"
+                q_pred = f"(({fn_pre(f'(_root_.{cname}).contract')}) ∨ {v1_uninhabited})"
+            else:
+                q_pred = fn_pre(f"(_root_.{cname})")
+            clauses.append(
+                "    (∃ (defId : _root_.Trusted.MirAst.DefId) (body : _root_.Trusted.MirAst.Body),\n"
+                "      _root_.Trusted.MirSemantics.getElem? _root_.Captured.program.bodies defId = _root_.Option.some body ∧\n"
+                "      body.isExternal = _root_.Bool.false ∧\n"
+                + filters + f"      {q_pred})\n"
+            )
+        body_claim = f"  ({base_claim.strip()} ∧\n  " + " ∧\n  ".join(clauses) + ")\n" if clauses else base_claim
     return (
         ("module\n" if is_module_mode else "") + "prelude\n" + imports
         + ("\npublic section\n" if is_module_mode else "\n")
         + "namespace AuditSpecNvClaim\n"
         + f"{expose}noncomputable def claim : Prop :=\n"
         + body_claim + "end AuditSpecNvClaim\n" + ("end\n" if is_module_mode else "")
+    )
+
+
+def _render_pole_b_envelope_claim_module(
+    *,
+    is_module_mode: bool,
+    spec_mod: str,
+    spec_decl: str,
+    spec_mods: Sequence[str] = (),
+) -> str:
+    """Render behavioral-only `MirEnvelopeSpec` claim (no `WellFormed` or vacuity)."""
+    imp = "public import" if is_module_mode else "import"
+    ordered_spec_mods = tuple(dict.fromkeys((spec_mod, *spec_mods)))
+    imports = "".join(
+        f"{imp} {mod}\n"
+        for mod in (
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics",
+            "Trusted.Framework",
+            "Trusted.Framework.Instances",
+            "Trusted.Framework.Bridge",
+            "Captured",
+            *ordered_spec_mods,
+        )
+    )
+    expose = "@[expose] " if is_module_mode else ""
+    model = "(_root_.Trusted.Framework.mirEnvelopeModel _root_.Captured.program)"
+    ep = f"({model}.execForBody _root_.Captured.program defId)"
+    return (
+        ("module\n" if is_module_mode else "")
+        + "prelude\n"
+        + imports
+        + ("\npublic section\n" if is_module_mode else "\n")
+        + "namespace AuditSpecPoleBClaim\n"
+        + f"{expose}noncomputable def claim : Prop :=\n"
+        + f"  _root_.Trusted.Framework.AllSpecLaws (_root_.{spec_decl}).laws ∧\n"
+        + "  _root_.Trusted.Framework.AllSpecLaws\n"
+        + f"    ((_root_.{spec_decl}).stepBounds _root_.Captured.program) ∧\n"
+        + "  (∀ (e : _root_.Trusted.Framework.MirVerifiedEntry),\n"
+        + f"    _root_.List.Mem e (_root_.{spec_decl}).entries →\n"
+        + "    ∃ (defId : _root_.Trusted.MirAst.DefId)\n"
+        + "      (body : _root_.Trusted.MirAst.Body),\n"
+        + "      _root_.Trusted.MirSemantics.getElem?\n"
+        + "        _root_.Captured.program.bodies defId = _root_.Option.some body ∧\n"
+        + "      body.isExternal = _root_.Bool.false ∧\n"
+        + "      body.identity = e.identity ∧\n"
+        + "      ∀ (q : _root_.Trusted.MirSemantics.Query),\n"
+        + f"        {model}.entryDom body q →\n"
+        + "        e.contract.effectiveBehaviorPre body.isUnsafe q →\n"
+        + "        ((e.contract.effects.terminates = _root_.Bool.true →\n"
+        + f"          ¬ {model}.diverges {ep} q) ∧\n"
+        + "         (∀ (r : _root_.Trusted.MirSemantics.Val)\n"
+        + "            (m : _root_.Trusted.MirSemantics.CallerMemory),\n"
+        + f"           {model}.produces {ep} q "
+        + "(_root_.Trusted.Framework.TerminalOutcome.returned r m) →\n"
+        + f"           {model}.returnValid body r m ∧ "
+        + "e.contract.postReturn q r m) ∧\n"
+        + "         (∀ (m : _root_.Trusted.MirSemantics.CallerMemory),\n"
+        + f"           {model}.produces {ep} q "
+        + "(_root_.Trusted.Framework.TerminalOutcome.unwound m) →\n"
+        + f"           {model}.memValid m ∧ "
+        + "e.contract.effects.noUnwind = _root_.Bool.false ∧\n"
+        + "           e.contract.postUnwind q m) ∧\n"
+        + "         (∀ (m : _root_.Trusted.MirSemantics.CallerMemory),\n"
+        + f"           {model}.produces {ep} q "
+        + "(_root_.Trusted.Framework.TerminalOutcome.aborted m) →\n"
+        + f"           {model}.memValid m ∧ "
+        + "e.contract.effects.noAbort = _root_.Bool.false ∧\n"
+        + "           e.contract.postAbort q m)))\n"
+        + "end AuditSpecPoleBClaim\n"
+        + ("end\n" if is_module_mode else "")
     )
 
 
@@ -2504,18 +2857,18 @@ def run_lean_verification_module(
             )
 
         try:
-            axioms, inspect_err = _run_axiom_inspector(
+            axioms, inspect_err, is_fault_ban = _run_axiom_inspector_classified(
                 stage=stage,
                 module_name=check_module_name,
                 decl="__auditSpecCheck",
                 inspector_spec=inspector_spec,
             )
         except subprocess.TimeoutExpired:
-            axioms, inspect_err = None, "axiom inspector timed out"
+            axioms, inspect_err, is_fault_ban = None, "axiom inspector timed out", False
         except OSError as exc:
-            axioms, inspect_err = None, f"axiom inspector failed: {exc}"
+            axioms, inspect_err, is_fault_ban = None, f"axiom inspector failed: {exc}", False
         if axioms is None:
-            return _fail_check(inspect_err, infrastructure=True)
+            return _fail_check(inspect_err, infrastructure=not is_fault_ban)
         bad_axioms = [ax for ax in axioms if ax not in ALLOWED_FOUNDATION_AXIOMS]
         if bad_axioms:
             return LeanRefuteCheck(
@@ -2604,12 +2957,15 @@ def audit_case(
     sandbox: SandboxRunner | None = None,
     lean_memory_mb: int | None = None,
     timeout: float = 600.0,
+    audit_mode: str = "functional",
 ) -> CaseResult:
     """Execute a complete dual-polar audit case and return structured result.
 
     Raises `SandboxUnavailable` when `sandbox` is omitted and no `bwrap`
     sandbox works: user witnesses are never elaborated unsandboxed.
     """
+    if audit_mode not in VALID_AUDIT_MODES:
+        raise ValueError(f"invalid audit_mode: {audit_mode!r}")
     if not is_valid_case_name(name):
         raise ValueError(f"invalid case name: {name!r}")
     for label, decl in (
@@ -2654,6 +3010,7 @@ def audit_case(
             pole_a=pole_a or {},
             pole_b=pole_b or {},
             nonvacuity=nonvacuity,
+            audit_mode=audit_mode,
             claim_kind=claim_kind,
         )
 
@@ -2738,20 +3095,6 @@ def audit_case(
         if base_expected_path.is_file()
         else ""
     )
-    if _is_envelope_claim(base_expected_text):
-        msg = "MirEnvelopeSpec specifications are not yet supported by ci/audit_spec.py"
-        return result(
-            "nonvacuity_error",
-            msg,
-            baseline_verified=True,
-            nonvacuity={
-                "passed": False,
-                "axioms": (),
-                "kernel_replayed": False,
-                "infrastructure_error": True,
-                "detail": msg,
-            },
-        )
     claim_kind = _detect_claim_kind(base_expected_text)
     contract_info, contract_err = _inspect_spec_contracts(
         artifacts_dir=base_art,
@@ -2795,22 +3138,26 @@ def audit_case(
             },
         )
     named_contracts = tuple(contract_info.get("named_contracts") or ())
-    nv_extra_imports = ("Captured", *spec_mods, CONCRETE_REFUTE_MODULE)
-    nv_bridge = (
-        "specsPreInhabitedV2_forall_getElem?"
-        if claim_kind == "v2"
-        else "specsPreInhabited_forall_getElem?"
-    )
-    nv_verify_expr = (
-        f"_root_.And.intro (_root_.Anneal.Diag.ConcreteRefute.{nv_bridge} "
-        f"(_root_.And.left _root_.{nonvacuity_decl})) "
-        f"(_root_.And.right _root_.{nonvacuity_decl})"
-        if named_contracts
-        else (
-            f"_root_.Anneal.Diag.ConcreteRefute.{nv_bridge} "
-            f"_root_.{nonvacuity_decl}"
+    if claim_kind == "envelope":
+        nv_extra_imports: tuple[str, ...] = ("Captured", *spec_mods)
+        nv_verify_expr: str | None = None
+    else:
+        nv_extra_imports = ("Captured", *spec_mods, CONCRETE_REFUTE_MODULE)
+        nv_bridge = (
+            "specsPreInhabitedV2_forall_getElem?"
+            if claim_kind == "v2"
+            else "specsPreInhabited_forall_getElem?"
         )
-    )
+        nv_verify_expr = (
+            f"_root_.And.intro (_root_.Anneal.Diag.ConcreteRefute.{nv_bridge} "
+            f"(_root_.And.left _root_.{nonvacuity_decl})) "
+            f"(_root_.And.right _root_.{nonvacuity_decl})"
+            if named_contracts
+            else (
+                f"_root_.Anneal.Diag.ConcreteRefute.{nv_bridge} "
+                f"_root_.{nonvacuity_decl}"
+            )
+        )
     try:
         nv_check = run_lean_verification_module(
             artifacts_dir=base_art,
@@ -2862,14 +3209,18 @@ def audit_case(
     pre_non_vacuous = nv_check.passed
     nonvac_info = asdict(nv_check)
     nonvac_info["spec_contracts"] = contract_info
-    clause_labels = [
-        "SpecsPreInhabitedV2" if claim_kind == "v2" else "SpecsPreInhabited",
-        *[
-            f"{nc['const']}:{nc['kind']}"
-            + (f"@defId={nc['def_id']}" if nc.get("def_id") is not None else f"@{nc['identity']}" if nc.get("identity") is not None else "")
-            for nc in named_contracts
-        ],
-    ]
+    clause_labels = (
+        ["MirEnvelopeSpec.entries"]
+        if claim_kind == "envelope"
+        else [
+            "SpecsPreInhabitedV2" if claim_kind == "v2" else "SpecsPreInhabited",
+            *[
+                f"{nc['const']}:{nc['kind']}"
+                + (f"@defId={nc['def_id']}" if nc.get("def_id") is not None else f"@{nc['identity']}" if nc.get("identity") is not None else "")
+                for nc in named_contracts
+            ],
+        ]
+    )
     nonvac_info["expected_claim_clauses"] = clause_labels
     if not nv_check.passed:
         nv_detail = nv_check.detail if not named_contracts else f"{nv_check.detail}; expected_claim_clauses=[{', '.join(clause_labels)}]"
@@ -2980,6 +3331,53 @@ def audit_case(
             nonvacuity=nonvac_info,
         )
 
+    mut_expected_path = mut_art / "generated/Expected.lean"
+    mut_claim_kind = (
+        _detect_claim_kind(mut_expected_path.read_text(encoding="utf-8"))
+        if mut_expected_path.is_file()
+        else claim_kind
+    )
+    pole_b_extra: tuple[str, ...] = ()
+    pole_b_claim_name: str | None = None
+    pole_b_claim_renderer: Any = None
+    if audit_mode == "safety":
+        pole_b_expected = "¬ _root_.Expected.claim"
+        pole_b_inspector: tuple[str, ...] = ("not_claim", "Expected.claim@Expected")
+    elif mut_claim_kind == "envelope":
+        pole_b_expected = "¬ _root_.AuditSpecPoleBClaim.claim"
+        pole_b_inspector = (
+            "nv_claim_not",
+            "AuditSpecPoleBClaim.claim@AuditSpecPoleBClaim",
+            f"{spec_decl}@{spec_mod}",
+            "Captured.program@Captured",
+            spec_mods_csv,
+        )
+        pole_b_extra = ("Captured", *spec_mods)
+        pole_b_claim_name = "AuditSpecPoleBClaim"
+        pole_b_claim_renderer = lambda mod_mode: _render_pole_b_envelope_claim_module(
+            is_module_mode=mod_mode,
+            spec_mod=spec_mod,
+            spec_decl=spec_decl,
+            spec_mods=spec_mods,
+        )
+    else:
+        prop_field = (
+            "Trusted.MirSemantics.SpecsV2.property"
+            if mut_claim_kind == "v2"
+            else "Trusted.MirSemantics.Specs.property"
+        )
+        pole_b_expected = (
+            f"¬ (_root_.{prop_field} _root_.{spec_decl} _root_.Captured.program)"
+        )
+        pole_b_inspector = (
+            "not_spec_prop",
+            f"{prop_field}@Trusted.MirSemantics.Boundary",
+            f"{spec_decl}@{spec_mod}",
+            "Captured.program@Captured",
+            spec_mods_csv,
+        )
+        pole_b_extra = ("Trusted.MirSemantics", "Captured", *spec_mods)
+
     pole_b = run_lean_verification_module(
         artifacts_dir=mut_art,
         source_roots=source_roots,
@@ -2988,13 +3386,16 @@ def audit_case(
         user_module_file=pole_b_path,
         user_module_name="PoleBRefute",
         user_decl=pole_b_decl,
-        expected_claim_type="¬ _root_.Expected.claim",
-        inspector_spec=("not_claim", "Expected.claim@Expected"),
+        expected_claim_type=pole_b_expected,
+        inspector_spec=pole_b_inspector,
         allowed_user_imports=allowed_user_imports,
+        extra_verify_imports=pole_b_extra,
         check_module_name="PoleBVerify",
         lean_memory_mb=lean_memory_mb,
         timeout=timeout,
         forbidden_modules=proof_modules,
+        claim_module_name=pole_b_claim_name,
+        claim_module_renderer=pole_b_claim_renderer,
     )
     pole_b_dict = asdict(pole_b)
     if not pole_b.passed:
@@ -3055,7 +3456,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--pole-b-decl",
         default="PoleBRefute.refute",
-        help="Lean refutation declaration proving `¬ Expected.claim`",
+        help=(
+            "Lean refutation declaration proving the mode's Pole B claim "
+            "(default functional target vs `--audit-mode safety` `¬ Expected.claim`)"
+        ),
     )
     parser.add_argument("--nonvacuity", type=Path, help="optional witness Lean file")
     parser.add_argument(
@@ -3077,6 +3481,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--artifacts-dir", type=Path, help="retained audit artifacts dir")
     parser.add_argument("--lean-memory-mb", type=int, help="Lean `-M` limit in MiB")
     parser.add_argument("--timeout", type=float, default=600.0, help="per-step timeout")
+    parser.add_argument(
+        "--audit-mode",
+        choices=VALID_AUDIT_MODES,
+        default="functional",
+        help="Pole B claim mode (`functional` excludes fault-only kills; `safety` allows full `Expected.claim`)",
+    )
     parser.add_argument(
         "--format",
         choices=("human", "json"),
@@ -3134,6 +3544,7 @@ def main(argv: list[str] | None = None) -> int:
                     "nonvacuity_decl": entry.get(
                         "nonvacuity_decl", "NonVacuity.witness"
                     ),
+                    "audit_mode": entry.get("audit_mode", args.audit_mode),
                     "expect_adequate": bool(entry.get("expect_adequate", True)),
                 }
             )
@@ -3163,11 +3574,18 @@ def main(argv: list[str] | None = None) -> int:
                     else None
                 ),
                 "nonvacuity_decl": args.nonvacuity_decl,
+                "audit_mode": args.audit_mode,
                 "expect_adequate": True,
             }
         )
 
     for item in cases_spec:
+        if item["audit_mode"] not in VALID_AUDIT_MODES:
+            print(
+                f"audit_spec: error: invalid audit_mode {item['audit_mode']!r}",
+                file=sys.stderr,
+            )
+            return 2
         if not is_valid_case_name(item["name"]):
             print(
                 f"audit_spec: error: invalid case name {item['name']!r}",
@@ -3222,6 +3640,7 @@ def main(argv: list[str] | None = None) -> int:
                 artifacts_root=art_root,
                 lean_memory_mb=args.lean_memory_mb,
                 timeout=args.timeout,
+                audit_mode=item["audit_mode"],
             )
             row = asdict(res)
             row["expect_adequate"] = item["expect_adequate"]
