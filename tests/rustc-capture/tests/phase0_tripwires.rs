@@ -203,3 +203,5 @@ fn synthetic_body_and_crate_tripwires_refuse_whole_crate_captures() {
 
 #[path = "phase0_tripwires/stdlib_and_consts.rs"]
 mod stdlib_and_consts;
+#[path = "phase0_tripwires/tripwires_shard_and_lean_edges.rs"]
+mod tripwires_shard_and_lean_edges;
