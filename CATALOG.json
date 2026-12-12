@@ -27992,6 +27992,49 @@
         "rustc/driver"
       ]
     },
+    "cargo-wrapper-execve-spoofing-elf-init-bypass-and-mir-preserve-ub-deltas": {
+      "observed_at": "2026-12-11",
+      "subjects": [
+        {
+          "identity": {
+            "sha256": "52959e2876ba1c6329a37407179f14bdb06175698585a78fc8c8d1e4c5bfcd5e",
+            "version": "1.102.0-nightly (c07ac2c4d 2026-11-06)"
+          },
+          "name": "cargo CLI (1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280",
+            "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)"
+          },
+          "name": "rustc (1.102.0-nightly)"
+        },
+        {
+          "identity": {
+            "sha256": "c73d97d63029566dbfbb91b719649459297b2b9600c149c910ceb73e8551e341",
+            "version": "15.2.0"
+          },
+          "name": "gcc (Debian 15.2.0-17)"
+        },
+        {
+          "identity": {
+            "sha256": "f6d1e387052c36202086e87ebe7fa506bd6bde3203af2eaed76718ee0806930e",
+            "version": "2.47"
+          },
+          "name": "GNU Binutils ld and ar"
+        }
+      ],
+      "topics": [
+        "cargo",
+        "cargo/build-scripts",
+        "cargo/wrappers",
+        "rustc",
+        "rustc/mir",
+        "rustc/linking",
+        "systems/elf",
+        "security/isolation"
+      ]
+    },
     "cargo-wrapper-precedence-rustc-private-and-patch-isolation": {
       "observed_at": "2026-12-10",
       "subjects": [
