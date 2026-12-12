@@ -100,13 +100,9 @@ pub enum Sample {
         term_rows = {r["lean"]: r["rust"] for r in by_label["Terminators"]["rows"] if r["lean"]}
         self.assertEqual(term_rows.get("return_"), "Ret")
 
-        # FIXME: Temporarily disabled during the MIR completeness sprint so
-        # `docs/generated/mir_coverage.md` stays intentionally frozen without
-        # causing per-PR rebase churn across parallel MIR PRs. Re-enable and
-        # regenerate `docs/generated/mir_coverage.md` after the sprint:
-        #   self.assertEqual(
-        #       gmc.main(["--repo-root", str(REPO_ROOT), "--check"]), 0
-        #   )
+        self.assertEqual(
+            gmc.main(["--repo-root", str(REPO_ROOT), "--check"]), 0
+        )
 
     def test_cli_write_check_and_stale_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
