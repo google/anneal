@@ -97,10 +97,11 @@ jobs:
               for c in d.get("required_checks", [])
               if c.get("cached_hit", False)
           }
+          cached_json = json.dumps(cached_map, separators=(",", ":"), sort_keys=True)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"commit_sha={commit_sha}\n")
               fh.write(f"needs_ws_bundle={str(needs_ws).lower()}\n")
-              fh.write(f"cached_checks={json.dumps(cached_map, separators=(',', ':'), sort_keys=True)}\n")
+              fh.write(f"cached_checks={cached_json}\n")
           ' "${RUNNER_TEMP}/plan-bundle/plan.json"
       - name: Upload plan bundle artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
