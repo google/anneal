@@ -24,6 +24,7 @@ import _common  # noqa: E402
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Run clean TCB-isolated Pass-1 or Pass-2 audit.")
     ap.add_argument("--pass", dest="audit_pass", required=True, choices=("1", "2"))
+    ap.add_argument("--shard", default=None, help="Optional `<i/n>` Pass-1 theory shard (defaults to `ANNEAL_CI_SHARD`).")
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
     ap.add_argument("--stable-bin", type=pathlib.Path, default=_common.DEFAULT_STABLE_BIN)
@@ -72,6 +73,7 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
     build_audit = [cargo, "build", "--release", "--locked", "-p", "anneal-audit", *offline]
 
     if args.audit_pass == "1":
+        shard = args.shard or os.environ.get("ANNEAL_CI_SHARD") or ""
         env = stable_toolchain_env(
             args.stable_bin,
             args.stable_rustup,
@@ -79,23 +81,34 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
             workers["pass1_workers"],
             workers["pass1_mem_mib"],
         )
-        run_pass1 = [
-            audit_bin,
-            "--lean", str(args.lean_bin),
-            "--anneal-root", str(work),
-            "--no-olean-cache",
-            "--pass1-scope", "full",
-        ]
+        if shard:
+            run_pass1 = [
+                audit_bin,
+                "--lean", str(args.lean_bin),
+                "--anneal-root", str(work),
+                "--no-olean-cache",
+                "--pass1-theory-shard", shard,
+            ]
+        else:
+            run_pass1 = [
+                audit_bin,
+                "--lean", str(args.lean_bin),
+                "--anneal-root", str(work),
+                "--no-olean-cache",
+                "--pass1-scope", "full",
+            ]
         run_cargo_boundary = [
             audit_bin,
             "--anneal-root", str(work),
             "--cargo-boundary-only",
         ]
-        return [
+        steps: list[tuple[str, list[str], pathlib.Path | None, dict[str, str] | None]] = [
             ("build-anneal-audit-stable", build_audit, work, env),
             ("run-audit-pass1", run_pass1, work, env),
-            ("run-audit-cargo-boundary", run_cargo_boundary, work, env),
         ]
+        if not shard or shard.startswith("1/"):
+            steps.append(("run-audit-cargo-boundary", run_cargo_boundary, work, env))
+        return steps
 
     env = stable_toolchain_env(
         args.stable_bin,
@@ -130,11 +143,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if not args.dry_run:
         args.scratch_dir.mkdir(parents=True, exist_ok=True)
+    shard = (args.shard or os.environ.get("ANNEAL_CI_SHARD") or "") if args.audit_pass == "1" else ""
     return _common.run_steps(
         f"audit-pass{args.audit_pass}",
         build_steps(args),
         dry_run=args.dry_run,
         meta_path=args.meta_out,
+        shard=shard or None,
     )
 
 

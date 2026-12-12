@@ -29,7 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
     ap.add_argument("--scratch-dir", type=pathlib.Path, default=pathlib.Path("/scratch/lint"))
     ap.add_argument("--lean-bin", type=pathlib.Path, default=_common.DEFAULT_LEAN_BIN)
-    ap.add_argument("--jobs", type=int, default=16)
+    ap.add_argument("--jobs", type=int, default=64)
     ap.add_argument("--meta-out", type=pathlib.Path, default=None)
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
