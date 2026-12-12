@@ -23,20 +23,18 @@ open Trusted.MirSemantics
 abbrev DeclTid := Trusted.Correspondence.Rc11Declarative.ThreadId
 
 /-!
-# Declarative RC11 to Operational `ORC11` Simulation Anchor
+# Declarative RC11 to Operational `ORC11` + `Op-SC2'` Simulation Anchor
 (`Anneal.MirCorrespondence.ConcRc11Sim`)
 
 Pass-2 bridge between the declarative RC11 reference model
-(`Trusted.Correspondence.Rc11Declarative`, C++20 `P0982R1` release sequences)
-and the operational `DenseTime` `ORC11` machine (`Trusted.Concurrency`), scoped
-strictly to the non-`SeqCst` fragment (`NonAtomic`, `Relaxed`, `Acquire`,
-`Release`, `AcqRel`). `SeqCst` events and futex events are out of scope.
-
-The machine also carries `Op-SC2'` state for `SeqCst` accesses: the global
-bound `sGlobalSc`, the per-thread `sHbCur` / `sHbAcq` / `sHbRel` views, the
-per-message `sRel` view, and the `scMixed` / `scFenced` gate flags. The
-non-`SeqCst` transitions treated here return `sGlobalSc` unchanged, and the
-simulation relation does not constrain any of this state.
+(`Trusted.Correspondence.Rc11Declarative`, C++20 `P0982R1` release sequences
++ `P0668R5` `psc` / `SeqCst`) and the operational `DenseTime` `ORC11` +
+`Op-SC2'` machine (`Trusted.Concurrency`). Sections 1–23 cover the non-`SeqCst`
+fragment (`NonAtomic`, `Relaxed`, `Acquire`, `Release`, `AcqRel`) and remain
+preserved verbatim; Sections 24–30 extend the simulation to `Ordering::SeqCst`
+and the fail-closed `scGate` discipline (`sGlobalSc`, `sHbCur` / `sHbAcq` /
+`sHbRel`, `sRel`, `scMixed`, `scFenced`). Futex events and compare-exchange
+remain out of scope.
 
 ## What Is Proved (kernel-checked, `0` `sorry`)
 
@@ -55,109 +53,140 @@ simulation relation does not constrain any of this state.
    the embedding discharge the `DenseTime` guards that
    `applyAtomicLoadOrc11`, `applyAtomicStoreOrc11`, and `applyAtomicRmwOrc11`
    impose on `moCur` and on the message pool.
-5. **Simulation relation (`ConcRc11SimRel`, `ThreadSim`, `MsgSim`):** relates
-   a graph, an executed event set `done`, and a `ConcurrentState` through
-   per-thread `moCur` / `moAcq` / `moRel` views and per-location message
-   pools (timestamps and release views). It is established by
-   `initConcStateCore` (`concRc11SimRel_init`).
-6. **Single-step admission** (`orc11_load_admitted_by_conc`,
+5. **Non-`SeqCst` simulation relation (`ConcRc11SimRel`, `ThreadSim`,
+   `MsgSim`):** relates a graph, an executed event set `done`, and a
+   `ConcurrentState` through per-thread `moCur` / `moAcq` / `moRel` views and
+   per-location message pools (timestamps and release views). It is
+   established by `initConcStateCore` (`concRc11SimRel_init`).
+6. **Non-`SeqCst` single-step admission** (`orc11_load_admitted_by_conc`,
    `orc11_store_admitted_by_conc`, `orc11_rmw_admitted_by_conc`,
    `orc11_fence_admitted_by_conc`): in a related state, the operational
    transition function for the next graph event returns `some (.ok _)`
    (`.ok _` for fences) and leaves `sGlobalSc` unchanged.
-7. **Single-step preservation** (`conc_fence_step_preserves_sim`,
+7. **Non-`SeqCst` single-step preservation** (`conc_fence_step_preserves_sim`,
    `conc_load_step_preserves_sim`, `conc_store_step_preserves_sim`,
    `conc_rmw_step_preserves_sim`, and `conc_view_stable_step_preserves_sim`
    for steps that leave views untouched, such as non-atomic accesses): the
    successor state is related for `Extend done n`. Release/acquire
    synchronization is carried by `seen_of_msgView` (`sw ⊆ hb`) and `P0982R1`
    release sequences by `msgView_rmw_extend`.
-8. **Forward-simulation step diagrams** (`orc11_fence_step_simulated`,
-   `orc11_load_step_simulated`, `orc11_store_step_simulated`,
-   `orc11_rmw_step_simulated`): admission and preservation combined for the
-   canonical successor state. They assume only the allocation lookup, a race
-   check that succeeds without re-framing, the existence of the accessed
-   word's pool, and (for loads and RMWs) that the selected pool message
-   carries the embedded timestamp of the write being read.
+8. **Non-`SeqCst` forward-simulation step diagrams**
+   (`orc11_fence_step_simulated`, `orc11_load_step_simulated`,
+   `orc11_store_step_simulated`, `orc11_rmw_step_simulated`): admission and
+   preservation combined for the canonical successor state.
 9. **Thread frontier and event shape** (`PoClosed`, `front_of_poClosed`,
    `validOrdering_of_wf`, `not_seqCst_of_seqCstFree`): the `hfront`,
    ordering-validity, and non-`SeqCst` hypotheses of the step diagrams
    follow from `po`-prefix closure of the executed set, well-formedness, and
    `SeqCstFree`.
-10. **Unified step** (`StepReady`, `Orc11EvStep`,
+10. **Non-`SeqCst` unified step** (`StepReady`, `Orc11EvStep`,
     `orc11_event_step_simulated`, `LayerReady`, `stepReady_of_layerReady`):
-    one diagram for the four event kinds. `StepReady` holds what a state
-    must still provide and `Orc11EvStep` is the operational transition
-    labelled by a graph event. `LayerReady` is the machine-side part of
-    `StepReady`; the graph-side part (the `rf` source, locations,
-    atomicity, and the operational ordering) is read off the event's label.
-11. **Multi-step forward simulation and finite-prefix trace inclusion,
+    one diagram for the four event kinds.
+11. **Non-`SeqCst` multi-step simulation and finite-prefix trace inclusion,
     conditional on the memory-safety layer** (`SchedOk`, `Orc11Run`,
     `MemLayerInv`, `orc11_run_simulated`,
     `rc11_orc11_consistent_admitted_by_conc`,
-    `rc11_seqCstFree_admitted_by_conc`): from a related state satisfying a
-    layer invariant, every valid schedule (a `po ∪ rf`-respecting
-    linearization of a prefix of the graph) is executed by a run of labelled
-    `apply*Orc11` transitions that ends in a related state.
-12. **Existence of a complete schedule** (`orc11_complete_schedule_exists`,
+    `rc11_seqCstFree_admitted_by_conc`).
+12. **Existence of a complete non-`SeqCst` schedule**
+    (`orc11_complete_schedule_exists`,
     `rc11_orc11_consistent_complete_run_admitted`): `NoThinAir` and
     finiteness give a valid schedule that runs every thread event.
 13. **Existence of `MoEmbedding`** (`moRank`, `moEmbeddingOfConsistent`,
-    with `mo_of_rf_rmw` and `mo_pred_rmw_iff`): counting `mo`-predecessors
-    embeds `mo`, and `Atomicity` with `Coherence` places each RMW
-    immediately after the write it reads.
-14. **Fence-only instance** (`ThreadSlots`, `threadSlots_init`, `FenceOnly`,
-    `memLayerInv_fenceOnly`, `orc11_fenceOnly_complete_run_admitted`): for
-    graphs whose thread events are all fences the layer invariant is the
-    existence of thread slots, and the complete-run theorem holds from
-    every `initConcStateCore` state that has a frame stack for each thread
-    of the graph, with no layer hypothesis left. This shows that the
-    hypotheses of item 11 are satisfiable. It does not cover memory
-    accesses.
+    `moEmbeddingOfRc11`, with `mo_of_rf_rmw` and `mo_pred_rmw_iff`): counting
+    `mo`-predecessors embeds `mo` for both `Orc11Consistent` and full
+    `Rc11Consistent` graphs.
+14. **Non-`SeqCst` fence-only instance** (`ThreadSlots`, `threadSlots_init`,
+    `FenceOnly`, `memLayerInv_fenceOnly`,
+    `orc11_fenceOnly_complete_run_admitted`).
+15. **`P0668R5` `ScEmbedding` and prefix closures (Section 24):**
+    `ScEmbedding`, `scRank`, and `scEmbeddingOfConsistent` embed `g.sc` (and
+    hence `psc`) into natural numbers for every `Rc11Consistent` graph;
+    `hb_closed_of_po_rf` derives `hb`-prefix closure from `PoClosed`,
+    `RfClosed`, and `FutexFree`; `sc_front_of_scClosed` yields the `g.sc`
+    frontier; `OpSc2Admissible` isolates the graph-side conditions (`FutexFree`,
+    `ScLoadRfOk`, `ScFenceRfOk`) and is discharged automatically for
+    `AllSeqCst`, `SeqCstFree`, and `FenceOnly` graphs.
+16. **`Op-SC2'` simulation relation and guards (Sections 25–26):**
+    `ScSimRel` (`ScThreadSim`, `ScMsgSim`, `ScGlobalJust`, `ScFenceSeen`,
+    `ScViewSeen`) relates `sGlobalSc`, per-thread `mo*` and `sHb*` views, and
+    per-message `relMoView` and `sRel` to the executed prefix `done`.
+    `scSimRel_init` establishes it from `initConcStateCore`.
+    `sim_sc_global_load_guard`, `sim_sc_global_store_guard`,
+    `sim_sc_cur_load_guard`, `sim_sc_cur_store_guard`, and
+    `sim_sc_pool_disjoint` discharge all `Op-SC2'` and coherence guards from
+    `Rc11Consistent` + `ScSimRel` + `PoClosed`/`RfClosed`/`ScClosed`.
+17. **Fail-closed `SeqCst` gate discipline (Section 27 & Section 29):**
+    `NoScMixed` (`scAnyMixed = false`) and `NoScFenced` (`scAnyFenced = false`)
+    are established by `initConcStateCore` (`noScMixed_init`,
+    `noScFenced_init`). On `NoScMixed` states,
+    `applyAtomic{Load,Store,Rmw}Gated` at `.seqCst` coincide identically with
+    `applyAtomic{Load,Store,Rmw}Orc11` even after view-raising `SeqCst`
+    fences. On `NoScFenced` states, any admitted core transition of any
+    ordering passes `applyAtomic*Gated`. `noScMixed_run_of_allSeqCst`,
+    `noScMixed_run_of_fenceOnly`, and `noScFenced_run_of_scFenceFree`
+    preserve these flags across multi-step runs.
+18. **`Op-SC2'` single-step admission, preservation, and combined diagrams
+    (Section 28):** `sc_fence_step_simulated`, `sc_load_step_simulated`,
+    `sc_store_step_simulated`, and `sc_rmw_step_simulated` cover all valid
+    atomic orderings—including `SeqCst`—and preserve `ScSimRel` across both
+    `SeqCst` and non-`SeqCst` (`Relaxed`, `Acquire`, `Release`, `AcqRel`) steps.
+19. **Unified `Op-SC2'` step and multi-step `Rc11Consistent` simulation
+    (Section 29):** `ScStepReady`, `ScOrc11EvStep`, `sc_event_step_simulated`,
+    `scStepReady_of_layerReady` (reusing `LayerReady` without `SeqCstFree`),
+    `ScEnabled`, `ScSchedOk`, `ScOrc11Run`, `ScMemLayerInv`,
+    `sc_run_simulated`, and `rc11_consistent_admitted_by_conc` lift the
+    simulation to finite prefixes of `Rc11Consistent` + `OpSc2Admissible`
+    graphs.
+20. **Complete `po ∪ rf ∪ g.sc` schedules, `AllSeqCst`, and `FenceOnly` with
+    `SeqCst` fences (Section 30):** `sc_complete_schedule_exists` linearizes
+    any graph with acyclic `po ∪ rf ∪ g.sc`; `po_rf_sc_acyclic_of_allSeqCst`
+    and `po_rf_sc_acyclic_of_fenceOnly` prove that acyclicity constructively
+    from `Rc11Consistent` alone. `rc11_allSeqCst_complete_run_admitted` proves
+    complete-run simulation (and `NoScMixed`) for pure-`SeqCst` graphs
+    conditional on `ScMemLayerInv`, and `rc11_fenceOnly_complete_run_admitted`
+    gives an unconditional complete-run theorem from `initConcStateCore` for
+    `FenceOnly` graphs including `SeqCst` fences.
 
-Items 12 to 14 use excluded middle (`Anneal.ClassicalEm.prop_em`).
+Items 12–15, 20 (`sc_complete_schedule_exists`, `scEmbeddingOfConsistent`,
+`moEmbeddingOfRc11`) use excluded middle (`Anneal.ClassicalEm.prop_em`).
 
 ## What Is NOT Proved Here
 
-- **No unconditional trace inclusion for memory accesses.** The run
-  theorems of item 11 assume a `MemLayerInv` instance and a related start
-  state. The only instance constructed here is the fence-only one of item
-  14. `MemLayerInv` stands for everything below: thread
-  slots, allocation lookup (`lookupLiveAllocRange`), race-detector success
-  without re-framing (`applyAtomicReadRange` / `applyAtomicWriteRange`
-  returning `.ok (_, false)`), existence of the accessed word's pool,
-  pool completeness (the pool holds a message carrying the embedded
-  timestamp of the write being read), and the byte payloads of stores and
-  RMWs (`newBytes`, `computeNext`).
+- **No unconditional trace inclusion for memory accesses.** Both
+  `rc11_orc11_consistent_admitted_by_conc` and
+  `rc11_consistent_admitted_by_conc` / `rc11_allSeqCst_complete_run_admitted`
+  assume a layer invariant (`MemLayerInv` / `ScMemLayerInv`) and a related
+  start state. The only unconditional instances constructed here are the
+  fence-only ones (`orc11_fenceOnly_complete_run_admitted`,
+  `rc11_fenceOnly_complete_run_admitted`). `ScMemLayerInv` still abstracts
+  thread slots, allocation lookup (`lookupLiveAllocRange`), race-detector
+  success without re-framing (`applyAtomicReadRange` / `applyAtomicWriteRange`
+  returning `.ok (_, false)`), existence of the accessed word's pool, pool
+  completeness, and the byte payloads of stores and RMWs.
 - **Start state and first-access pool seeding.** The state built by
   `initConcStateCore` has no message pools, while `LayerReady` needs the
-  pool of every accessed word. From that state `MemLayerInv` therefore
-  cannot be met once an atomic load, store, or RMW becomes enabled. The
-  first access that seeds a pool (including the message of the `init`
-  write), re-framing, and pools cleared by non-atomic writes are not
-  covered.
-- **Non-atomic accesses and futex events** have no `LayerReady` or
-  `StepReady` constructor. The run theorems apply only to graphs whose
-  thread events are non-`SeqCst` atomic loads, stores, RMWs, and fences.
-  `conc_view_stable_step_preserves_sim` is the only result for other steps.
-- **`ConcStepV2`.** Runs are chains of `apply*Orc11` transitions with the
-  canonical successor `{ s with mem, concExtras, threads := listSet .. }`.
-  The successor that `ConcStepV2` builds also updates frames, ticks the
-  `HbClock` of the thread, applies non-atomic accesses, and re-syncs
-  `concExtras`. The two are not related here, and no MIR program is related
-  to a graph.
-- **`HbClock`, `MemoryCellClocks`, and memory contents** are not related to
-  the graph: there is no proof that `DataRaceFree` makes the race check
-  succeed, and no value correspondence between message bytes and the values
-  of graph labels.
-- **`SeqCst`, futex events, and compare-exchange** (`applyAtomicCasOrc11`)
-  are out of scope.
-- **Fail-closed `SeqCst` gate.** The theorems are about the core transitions
-  `applyAtomic{Load,Store,Rmw}Orc11`. `ConcStepV2` calls them through
-  `applyAtomic{Load,Store,Rmw}Gated` (`scGate`), which faults on every
-  non-`SeqCst` access once some thread has set `scFenced`. Only a `SeqCst`
-  fence sets that flag, but this module does not prove that it stays unset
-  on `SeqCst`-free runs.
+  pool of every accessed word. First-access pool seeding (including the
+  message of the `init` write), re-framing, and pools cleared by non-atomic
+  writes are not covered.
+- **Mixed-ordering `Op-SC2'` incompleteness and fail-closed fault soundness.**
+  Outside `OpSc2Admissible` and acyclic `po ∪ rf ∪ g.sc` (for example, when
+  non-`SeqCst` accesses create a `po ∪ rf ∪ g.sc` cycle, or when a `SeqCst`
+  load or `SeqCst` fence observes a non-`SeqCst` write without `hb`), the core
+  `Op-SC2'` transitions can reject an `Rc11Consistent` execution and `scGate`
+  is intended to report `.error .unsupported`. This module proves that `scGate`
+  never faults on pure-`SeqCst` (`NoScMixed`) or `ScFenceFree` (`NoScFenced`,
+  admitted-core) runs; it does NOT prove the fail-closed soundness claim that
+  every rejected mixed `Rc11Consistent` execution triggers `.error .unsupported`
+  in `applyAtomic*Gated`.
+- **Non-atomic accesses, futex events, and compare-exchange.** `LayerReady`
+  and `ScStepReady` have no cases for non-atomic accesses, `futexWait` /
+  `futexWake`, or `applyAtomicCasOrc11` / `applyAtomicCasGated`. The `Op-SC2'`
+  multi-step theorems require `FutexFree g`.
+- **`ConcStepV2`, `HbClock`, `MemoryCellClocks`, and value correspondence.**
+  Runs are chains of `apply*Orc11` transitions with canonical state updates,
+  not full `ConcStepV2` steps; `DataRaceFree` is not linked to the race
+  detector, message bytes are not linked to declarative `Val`s, and no MIR
+  program is related to an `ExecGraph`.
 -/
 
 /-! ## 1. Boolean and Closure Helpers -/
@@ -4175,5 +4204,4086 @@ noncomputable def moEmbeddingOfConsistent {g : ExecGraph}
           (fun _ hne => mo_pred_rmw_iff hcons hrf hu hne)
           (mo_of_rf_rmw hcons hrf hu) (hcons.wf.moIrrefl w) g.events
           hcons.wf.distinctIds (idInEvents_of_find g.events w ev hev.1) }
+
+/-! ## 24. `SeqCst` Total-Order Embedding, `P0668R5` Helpers, and Closures
+
+This section lifts the `mo` embedding to arbitrary `Rc11Consistent` graphs,
+constructs an order-preserving `ScEmbedding` of the `P0668R5` total order
+`g.sc` (extending `psc`), and proves the graph-level `psc` and prefix-closure
+lemmas used by the `Op-SC2'` simulation. -/
+
+/-- Order-preserving rank embedding of the `P0668R5` total `SeqCst` order
+`g.sc` (and hence `psc`) into natural numbers. -/
+structure ScEmbedding (g : ExecGraph) where
+  rank : EventId → Nat
+  monoSc : ∀ a b, g.sc a b → rank a < rank b
+  monoPsc : ∀ a b, psc g a b → rank a < rank b
+
+/-- `sc` rank of event `e`: the number of events of `g` that are `g.sc`-before
+`e`. -/
+noncomputable def scRank (g : ExecGraph) (e : EventId) : Nat :=
+  countIds (fun x => g.sc x e) g.events
+
+/-- **Existence of the `sc` embedding.** Every `Rc11Consistent` graph has a
+`ScEmbedding` given by `scRank`, mirroring `moEmbeddingOfConsistent`. -/
+noncomputable def scEmbeddingOfConsistent {g : ExecGraph}
+    (hcons : Rc11Consistent g) : ScEmbedding g :=
+  { rank := scRank g
+    monoSc := fun a b h =>
+      match (hcons.wf.scValid a b h).1 with
+      | Exists.intro ev (Exists.intro _ hev) =>
+        countIds_lt (P := fun x => g.sc x a) (Q := fun x => g.sc x b)
+          (fun x hx => hcons.wf.scTrans x a b hx h) h
+          (hcons.wf.scIrrefl a) g.events
+          (idInEvents_of_find g.events a ev hev.1)
+    monoPsc := fun a b hp =>
+      have hsc : g.sc a b := hcons.scConsistent.2 a b hp
+      match (hcons.wf.scValid a b hsc).1 with
+      | Exists.intro ev (Exists.intro _ hev) =>
+        countIds_lt (P := fun x => g.sc x a) (Q := fun x => g.sc x b)
+          (fun x hx => hcons.wf.scTrans x a b hx hsc) hsc
+          (hcons.wf.scIrrefl a) g.events
+          (idInEvents_of_find g.events a ev hev.1) }
+
+private theorem mo_of_rf_rmw_rc11 {g : ExecGraph} (hwf : WellFormedExec g)
+    (hc : Coherence g) {w u : EventId} (hrf : g.rf w u) (hu : isRmw g u) :
+    g.mo w u := by
+  cases Nat.decEq w u with
+  | isTrue heq =>
+    subst heq
+    exact False.elim (hc.2 w (Rel.tc.single (Or.inl hrf)))
+  | isFalse hne =>
+    cases hwf.moTotalPerLoc w u (isWrite_of_rf hwf hrf) (isWrite_of_isRmw hu)
+        (sameLoc_of_rf hwf hrf) hne with
+    | inl h => exact h
+    | inr h =>
+      exact False.elim (hc.2 u
+        (Rel.tc.step (Or.inr (Or.inl h)) (Rel.tc.single (Or.inl hrf))))
+
+private theorem mo_pred_rmw_iff_rc11 {g : ExecGraph} (hwf : WellFormedExec g)
+    (hc : Coherence g) (hat : Atomicity g) {w u x : EventId}
+    (hrf : g.rf w u) (hu : isRmw g u) (hne : x ≠ w) :
+    g.mo x u ↔ g.mo x w :=
+  Iff.intro
+    (fun hxu => by
+      have hv := hwf.moValid x u hxu
+      cases hwf.moTotalPerLoc x w hv.1 (isWrite_of_rf hwf hrf)
+          (sameLoc_join hv.2.2 (sameLoc_of_rf hwf hrf)) hne with
+      | inl h => exact h
+      | inr h =>
+        have hux : u ≠ x := fun heq => by
+          subst heq
+          exact hwf.moIrrefl _ hxu
+        exact False.elim (hat u u
+          (And.intro (And.intro hu rfl)
+            (Exists.intro x (And.intro
+              (Exists.intro w (And.intro hrf (And.intro h hux))) hxu)))))
+    (fun hxw => hwf.moTrans x w u hxw (mo_of_rf_rmw_rc11 hwf hc hrf hu))
+
+/-- **Existence of `MoEmbedding` for full `Rc11Consistent` graphs** (without
+`SeqCstFree`). -/
+noncomputable def moEmbeddingOfRc11 {g : ExecGraph}
+    (hcons : Rc11Consistent g) : MoEmbedding g :=
+  { rank := moRank g
+    mono := fun w1 w2 h =>
+      match (hcons.wf.moValid w1 w2 h).1 with
+      | Exists.intro ev hev =>
+        countIds_lt (P := fun x => g.mo x w1) (Q := fun x => g.mo x w2)
+          (fun x hx => hcons.wf.moTrans x w1 w2 hx h) h
+          (hcons.wf.moIrrefl w1) g.events
+          (idInEvents_of_find g.events w1 ev hev.1)
+    rmwAdj := fun w u hrf hu =>
+      match isWrite_of_rf hcons.wf hrf with
+      | Exists.intro ev hev =>
+        countIds_succ (P := fun x => g.mo x w) (Q := fun x => g.mo x u)
+          (fun _ hne =>
+            mo_pred_rmw_iff_rc11 hcons.wf hcons.coherence hcons.atomicity
+              hrf hu hne)
+          (mo_of_rf_rmw_rc11 hcons.wf hcons.coherence hrf hu)
+          (hcons.wf.moIrrefl w) g.events hcons.wf.distinctIds
+          (idInEvents_of_find g.events w ev hev.1) }
+
+theorem psc_of_sc_po {g : ExecGraph} {a b : EventId}
+    (ha : isSeqCst g a) (hb : isSeqCst g b) (hpo : g.po a b) : psc g a b :=
+  Or.inl (Exists.intro a (And.intro (Or.inl (And.intro ha rfl))
+    (Exists.intro b (And.intro (Or.inl hpo) (Or.inl (And.intro hb rfl))))))
+
+theorem psc_of_sc_hbLoc {g : ExecGraph} {a b : EventId}
+    (hsca : isSeqCst g a) (hscb : isSeqCst g b) (hhb : hb g a b)
+    (hloc : sameLoc g a b) : psc g a b :=
+  Or.inl (Exists.intro a (And.intro (Or.inl (And.intro hsca rfl))
+    (Exists.intro b (And.intro
+      (Or.inr (Or.inr (Or.inl (And.intro hhb hloc))))
+      (Or.inl (And.intro hscb rfl))))))
+
+theorem psc_of_sc_mo {g : ExecGraph} {a b : EventId}
+    (ha : isSeqCst g a) (hb : isSeqCst g b) (hmo : g.mo a b) : psc g a b :=
+  Or.inl (Exists.intro a (And.intro (Or.inl (And.intro ha rfl))
+    (Exists.intro b (And.intro
+      (Or.inr (Or.inr (Or.inr (Or.inl hmo))))
+      (Or.inl (And.intro hb rfl))))))
+
+theorem psc_of_sc_rb {g : ExecGraph} {a b : EventId}
+    (ha : isSeqCst g a) (hb : isSeqCst g b) (hrb : rb g a b) : psc g a b :=
+  Or.inl (Exists.intro a (And.intro (Or.inl (And.intro ha rfl))
+    (Exists.intro b (And.intro
+      (Or.inr (Or.inr (Or.inr (Or.inr hrb))))
+      (Or.inl (And.intro hb rfl))))))
+
+theorem psc_of_rb_hb_sc_fence {g : ExecGraph} {a w f : EventId}
+    (ha : isSeqCst g a) (hrb : rb g a w) (hhb : hb g w f)
+    (hf : isScFence g f) : psc g a f :=
+  Or.inl (Exists.intro a (And.intro (Or.inl (And.intro ha rfl))
+    (Exists.intro w (And.intro
+      (Or.inr (Or.inr (Or.inr (Or.inr hrb))))
+      (Or.inr (And.intro (Or.inr hhb) hf))))))
+
+theorem psc_of_mo_hb_sc_fence {g : ExecGraph} {a w f : EventId}
+    (ha : isSeqCst g a) (hmo : g.mo a w) (hhb : hb g w f)
+    (hf : isScFence g f) : psc g a f :=
+  Or.inl (Exists.intro a (And.intro (Or.inl (And.intro ha rfl))
+    (Exists.intro w (And.intro
+      (Or.inr (Or.inr (Or.inr (Or.inl hmo))))
+      (Or.inr (And.intro (Or.inr hhb) hf))))))
+
+theorem psc_of_sc_fence_hb_rb {g : ExecGraph} {f r w : EventId}
+    (hf : isScFence g f) (hhb : hb g f r) (hrb : rb g r w)
+    (hw : isSeqCst g w) : psc g f w :=
+  Or.inl (Exists.intro r (And.intro (Or.inr (And.intro hf (Or.inr hhb)))
+    (Exists.intro w (And.intro
+      (Or.inr (Or.inr (Or.inr (Or.inr hrb))))
+      (Or.inl (And.intro hw rfl))))))
+
+theorem psc_of_sc_fence_hb_mo {g : ExecGraph} {f w w' : EventId}
+    (hf : isScFence g f) (hhb : hb g f w) (hmo : g.mo w w')
+    (hw' : isSeqCst g w') : psc g f w' :=
+  Or.inl (Exists.intro w (And.intro (Or.inr (And.intro hf (Or.inr hhb)))
+    (Exists.intro w' (And.intro
+      (Or.inr (Or.inr (Or.inr (Or.inl hmo))))
+      (Or.inl (And.intro hw' rfl))))))
+
+theorem psc_of_scFences_hb_eco_hb {g : ExecGraph} {f1 a b f2 : EventId}
+    (hf1 : isScFence g f1) (hf2 : isScFence g f2) (h1 : hb g f1 a)
+    (heco : eco g a b) (h2 : hb g b f2) : psc g f1 f2 :=
+  Or.inr (And.intro hf1 (And.intro hf2
+    (Or.inr (Exists.intro a (And.intro h1 (Exists.intro b (And.intro heco h2)))))))
+
+/-- `g` carries no futex synchronization edges (`g.futexSw = ∅`). -/
+def FutexFree (g : ExecGraph) : Prop := Rel.isEmpty g.futexSw
+
+/-- `done` is closed under non-`init` `rf`-predecessors. -/
+def RfClosed (g : ExecGraph) (done : EventId → Prop) : Prop :=
+  ∀ w r, g.rf w r → done r → done w ∨ isInit g w
+
+/-- `done` is closed under `g.sc`-predecessors. -/
+def ScClosed (g : ExecGraph) (done : EventId → Prop) : Prop :=
+  ∀ a b, g.sc a b → done b → done a
+
+theorem rfClosed_empty (g : ExecGraph) : RfClosed g (fun _ => False) :=
+  fun _ _ _ h => False.elim h
+
+theorem scClosed_empty (g : ExecGraph) : ScClosed g (fun _ => False) :=
+  fun _ _ _ h => False.elim h
+
+private theorem not_isInit_of_isRead {g : ExecGraph} {e : EventId}
+    (hr : isRead g e) : ¬ isInit g e := by
+  intro hi
+  cases hr with
+  | intro ev1 h1 =>
+    cases hi with
+    | intro ev2 h2 =>
+      have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+      injection heq with heq; subst heq
+      cases hl : ev1.label <;> rw [hl] at h1 h2
+      · exact nomatch h1.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+
+private theorem not_isInit_of_isRmw {g : ExecGraph} {e : EventId}
+    (hr : isRmw g e) : ¬ isInit g e := by
+  intro hi
+  cases hr with
+  | intro ev1 h1 =>
+    cases hi with
+    | intro ev2 h2 =>
+      have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+      injection heq with heq; subst heq
+      cases hl : ev1.label <;> rw [hl] at h1 h2
+      · exact nomatch h1.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+      · exact nomatch h2.2
+
+private theorem not_isInit_of_isAtomic {g : ExecGraph} {e : EventId}
+    (ha : isAtomic g e) : ¬ isInit g e := by
+  intro hi
+  cases ha with
+  | intro ev1 h1 =>
+    cases h1 with
+    | intro _ h1 =>
+      cases hi with
+      | intro ev2 h2 =>
+        have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+        injection heq with heq; subst heq
+        cases hl : ev1.label <;> rw [hl] at h1 h2
+        · exact nomatch h1.2.1
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+
+private theorem not_isInit_of_isSeqCst {g : ExecGraph} {e : EventId}
+    (hs : isSeqCst g e) : ¬ isInit g e := by
+  intro hi
+  cases hs with
+  | intro ev1 h1 =>
+    cases h1 with
+    | intro _ h1 =>
+      cases hi with
+      | intro ev2 h2 =>
+        have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+        injection heq with heq; subst heq
+        cases hl : ev1.label <;> rw [hl] at h1 h2
+        · exact nomatch h1.2.1
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+        · exact nomatch h2.2
+
+private theorem not_isWrite_of_isFence {g : ExecGraph} {e : EventId}
+    (hf : isFence g e) : ¬ isWrite g e := by
+  intro hw
+  cases hf with
+  | intro ev1 h1 =>
+    cases hw with
+    | intro ev2 h2 =>
+      have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+      injection heq with heq; subst heq
+      cases hl : ev1.label <;> rw [hl] at h1 h2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+      · exact nomatch h2.2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+
+private theorem not_isRead_of_isFence {g : ExecGraph} {e : EventId}
+    (hf : isFence g e) : ¬ isRead g e := by
+  intro hr
+  cases hf with
+  | intro ev1 h1 =>
+    cases hr with
+    | intro ev2 h2 =>
+      have heq : some ev1 = some ev2 := Eq.trans (Eq.symm h1.1) h2.1
+      injection heq with heq; subst heq
+      cases hl : ev1.label <;> rw [hl] at h1 h2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+      · exact nomatch h2.2
+      · exact nomatch h1.2
+      · exact nomatch h1.2
+
+theorem rfClosed_isInit {g : ExecGraph} (hwf : WellFormedExec g) :
+    RfClosed g (isInit g) := by
+  intro w r hrf hi
+  cases hwf.rfValid w r hrf with
+  | intro _ h =>
+    cases h with
+    | intro evR h =>
+      cases h with
+      | intro _ h =>
+        cases h with
+        | intro _ h =>
+          exact False.elim (not_isInit_of_isRead
+            (Exists.intro evR (And.intro h.2.1 h.2.2.2.1)) hi)
+
+theorem scClosed_isInit {g : ExecGraph} (hwf : WellFormedExec g) :
+    ScClosed g (isInit g) :=
+  fun a b hsc hi =>
+    False.elim (not_isInit_of_isSeqCst (hwf.scValid a b hsc).2 hi)
+
+theorem rfClosed_extend {g : ExecGraph} {done : EventId → Prop} {e : EventId}
+    (hrc : RfClosed g done) (hrf : ∀ w, g.rf w e → done w ∨ isInit g w) :
+    RfClosed g (Extend done e) := by
+  intro w r h hr
+  cases hr with
+  | inl hd =>
+    cases hrc w r h hd with
+    | inl hdw => exact Or.inl (Or.inl hdw)
+    | inr hi => exact Or.inr hi
+  | inr heq =>
+    subst heq
+    cases hrf w h with
+    | inl hdw => exact Or.inl (Or.inl hdw)
+    | inr hi => exact Or.inr hi
+
+theorem scClosed_extend {g : ExecGraph} {done : EventId → Prop} {e : EventId}
+    (hsc : ScClosed g done) (he : ∀ a, g.sc a e → done a) :
+    ScClosed g (Extend done e) := by
+  intro a b hab hb
+  cases hb with
+  | inl hd => exact Or.inl (hsc a b hab hd)
+  | inr heq => subst heq; exact Or.inl (he a hab)
+
+private theorem rfRmwStep_tc_closed {g : ExecGraph} {done : EventId → Prop}
+    (hrc : RfClosed g done) :
+    ∀ {a b : EventId}, Rel.tc (rfRmwStep g) a b → ¬ isInit g a → done b →
+      done a
+  | a, b, Rel.tc.single hs, hna, hdb =>
+    match hrc a b hs.1 hdb with
+    | Or.inl hda => hda
+    | Or.inr hi => False.elim (hna hi)
+  | a, _, Rel.tc.step hs hrest, hna, hdb =>
+    have hdm := rfRmwStep_tc_closed hrc hrest (not_isInit_of_isRmw hs.2) hdb
+    match hrc a _ hs.1 hdm with
+    | Or.inl hda => hda
+    | Or.inr hi => False.elim (hna hi)
+
+private theorem rs_closed {g : ExecGraph} {done : EventId → Prop}
+    (hrc : RfClosed g done) {w0 w : EventId} (hrs : rs g w0 w)
+    (hdw : done w ∨ isInit g w) : done w0 := by
+  cases hrs.2 with
+  | inl heq =>
+    subst heq
+    cases hdw with
+    | inl hd => exact hd
+    | inr hi => exact False.elim (not_isInit_of_isAtomic hrs.1.2 hi)
+  | inr htc =>
+    have hnw : ¬ isInit g w := by
+      cases htc with
+      | single hs => exact not_isInit_of_isRmw hs.2
+      | step _ hrest =>
+        have lastRmw : ∀ {x y}, Rel.tc (rfRmwStep g) x y → isRmw g y := by
+          intro x y ht
+          induction ht with
+          | single h => exact h.2
+          | step _ _ ih => exact ih
+        exact not_isInit_of_isRmw (lastRmw hrest)
+    cases hdw with
+    | inl hd =>
+      exact rfRmwStep_tc_closed hrc htc (not_isInit_of_isAtomic hrs.1.2) hd
+    | inr hi => exact False.elim (hnw hi)
+
+private theorem swAtomic_closed {g : ExecGraph} {done : EventId → Prop}
+    (hpo : PoClosed g done) (hrc : RfClosed g done) {a b : EventId}
+    (hsw : swAtomic g a b) (hdb : done b) : done a := by
+  cases hsw with
+  | intro w0 h =>
+    cases h with
+    | intro w h =>
+      cases h with
+      | intro r h =>
+        have hdr : done r := by
+          cases h.2.2.2.2 with
+          | inl hl => rw [hl.2]; exact hdb
+          | inr hr => exact hpo r b hr.2.1 hdb
+        have hdw0 : done w0 := rs_closed hrc h.2.1 (hrc w r h.2.2.1 hdr)
+        cases h.1.2 with
+        | inl hl => rw [← hl.2]; exact hdw0
+        | inr hr => exact hpo a w0 hr.2.1 hdw0
+
+/-- On a futex-free graph, `PoClosed` and `RfClosed` imply `hb`-prefix
+closure of `done`. -/
+theorem hb_closed_of_po_rf {g : ExecGraph} {done : EventId → Prop}
+    (hff : FutexFree g) (hpo : PoClosed g done) (hrc : RfClosed g done) :
+    ∀ {a b : EventId}, hb g a b → done b → done a
+  | a, b, Rel.tc.single hs, hdb => by
+    cases hs with
+    | inl hp => exact hpo a b hp hdb
+    | inr hsw =>
+      cases hsw with
+      | inl hswa => exact swAtomic_closed hpo hrc hswa hdb
+      | inr hfut => exact False.elim (hff a b hfut)
+  | a, _, Rel.tc.step hs hrest, hdb =>
+    have hdm := hb_closed_of_po_rf hff hpo hrc hrest hdb
+    match hs with
+    | Or.inl hp => hpo a _ hp hdm
+    | Or.inr (Or.inl hswa) => swAtomic_closed hpo hrc hswa hdm
+    | Or.inr (Or.inr hfut) => False.elim (hff a _ hfut)
+
+/-- **SC frontier.** If `done` is `g.sc`-prefix closed and `SeqCst` event `e`
+has not yet run, every executed `SeqCst` event precedes `e` in `g.sc`. -/
+theorem sc_front_of_scClosed {g : ExecGraph} {done : EventId → Prop}
+    {e : EventId} (hwf : WellFormedExec g) (hc : ScClosed g done)
+    (hnd : ¬ done e) (hsc : isSeqCst g e) :
+    ∀ a, done a → isSeqCst g a → g.sc a e := by
+  intro a ha hasc
+  have hne : a ≠ e := fun heq => hnd (heq ▸ ha)
+  cases hwf.scTotal a e hasc hsc hne with
+  | inl h => exact h
+  | inr h => exact absurd (hc e a h ha) hnd
+
+/-- Every thread event of `g` carries `seqCst` ordering. -/
+def AllSeqCst (g : ExecGraph) : Prop :=
+  ∀ e t, ThreadOf g e t → isSeqCst g e
+
+/-- Every write read by a `SeqCst` read is either `init` or `SeqCst`. -/
+def ScLoadRfOk (g : ExecGraph) : Prop :=
+  ∀ w r, g.rf w r → isSeqCst g r → isInit g w ∨ isSeqCst g w
+
+/-- Every write observed through `rf ; hb` at a `SeqCst` fence is either
+`init`, `SeqCst`, or `hb`-before that fence. -/
+def ScFenceRfOk (g : ExecGraph) : Prop :=
+  ∀ w x f, g.rf w x → hb g x f → isScFence g f →
+    isInit g w ∨ isSeqCst g w ∨ hb g w f
+
+/-- Graph-side conditions under which `Op-SC2'` preserves `ScGlobalJust`
+across mixed and `SeqCst` steps. Holds automatically on `AllSeqCst`,
+`SeqCstFree`, and `FenceOnly` graphs (with `FutexFree`). -/
+structure OpSc2Admissible (g : ExecGraph) : Prop where
+  futexFree : FutexFree g
+  loadRfOk : ScLoadRfOk g
+  fenceRfOk : ScFenceRfOk g
+
+private theorem init_or_threadOf_of_find {g : ExecGraph}
+    (hwf : WellFormedExec g) {e : EventId} {ev : Event}
+    (hf : g.findEvent? e = some ev) :
+    isInit g e ∨ ∃ t, ThreadOf g e t := by
+  have hiff := (valid_of_findEventInList g.events e ev hwf.eventsValid hf).2
+  cases htid : ev.tid with
+  | none => exact Or.inl (Exists.intro ev (And.intro hf (hiff.2 htid)))
+  | some t =>
+    exact Or.inr (Exists.intro t (Exists.intro ev (And.intro hf htid)))
+
+theorem opSc2Admissible_of_allSeqCst {g : ExecGraph} (hwf : WellFormedExec g)
+    (hff : FutexFree g) (hall : AllSeqCst g) : OpSc2Admissible g :=
+  { futexFree := hff
+    loadRfOk := fun w _ hrf _ =>
+      match isWrite_of_rf hwf hrf with
+      | Exists.intro _ hev =>
+        match init_or_threadOf_of_find hwf hev.1 with
+        | Or.inl hi => Or.inl hi
+        | Or.inr (Exists.intro t ht) => Or.inr (hall w t ht)
+    fenceRfOk := fun w _ _ hrf _ _ =>
+      match isWrite_of_rf hwf hrf with
+      | Exists.intro _ hev =>
+        match init_or_threadOf_of_find hwf hev.1 with
+        | Or.inl hi => Or.inl hi
+        | Or.inr (Exists.intro t ht) => Or.inr (Or.inl (hall w t ht)) }
+
+theorem opSc2Admissible_of_seqCstFree {g : ExecGraph} (hff : FutexFree g)
+    (hf : SeqCstFree g) : OpSc2Admissible g :=
+  { futexFree := hff
+    loadRfOk := fun _ r _ hsc => False.elim (hf r hsc)
+    fenceRfOk := fun _ _ f _ _ hscf => False.elim (hf f hscf.2) }
+
+theorem opSc2Admissible_of_fenceOnly {g : ExecGraph} (hwf : WellFormedExec g)
+    (hff : FutexFree g) (hf : FenceOnly g) : OpSc2Admissible g :=
+  { futexFree := hff
+    loadRfOk := fun w r hrf _ => by
+      cases hwf.rfValid w r hrf with
+      | intro _ h =>
+        cases h with
+        | intro evR h =>
+          cases h with
+          | intro _ h =>
+            cases h with
+            | intro _ h =>
+              have hr : isRead g r :=
+                Exists.intro evR (And.intro h.2.1 h.2.2.2.1)
+              cases init_or_threadOf_of_find hwf h.2.1 with
+              | inl hi => exact False.elim (not_isInit_of_isRead hr hi)
+              | inr ht =>
+                cases ht with
+                | intro t ht =>
+                  cases hf r t ht with
+                  | intro evF hfF =>
+                    cases hfF with
+                    | intro ord hfF =>
+                      exact False.elim (not_isRead_of_isFence
+                        (Exists.intro evF (And.intro hfF.1
+                          (by rw [hfF.2]; rfl))) hr)
+    fenceRfOk := fun w x _ hrf _ _ => by
+      cases hwf.rfValid w x hrf with
+      | intro _ h =>
+        cases h with
+        | intro evR h =>
+          cases h with
+          | intro _ h =>
+            cases h with
+            | intro _ h =>
+              have hr : isRead g x :=
+                Exists.intro evR (And.intro h.2.1 h.2.2.2.1)
+              cases init_or_threadOf_of_find hwf h.2.1 with
+              | inl hi => exact False.elim (not_isInit_of_isRead hr hi)
+              | inr ht =>
+                cases ht with
+                | intro t ht =>
+                  cases hf x t ht with
+                  | intro evF hfF =>
+                    cases hfF with
+                    | intro ord hfF =>
+                      exact False.elim (not_isRead_of_isFence
+                        (Exists.intro evF (And.intro hfF.1
+                          (by rw [hfF.2]; rfl))) hr) }
+
+/-! ## 25. `Op-SC2'` Simulation Relation (`ScSimRel`) and Initial State
+
+`ScSimRel` extends `ConcRc11SimRel` with the `Op-SC2'` global SC bound
+`sGlobalSc`, per-thread `sHbCur` / `sHbAcq` / `sHbRel`, per-message `sRel`,
+and `SeqCst`-fence injection (`ScFenceSeen`) into `moCur` / `moRel` /
+`relMoView`. -/
+
+/-- A write `w'` justified in `sGlobalSc`, `sHbCur`, `sHbAcq`, `sHbRel`, and
+`msg.sRel` at executed prefix `done`: either an initial write, an executed
+`SeqCst` write, or a write that happens-before an executed `SeqCst` fence. -/
+def ScGlobalJust (g : ExecGraph) (done : EventId → Prop) (w' : EventId) :
+    Prop :=
+  isInit g w' ∨
+  (done w' ∧ isSeqCst g w') ∨
+  (∃ f, done f ∧ isScFence g f ∧ hb g w' f)
+
+/-- Write `w'` injected into a thread's `mo*` view through a `SeqCst` fence `f`
+that is `hb?`-before `p`. -/
+def ScFenceSeen (g : ExecGraph) (w' p : EventId) : Prop :=
+  ∃ f, isScFence g f ∧ Rel.rc (hb g) f p ∧
+    (isInit g w' ∨
+     (isSeqCst g w' ∧ g.sc w' f) ∨
+     (∃ f0, isScFence g f0 ∧ g.sc f0 f ∧ hb g w' f0))
+
+/-- Extended observation at event `p`, allowing `SeqCst`-fence injection from
+`sGlobalSc`. -/
+def ScViewSeen (g : ExecGraph) (w' p : EventId) : Prop :=
+  ViewSeen g w' p ∨ ScFenceSeen g w' p
+
+/-- Release-view justification for message `w` under `ScViewSeen`. -/
+def ScMsgViewJust (g : ExecGraph) (w' w : EventId) : Prop :=
+  ∃ a w0, ScViewSeen g w' a ∧ swReleaseSide g a w0 ∧ rs g w0 w
+
+/-- `moCur` justification for thread `t` under `ScViewSeen`. -/
+def ScCurJust (g : ExecGraph) (done : EventId → Prop) (t : DeclTid)
+    (w' : EventId) : Prop :=
+  ∃ p, done p ∧ ThreadOf g p t ∧ ScViewSeen g w' p
+
+/-- `moAcq` justification for thread `t` under `ScViewSeen`. -/
+def ScAcqJust (g : ExecGraph) (done : EventId → Prop) (t : DeclTid)
+    (w' : EventId) : Prop :=
+  ∃ r w, done r ∧ ThreadOf g r t ∧ isAtomicRead g r ∧ g.rf w r ∧
+    ScMsgViewJust g w' w
+
+/-- `moRel` justification for thread `t` under `ScViewSeen`. -/
+def ScRelJust (g : ExecGraph) (done : EventId → Prop) (t : DeclTid)
+    (w' : EventId) : Prop :=
+  ∃ f, done f ∧ ThreadOf g f t ∧ isRelease g f ∧ isFence g f ∧
+    ScViewSeen g w' f
+
+/-- Per-thread `Op-SC2'` simulation: relates `moCur`, `moAcq`, `moRel` (via
+`ScViewSeen`) and `sHbCur`, `sHbAcq`, `sHbRel` (via `ScGlobalJust`). -/
+structure ScThreadSim (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
+    (done : EventId → Prop) (t : DeclTid) (th : ConcThreadState) : Prop where
+  cur : EntriesSat (ViewEntry g emb lay (ScCurJust g done t)) th.moCur
+  acq : EntriesSat (ViewEntry g emb lay (ScAcqJust g done t)) th.moAcq
+  rel : EntriesSat (ViewEntry g emb lay (ScRelJust g done t)) th.moRel
+  sHbCur : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) th.sHbCur
+  sHbAcq : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) th.sHbAcq
+  sHbRel : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) th.sHbRel
+
+/-- Per-message `Op-SC2'` simulation: relates `fromTs`, `toTs`, `relMoView`,
+and `sRel`. -/
+def ScMsgSim (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
+    (done : EventId → Prop) (l : Location) (m : AtomicMsgInterval) : Prop :=
+  ∃ w, done w ∧ WriteAt g w l ∧ m.fromTs = emb.fromTs w ∧
+    m.toTs = emb.ts w ∧
+    EntriesSat (ViewEntry g emb lay (fun w' => ScMsgViewJust g w' w))
+      m.relMoView ∧
+    EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) m.sRel
+
+/-- **Full `Op-SC2'` simulation relation** between `g`, executed prefix
+`done`, and `ConcurrentState` `s`: relates `s.sGlobalSc`, every thread's
+`mo*` and `sHb*` views, and every stored pool message's `relMoView` and
+`sRel`. -/
+structure ScSimRel (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
+    (done : EventId → Prop) (s : ConcurrentState) : Prop where
+  sGlobal : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) s.sGlobalSc
+  threads : ∀ t th, Trusted.Concurrency.listGet? s.threads t = some th →
+    ScThreadSim g emb lay done t th
+  pools : ∀ l pool,
+    Trusted.Concurrency.findPool
+      (Trusted.Concurrency.getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool →
+    PoolAll (ScMsgSim g emb lay done l) pool.msgs
+
+private theorem initThreads_all_views :
+    ∀ (fs : List (List FrameState)) (k i : Nat) (th : ConcThreadState),
+      Trusted.Concurrency.listGet?
+        (Trusted.Concurrency.initConcThreadsAux k fs) i = some th →
+      th.moCur = [] ∧ th.moAcq = [] ∧ th.moRel = [] ∧
+      th.sHbCur = [] ∧ th.sHbAcq = [] ∧ th.sHbRel = [] ∧
+      th.scMixed = false ∧ th.scFenced = false
+  | [], _, _, _, h => nomatch h
+  | _ :: _, _, 0, _, h => by
+    injection h with h; subst h
+    exact And.intro rfl (And.intro rfl (And.intro rfl
+      (And.intro rfl (And.intro rfl (And.intro rfl (And.intro rfl rfl))))))
+  | _ :: rest, k, i + 1, th, h => initThreads_all_views rest (k + 1) i th h
+
+/-- **Initial-state establishment for `ScSimRel`.** Every state built by
+`initConcStateCore` establishes `ScSimRel` for every graph with empty `done`.
+-/
+theorem scSimRel_init {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (h : Trusted.Concurrency.initConcStateCore cm frames = .ok s0) :
+    ScSimRel g emb lay (fun _ => False) s0 := by
+  unfold Trusted.Concurrency.initConcStateCore at h
+  cases hc : (!Trusted.MirSemantics.validCallerMemory cm ||
+      frames.isEmpty) with
+  | true => rw [hc] at h; nomatch h
+  | false =>
+    rw [hc] at h; injection h with h; subst h
+    exact ScSimRel.mk True.intro
+      (fun t th hth => by
+        have hv := initThreads_all_views frames 0 t th hth
+        exact ScThreadSim.mk
+          (by rw [hv.1]; exact True.intro)
+          (by rw [hv.2.1]; exact True.intro)
+          (by rw [hv.2.2.1]; exact True.intro)
+          (by rw [hv.2.2.2.1]; exact True.intro)
+          (by rw [hv.2.2.2.2.1]; exact True.intro)
+          (by rw [hv.2.2.2.2.2.1]; exact True.intro))
+      (fun l pool hp => by
+        have e : none = some pool :=
+          Eq.trans (Eq.symm
+            (findPool_none_of_pools_nil (lay.addrOf l).2 (lay.sizeOf l)
+              (syncExtras_pools_nil _ (lay.addrOf l).1))) hp
+        nomatch e)
+
+theorem scGlobalJust_extend {g : ExecGraph} {done : EventId → Prop}
+    {n w' : EventId} (h : ScGlobalJust g done w') :
+    ScGlobalJust g (Extend done n) w' := by
+  cases h with
+  | inl hi => exact Or.inl hi
+  | inr h =>
+    cases h with
+    | inl hsc => exact Or.inr (Or.inl (And.intro (Or.inl hsc.1) hsc.2))
+    | inr hf =>
+      cases hf with
+      | intro f hf =>
+        exact Or.inr (Or.inr (Exists.intro f (And.intro (Or.inl hf.1) hf.2)))
+
+theorem scViewSeen_of_seen_hb {g : ExecGraph} {w a b : EventId}
+    (hs : ScViewSeen g w a) (hab : hb g a b) : ScViewSeen g w b := by
+  cases hs with
+  | inl hv => exact Or.inl (viewSeen_of_seen_hb hv hab)
+  | inr hf =>
+    cases hf with
+    | intro f hf =>
+      have hrc : Rel.rc (hb g) f b := by
+        cases hf.2.1 with
+        | inl heq => subst heq; exact Or.inr hab
+        | inr hfa => exact Or.inr (tc_trans hfa hab)
+      exact Or.inr (Exists.intro f (And.intro hf.1 (And.intro hrc hf.2.2)))
+
+theorem scSeen_of_msgView {g : ExecGraph} {w' w r b : EventId}
+    (hm : ScMsgViewJust g w' w) (hrf : g.rf w r)
+    (hacq : swAcquireSide g r b) : ScViewSeen g w' b := by
+  cases hm with
+  | intro a hm =>
+    cases hm with
+    | intro w0 hm =>
+      have hsw : swAtomic g a b :=
+        Exists.intro w0 (Exists.intro w (Exists.intro r
+          (And.intro hm.2.1 (And.intro hm.2.2 (And.intro hrf hacq)))))
+      exact scViewSeen_of_seen_hb hm.1 (Rel.tc.single (Or.inr (Or.inl hsw)))
+
+theorem scMsgView_rmw_extend {g : ExecGraph} {w' w u : EventId}
+    (hm : ScMsgViewJust g w' w) (hrf : g.rf w u) (hu : isRmw g u) :
+    ScMsgViewJust g w' u := by
+  cases hm with
+  | intro a hm =>
+    cases hm with
+    | intro w0 hm =>
+      have hstep : Rel.tc (rfRmwStep g) w u :=
+        Rel.tc.single (And.intro hrf hu)
+      have hrtc : Rel.rtc (rfRmwStep g) w0 u := by
+        cases hm.2.2.2 with
+        | inl heq => subst heq; exact Or.inr hstep
+        | inr htc => exact Or.inr (tc_trans htc hstep)
+      exact Exists.intro a (Exists.intro w0 (And.intro hm.1
+        (And.intro hm.2.1 (And.intro hm.2.2.1 hrtc))))
+
+theorem scMsgView_release_self {g : ExecGraph} {w' w : EventId}
+    (hs : ScViewSeen g w' w) (hrel : isRelease g w)
+    (haw : isAtomicWrite g w) : ScMsgViewJust g w' w :=
+  Exists.intro w (Exists.intro w (And.intro hs
+    (And.intro (And.intro hrel (Or.inl (And.intro haw rfl)))
+      (And.intro haw (Or.inl rfl)))))
+
+theorem scMsgView_of_release_fence {g : ExecGraph} {w' f w : EventId}
+    (hs : ScViewSeen g w' f) (hrel : isRelease g f) (hf : isFence g f)
+    (hpo : g.po f w) (haw : isAtomicWrite g w) : ScMsgViewJust g w' w :=
+  Exists.intro f (Exists.intro w (And.intro hs
+    (And.intro (And.intro hrel (Or.inr (And.intro hf (And.intro hpo haw))))
+      (And.intro haw (Or.inl rfl)))))
+
+theorem scCurJust_extend {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {n w' : EventId} (h : ScCurJust g done t w') :
+    ScCurJust g (Extend done n) t w' := by
+  cases h with
+  | intro p hp => exact Exists.intro p (And.intro (Or.inl hp.1) hp.2)
+
+theorem scAcqJust_extend {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {n w' : EventId} (h : ScAcqJust g done t w') :
+    ScAcqJust g (Extend done n) t w' := by
+  cases h with
+  | intro r h =>
+    cases h with
+    | intro w h =>
+      exact Exists.intro r (Exists.intro w (And.intro (Or.inl h.1) h.2))
+
+theorem scRelJust_extend {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {n w' : EventId} (h : ScRelJust g done t w') :
+    ScRelJust g (Extend done n) t w' := by
+  cases h with
+  | intro f hf => exact Exists.intro f (And.intro (Or.inl hf.1) hf.2)
+
+theorem scCurJust_new {g : ExecGraph} {done : EventId → Prop} {t : DeclTid}
+    {n w' : EventId} (hthr : ThreadOf g n t) (hs : ScViewSeen g w' n) :
+    ScCurJust g (Extend done n) t w' :=
+  Exists.intro n (And.intro (Or.inr rfl) (And.intro hthr hs))
+
+theorem scSeen_of_curJust {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {n w' : EventId}
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p n)
+    (h : ScCurJust g done t w') : ScViewSeen g w' n := by
+  cases h with
+  | intro p hp =>
+    exact scViewSeen_of_seen_hb hp.2.2
+      (Rel.tc.single (Or.inl (hfront p hp.1 hp.2.1)))
+
+theorem scSeen_of_acqJust {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {n w' : EventId}
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p n)
+    (hacq : isAcquire g n) (hfence : isFence g n)
+    (h : ScAcqJust g done t w') : ScViewSeen g w' n := by
+  cases h with
+  | intro r h =>
+    cases h with
+    | intro w h =>
+      exact scSeen_of_msgView h.2.2.2.2 h.2.2.2.1
+        (And.intro hacq (Or.inr (And.intro h.2.2.1
+          (And.intro (hfront r h.1 h.2.1) hfence))))
+
+theorem scMsgView_of_relJust {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {w w' : EventId}
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p w)
+    (haw : isAtomicWrite g w) (h : ScRelJust g done t w') :
+    ScMsgViewJust g w' w := by
+  cases h with
+  | intro f hf =>
+    exact scMsgView_of_release_fence hf.2.2.2.2 hf.2.2.1 hf.2.2.2.1
+      (hfront f hf.1 hf.2.1) haw
+
+/-- Injecting `sGlobalSc` into `moCur` / `moRel` at a `SeqCst` fence `f`. -/
+theorem scViewSeen_of_scGlobalJust_fence {g : ExecGraph}
+    {done : EventId → Prop} {f w' : EventId}
+    (hwf : WellFormedExec g) (hsc : ScClosed g done) (hnd : ¬ done f)
+    (hf : isScFence g f) (hg : ScGlobalJust g done w') :
+    ScViewSeen g w' f := by
+  refine Or.inr (Exists.intro f (And.intro hf (And.intro (Or.inl rfl) ?_)))
+  cases hg with
+  | inl hi => exact Or.inl hi
+  | inr h =>
+    cases h with
+    | inl hscw =>
+      exact Or.inr (Or.inl (And.intro hscw.2
+        (sc_front_of_scClosed hwf hsc hnd hf.2 w' hscw.1 hscw.2)))
+    | inr hf0 =>
+      cases hf0 with
+      | intro f0 hf0 =>
+        exact Or.inr (Or.inr (Exists.intro f0 (And.intro hf0.2.1
+          (And.intro (sc_front_of_scClosed hwf hsc hnd hf.2 f0 hf0.1 hf0.2.1.2)
+            hf0.2.2))))
+
+private theorem scGlobalJust_of_scFenceSeen_done {g : ExecGraph}
+    {done : EventId → Prop} {p w' : EventId}
+    (hff : FutexFree g) (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hsc : ScClosed g done) (hdp : done p) (hfs : ScFenceSeen g w' p) :
+    ScGlobalJust g done w' := by
+  cases hfs with
+  | intro f' hf' =>
+    have hdf' : done f' := by
+      cases hf'.2.1 with
+      | inl heq => subst heq; exact hdp
+      | inr hhb => exact hb_closed_of_po_rf hff hpo hrc hhb hdp
+    cases hf'.2.2 with
+    | inl hi => exact Or.inl hi
+    | inr h =>
+      cases h with
+      | inl hscw =>
+        exact Or.inr (Or.inl (And.intro (hsc w' f' hscw.2 hdf') hscw.1))
+      | inr hf0 =>
+        cases hf0 with
+        | intro f0 hf0 =>
+          exact Or.inr (Or.inr (Exists.intro f0
+            (And.intro (hsc f0 f' hf0.2.1 hdf') (And.intro hf0.1 hf0.2.2))))
+
+private theorem scGlobalJust_of_viewSeen_done_hb_fence {g : ExecGraph}
+    {done : EventId → Prop} {p f w' : EventId}
+    (hff : FutexFree g) (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hfok : ScFenceRfOk g) (hdp : done p) (hhb : hb g p f)
+    (hf : isScFence g f) (hvs : ViewSeen g w' p) :
+    ScGlobalJust g (Extend done f) w' := by
+  cases hvs with
+  | inl heq =>
+    subst heq
+    exact Or.inr (Or.inr (Exists.intro f
+      (And.intro (Or.inr rfl) (And.intro hf hhb))))
+  | inr h =>
+    cases h with
+    | inl hrf =>
+      cases hfok w' p f hrf hhb hf with
+      | inl hi => exact Or.inl hi
+      | inr h1 =>
+        cases h1 with
+        | inl hscw =>
+          cases hrc w' p hrf hdp with
+          | inl hdw => exact Or.inr (Or.inl (And.intro (Or.inl hdw) hscw))
+          | inr hi => exact Or.inl hi
+        | inr hwf =>
+          exact Or.inr (Or.inr (Exists.intro f
+            (And.intro (Or.inr rfl) (And.intro hf hwf))))
+    | inr hj =>
+      cases hj with
+      | inl hwp =>
+        exact Or.inr (Or.inr (Exists.intro f
+          (And.intro (Or.inr rfl) (And.intro hf (tc_trans hwp hhb)))))
+      | inr hx =>
+        cases hx with
+        | intro x hx =>
+          have hdx : done x := hb_closed_of_po_rf hff hpo hrc hx.2 hdp
+          cases hfok w' x f hx.1 (tc_trans hx.2 hhb) hf with
+          | inl hi => exact Or.inl hi
+          | inr h1 =>
+            cases h1 with
+            | inl hscw =>
+              cases hrc w' x hx.1 hdx with
+              | inl hdw =>
+                exact Or.inr (Or.inl (And.intro (Or.inl hdw) hscw))
+              | inr hi => exact Or.inl hi
+            | inr hwf =>
+              exact Or.inr (Or.inr (Exists.intro f
+                (And.intro (Or.inr rfl) (And.intro hf hwf))))
+
+/-- Pushing `th.moCur` into `sGlobalSc` at a `SeqCst` fence `f`. -/
+theorem scGlobalJust_of_curJust_fence {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {f w' : EventId}
+    (hadm : OpSc2Admissible g) (hpo : PoClosed g done)
+    (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p f)
+    (hf : isScFence g f) (hc : ScCurJust g done t w') :
+    ScGlobalJust g (Extend done f) w' := by
+  cases hc with
+  | intro p hp =>
+    cases hp.2.2 with
+    | inl hvs =>
+      exact scGlobalJust_of_viewSeen_done_hb_fence hadm.futexFree hpo hrc
+        hadm.fenceRfOk hp.1 (Rel.tc.single (Or.inl (hfront p hp.1 hp.2.1)))
+        hf hvs
+    | inr hfs =>
+      exact scGlobalJust_extend
+        (scGlobalJust_of_scFenceSeen_done hadm.futexFree hpo hrc hsc hp.1 hfs)
+
+/-- Pushing `th.moAcq` into `sGlobalSc` at a `SeqCst` fence `f`. -/
+theorem scGlobalJust_of_acqJust_fence {g : ExecGraph} {done : EventId → Prop}
+    {t : DeclTid} {f w' : EventId}
+    (hadm : OpSc2Admissible g) (hpo : PoClosed g done)
+    (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p f)
+    (hacq : isAcquire g f) (hf : isScFence g f)
+    (ha : ScAcqJust g done t w') :
+    ScGlobalJust g (Extend done f) w' := by
+  cases ha with
+  | intro r hr =>
+    cases hr with
+    | intro w hr =>
+      cases hr.2.2.2.2 with
+      | intro a hm =>
+        cases hm with
+        | intro w0 hm =>
+          have hsw : swAtomic g a f :=
+            Exists.intro w0 (Exists.intro w (Exists.intro r
+              (And.intro hm.2.1 (And.intro hm.2.2 (And.intro hr.2.2.2.1
+                (And.intro hacq (Or.inr (And.intro hr.2.2.1
+                  (And.intro (hfront r hr.1 hr.2.1) hf.1)))))))))
+          have hdw0 : done w0 :=
+            rs_closed hrc hm.2.2 (hrc w r hr.2.2.2.1 hr.1)
+          have hda : done a := by
+            cases hm.2.1.2 with
+            | inl hl => rw [← hl.2]; exact hdw0
+            | inr hr' => exact hpo a w0 hr'.2.1 hdw0
+          cases hm.1 with
+          | inl hvs =>
+            exact scGlobalJust_of_viewSeen_done_hb_fence hadm.futexFree hpo
+              hrc hadm.fenceRfOk hda
+              (Rel.tc.single (Or.inr (Or.inl hsw))) hf hvs
+          | inr hfs =>
+            exact scGlobalJust_extend
+              (scGlobalJust_of_scFenceSeen_done hadm.futexFree hpo hrc hsc
+                hda hfs)
+
+/-! ## 26. Operational `Op-SC2'` Guards from `ScSimRel` -/
+
+private theorem init_ts_le {g : ExecGraph} (hwf : WellFormedExec g)
+    (emb : MoEmbedding g) {w' w : EventId}
+    (hi : isInit g w') (hw : isWrite g w) (hloc : sameLoc g w' w) :
+    DenseTime.le (emb.ts w') (emb.ts w) = true := by
+  cases Nat.decEq w' w with
+  | isTrue heq => subst heq; exact rankTs_le (Nat.le_refl _)
+  | isFalse hne =>
+    have hni : ¬ isInit g w := fun hiw => hne (hwf.uniqueInit w' w hi hiw hloc)
+    exact rankTs_le (Nat.le_of_lt (Nat.succ_lt_succ
+      (emb.mono w' w (hwf.moInitMinimal w' w hi hw hni hloc))))
+
+private theorem init_ts_lt {g : ExecGraph} (hwf : WellFormedExec g)
+    (emb : MoEmbedding g) {w' w : EventId}
+    (hi : isInit g w') (hw : isWrite g w) (hni : ¬ isInit g w)
+    (hloc : sameLoc g w' w) :
+    DenseTime.lt (emb.ts w') (emb.ts w) = true :=
+  mo_ts_lt emb (hwf.moInitMinimal w' w hi hw hni hloc)
+
+/-- **Global / `sHbCur` load & RMW-read guard.** Any `MoView` justified by
+`ScGlobalJust` satisfies `DenseTime.le (moViewGet v addr) (emb.ts w)` at a
+not-yet-executed `SeqCst` read `r` reading `w`. -/
+theorem sim_sc_global_load_guard {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {v : MoView}
+    {r w : EventId} {l : Location}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hv : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) v)
+    (hnd : ¬ done r) (hrsc : isSeqCst g r)
+    (hrf : g.rf w r) (hwl : WriteAt g w l) :
+    DenseTime.le (moViewGet v (lay.addrOf l)) (emb.ts w) = true := by
+  cases moViewGet_sat v (lay.addrOf l) hv with
+  | inl h0 => rw [h0]; exact rankTs_le (Nat.zero_le _)
+  | inr hq =>
+    cases hq with
+    | intro l' hq =>
+      cases hq with
+      | intro w' hq =>
+        have hl : l' = l := lay.addrInj l' l hq.1
+        subst hl
+        rw [hq.2.2.2]
+        have hloc : sameLoc g w' w := sameLoc_of_writeAt hq.2.1 hwl
+        cases hq.2.2.1 with
+        | inl hi =>
+          exact init_ts_le hcons.wf emb hi (isWrite_of_writeAt hwl) hloc
+        | inr h =>
+          cases Nat.decEq w' w with
+          | isTrue heq => subst heq; exact rankTs_le (Nat.le_refl _)
+          | isFalse hne =>
+            cases hcons.wf.moTotalPerLoc w' w (isWrite_of_writeAt hq.2.1)
+                (isWrite_of_writeAt hwl) hloc hne with
+            | inl hmo =>
+              exact rankTs_le (Nat.le_of_lt (Nat.succ_lt_succ
+                (emb.mono w' w hmo)))
+            | inr hmo =>
+              cases h with
+              | inl hscw =>
+                have hrne : r ≠ w' := fun e => hnd (e ▸ hscw.1)
+                have hrb : rb g r w' :=
+                  Exists.intro w (And.intro hrf (And.intro hmo hrne))
+                have h1 : g.sc r w' :=
+                  hcons.scConsistent.2 r w' (psc_of_sc_rb hrsc hscw.2 hrb)
+                have h2 : g.sc w' r :=
+                  sc_front_of_scClosed hcons.wf hsc hnd hrsc w' hscw.1 hscw.2
+                exact False.elim
+                  (hcons.wf.scIrrefl r (hcons.wf.scTrans r w' r h1 h2))
+              | inr hf =>
+                cases hf with
+                | intro f hf =>
+                  have hdw' : done w' :=
+                    hb_closed_of_po_rf hff hpo hrc hf.2.2 hf.1
+                  have hrne : r ≠ w' := fun e => hnd (e ▸ hdw')
+                  have hrb : rb g r w' :=
+                    Exists.intro w (And.intro hrf (And.intro hmo hrne))
+                  have h1 : g.sc r f :=
+                    hcons.scConsistent.2 r f
+                      (psc_of_rb_hb_sc_fence hrsc hrb hf.2.2 hf.2.1)
+                  have h2 : g.sc f r :=
+                    sc_front_of_scClosed hcons.wf hsc hnd hrsc f hf.1
+                      hf.2.1.2
+                  exact False.elim
+                    (hcons.wf.scIrrefl r (hcons.wf.scTrans r f r h1 h2))
+
+/-- **Global `SeqCst` store / RMW-write guard.** Any `MoView` justified by
+`ScGlobalJust` satisfies `DenseTime.lt (moViewGet v addr) (emb.ts w)` at a
+not-yet-executed `SeqCst` write `w`. -/
+theorem sim_sc_global_store_guard {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {v : MoView}
+    {w : EventId} {l : Location}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hv : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) v)
+    (hnd : ¬ done w) (hwsc : isSeqCst g w) (hwl : WriteAt g w l) :
+    DenseTime.lt (moViewGet v (lay.addrOf l)) (emb.ts w) = true := by
+  cases moViewGet_sat v (lay.addrOf l) hv with
+  | inl h0 => rw [h0]; exact rankTs_lt (Nat.zero_lt_succ _)
+  | inr hq =>
+    cases hq with
+    | intro l' hq =>
+      cases hq with
+      | intro w' hq =>
+        have hl : l' = l := lay.addrInj l' l hq.1
+        subst hl
+        rw [hq.2.2.2]
+        have hloc : sameLoc g w' w := sameLoc_of_writeAt hq.2.1 hwl
+        cases hq.2.2.1 with
+        | inl hi =>
+          exact init_ts_lt hcons.wf emb hi (isWrite_of_writeAt hwl)
+            (not_isInit_of_isSeqCst hwsc) hloc
+        | inr h =>
+          cases h with
+          | inl hscw =>
+            have hne : w' ≠ w := fun e => hnd (e ▸ hscw.1)
+            cases hcons.wf.moTotalPerLoc w' w (isWrite_of_writeAt hq.2.1)
+                (isWrite_of_writeAt hwl) hloc hne with
+            | inl hmo => exact mo_ts_lt emb hmo
+            | inr hmo =>
+              have h1 : g.sc w w' :=
+                hcons.scConsistent.2 w w' (psc_of_sc_mo hwsc hscw.2 hmo)
+              have h2 : g.sc w' w :=
+                sc_front_of_scClosed hcons.wf hsc hnd hwsc w' hscw.1 hscw.2
+              exact False.elim
+                (hcons.wf.scIrrefl w (hcons.wf.scTrans w w' w h1 h2))
+          | inr hf =>
+            cases hf with
+            | intro f hf =>
+              have hdw' : done w' :=
+                hb_closed_of_po_rf hff hpo hrc hf.2.2 hf.1
+              have hne : w' ≠ w := fun e => hnd (e ▸ hdw')
+              cases hcons.wf.moTotalPerLoc w' w (isWrite_of_writeAt hq.2.1)
+                  (isWrite_of_writeAt hwl) hloc hne with
+              | inl hmo => exact mo_ts_lt emb hmo
+              | inr hmo =>
+                have h1 : g.sc w f :=
+                  hcons.scConsistent.2 w f
+                    (psc_of_mo_hb_sc_fence hwsc hmo hf.2.2 hf.2.1)
+                have h2 : g.sc f w :=
+                  sc_front_of_scClosed hcons.wf hsc hnd hwsc f hf.1 hf.2.1.2
+                exact False.elim
+                  (hcons.wf.scIrrefl w (hcons.wf.scTrans w f w h1 h2))
+
+/-- **Thread `moCur` load / RMW-read guard from `ScThreadSim`** (covers any
+load/RMW ordering, including views injected by earlier `SeqCst` fences). -/
+theorem sim_sc_cur_load_guard {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {t : DeclTid}
+    {th : ConcThreadState} {r w : EventId} {l : Location}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScThreadSim g emb lay done t th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p r)
+    (hnd : ¬ done r) (hrf : g.rf w r) (hwl : WriteAt g w l) :
+    DenseTime.le (moViewGet th.moCur (lay.addrOf l)) (emb.ts w) = true := by
+  cases moViewGet_sat th.moCur (lay.addrOf l) hsim.cur with
+  | inl h0 => rw [h0]; exact rankTs_le (Nat.zero_le _)
+  | inr hq =>
+    cases hq with
+    | intro l' hq =>
+      cases hq with
+      | intro w' hq =>
+        have hl : l' = l := lay.addrInj l' l hq.1
+        subst hl
+        rw [hq.2.2.2]
+        have hloc : sameLoc g w' w := sameLoc_of_writeAt hq.2.1 hwl
+        cases hq.2.2.1 with
+        | intro p hp =>
+          have hpr : g.po p r := hfront p hp.1 hp.2.1
+          cases hp.2.2 with
+          | inl hvs =>
+            exact load_view_guard hcons.wf hcons.coherence emb hrf
+              (viewJust_of_seen_po hvs hpr) (isWrite_of_writeAt hq.2.1) hloc
+          | inr hfs =>
+            cases hfs with
+            | intro f hf =>
+              have hdf : done f := by
+                cases hf.2.1 with
+                | inl heq => subst heq; exact hp.1
+                | inr hhb => exact hb_closed_of_po_rf hff hpo hrc hhb hp.1
+              have hfr : hb g f r := by
+                cases hf.2.1 with
+                | inl heq => subst heq; exact Rel.tc.single (Or.inl hpr)
+                | inr hfp => exact tc_trans hfp (Rel.tc.single (Or.inl hpr))
+              cases hf.2.2 with
+              | inl hi =>
+                exact init_ts_le hcons.wf emb hi (isWrite_of_writeAt hwl) hloc
+              | inr h =>
+                cases Nat.decEq w' w with
+                | isTrue heq => subst heq; exact rankTs_le (Nat.le_refl _)
+                | isFalse hne =>
+                  cases hcons.wf.moTotalPerLoc w' w
+                      (isWrite_of_writeAt hq.2.1) (isWrite_of_writeAt hwl)
+                      hloc hne with
+                  | inl hmo =>
+                    exact rankTs_le (Nat.le_of_lt (Nat.succ_lt_succ
+                      (emb.mono w' w hmo)))
+                  | inr hmo =>
+                    cases h with
+                    | inl hscw =>
+                      have hdw' : done w' := hsc w' f hscw.2 hdf
+                      have hrne : r ≠ w' := fun e => hnd (e ▸ hdw')
+                      have hrb : rb g r w' :=
+                        Exists.intro w (And.intro hrf (And.intro hmo hrne))
+                      have h1 : g.sc f w' :=
+                        hcons.scConsistent.2 f w'
+                          (psc_of_sc_fence_hb_rb hf.1 hfr hrb hscw.1)
+                      exact False.elim
+                        (hcons.wf.scIrrefl f
+                          (hcons.wf.scTrans f w' f h1 hscw.2))
+                    | inr hf0 =>
+                      cases hf0 with
+                      | intro f0 hf0 =>
+                        have hdf0 : done f0 := hsc f0 f hf0.2.1 hdf
+                        have hdw' : done w' :=
+                          hb_closed_of_po_rf hff hpo hrc hf0.2.2 hdf0
+                        have hrne : r ≠ w' := fun e => hnd (e ▸ hdw')
+                        have hrb : rb g r w' :=
+                          Exists.intro w (And.intro hrf (And.intro hmo hrne))
+                        have h1 : g.sc f f0 :=
+                          hcons.scConsistent.2 f f0
+                            (psc_of_scFences_hb_eco_hb hf.1 hf0.1 hfr
+                              (Rel.tc.single (Or.inr (Or.inr hrb))) hf0.2.2)
+                        exact False.elim
+                          (hcons.wf.scIrrefl f
+                            (hcons.wf.scTrans f f0 f h1 hf0.2.1))
+
+/-- **Thread `moCur` store guard from `ScThreadSim`** (covers any store
+ordering, including views injected by earlier `SeqCst` fences). -/
+theorem sim_sc_cur_store_guard {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {t : DeclTid}
+    {th : ConcThreadState} {w : EventId} {l : Location}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScThreadSim g emb lay done t th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p w)
+    (hnd : ¬ done w) (hthr : ThreadOf g w t) (hwl : WriteAt g w l) :
+    DenseTime.lt (moViewGet th.moCur (lay.addrOf l)) (emb.ts w) = true := by
+  cases moViewGet_sat th.moCur (lay.addrOf l) hsim.cur with
+  | inl h0 => rw [h0]; exact rankTs_lt (Nat.zero_lt_succ _)
+  | inr hq =>
+    cases hq with
+    | intro l' hq =>
+      cases hq with
+      | intro w' hq =>
+        have hl : l' = l := lay.addrInj l' l hq.1
+        subst hl
+        rw [hq.2.2.2]
+        have hloc : sameLoc g w' w := sameLoc_of_writeAt hq.2.1 hwl
+        cases hq.2.2.1 with
+        | intro p hp =>
+          have hpw : g.po p w := hfront p hp.1 hp.2.1
+          cases hp.2.2 with
+          | inl hvs =>
+            exact store_view_guard hcons.wf hcons.coherence emb
+              (viewJust_of_seen_po hvs hpw) (isWrite_of_writeAt hwl)
+              (isWrite_of_writeAt hq.2.1) hloc
+          | inr hfs =>
+            cases hfs with
+            | intro f hf =>
+              have hdf : done f := by
+                cases hf.2.1 with
+                | inl heq => subst heq; exact hp.1
+                | inr hhb => exact hb_closed_of_po_rf hff hpo hrc hhb hp.1
+              have hfw : hb g f w := by
+                cases hf.2.1 with
+                | inl heq => subst heq; exact Rel.tc.single (Or.inl hpw)
+                | inr hfp => exact tc_trans hfp (Rel.tc.single (Or.inl hpw))
+              cases hf.2.2 with
+              | inl hi =>
+                exact init_ts_lt hcons.wf emb hi (isWrite_of_writeAt hwl)
+                  (not_isInit_of_threadOf hcons.wf hthr) hloc
+              | inr h =>
+                cases h with
+                | inl hscw =>
+                  have hdw' : done w' := hsc w' f hscw.2 hdf
+                  have hne : w' ≠ w := fun e => hnd (e ▸ hdw')
+                  cases hcons.wf.moTotalPerLoc w' w
+                      (isWrite_of_writeAt hq.2.1) (isWrite_of_writeAt hwl)
+                      hloc hne with
+                  | inl hmo => exact mo_ts_lt emb hmo
+                  | inr hmo =>
+                    have h1 : g.sc f w' :=
+                      hcons.scConsistent.2 f w'
+                        (psc_of_sc_fence_hb_mo hf.1 hfw hmo hscw.1)
+                    exact False.elim
+                      (hcons.wf.scIrrefl f
+                        (hcons.wf.scTrans f w' f h1 hscw.2))
+                | inr hf0 =>
+                  cases hf0 with
+                  | intro f0 hf0 =>
+                    have hdf0 : done f0 := hsc f0 f hf0.2.1 hdf
+                    have hdw' : done w' :=
+                      hb_closed_of_po_rf hff hpo hrc hf0.2.2 hdf0
+                    have hne : w' ≠ w := fun e => hnd (e ▸ hdw')
+                    cases hcons.wf.moTotalPerLoc w' w
+                        (isWrite_of_writeAt hq.2.1) (isWrite_of_writeAt hwl)
+                        hloc hne with
+                    | inl hmo => exact mo_ts_lt emb hmo
+                    | inr hmo =>
+                      have h1 : g.sc f f0 :=
+                        hcons.scConsistent.2 f f0
+                          (psc_of_scFences_hb_eco_hb hf.1 hf0.1 hfw
+                            (Rel.tc.single (Or.inr (Or.inl hmo))) hf0.2.2)
+                      exact False.elim
+                        (hcons.wf.scIrrefl f
+                          (hcons.wf.scTrans f f0 f h1 hf0.2.1))
+
+/-- **Pool-disjointness guard from `ScMsgSim`.** -/
+theorem sim_sc_pool_disjoint {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {w : EventId} {l : Location}
+    (hwf : WellFormedExec g) (hnd : ¬ done w) (hwl : WriteAt g w l) :
+    ∀ msgs : List AtomicMsgInterval,
+      PoolAll (ScMsgSim g emb lay done l) msgs →
+      Trusted.Concurrency.disjointFromPool (emb.fromTs w) (emb.ts w) msgs =
+        true
+  | [], _ => rfl
+  | m :: ms, h => by
+    have ih := sim_sc_pool_disjoint hwf hnd hwl ms (And.right h)
+    cases (And.left h) with
+    | intro w2 hw2 =>
+      have hne : w2 ≠ w := fun e => hnd (e ▸ hw2.1)
+      have hrk : emb.rank w ≠ emb.rank w2 := by
+        cases hwf.moTotalPerLoc w2 w (isWrite_of_writeAt hw2.2.1)
+            (isWrite_of_writeAt hwl) (sameLoc_of_writeAt hw2.2.1 hwl)
+            hne with
+        | inl hmo => exact Nat.ne_of_gt (emb.mono w2 w hmo)
+        | inr hmo => exact Nat.ne_of_lt (emb.mono w w2 hmo)
+      have hov : Trusted.Concurrency.intervalsOverlap (emb.fromTs w)
+          (emb.ts w) m.fromTs m.toTs = false := by
+        rw [hw2.2.2.1, hw2.2.2.2.1]
+        exact unit_intervals_disjoint hrk
+      exact band_intro (bnot_of_false hov) ih
+
+/-! ## 27. Fail-Closed `SeqCst` Gate Discipline (`scGate`, `scMixed`, `scFenced`)
+
+`applyAtomic{Load,Store,Rmw}Gated` wrap the core transitions with `scGate`.
+On pure-`SeqCst` runs no thread sets `scMixed`, so `scGate` is the identity on
+every `.seqCst` access (even after view-raising `SeqCst` fences). On
+`SeqCst`-free (or `SeqCst`-fence-free) runs no thread sets `scFenced`, so
+whenever a core transition returns `some r`, `scGate` returns `some r`. -/
+
+private theorem bor_false_left {x y : Bool} (h : (x || y) = false) :
+    x = false := by
+  cases x with
+  | false => rfl
+  | true => exact Bool.noConfusion h
+
+private theorem bor_false_right {x y : Bool} (h : (x || y) = false) :
+    y = false := by
+  cases x with
+  | false => exact h
+  | true => exact Bool.noConfusion h
+
+private theorem list_any_cons {α : Type} (p : α → Bool) (x : α)
+    (xs : List α) : (x :: xs).any p = (p x || xs.any p) := rfl
+
+private theorem list_any_false_get {α : Type} {p : α → Bool} :
+    ∀ (xs : List α) (i : Nat) (x : α),
+      xs.any p = false → listGet? xs i = some x → p x = false
+  | [], _, _, _, h => nomatch h
+  | x :: xs, 0, y, ha, h => by
+    injection h with h; subst h
+    rw [list_any_cons] at ha
+    exact bor_false_left ha
+  | x :: xs, i + 1, y, ha, h => by
+    rw [list_any_cons] at ha
+    exact list_any_false_get xs i y (bor_false_right ha) h
+
+private theorem list_any_false_listSet {α : Type} {p : α → Bool} (v : α)
+    (hv : p v = false) :
+    ∀ (xs : List α) (i : Nat),
+      xs.any p = false → (listSet xs i v).any p = false
+  | [], _, _ => rfl
+  | x :: xs, 0, ha => by
+    rw [list_any_cons] at ha
+    have hr := bor_false_right ha
+    change (p v || xs.any p) = false
+    rw [hv, hr]; rfl
+  | x :: xs, i + 1, ha => by
+    rw [list_any_cons] at ha
+    have hl := bor_false_left ha
+    have hr := list_any_false_listSet v hv xs i (bor_false_right ha)
+    change (p x || (listSet xs i v).any p) = false
+    rw [hl, hr]; rfl
+
+private theorem initThreads_any_scMixed_false :
+    ∀ (fs : List (List FrameState)) (k : Nat),
+      (initConcThreadsAux k fs).any (fun t => t.scMixed) = false
+  | [], _ => rfl
+  | _ :: rest, k => initThreads_any_scMixed_false rest (k + 1)
+
+private theorem initThreads_any_scFenced_false :
+    ∀ (fs : List (List FrameState)) (k : Nat),
+      (initConcThreadsAux k fs).any (fun t => t.scFenced) = false
+  | [], _ => rfl
+  | _ :: rest, k => initThreads_any_scFenced_false rest (k + 1)
+
+/-- No thread has executed a non-`SeqCst` atomic access. -/
+def NoScMixed (s : ConcurrentState) : Prop :=
+  Trusted.Concurrency.scAnyMixed s.threads = false
+
+/-- No thread has executed a view-raising `SeqCst` fence. -/
+def NoScFenced (s : ConcurrentState) : Prop :=
+  Trusted.Concurrency.scAnyFenced s.threads = false
+
+theorem noScMixed_init {cm : CallerMemory} {frames : List (List FrameState)}
+    {s0 : ConcurrentState}
+    (h : Trusted.Concurrency.initConcStateCore cm frames = .ok s0) :
+    NoScMixed s0 := by
+  unfold Trusted.Concurrency.initConcStateCore at h
+  cases hc : (!Trusted.MirSemantics.validCallerMemory cm ||
+      frames.isEmpty) with
+  | true => rw [hc] at h; nomatch h
+  | false =>
+    rw [hc] at h; injection h with h; subst h
+    exact initThreads_any_scMixed_false frames 0
+
+theorem noScFenced_init {cm : CallerMemory} {frames : List (List FrameState)}
+    {s0 : ConcurrentState}
+    (h : Trusted.Concurrency.initConcStateCore cm frames = .ok s0) :
+    NoScFenced s0 := by
+  unfold Trusted.Concurrency.initConcStateCore at h
+  cases hc : (!Trusted.MirSemantics.validCallerMemory cm ||
+      frames.isEmpty) with
+  | true => rw [hc] at h; nomatch h
+  | false =>
+    rw [hc] at h; injection h with h; subst h
+    exact initThreads_any_scFenced_false frames 0
+
+theorem noScMixed_listSet {s s' : ConcurrentState} {t : Nat}
+    {th' : ConcThreadState} (hm : NoScMixed s)
+    (hthreads : s'.threads = listSet s.threads t th')
+    (hflag : th'.scMixed = false) : NoScMixed s' := by
+  unfold NoScMixed Trusted.Concurrency.scAnyMixed at hm
+  unfold NoScMixed Trusted.Concurrency.scAnyMixed
+  rw [hthreads]
+  exact list_any_false_listSet th' hflag s.threads t hm
+
+theorem noScFenced_listSet {s s' : ConcurrentState} {t : Nat}
+    {th' : ConcThreadState} (hf : NoScFenced s)
+    (hthreads : s'.threads = listSet s.threads t th')
+    (hflag : th'.scFenced = false) : NoScFenced s' := by
+  unfold NoScFenced Trusted.Concurrency.scAnyFenced at hf
+  unfold NoScFenced Trusted.Concurrency.scAnyFenced
+  rw [hthreads]
+  exact list_any_false_listSet th' hflag s.threads t hf
+
+/-- When `mixed = false`, `scGate` is the identity regardless of `fenced`. -/
+theorem scGate_of_not_mixed {α : Type} (fenced : Bool)
+    (core demoted : Option (Except FaultKind α)) :
+    Trusted.Concurrency.scGate false fenced core demoted = core := by
+  unfold Trusted.Concurrency.scGate
+  cases core <;> rfl
+
+/-- When `fenced = false` and `core` returns `some r`, `scGate` passes `some r`
+through regardless of `mixed`. -/
+theorem scGate_of_not_fenced_some {α : Type} (mixed : Bool)
+    {r : Except FaultKind α} (demoted : Option (Except FaultKind α)) :
+    Trusted.Concurrency.scGate mixed false (some r) demoted = some r := by
+  unfold Trusted.Concurrency.scGate
+  cases mixed <;> rfl
+
+/-- On a `NoScMixed` state, `applyAtomicLoadGated` at `.seqCst` coincides
+identically with `applyAtomicLoadOrc11`. -/
+theorem applyAtomicLoadGated_eq_core_of_seqCst {tid aid off sz msgIdx : Nat}
+    {s : ConcurrentState} {t : Nat} {th : ConcThreadState}
+    (hm : NoScMixed s) (hth : listGet? s.threads t = some th) :
+    applyAtomicLoadGated tid .seqCst aid off sz msgIdx s th =
+      applyAtomicLoadOrc11 tid .seqCst aid off sz msgIdx s th := by
+  have hthM : th.scMixed = false := list_any_false_get s.threads t th hm hth
+  unfold Trusted.Concurrency.applyAtomicLoadGated
+  rw [hm, hthM]
+  exact scGate_of_not_mixed _ _ _
+
+/-- On a `NoScMixed` state, `applyAtomicStoreGated` at `.seqCst` coincides
+identically with `applyAtomicStoreOrc11`. -/
+theorem applyAtomicStoreGated_eq_core_of_seqCst {tid aid off sz : Nat}
+    {fromTs toTs : DenseTime} {newBytes : List AllocByte}
+    {s : ConcurrentState} {t : Nat} {th : ConcThreadState}
+    (hm : NoScMixed s) (hth : listGet? s.threads t = some th) :
+    applyAtomicStoreGated tid .seqCst aid off sz fromTs toTs newBytes s th =
+      applyAtomicStoreOrc11 tid .seqCst aid off sz fromTs toTs newBytes s th := by
+  have hthM : th.scMixed = false := list_any_false_get s.threads t th hm hth
+  unfold Trusted.Concurrency.applyAtomicStoreGated
+  rw [hm, hthM]
+  exact scGate_of_not_mixed _ _ _
+
+/-- On a `NoScMixed` state, `applyAtomicRmwGated` at `.seqCst` coincides
+identically with `applyAtomicRmwOrc11`. -/
+theorem applyAtomicRmwGated_eq_core_of_seqCst {tid aid off sz msgIdx : Nat}
+    {toTs : DenseTime}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    {s : ConcurrentState} {t : Nat} {th : ConcThreadState}
+    (hm : NoScMixed s) (hth : listGet? s.threads t = some th) :
+    applyAtomicRmwGated tid .seqCst aid off sz msgIdx toTs computeNext s th =
+      applyAtomicRmwOrc11 tid .seqCst aid off sz msgIdx toTs computeNext s th := by
+  have hthM : th.scMixed = false := list_any_false_get s.threads t th hm hth
+  unfold Trusted.Concurrency.applyAtomicRmwGated
+  rw [hm, hthM]
+  exact scGate_of_not_mixed _ _ _
+
+/-- On a `NoScFenced` state, any admitted `applyAtomicLoadOrc11` (of any
+ordering) passes `applyAtomicLoadGated`. -/
+theorem applyAtomicLoadGated_of_not_fenced {tid aid off sz msgIdx : Nat}
+    {ao : OpOrdering} {s : ConcurrentState} {t : Nat} {th : ConcThreadState}
+    {res : Except FaultKind
+      (List AllocByte × List AllocConcExtra × ConcThreadState × MoView)}
+    (hf : NoScFenced s) (hth : listGet? s.threads t = some th)
+    (hcore : applyAtomicLoadOrc11 tid ao aid off sz msgIdx s th = some res) :
+    applyAtomicLoadGated tid ao aid off sz msgIdx s th = some res := by
+  have hthF : th.scFenced = false := list_any_false_get s.threads t th hf hth
+  unfold Trusted.Concurrency.applyAtomicLoadGated
+  rw [hf, hthF, hcore]
+  exact scGate_of_not_fenced_some _ _
+
+/-- On a `NoScFenced` state, any admitted `applyAtomicStoreOrc11` (of any
+ordering) passes `applyAtomicStoreGated`. -/
+theorem applyAtomicStoreGated_of_not_fenced {tid aid off sz : Nat}
+    {ao : OpOrdering} {fromTs toTs : DenseTime} {newBytes : List AllocByte}
+    {s : ConcurrentState} {t : Nat} {th : ConcThreadState}
+    {res : Except FaultKind
+      (MemoryState × List AllocConcExtra × ConcThreadState × MoView)}
+    (hf : NoScFenced s) (hth : listGet? s.threads t = some th)
+    (hcore : applyAtomicStoreOrc11 tid ao aid off sz fromTs toTs newBytes s th =
+      some res) :
+    applyAtomicStoreGated tid ao aid off sz fromTs toTs newBytes s th =
+      some res := by
+  have hthF : th.scFenced = false := list_any_false_get s.threads t th hf hth
+  unfold Trusted.Concurrency.applyAtomicStoreGated
+  rw [hf, hthF, hcore]
+  exact scGate_of_not_fenced_some _ _
+
+/-- On a `NoScFenced` state, any admitted `applyAtomicRmwOrc11` (of any
+ordering) passes `applyAtomicRmwGated`. -/
+theorem applyAtomicRmwGated_of_not_fenced {tid aid off sz msgIdx : Nat}
+    {ao : OpOrdering} {toTs : DenseTime}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    {s : ConcurrentState} {t : Nat} {th : ConcThreadState}
+    {res : Except FaultKind
+      (List AllocByte × MemoryState × List AllocConcExtra × ConcThreadState × MoView)}
+    (hf : NoScFenced s) (hth : listGet? s.threads t = some th)
+    (hcore : applyAtomicRmwOrc11 tid ao aid off sz msgIdx toTs computeNext s th =
+      some res) :
+    applyAtomicRmwGated tid ao aid off sz msgIdx toTs computeNext s th =
+      some res := by
+  have hthF : th.scFenced = false := list_any_false_get s.threads t th hf hth
+  unfold Trusted.Concurrency.applyAtomicRmwGated
+  rw [hf, hthF, hcore]
+  exact scGate_of_not_fenced_some _ _
+
+/-! ## 28. Single-Step `Op-SC2'` Admission, Preservation, and Step Diagrams
+
+Covers all valid atomic orderings—including `SeqCst`—for fences, loads, stores,
+and RMWs, plus non-`SeqCst` propagation of `sHbCur` / `sHbAcq` / `sHbRel` /
+`sRel`. -/
+
+theorem scThreadSim_extend {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {t : DeclTid}
+    {th : ConcThreadState} (n : EventId)
+    (h : ScThreadSim g emb lay done t th) :
+    ScThreadSim g emb lay (Extend done n) t th :=
+  ScThreadSim.mk
+    (sat_mono (fun _ hc => scCurJust_extend hc) h.cur)
+    (sat_mono (fun _ ha => scAcqJust_extend ha) h.acq)
+    (sat_mono (fun _ hr => scRelJust_extend hr) h.rel)
+    (sat_mono (fun _ hs => scGlobalJust_extend hs) h.sHbCur)
+    (sat_mono (fun _ hs => scGlobalJust_extend hs) h.sHbAcq)
+    (sat_mono (fun _ hs => scGlobalJust_extend hs) h.sHbRel)
+
+theorem scMsgSim_extend {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {l : Location}
+    {m : AtomicMsgInterval} (n : EventId)
+    (h : ScMsgSim g emb lay done l m) :
+    ScMsgSim g emb lay (Extend done n) l m := by
+  cases h with
+  | intro w hw =>
+    exact Exists.intro w (And.intro (Or.inl hw.1) (And.intro hw.2.1
+      (And.intro hw.2.2.1 (And.intro hw.2.2.2.1 (And.intro hw.2.2.2.2.1
+        (sat_mono (fun _ hs => scGlobalJust_extend hs) hw.2.2.2.2.2))))))
+
+theorem scMsgSim_views_of_ts {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {l : Location}
+    {m : AtomicMsgInterval} {w : EventId} (hwf : WellFormedExec g)
+    (hm : ScMsgSim g emb lay done l m) (hwl : WriteAt g w l)
+    (hts : m.toTs = emb.ts w) :
+    EntriesSat (ViewEntry g emb lay (fun w' => ScMsgViewJust g w' w))
+      m.relMoView ∧
+    EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) m.sRel := by
+  cases hm with
+  | intro w2 h2 =>
+    cases Nat.decEq w2 w with
+    | isTrue he => subst he; exact h2.2.2.2.2
+    | isFalse hne =>
+      have heq : emb.ts w2 = emb.ts w := Eq.trans (Eq.symm h2.2.2.2.1) hts
+      cases hwf.moTotalPerLoc w2 w (isWrite_of_writeAt h2.2.1)
+          (isWrite_of_writeAt hwl) (sameLoc_of_writeAt h2.2.1 hwl) hne with
+      | inl hmo =>
+        have hlt := mo_ts_lt emb hmo
+        rw [heq] at hlt
+        exact nomatch (Eq.trans (Eq.symm hlt) (rankTs_not_lt (Nat.le_refl _)))
+      | inr hmo =>
+        have hlt := mo_ts_lt emb hmo
+        rw [heq] at hlt
+        exact nomatch (Eq.trans (Eq.symm hlt) (rankTs_not_lt (Nat.le_refl _)))
+
+theorem scSimRel_step {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s s' : ConcurrentState}
+    {n : EventId} {t : DeclTid} {thF : ConcThreadState}
+    (hsim : ScSimRel g emb lay done s)
+    (hglob : EntriesSat (ViewEntry g emb lay (ScGlobalJust g (Extend done n)))
+      s'.sGlobalSc)
+    (hthreads : s'.threads = listSet s.threads t thF)
+    (hthF : ScThreadSim g emb lay (Extend done n) t thF)
+    (hpools : ∀ l' pool',
+      findPool (getExtra s'.concExtras (lay.addrOf l').1) (lay.addrOf l').2
+        (lay.sizeOf l') = some pool' →
+      PoolAll (ScMsgSim g emb lay (Extend done n) l') pool'.msgs) :
+    ScSimRel g emb lay (Extend done n) s' :=
+  ScSimRel.mk hglob
+    (fun t' th' hget => by
+      rw [hthreads] at hget
+      cases listGet?_listSet thF s.threads t t' th' hget with
+      | inl h =>
+        cases h with
+        | intro h1 h2 => subst h1; subst h2; exact hthF
+      | inr h => exact scThreadSim_extend n (hsim.threads t' th' h.2))
+    hpools
+
+theorem scPools_after_step {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    (n : EventId) {l : Location} {ex' : AllocConcExtra}
+    (hsim : ScSimRel g emb lay done s)
+    (hid : ex'.allocId = (lay.addrOf l).1)
+    (hother : ∀ off' sz', off' ≠ (lay.addrOf l).2 →
+      findPool ex' off' sz' =
+        findPool (getExtra s.concExtras (lay.addrOf l).1) off' sz')
+    (hself : ∀ pool',
+      findPool ex' (lay.addrOf l).2 (lay.sizeOf l) = some pool' →
+      PoolAll (ScMsgSim g emb lay (Extend done n) l) pool'.msgs) :
+    ∀ l' pool',
+      findPool (getExtra (setExtra s.concExtras ex') (lay.addrOf l').1)
+        (lay.addrOf l').2 (lay.sizeOf l') = some pool' →
+      PoolAll (ScMsgSim g emb lay (Extend done n) l') pool'.msgs := by
+  intro l' pool' hp
+  have hmono : ∀ l0 (ms : List AtomicMsgInterval),
+      PoolAll (ScMsgSim g emb lay done l0) ms →
+      PoolAll (ScMsgSim g emb lay (Extend done n) l0) ms :=
+    fun l0 ms h => poolAll_mono (fun m hm => scMsgSim_extend n hm) ms h
+  cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+  | isFalse hne =>
+    have hb : Nat.beq ex'.allocId (lay.addrOf l').1 = false :=
+      nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hid))
+    rw [getExtra_setExtra_other _ _ _ hb] at hp
+    exact hmono l' _ (hsim.pools l' pool' hp)
+  | isTrue he =>
+    have e1 : getExtra (setExtra s.concExtras ex') (lay.addrOf l').1 =
+        ex' := by
+      rw [he, ← hid]; exact getExtra_setExtra_same _ _
+    rw [e1] at hp
+    cases Nat.decEq (lay.addrOf l').2 (lay.addrOf l).2 with
+    | isTrue ho =>
+      have hl : l' = l := lay.addrInj l' l (prod_ext _ _ he ho)
+      subst hl
+      exact hself pool' hp
+    | isFalse ho =>
+      rw [hother _ _ ho, ← he] at hp
+      exact hmono l' _ (hsim.pools l' pool' hp)
+
+theorem scPools_after_append {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    (n : EventId) {l : Location} {ex2 : AllocConcExtra}
+    {pool : AtomicPoolEntry} {newMsg : AtomicMsgInterval} (mem : MemoryState)
+    (hsim : ScSimRel g emb lay done s)
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hex2pools : ex2.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hnew : ScMsgSim g emb lay (Extend done n) l newMsg) :
+    ∀ l' pool',
+      findPool (getExtra (setExtra s.concExtras
+          (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l)
+            newMsg mem ex2 pool).2) (lay.addrOf l').1)
+        (lay.addrOf l').2 (lay.sizeOf l') = some pool' →
+      PoolAll (ScMsgSim g emb lay (Extend done n) l') pool'.msgs := by
+  have hkey : (Nat.beq pool.off (lay.addrOf l).2 &&
+      Nat.beq pool.size (lay.sizeOf l)) = true :=
+    find?_some_prop
+      (fun p : AtomicPoolEntry =>
+        Nat.beq p.off (lay.addrOf l).2 && Nat.beq p.size (lay.sizeOf l))
+      _ pool hfind
+  have hoff : pool.off = (lay.addrOf l).2 := nat_eq_of_beq (band_left hkey)
+  have hsz : pool.size = lay.sizeOf l := nat_eq_of_beq (band_right hkey)
+  have hf := bumpHighWaterRange_fields (lay.sizeOf l)
+    (setPool ex2 (appendPool pool newMsg)) (lay.addrOf l).2 newMsg.toTs
+  have hcongr : ∀ off' sz',
+      findPool (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) newMsg mem ex2 pool).2 off' sz' =
+        findPool (setPool ex2 (appendPool pool newMsg)) off' sz' :=
+    fun off' sz' => findPool_congr hf.1 off' sz'
+  exact scPools_after_step n hsim (Eq.trans hf.2 hex2id)
+    (fun off' sz' hne => by
+      rw [hcongr off' sz']
+      have hb : (Nat.beq (appendPool pool newMsg).off off' &&
+          Nat.beq (appendPool pool newMsg).size sz') = false :=
+        band_false_left (nat_beq_false_of_ne
+          (fun e => hne (Eq.trans (Eq.symm e) hoff)))
+      rw [findPool_setPool_other ex2 _ off' sz' hb]
+      exact findPool_congr hex2pools off' sz')
+    (fun pool' hp => by
+      rw [hcongr, ← hoff, ← hsz] at hp
+      have e : some (appendPool pool newMsg) = some pool' :=
+        Eq.trans (Eq.symm (findPool_setPool_same ex2
+          (appendPool pool newMsg))) hp
+      injection e with e; subst e
+      exact poolAll_append pool.msgs newMsg
+        (poolAll_mono (fun m hm => scMsgSim_extend n hm) _
+          (hsim.pools l pool hfind))
+        hnew)
+
+/-- **Fence admission (including `SeqCst`).** Every valid fence ordering
+(`.acquire`, `.release`, `.acqRel`, `.seqCst`) steps under `applyFenceOrc11`.
+-/
+theorem sc_fence_admitted_by_conc (ord : DeclOrdering) (ao : OpOrdering)
+    (sg : MoView) (th : ConcThreadState)
+    (hv : (EventLabel.fence ord).validOrdering = true)
+    (hao : ordToAtomic ord = some ao) :
+    ∃ th' sg', Trusted.Concurrency.applyFenceOrc11 ao sg th = .ok (th', sg') := by
+  cases ord with
+  | nonAtomic => nomatch hao
+  | relaxed => nomatch hv
+  | acquire => injection hao with hao; subst hao; exact Exists.intro _ (Exists.intro _ rfl)
+  | release => injection hao with hao; subst hao; exact Exists.intro _ (Exists.intro _ rfl)
+  | acqRel => injection hao with hao; subst hao; exact Exists.intro _ (Exists.intro _ rfl)
+  | seqCst => injection hao with hao; subst hao; exact Exists.intro _ (Exists.intro _ rfl)
+
+/-- **Fence preservation (`ScSimRel`, all valid orderings incl. `SeqCst`).** -/
+theorem sc_fence_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th th' : ConcThreadState} {f : EventId} {ev : Event}
+    {ord : DeclOrdering} {ao : OpOrdering} {sg' : MoView}
+    (hwf : WellFormedExec g) (hadm : OpSc2Admissible g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p f)
+    (hnd : ¬ done f) (hthr : ThreadOf g f t)
+    (hfind : g.findEvent? f = some ev) (hlbl : ev.label = .fence ord)
+    (hao : ordToAtomic ord = some ao)
+    (hstep : Trusted.Concurrency.applyFenceOrc11 ao s.sGlobalSc th =
+      .ok (th', sg')) :
+    ScSimRel g emb lay (Extend done f)
+      { s with threads := listSet s.threads t th', sGlobalSc := sg' } := by
+  have htsim := hsim.threads t th hth
+  have hfence : isFence g f :=
+    Exists.intro ev (And.intro hfind (by rw [hlbl]; rfl))
+  have hcur := sat_mono (J' := ScCurJust g (Extend done f) t)
+    (fun _ hc => scCurJust_extend hc) htsim.cur
+  have hacq := sat_mono (J' := ScAcqJust g (Extend done f) t)
+    (fun _ ha => scAcqJust_extend ha) htsim.acq
+  have hrel := sat_mono (J' := ScRelJust g (Extend done f) t)
+    (fun _ hr => scRelJust_extend hr) htsim.rel
+  have hsCur := sat_mono (J' := ScGlobalJust g (Extend done f))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbCur
+  have hsAcq := sat_mono (J' := ScGlobalJust g (Extend done f))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbAcq
+  have hsRel := sat_mono (J' := ScGlobalJust g (Extend done f))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbRel
+  have hsGlob := sat_mono (J' := ScGlobalJust g (Extend done f))
+    (fun _ hs => scGlobalJust_extend hs) hsim.sGlobal
+  have hcurSeen := sat_mono (J' := fun w' => ScViewSeen g w' f)
+    (fun _ hc => scSeen_of_curJust hfront hc) htsim.cur
+  have hpools : ∀ l' pool',
+      findPool (getExtra s.concExtras (lay.addrOf l').1) (lay.addrOf l').2
+        (lay.sizeOf l') = some pool' →
+      PoolAll (ScMsgSim g emb lay (Extend done f) l') pool'.msgs :=
+    fun l' pool' hp =>
+      poolAll_mono (fun m hm => scMsgSim_extend f hm) _ (hsim.pools l' pool' hp)
+  cases ord with
+  | nonAtomic => nomatch hao
+  | relaxed => injection hao with hao; subst hao; nomatch hstep
+  | acquire =>
+    injection hao with hao; subst hao
+    injection hstep with hstep; injection hstep with h1 h2
+    subst h1; subst h2
+    have hisAcq : isAcquire g f :=
+      Exists.intro ev (Exists.intro .acquire (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    have hacqCur := sat_mono (J' := ScCurJust g (Extend done f) t)
+      (fun _ ha => scCurJust_new hthr (scSeen_of_acqJust hfront hisAcq hfence ha))
+      htsim.acq
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk (moViewJoin_sat _ _ hcur hacqCur) hacq hrel
+        (moViewJoin_sat _ _ hsCur hsAcq) hsAcq hsRel)
+      hpools
+  | release =>
+    injection hao with hao; subst hao
+    injection hstep with hstep; injection hstep with h1 h2
+    subst h1; subst h2
+    have hisRel : isRelease g f :=
+      Exists.intro ev (Exists.intro .release (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur hacq
+        (sat_mono (J' := ScRelJust g (Extend done f) t)
+          (fun _ hv => Exists.intro f (And.intro (Or.inr rfl)
+            (And.intro hthr (And.intro hisRel (And.intro hfence hv)))))
+          hcurSeen)
+        hsCur hsAcq hsCur)
+      hpools
+  | acqRel =>
+    injection hao with hao; subst hao
+    injection hstep with hstep; injection hstep with h1 h2
+    subst h1; subst h2
+    have hisAcq : isAcquire g f :=
+      Exists.intro ev (Exists.intro .acqRel (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    have hisRel : isRelease g f :=
+      Exists.intro ev (Exists.intro .acqRel (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    have hacqSeen := sat_mono (J' := fun w' => ScViewSeen g w' f)
+      (fun _ ha => scSeen_of_acqJust hfront hisAcq hfence ha) htsim.acq
+    have hmc := moViewJoin_sat _ _ hcurSeen hacqSeen
+    have hscj := moViewJoin_sat _ _ hsCur hsAcq
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk
+        (sat_mono (J' := ScCurJust g (Extend done f) t)
+          (fun _ hv => scCurJust_new hthr hv) hmc)
+        hacq
+        (sat_mono (J' := ScRelJust g (Extend done f) t)
+          (fun _ hv => Exists.intro f (And.intro (Or.inr rfl)
+            (And.intro hthr (And.intro hisRel (And.intro hfence hv)))))
+          hmc)
+        hscj hsAcq hscj)
+      hpools
+  | seqCst =>
+    injection hao with hao; subst hao
+    injection hstep with hstep; injection hstep with h1 h2
+    subst h1; subst h2
+    have hisAcq : isAcquire g f :=
+      Exists.intro ev (Exists.intro .seqCst (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    have hisRel : isRelease g f :=
+      Exists.intro ev (Exists.intro .seqCst (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    have hisSc : isSeqCst g f :=
+      Exists.intro ev (Exists.intro .seqCst (And.intro hfind
+        (And.intro (by rw [hlbl]; rfl) rfl)))
+    have hscf : isScFence g f := And.intro hfence hisSc
+    have hacqSeen := sat_mono (J' := fun w' => ScViewSeen g w' f)
+      (fun _ ha => scSeen_of_acqJust hfront hisAcq hfence ha) htsim.acq
+    have hglobSeen := sat_mono (J' := fun w' => ScViewSeen g w' f)
+      (fun _ hg => scViewSeen_of_scGlobalJust_fence hwf hsc hnd hscf hg)
+      hsim.sGlobal
+    have hgSeen := moViewJoin_sat _ _ hglobSeen
+      (moViewJoin_sat _ _ hcurSeen hacqSeen)
+    have hcurGlob := sat_mono (J' := ScGlobalJust g (Extend done f))
+      (fun _ hc => scGlobalJust_of_curJust_fence hadm hpo hrc hsc hfront hscf hc)
+      htsim.cur
+    have hacqGlob := sat_mono (J' := ScGlobalJust g (Extend done f))
+      (fun _ ha => scGlobalJust_of_acqJust_fence hadm hpo hrc hsc hfront
+        hisAcq hscf ha)
+      htsim.acq
+    have hgGlob := moViewJoin_sat _ _ hsGlob
+      (moViewJoin_sat _ _ hcurGlob hacqGlob)
+    have hscj := moViewJoin_sat _ _ (moViewJoin_sat _ _ hsCur hsAcq) hgGlob
+    exact scSimRel_step hsim hgGlob rfl
+      (ScThreadSim.mk
+        (sat_mono (J' := ScCurJust g (Extend done f) t)
+          (fun _ hv => scCurJust_new hthr hv) hgSeen)
+        hacq
+        (sat_mono (J' := ScRelJust g (Extend done f) t)
+          (fun _ hv => Exists.intro f (And.intro (Or.inr rfl)
+            (And.intro hthr (And.intro hisRel (And.intro hfence hv)))))
+          hgSeen)
+        hscj hsAcq hscj)
+      hpools
+
+/-- **Fence step diagram (all valid orderings, including `SeqCst`).** -/
+theorem sc_fence_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {f : EventId} {ev : Event}
+    {ord : DeclOrdering} {ao : OpOrdering}
+    (hwf : WellFormedExec g) (hadm : OpSc2Admissible g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p f)
+    (hnd : ¬ done f) (hthr : ThreadOf g f t)
+    (hfind : g.findEvent? f = some ev) (hlbl : ev.label = .fence ord)
+    (hv : (EventLabel.fence ord).validOrdering = true)
+    (hao : ordToAtomic ord = some ao) :
+    ∃ th' sg', Trusted.Concurrency.applyFenceOrc11 ao s.sGlobalSc th =
+        .ok (th', sg') ∧
+      ScSimRel g emb lay (Extend done f)
+        { s with threads := listSet s.threads t th', sGlobalSc := sg' } := by
+  cases sc_fence_admitted_by_conc ord ao s.sGlobalSc th hv hao with
+  | intro th' h =>
+    cases h with
+    | intro sg' hstep =>
+      exact Exists.intro th' (Exists.intro sg' (And.intro hstep
+        (sc_fence_step_preserves_sim hwf hadm hpo hrc hsc hsim hth hfront
+          hnd hthr hfind hlbl hao hstep)))
+
+/-- `SeqCst` `applyAtomicLoadOrc11` enabledness. -/
+theorem applyAtomicLoadOrc11_seqCst_enabled {tid aid off sz msgIdx : Nat}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {reframed : Bool}
+    {pool : AtomicPoolEntry} {msg : AtomicMsgInterval}
+    (halloc : lookupLiveAllocRange s.mem aid off sz = some alloc)
+    (hrace : applyAtomicReadRange tid th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed off sz = (ex2, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hview : DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs = true)
+    (hglob : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs = true)
+    (hshb : DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs = true) :
+    applyAtomicLoadOrc11 tid .seqCst aid off sz msgIdx s th =
+      some (.ok (msg.bytes,
+        setExtra s.concExtras (bumpHighWaterRange ex2 off sz msg.toTs),
+        (applyLoadViewUpdate .seqCst (aid, off) msg s.sGlobalSc th).1,
+        (applyLoadViewUpdate .seqCst (aid, off) msg s.sGlobalSc th).2)) := by
+  unfold Trusted.Concurrency.applyAtomicLoadOrc11
+  simp only [halloc, hrace, hprep, hmsg, hview, hglob, hshb]
+  rfl
+
+/-- **Load admission (all valid orderings, including `SeqCst`).** -/
+theorem sc_load_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {r w : EventId} {l : Location}
+    {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+    {ex1 ex2 : AllocConcExtra} {reframed : Bool} {pool : AtomicPoolEntry}
+    {msg : AtomicMsgInterval}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p r)
+    (hnd : ¬ done r) (hrf : g.rf w r) (hwl : WriteAt g w l)
+    (hord : ao = .relaxed ∨ (ao = .acquire ∧ isAcquire g r) ∨
+      (ao = .seqCst ∧ isAcquire g r ∧ isSeqCst g r))
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hrace : applyAtomicReadRange tid th.hbClocks.hbCur (lay.addrOf l).2
+      (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) =
+        .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed (lay.addrOf l).2
+      (lay.sizeOf l) = (ex2, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = emb.ts w) :
+    applyAtomicLoadOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx s th =
+      some (.ok (msg.bytes,
+        setExtra s.concExtras
+          (bumpHighWaterRange ex2 (lay.addrOf l).2 (lay.sizeOf l) msg.toTs),
+        (applyLoadViewUpdate ao (lay.addrOf l) msg s.sGlobalSc th).1,
+        (applyLoadViewUpdate ao (lay.addrOf l) msg s.sGlobalSc th).2)) := by
+  have htsim := hsim.threads t th hth
+  have hcurG : DenseTime.le (moViewGet th.moCur (lay.addrOf l)) msg.toTs =
+      true := by
+    rw [hts]
+    exact sim_sc_cur_load_guard hcons hff hpo hrc hsc htsim hfront hnd hrf hwl
+  cases hord with
+  | inl h =>
+    subst h
+    exact applyAtomicLoadOrc11_enabled (Or.inl rfl) halloc hrace hprep hmsg
+      hcurG
+  | inr h =>
+    cases h with
+    | inl ha =>
+      have h1 := ha.1; subst h1
+      exact applyAtomicLoadOrc11_enabled (Or.inr rfl) halloc hrace hprep hmsg
+        hcurG
+    | inr hs =>
+      have h1 := hs.1; subst h1
+      exact applyAtomicLoadOrc11_seqCst_enabled halloc hrace hprep hmsg hcurG
+        (by
+          rw [hts]
+          exact sim_sc_global_load_guard hcons hff hpo hrc hsc hsim.sGlobal
+            hnd hs.2.2 hrf hwl)
+        (by
+          rw [hts]
+          exact sim_sc_global_load_guard hcons hff hpo hrc hsc htsim.sHbCur
+            hnd hs.2.2 hrf hwl)
+
+/-- **Load preservation (`ScSimRel`, all valid orderings incl. `SeqCst`).** -/
+theorem sc_load_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {r w : EventId} {l : Location}
+    {msg : AtomicMsgInterval} {ao : OpOrdering} {ex2 : AllocConcExtra}
+    (hadm : OpSc2Admissible g) (hsim : ScSimRel g emb lay done s)
+    (hth : listGet? s.threads t = some th)
+    (hthr : ThreadOf g r t) (hrf : g.rf w r)
+    (hrfDone : done w ∨ isInit g w) (hwl : WriteAt g w l)
+    (hread : isAtomicRead g r)
+    (hord : ao = .relaxed ∨ (ao = .acquire ∧ isAcquire g r) ∨
+      (ao = .seqCst ∧ isAcquire g r ∧ isSeqCst g r))
+    (hts : msg.toTs = emb.ts w)
+    (hmv : EntriesSat (ViewEntry g emb lay (fun w' => ScMsgViewJust g w' w))
+      msg.relMoView)
+    (hsrel : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) msg.sRel)
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hex2pools : ex2.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools) :
+    ScSimRel g emb lay (Extend done r)
+      { s with
+        concExtras := setExtra s.concExtras
+          (bumpHighWaterRange ex2 (lay.addrOf l).2 (lay.sizeOf l) msg.toTs)
+        threads := listSet s.threads t
+          (applyLoadViewUpdate ao (lay.addrOf l) msg s.sGlobalSc th).1
+        sGlobalSc :=
+          (applyLoadViewUpdate ao (lay.addrOf l) msg s.sGlobalSc th).2 } := by
+  have htsim := hsim.threads t th hth
+  have hcur0 : EntriesSat (ViewEntry g emb lay (ScCurJust g (Extend done r) t))
+      (moViewSet th.moCur (lay.addrOf l) msg.toTs) :=
+    moViewSet_sat _ _ _
+      (sat_mono (fun _ hc => scCurJust_extend hc) htsim.cur)
+      (Exists.intro l (Exists.intro w (And.intro rfl (And.intro hwl
+        (And.intro (scCurJust_new hthr (Or.inl (Or.inr (Or.inl hrf)))) hts)))))
+  have hacq : EntriesSat (ViewEntry g emb lay (ScAcqJust g (Extend done r) t))
+      (moViewJoin th.moAcq msg.relMoView) :=
+    moViewJoin_sat _ _
+      (sat_mono (fun _ ha => scAcqJust_extend ha) htsim.acq)
+      (sat_mono (J' := ScAcqJust g (Extend done r) t)
+        (fun _ hm => Exists.intro r (Exists.intro w (And.intro (Or.inr rfl)
+          (And.intro hthr (And.intro hread (And.intro hrf hm))))))
+        hmv)
+  have hrel := sat_mono (J' := ScRelJust g (Extend done r) t)
+    (fun _ hr => scRelJust_extend hr) htsim.rel
+  have hsCur := sat_mono (J' := ScGlobalJust g (Extend done r))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbCur
+  have hsAcq0 := sat_mono (J' := ScGlobalJust g (Extend done r))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbAcq
+  have hsRel := sat_mono (J' := ScGlobalJust g (Extend done r))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbRel
+  have hsMsg := sat_mono (J' := ScGlobalJust g (Extend done r))
+    (fun _ hs => scGlobalJust_extend hs) hsrel
+  have hsGlob := sat_mono (J' := ScGlobalJust g (Extend done r))
+    (fun _ hs => scGlobalJust_extend hs) hsim.sGlobal
+  have hsAcq := moViewJoin_sat _ _ hsAcq0 hsMsg
+  have hf := bumpHighWaterRange_fields (lay.sizeOf l) ex2 (lay.addrOf l).2
+    msg.toTs
+  have hcongr : ∀ off' sz',
+      findPool (bumpHighWaterRange ex2 (lay.addrOf l).2 (lay.sizeOf l)
+          msg.toTs) off' sz' =
+        findPool (getExtra s.concExtras (lay.addrOf l).1) off' sz' :=
+    fun off' sz' => findPool_congr (Eq.trans hf.1 hex2pools) off' sz'
+  have hpools := scPools_after_step r hsim (Eq.trans hf.2 hex2id)
+    (fun off' sz' _ => hcongr off' sz')
+    (fun pool'' hp'' => by
+      rw [hcongr] at hp''
+      exact poolAll_mono (fun m hm => scMsgSim_extend r hm) _
+        (hsim.pools l pool'' hp''))
+  cases hord with
+  | inl h =>
+    subst h
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur0 hacq hrel hsCur hsAcq hsRel) hpools
+  | inr h =>
+    cases h with
+    | inl ha =>
+      have h1 := ha.1; subst h1
+      have hcur1 := moViewJoin_sat _ _ hcur0
+        (sat_mono (J' := ScCurJust g (Extend done r) t)
+          (fun _ hm => scCurJust_new hthr (scSeen_of_msgView hm hrf
+            (And.intro ha.2 (Or.inl (And.intro hread rfl)))))
+          hmv)
+      exact scSimRel_step hsim hsGlob rfl
+        (ScThreadSim.mk hcur1 hacq hrel (moViewJoin_sat _ _ hsCur hsMsg)
+          hsAcq hsRel)
+        hpools
+    | inr hs =>
+      have h1 := hs.1; subst h1
+      have hcur1 := moViewJoin_sat _ _ hcur0
+        (sat_mono (J' := ScCurJust g (Extend done r) t)
+          (fun _ hm => scCurJust_new hthr (scSeen_of_msgView hm hrf
+            (And.intro hs.2.1 (Or.inl (And.intro hread rfl)))))
+          hmv)
+      have hwGlob : ScGlobalJust g (Extend done r) w := by
+        cases hadm.loadRfOk w r hrf hs.2.2 with
+        | inl hi => exact Or.inl hi
+        | inr hwsc =>
+          cases hrfDone with
+          | inl hdw => exact Or.inr (Or.inl (And.intro (Or.inl hdw) hwsc))
+          | inr hi => exact Or.inl hi
+      have hwEntry : ViewEntry g emb lay (ScGlobalJust g (Extend done r))
+          (lay.addrOf l) msg.toTs :=
+        Exists.intro l (Exists.intro w (And.intro rfl (And.intro hwl
+          (And.intro hwGlob hts))))
+      have hsGlob' := moViewSet_sat _ _ _ hsGlob hwEntry
+      have hsCur' := moViewSet_sat _ _ _
+        (moViewJoin_sat _ _ (moViewJoin_sat _ _ hsCur hsMsg) hsGlob) hwEntry
+      exact scSimRel_step hsim hsGlob' rfl
+        (ScThreadSim.mk hcur1 hacq hrel hsCur' hsAcq hsRel) hpools
+
+/-- **Load step diagram (all valid orderings, including `SeqCst`).** -/
+theorem sc_load_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {r w : EventId} {l : Location}
+    {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+    {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+    {msg : AtomicMsgInterval}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p r)
+    (hnd : ¬ done r) (hthr : ThreadOf g r t) (hrf : g.rf w r)
+    (hrfDone : done w ∨ isInit g w) (hwl : WriteAt g w l)
+    (hread : isAtomicRead g r)
+    (hord : ao = .relaxed ∨ (ao = .acquire ∧ isAcquire g r) ∨
+      (ao = .seqCst ∧ isAcquire g r ∧ isSeqCst g r))
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hrace : applyAtomicReadRange tid th.hbClocks.hbCur (lay.addrOf l).2
+      (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) =
+        .ok (ex1, false))
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = emb.ts w) :
+    ∃ extras' th' sg',
+      applyAtomicLoadOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx s th =
+        some (.ok (msg.bytes, extras', th', sg')) ∧
+      ScSimRel g emb lay (Extend done r)
+        { s with concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' } := by
+  have hst := steady_after_read_race alloc hrace hfind
+  have hmv := scMsgSim_views_of_ts hcons.wf
+    (poolAll_get _ _ _ (hsim.pools l pool hfind) hmsg) hwl hts
+  exact Exists.intro _ (Exists.intro _ (Exists.intro _ (And.intro
+    (sc_load_admitted_by_conc hcons hadm.futexFree hpo hrc hsc hsim hth hfront
+      hnd hrf hwl hord halloc hrace hst.1 hmsg hts)
+    (sc_load_step_preserves_sim hadm hsim hth hthr hrf hrfDone hwl hread hord
+      hts hmv.1 hmv.2 hst.2.1 hst.2.2))))
+
+/-- `SeqCst` `applyAtomicStoreOrc11` enabledness. -/
+theorem applyAtomicStoreOrc11_seqCst_enabled {tid aid off sz : Nat}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {reframed : Bool}
+    {pool : AtomicPoolEntry} {fromTs toTs : DenseTime}
+    {newBytes : List AllocByte}
+    (hlen : Nat.beq newBytes.length sz = true)
+    (halloc : lookupLiveAllocRange s.mem aid off sz = some alloc)
+    (hrace : applyAtomicWriteRange tid false th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed off sz = (ex2, pool))
+    (hg1 : DenseTime.lt fromTs toTs = true)
+    (hg2 : DenseTime.lt (moViewGet th.moCur (aid, off)) toTs = true)
+    (hg3 : disjointFromPool fromTs toTs pool.msgs = true)
+    (hglob : DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs = true) :
+    applyAtomicStoreOrc11 tid .seqCst aid off sz fromTs toTs newBytes s th =
+      some (.ok
+        ((commitAtomicStoreMsg .seqCst aid off sz fromTs toTs newBytes s.mem
+            ex2 pool s.sGlobalSc th).1,
+         setExtra s.concExtras
+           (commitAtomicStoreMsg .seqCst aid off sz fromTs toTs newBytes s.mem
+             ex2 pool s.sGlobalSc th).2.1,
+         (commitAtomicStoreMsg .seqCst aid off sz fromTs toTs newBytes s.mem
+            ex2 pool s.sGlobalSc th).2.2.1,
+         (commitAtomicStoreMsg .seqCst aid off sz fromTs toTs newBytes s.mem
+            ex2 pool s.sGlobalSc th).2.2.2)) := by
+  unfold Trusted.Concurrency.applyAtomicStoreOrc11
+  simp only [hlen, halloc, hrace, hprep, hg1, hg2, hg3, hglob]
+  rfl
+
+/-- **Store admission (all valid orderings, including `SeqCst`).** -/
+theorem sc_store_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+    {tid : Nat} {ao : OpOrdering} {alloc : Allocation}
+    {ex1 ex2 : AllocConcExtra} {reframed : Bool} {pool : AtomicPoolEntry}
+    {newBytes : List AllocByte}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p w)
+    (hnd : ¬ done w) (hthr : ThreadOf g w t) (hwl : WriteAt g w l)
+    (hord : ao = .relaxed ∨ (ao = .release ∧ isRelease g w) ∨
+      (ao = .seqCst ∧ isRelease g w ∧ isSeqCst g w))
+    (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hrace : applyAtomicWriteRange tid false th.hbClocks.hbCur
+      (lay.addrOf l).2 (lay.sizeOf l)
+      (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed (lay.addrOf l).2
+      (lay.sizeOf l) = (ex2, pool))
+    (hpool : PoolAll (ScMsgSim g emb lay done l) pool.msgs) :
+    applyAtomicStoreOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s th =
+      some (.ok
+        ((commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
+            s.sGlobalSc th).1,
+         setExtra s.concExtras
+           (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+             (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
+             s.sGlobalSc th).2.1,
+         (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
+            s.sGlobalSc th).2.2.1,
+         (commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
+            s.sGlobalSc th).2.2.2)) := by
+  have hcurG := sim_sc_cur_store_guard hcons hff hpo hrc hsc
+    (hsim.threads t th hth) hfront hnd hthr hwl
+  have hdisj := sim_sc_pool_disjoint hcons.wf hnd hwl pool.msgs hpool
+  cases hord with
+  | inl h =>
+    subst h
+    exact applyAtomicStoreOrc11_enabled (Or.inl rfl) hlen halloc hrace hprep
+      (fromTs_lt_ts emb w) hcurG hdisj
+  | inr h =>
+    cases h with
+    | inl hr =>
+      have h1 := hr.1; subst h1
+      exact applyAtomicStoreOrc11_enabled (Or.inr rfl) hlen halloc hrace hprep
+        (fromTs_lt_ts emb w) hcurG hdisj
+    | inr hs =>
+      have h1 := hs.1; subst h1
+      exact applyAtomicStoreOrc11_seqCst_enabled hlen halloc hrace hprep
+        (fromTs_lt_ts emb w) hcurG hdisj
+        (sim_sc_global_store_guard hcons hff hpo hrc hsc hsim.sGlobal hnd
+          hs.2.2 hwl)
+
+/-- **Store preservation (`ScSimRel`, all valid orderings incl. `SeqCst`).** -/
+theorem sc_store_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+    {ao : OpOrdering} {ex2 : AllocConcExtra} {pool : AtomicPoolEntry}
+    {newBytes : List AllocByte}
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p w)
+    (hthr : ThreadOf g w t) (hwl : WriteAt g w l) (haw : isAtomicWrite g w)
+    (hord : ao = .relaxed ∨ (ao = .release ∧ isRelease g w) ∨
+      (ao = .seqCst ∧ isRelease g w ∧ isSeqCst g w))
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hex2pools : ex2.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool) :
+    let res := commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s.mem ex2 pool
+      s.sGlobalSc th
+    ScSimRel g emb lay (Extend done w)
+      { s with mem := res.1, concExtras := setExtra s.concExtras res.2.1
+               threads := listSet s.threads t res.2.2.1
+               sGlobalSc := res.2.2.2 } := by
+  have htsim := hsim.threads t th hth
+  have hcur' : EntriesSat (ViewEntry g emb lay (ScCurJust g (Extend done w) t))
+      (moViewSet th.moCur (lay.addrOf l) (emb.ts w)) :=
+    moViewSet_sat _ _ _
+      (sat_mono (fun _ hc => scCurJust_extend hc) htsim.cur)
+      (Exists.intro l (Exists.intro w (And.intro rfl (And.intro hwl
+        (And.intro (scCurJust_new hthr (Or.inl (Or.inl rfl))) rfl)))))
+  have hacq := sat_mono (J' := ScAcqJust g (Extend done w) t)
+    (fun _ ha => scAcqJust_extend ha) htsim.acq
+  have hrel := sat_mono (J' := ScRelJust g (Extend done w) t)
+    (fun _ hr => scRelJust_extend hr) htsim.rel
+  have hsCur := sat_mono (J' := ScGlobalJust g (Extend done w))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbCur
+  have hsAcq := sat_mono (J' := ScGlobalJust g (Extend done w))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbAcq
+  have hsRel := sat_mono (J' := ScGlobalJust g (Extend done w))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbRel
+  have hsGlob := sat_mono (J' := ScGlobalJust g (Extend done w))
+    (fun _ hs => scGlobalJust_extend hs) hsim.sGlobal
+  cases hord with
+  | inl h =>
+    subst h
+    have hnew : ScMsgSim g emb lay (Extend done w) l
+        { fromTs := emb.fromTs w, toTs := emb.ts w, bytes := newBytes
+          relMoView := th.moRel, relHbClock := th.hbClocks.hbFenceRel
+          sRel := th.sHbRel } :=
+      Exists.intro w (And.intro (Or.inr rfl) (And.intro hwl
+        (And.intro rfl (And.intro rfl (And.intro
+          (sat_mono (J' := fun w' => ScMsgViewJust g w' w)
+            (fun _ hr => scMsgView_of_relJust hfront haw hr) htsim.rel)
+          hsRel)))))
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur' hacq hrel hsCur hsAcq hsRel)
+      (scPools_after_append w s.mem hsim hex2id hex2pools hfind hnew)
+  | inr h =>
+    cases h with
+    | inl hr =>
+      have h1 := hr.1; subst h1
+      have hrelMsg : EntriesSat
+          (ViewEntry g emb lay (fun w' => ScMsgViewJust g w' w))
+          (moViewSet th.moCur (lay.addrOf l) (emb.ts w)) :=
+        moViewSet_sat _ _ _
+          (sat_mono (J' := fun w' => ScMsgViewJust g w' w)
+            (fun _ hc => scMsgView_release_self (scSeen_of_curJust hfront hc)
+              hr.2 haw) htsim.cur)
+          (Exists.intro l (Exists.intro w (And.intro rfl (And.intro hwl
+            (And.intro (scMsgView_release_self (Or.inl (Or.inl rfl)) hr.2 haw)
+              rfl)))))
+      have hnew : ScMsgSim g emb lay (Extend done w) l
+          { fromTs := emb.fromTs w, toTs := emb.ts w, bytes := newBytes
+            relMoView := moViewSet th.moCur (lay.addrOf l) (emb.ts w)
+            relHbClock := th.hbClocks.hbCur, sRel := th.sHbCur } :=
+        Exists.intro w (And.intro (Or.inr rfl) (And.intro hwl
+          (And.intro rfl (And.intro rfl (And.intro hrelMsg hsCur)))))
+      exact scSimRel_step hsim hsGlob rfl
+        (ScThreadSim.mk hcur' hacq hrel hsCur hsAcq hsRel)
+        (scPools_after_append w s.mem hsim hex2id hex2pools hfind hnew)
+    | inr hs =>
+      have h1 := hs.1; subst h1
+      have hwEntry : ViewEntry g emb lay (ScGlobalJust g (Extend done w))
+          (lay.addrOf l) (emb.ts w) :=
+        Exists.intro l (Exists.intro w (And.intro rfl (And.intro hwl
+          (And.intro (Or.inr (Or.inl (And.intro (Or.inr rfl) hs.2.2))) rfl))))
+      have hsGlob' := moViewSet_sat _ _ _ hsGlob hwEntry
+      have hsCur' := moViewSet_sat _ _ _
+        (moViewJoin_sat _ _ hsCur hsGlob') hwEntry
+      have hrelMsg : EntriesSat
+          (ViewEntry g emb lay (fun w' => ScMsgViewJust g w' w))
+          (moViewSet th.moCur (lay.addrOf l) (emb.ts w)) :=
+        moViewSet_sat _ _ _
+          (sat_mono (J' := fun w' => ScMsgViewJust g w' w)
+            (fun _ hc => scMsgView_release_self (scSeen_of_curJust hfront hc)
+              hs.2.1 haw) htsim.cur)
+          (Exists.intro l (Exists.intro w (And.intro rfl (And.intro hwl
+            (And.intro (scMsgView_release_self (Or.inl (Or.inl rfl)) hs.2.1 haw)
+              rfl)))))
+      have hnew : ScMsgSim g emb lay (Extend done w) l
+          { fromTs := emb.fromTs w, toTs := emb.ts w, bytes := newBytes
+            relMoView := moViewSet th.moCur (lay.addrOf l) (emb.ts w)
+            relHbClock := th.hbClocks.hbCur
+            sRel := moViewSet
+              (moViewJoin th.sHbCur
+                (moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts w)))
+              (lay.addrOf l) (emb.ts w) } :=
+        Exists.intro w (And.intro (Or.inr rfl) (And.intro hwl
+          (And.intro rfl (And.intro rfl (And.intro hrelMsg hsCur')))))
+      exact scSimRel_step hsim hsGlob' rfl
+        (ScThreadSim.mk hcur' hacq hrel hsCur' hsAcq hsRel)
+        (scPools_after_append w s.mem hsim hex2id hex2pools hfind hnew)
+
+/-- **Store step diagram (all valid orderings, including `SeqCst`).** -/
+theorem sc_store_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+    {tid : Nat} {ao : OpOrdering} {alloc : Allocation}
+    {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+    {newBytes : List AllocByte}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p w)
+    (hnd : ¬ done w) (hthr : ThreadOf g w t) (hwl : WriteAt g w l)
+    (haw : isAtomicWrite g w)
+    (hord : ao = .relaxed ∨ (ao = .release ∧ isRelease g w) ∨
+      (ao = .seqCst ∧ isRelease g w ∧ isSeqCst g w))
+    (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hrace : applyAtomicWriteRange tid false th.hbClocks.hbCur
+      (lay.addrOf l).2 (lay.sizeOf l)
+      (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool) :
+    ∃ mem' extras' th' sg',
+      applyAtomicStoreOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) (emb.fromTs w) (emb.ts w) newBytes s th =
+        some (.ok (mem', extras', th', sg')) ∧
+      ScSimRel g emb lay (Extend done w)
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' } := by
+  have hst := steady_after_write_race alloc hrace hfind
+  exact Exists.intro _ (Exists.intro _ (Exists.intro _ (Exists.intro _
+    (And.intro
+      (sc_store_admitted_by_conc hcons hff hpo hrc hsc hsim hth hfront hnd
+        hthr hwl hord hlen halloc hrace hst.1 (hsim.pools l pool hfind))
+      (sc_store_step_preserves_sim hsim hth hfront hthr hwl haw hord
+        hst.2.1 hst.2.2 hfind)))))
+
+/-- `SeqCst` `applyAtomicRmwOrc11` enabledness. -/
+theorem applyAtomicRmwOrc11_seqCst_enabled {tid aid off sz msgIdx : Nat}
+    {s : ConcurrentState} {th : ConcThreadState}
+    {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {reframed : Bool}
+    {pool : AtomicPoolEntry} {msg : AtomicMsgInterval} {toTs : DenseTime}
+    {newBytes : List AllocByte}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    (halloc : lookupLiveAllocRange s.mem aid off sz = some alloc)
+    (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed off sz = (ex2, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hg1 : DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs = true)
+    (hg2 : DenseTime.lt msg.toTs toTs = true)
+    (hg3 : disjointFromPool msg.toTs toTs pool.msgs = true)
+    (hg4 : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs = true)
+    (hg5 : DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs = true)
+    (hg6 : DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs = true)
+    (hnext : computeNext msg.bytes = .ok newBytes)
+    (hlen : Nat.beq newBytes.length sz = true) :
+    applyAtomicRmwOrc11 tid .seqCst aid off sz msgIdx toTs computeNext s th =
+      some (.ok (msg.bytes,
+        (commitAtomicRmwMsg .seqCst aid off sz toTs msg newBytes s.mem ex2
+            pool s.sGlobalSc th).1,
+        setExtra s.concExtras
+          (commitAtomicRmwMsg .seqCst aid off sz toTs msg newBytes s.mem ex2
+            pool s.sGlobalSc th).2.1,
+        (commitAtomicRmwMsg .seqCst aid off sz toTs msg newBytes s.mem ex2
+            pool s.sGlobalSc th).2.2.1,
+        (commitAtomicRmwMsg .seqCst aid off sz toTs msg newBytes s.mem ex2
+            pool s.sGlobalSc th).2.2.2)) := by
+  unfold Trusted.Concurrency.applyAtomicRmwOrc11
+  simp only [halloc, hrace, hprep, hmsg, hg1, hg2, hg3, hg4, hg5, hg6,
+    hnext, hlen]
+  rfl
+
+/-- **RMW admission (all 5 valid orderings, including `SeqCst`).** -/
+theorem sc_rmw_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {u w : EventId} {l : Location}
+    {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+    {ex1 ex2 : AllocConcExtra} {reframed : Bool} {pool : AtomicPoolEntry}
+    {msg : AtomicMsgInterval} {newBytes : List AllocByte}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p u)
+    (hrf : g.rf w u) (hu : isRmw g u) (hwl : WriteAt g w l)
+    (hul : WriteAt g u l) (hnd : ¬ done u)
+    (husc : ao = .seqCst → isSeqCst g u)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur
+      (lay.addrOf l).2 (lay.sizeOf l)
+      (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed (lay.addrOf l).2
+      (lay.sizeOf l) = (ex2, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = emb.ts w)
+    (hpool : PoolAll (ScMsgSim g emb lay done l) pool.msgs)
+    (hnext : computeNext msg.bytes = .ok newBytes)
+    (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true) :
+    applyAtomicRmwOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx (emb.ts u) computeNext s th =
+      some (.ok (msg.bytes,
+        (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool s.sGlobalSc
+            th).1,
+        setExtra s.concExtras
+          (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool s.sGlobalSc
+            th).2.1,
+        (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool s.sGlobalSc
+            th).2.2.1,
+        (commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool s.sGlobalSc
+            th).2.2.2)) := by
+  have htsim := hsim.threads t th hth
+  have hg1 : DenseTime.le (moViewGet th.moCur (lay.addrOf l)) msg.toTs =
+      true := by
+    rw [hts]
+    exact sim_sc_cur_load_guard hcons hff hpo hrc hsc htsim hfront hnd hrf hwl
+  have hg2 : DenseTime.lt msg.toTs (emb.ts u) = true := by
+    rw [hts]; exact rmw_ts_guard emb hrf hu
+  have hg3 : disjointFromPool msg.toTs (emb.ts u) pool.msgs = true := by
+    rw [hts, ← rmw_fromTs_eq_source_ts emb hrf hu]
+    exact sim_sc_pool_disjoint hcons.wf hnd hul pool.msgs hpool
+  cases ao with
+  | relaxed =>
+    exact applyAtomicRmwOrc11_enabled (fun h => nomatch h) halloc hrace hprep
+      hmsg hg1 hg2 hg3 hnext hlen
+  | acquire =>
+    exact applyAtomicRmwOrc11_enabled (fun h => nomatch h) halloc hrace hprep
+      hmsg hg1 hg2 hg3 hnext hlen
+  | release =>
+    exact applyAtomicRmwOrc11_enabled (fun h => nomatch h) halloc hrace hprep
+      hmsg hg1 hg2 hg3 hnext hlen
+  | acqRel =>
+    exact applyAtomicRmwOrc11_enabled (fun h => nomatch h) halloc hrace hprep
+      hmsg hg1 hg2 hg3 hnext hlen
+  | seqCst =>
+    have hscU : isSeqCst g u := husc rfl
+    exact applyAtomicRmwOrc11_seqCst_enabled halloc hrace hprep hmsg hg1 hg2
+      hg3
+      (by
+        rw [hts]
+        exact sim_sc_global_load_guard hcons hff hpo hrc hsc hsim.sGlobal
+          hnd hscU hrf hwl)
+      (by
+        rw [hts]
+        exact sim_sc_global_load_guard hcons hff hpo hrc hsc htsim.sHbCur
+          hnd hscU hrf hwl)
+      (sim_sc_global_store_guard hcons hff hpo hrc hsc hsim.sGlobal hnd hscU
+        hul)
+      hnext hlen
+
+/-- **RMW preservation (`ScSimRel`, all 5 valid orderings incl. `SeqCst`).** -/
+theorem sc_rmw_step_preserves_sim {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {u w : EventId} {l : Location}
+    {msg : AtomicMsgInterval} {ao : OpOrdering} {ex2 : AllocConcExtra}
+    {pool : AtomicPoolEntry} {newBytes : List AllocByte}
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p u)
+    (hthr : ThreadOf g u t) (hrf : g.rf w u) (hu : isRmw g u)
+    (hul : WriteAt g u l) (hread : isAtomicRead g u)
+    (haw : isAtomicWrite g u)
+    (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+        Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+        Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+      isAcquire g u)
+    (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+        Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+        Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+      isRelease g u)
+    (husc : ao = .seqCst → isSeqCst g u)
+    (hts : msg.toTs = emb.ts w)
+    (hmv : EntriesSat (ViewEntry g emb lay (fun w' => ScMsgViewJust g w' w))
+      msg.relMoView)
+    (hsrel : EntriesSat (ViewEntry g emb lay (ScGlobalJust g done)) msg.sRel)
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hex2pools : ex2.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool) :
+    let res := commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) (emb.ts u) msg newBytes s.mem ex2 pool s.sGlobalSc th
+    ScSimRel g emb lay (Extend done u)
+      { s with mem := res.1, concExtras := setExtra s.concExtras res.2.1
+               threads := listSet s.threads t res.2.2.1
+               sGlobalSc := res.2.2.2 } := by
+  have htsim := hsim.threads t th hth
+  have hcurSeen0 := sat_mono (J' := fun w' => ScViewSeen g w' u)
+    (fun _ hc => scSeen_of_curJust hfront hc) htsim.cur
+  have hnewE : ViewEntry g emb lay (fun w' => ScViewSeen g w' u)
+      (lay.addrOf l) (emb.ts u) :=
+    Exists.intro l (Exists.intro u (And.intro rfl (And.intro hul
+      (And.intro (Or.inl (Or.inl rfl)) rfl))))
+  have hacq' := moViewJoin_sat _ _
+    (sat_mono (fun _ ha => scAcqJust_extend ha) htsim.acq)
+    (sat_mono (J' := ScAcqJust g (Extend done u) t)
+      (fun _ hm => Exists.intro u (Exists.intro w (And.intro (Or.inr rfl)
+        (And.intro hthr (And.intro hread (And.intro hrf hm))))))
+      hmv)
+  have hrel' := sat_mono (J' := ScRelJust g (Extend done u) t)
+    (fun _ hr => scRelJust_extend hr) htsim.rel
+  have hsCur := sat_mono (J' := ScGlobalJust g (Extend done u))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbCur
+  have hsAcq0 := sat_mono (J' := ScGlobalJust g (Extend done u))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbAcq
+  have hsRel := sat_mono (J' := ScGlobalJust g (Extend done u))
+    (fun _ hs => scGlobalJust_extend hs) htsim.sHbRel
+  have hsMsg := sat_mono (J' := ScGlobalJust g (Extend done u))
+    (fun _ hs => scGlobalJust_extend hs) hsrel
+  have hsGlob := sat_mono (J' := ScGlobalJust g (Extend done u))
+    (fun _ hs => scGlobalJust_extend hs) hsim.sGlobal
+  have hsAcq' := moViewJoin_sat _ _ hsAcq0 hsMsg
+  have hrmwExt := sat_mono (J' := fun w' => ScMsgViewJust g w' u)
+    (fun _ hm => scMsgView_rmw_extend hm hrf hu) hmv
+  have hfrom : msg.toTs = emb.fromTs u :=
+    Eq.trans hts (Eq.symm (rmw_fromTs_eq_source_ts emb hrf hu))
+  have hrelFence := sat_mono (J' := fun w' => ScMsgViewJust g w' u)
+    (fun _ hr => scMsgView_of_relJust hfront haw hr) htsim.rel
+  cases ao with
+  | relaxed =>
+    have hseenCur := moViewSet_sat _ _ _ hcurSeen0 hnewE
+    have hcur' := sat_mono (J' := ScCurJust g (Extend done u) t)
+      (fun _ hv => scCurJust_new hthr hv) hseenCur
+    have hnew : ScMsgSim g emb lay (Extend done u) l
+        { fromTs := msg.toTs, toTs := emb.ts u, bytes := newBytes
+          relMoView := moViewJoin msg.relMoView th.moRel
+          relHbClock := hbJoin msg.relHbClock th.hbClocks.hbFenceRel
+          sRel := moViewJoin msg.sRel th.sHbRel } :=
+      Exists.intro u (And.intro (Or.inr rfl) (And.intro hul (And.intro hfrom
+        (And.intro rfl (And.intro (moViewJoin_sat _ _ hrmwExt hrelFence)
+          (moViewJoin_sat _ _ hsMsg hsRel))))))
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur' hacq' hrel' hsCur hsAcq' hsRel)
+      (scPools_after_append u s.mem hsim hex2id hex2pools hfind hnew)
+  | acquire =>
+    have hisAcq := hacq rfl
+    have hseenCur := moViewSet_sat _ _ _
+      (moViewJoin_sat _ _ hcurSeen0
+        (sat_mono (J' := fun w' => ScViewSeen g w' u)
+          (fun _ hm => scSeen_of_msgView hm hrf
+            (And.intro hisAcq (Or.inl (And.intro hread rfl)))) hmv))
+      hnewE
+    have hcur' := sat_mono (J' := ScCurJust g (Extend done u) t)
+      (fun _ hv => scCurJust_new hthr hv) hseenCur
+    have hsCur' := moViewJoin_sat _ _ hsCur hsMsg
+    have hnew : ScMsgSim g emb lay (Extend done u) l
+        { fromTs := msg.toTs, toTs := emb.ts u, bytes := newBytes
+          relMoView := moViewJoin msg.relMoView th.moRel
+          relHbClock := hbJoin msg.relHbClock th.hbClocks.hbFenceRel
+          sRel := moViewJoin msg.sRel th.sHbRel } :=
+      Exists.intro u (And.intro (Or.inr rfl) (And.intro hul (And.intro hfrom
+        (And.intro rfl (And.intro (moViewJoin_sat _ _ hrmwExt hrelFence)
+          (moViewJoin_sat _ _ hsMsg hsRel))))))
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur' hacq' hrel' hsCur' hsAcq' hsRel)
+      (scPools_after_append u s.mem hsim hex2id hex2pools hfind hnew)
+  | release =>
+    have hisRel := hrel rfl
+    have hseenCur := moViewSet_sat _ _ _ hcurSeen0 hnewE
+    have hcur' := sat_mono (J' := ScCurJust g (Extend done u) t)
+      (fun _ hv => scCurJust_new hthr hv) hseenCur
+    have hrelSelf := sat_mono (J' := fun w' => ScMsgViewJust g w' u)
+      (fun _ hv => scMsgView_release_self hv hisRel haw) hseenCur
+    have hnew : ScMsgSim g emb lay (Extend done u) l
+        { fromTs := msg.toTs, toTs := emb.ts u, bytes := newBytes
+          relMoView := moViewJoin msg.relMoView
+            (moViewSet th.moCur (lay.addrOf l) (emb.ts u))
+          relHbClock := hbJoin msg.relHbClock th.hbClocks.hbCur
+          sRel := moViewJoin msg.sRel th.sHbCur } :=
+      Exists.intro u (And.intro (Or.inr rfl) (And.intro hul (And.intro hfrom
+        (And.intro rfl (And.intro (moViewJoin_sat _ _ hrmwExt hrelSelf)
+          (moViewJoin_sat _ _ hsMsg hsCur))))))
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur' hacq' hrel' hsCur hsAcq' hsRel)
+      (scPools_after_append u s.mem hsim hex2id hex2pools hfind hnew)
+  | acqRel =>
+    have hisAcq := hacq rfl
+    have hisRel := hrel rfl
+    have hseenCur := moViewSet_sat _ _ _
+      (moViewJoin_sat _ _ hcurSeen0
+        (sat_mono (J' := fun w' => ScViewSeen g w' u)
+          (fun _ hm => scSeen_of_msgView hm hrf
+            (And.intro hisAcq (Or.inl (And.intro hread rfl)))) hmv))
+      hnewE
+    have hcur' := sat_mono (J' := ScCurJust g (Extend done u) t)
+      (fun _ hv => scCurJust_new hthr hv) hseenCur
+    have hrelSelf := sat_mono (J' := fun w' => ScMsgViewJust g w' u)
+      (fun _ hv => scMsgView_release_self hv hisRel haw) hseenCur
+    have hsCur' := moViewJoin_sat _ _ hsCur hsMsg
+    have hnew : ScMsgSim g emb lay (Extend done u) l
+        { fromTs := msg.toTs, toTs := emb.ts u, bytes := newBytes
+          relMoView := moViewJoin msg.relMoView
+            (moViewSet (moViewJoin th.moCur msg.relMoView) (lay.addrOf l)
+              (emb.ts u))
+          relHbClock := hbJoin msg.relHbClock
+            (hbJoin th.hbClocks.hbCur msg.relHbClock)
+          sRel := moViewJoin msg.sRel (moViewJoin th.sHbCur msg.sRel) } :=
+      Exists.intro u (And.intro (Or.inr rfl) (And.intro hul (And.intro hfrom
+        (And.intro rfl (And.intro (moViewJoin_sat _ _ hrmwExt hrelSelf)
+          (moViewJoin_sat _ _ hsMsg hsCur'))))))
+    exact scSimRel_step hsim hsGlob rfl
+      (ScThreadSim.mk hcur' hacq' hrel' hsCur' hsAcq' hsRel)
+      (scPools_after_append u s.mem hsim hex2id hex2pools hfind hnew)
+  | seqCst =>
+    have hisAcq := hacq rfl
+    have hisRel := hrel rfl
+    have hisSc := husc rfl
+    have hseenCur := moViewSet_sat _ _ _
+      (moViewJoin_sat _ _ hcurSeen0
+        (sat_mono (J' := fun w' => ScViewSeen g w' u)
+          (fun _ hm => scSeen_of_msgView hm hrf
+            (And.intro hisAcq (Or.inl (And.intro hread rfl)))) hmv))
+      hnewE
+    have hcur' := sat_mono (J' := ScCurJust g (Extend done u) t)
+      (fun _ hv => scCurJust_new hthr hv) hseenCur
+    have hrelSelf := sat_mono (J' := fun w' => ScMsgViewJust g w' u)
+      (fun _ hv => scMsgView_release_self hv hisRel haw) hseenCur
+    have huEntry : ViewEntry g emb lay (ScGlobalJust g (Extend done u))
+        (lay.addrOf l) (emb.ts u) :=
+      Exists.intro l (Exists.intro u (And.intro rfl (And.intro hul
+        (And.intro (Or.inr (Or.inl (And.intro (Or.inr rfl) hisSc))) rfl))))
+    have hsGlob' := moViewSet_sat _ _ _ hsGlob huEntry
+    have hsCur' := moViewSet_sat _ _ _
+      (moViewJoin_sat _ _ (moViewJoin_sat _ _ hsCur hsMsg) hsGlob') huEntry
+    have hnew : ScMsgSim g emb lay (Extend done u) l
+        { fromTs := msg.toTs, toTs := emb.ts u, bytes := newBytes
+          relMoView := moViewJoin msg.relMoView
+            (moViewSet (moViewJoin th.moCur msg.relMoView) (lay.addrOf l)
+              (emb.ts u))
+          relHbClock := hbJoin msg.relHbClock
+            (hbJoin th.hbClocks.hbCur msg.relHbClock)
+          sRel := moViewJoin msg.sRel
+            (moViewSet
+              (moViewJoin (moViewJoin th.sHbCur msg.sRel)
+                (moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts u)))
+              (lay.addrOf l) (emb.ts u)) } :=
+      Exists.intro u (And.intro (Or.inr rfl) (And.intro hul (And.intro hfrom
+        (And.intro rfl (And.intro (moViewJoin_sat _ _ hrmwExt hrelSelf)
+          (moViewJoin_sat _ _ hsMsg hsCur'))))))
+    exact scSimRel_step hsim hsGlob' rfl
+      (ScThreadSim.mk hcur' hacq' hrel' hsCur' hsAcq' hsRel)
+      (scPools_after_append u s.mem hsim hex2id hex2pools hfind hnew)
+
+/-- **RMW step diagram (all 5 valid orderings, including `SeqCst`).** -/
+theorem sc_rmw_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {t : DeclTid} {th : ConcThreadState} {u w : EventId} {l : Location}
+    {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+    {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+    {msg : AtomicMsgInterval} {newBytes : List AllocByte}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    (hcons : Rc11Consistent g) (hff : FutexFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hsim : ScSimRel g emb lay done s) (hth : listGet? s.threads t = some th)
+    (hfront : ∀ p, done p → ThreadOf g p t → g.po p u)
+    (hnd : ¬ done u) (hthr : ThreadOf g u t) (hrf : g.rf w u)
+    (hu : isRmw g u) (hwl : WriteAt g w l) (hul : WriteAt g u l)
+    (hread : isAtomicRead g u) (haw : isAtomicWrite g u)
+    (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+        Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+        Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+      isAcquire g u)
+    (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+        Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+        Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+      isRelease g u)
+    (husc : ao = .seqCst → isSeqCst g u)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur
+      (lay.addrOf l).2 (lay.sizeOf l)
+      (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = emb.ts w)
+    (hnext : computeNext msg.bytes = .ok newBytes)
+    (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true) :
+    ∃ mem' extras' th' sg',
+      applyAtomicRmwOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx (emb.ts u) computeNext s th =
+        some (.ok (msg.bytes, mem', extras', th', sg')) ∧
+      ScSimRel g emb lay (Extend done u)
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' } := by
+  have hst := steady_after_write_race alloc hrace hfind
+  have hmv := scMsgSim_views_of_ts hcons.wf
+    (poolAll_get _ _ _ (hsim.pools l pool hfind) hmsg) hwl hts
+  exact Exists.intro _ (Exists.intro _ (Exists.intro _ (Exists.intro _
+    (And.intro
+      (sc_rmw_admitted_by_conc hcons hff hpo hrc hsc hsim hth hfront hrf hu
+        hwl hul hnd husc halloc hrace hst.1 hmsg hts (hsim.pools l pool hfind)
+        hnext hlen)
+      (sc_rmw_step_preserves_sim hsim hth hfront hthr hrf hu hul hread haw
+        hacq hrel husc hts hmv.1 hmv.2 hst.2.1 hst.2.2 hfind)))))
+
+/-! ## 29. Unified `Op-SC2'` Event Step and Multi-Step `Rc11Consistent` Simulation
+
+Lifts the `Op-SC2'` single-step diagrams to a unified labelled step relation
+(`ScStepReady`, `ScOrc11EvStep`) and multi-step forward simulation for
+`Rc11Consistent` graphs (removing `SeqCstFree`), together with gate-flag
+preservation (`NoScMixed` on `AllSeqCst` runs and `NoScFenced` on
+`ScFenceFree` runs). -/
+
+/-- Layer facts under which graph event `e` (of any valid atomic ordering,
+including `SeqCst`) can execute in state `s`. -/
+inductive ScStepReady (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout)
+    (s : ConcurrentState) (e : EventId) : Prop where
+  | fence {t : DeclTid} {th : ConcThreadState} {ev : Event}
+      {ord : DeclOrdering} {ao : OpOrdering}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord)
+      (hao : ordToAtomic ord = some ao) :
+      ScStepReady g emb lay s e
+  | load {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+      {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {msg : AtomicMsgInterval}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e) (hwl : WriteAt g w l)
+      (hread : isAtomicRead g e)
+      (hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+        (ao = .acquire ∧ isAcquire g e ∧ ¬ isSeqCst g e) ∨
+        (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e))
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicReadRange tid th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) =
+          .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w) :
+      ScStepReady g emb lay s e
+  | store {t : DeclTid} {th : ConcThreadState} {l : Location}
+      {tid : Nat} {ao : OpOrdering} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {newBytes : List AllocByte}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hwl : WriteAt g e l)
+      (haw : isAtomicWrite g e)
+      (hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+        (ao = .release ∧ isRelease g e ∧ ¬ isSeqCst g e) ∨
+        (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e))
+      (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicWriteRange tid false th.hbClocks.hbCur
+        (lay.addrOf l).2 (lay.sizeOf l)
+        (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool) :
+      ScStepReady g emb lay s e
+  | rmw {t : DeclTid} {th : ConcThreadState} {w : EventId} {l : Location}
+      {tid msgIdx : Nat} {ao : OpOrdering} {alloc : Allocation}
+      {ex1 : AllocConcExtra} {pool : AtomicPoolEntry}
+      {msg : AtomicMsgInterval} {newBytes : List AllocByte}
+      {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e)
+      (hu : isRmw g e) (hwl : WriteAt g w l) (hul : WriteAt g e l)
+      (hread : isAtomicRead g e) (haw : isAtomicWrite g e)
+      (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+          Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+        isAcquire g e)
+      (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+          Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+        isRelease g e)
+      (husc : ao = .seqCst ↔ isSeqCst g e)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur
+        (lay.addrOf l).2 (lay.sizeOf l)
+        (getExtra s.concExtras (lay.addrOf l).1) = .ok (ex1, false))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w)
+      (hnext : computeNext msg.bytes = .ok newBytes)
+      (hlen : Nat.beq newBytes.length (lay.sizeOf l) = true) :
+      ScStepReady g emb lay s e
+
+/-- Operational `ORC11` + `Op-SC2'` transition labelled by graph event `e`,
+updating `sGlobalSc := sg'` alongside `mem`, `concExtras`, and `threads`. -/
+inductive ScOrc11EvStep (g : ExecGraph) (emb : MoEmbedding g)
+    (lay : ConcLayout) (e : EventId) (s : ConcurrentState) :
+    ConcurrentState → Prop where
+  | fence {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {ord : DeclOrdering} {ao : OpOrdering} {sg' : MoView}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord)
+      (hao : ordToAtomic ord = some ao)
+      (hstep : applyFenceOrc11 ao s.sGlobalSc th = .ok (th', sg')) :
+      ScOrc11EvStep g emb lay e s
+        { s with threads := listSet s.threads t th', sGlobalSc := sg' }
+  | load {t : DeclTid} {th th' : ConcThreadState} {w : EventId}
+      {l : Location} {tid msgIdx : Nat} {ao : OpOrdering}
+      {pool : AtomicPoolEntry} {msg : AtomicMsgInterval}
+      {extras' : List AllocConcExtra} {sg' : MoView}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e) (hwl : WriteAt g w l)
+      (hread : isAtomicRead g e)
+      (hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+        (ao = .acquire ∧ isAcquire g e ∧ ¬ isSeqCst g e) ∨
+        (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e))
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w)
+      (hstep : applyAtomicLoadOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx s th =
+        some (.ok (msg.bytes, extras', th', sg'))) :
+      ScOrc11EvStep g emb lay e s
+        { s with concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | store {t : DeclTid} {th th' : ConcThreadState} {l : Location}
+      {tid : Nat} {ao : OpOrdering} {newBytes : List AllocByte}
+      {mem' : MemoryState} {extras' : List AllocConcExtra} {sg' : MoView}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hwl : WriteAt g e l)
+      (haw : isAtomicWrite g e)
+      (hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+        (ao = .release ∧ isRelease g e ∧ ¬ isSeqCst g e) ∨
+        (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e))
+      (hstep : applyAtomicStoreOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) (emb.fromTs e) (emb.ts e) newBytes s th =
+        some (.ok (mem', extras', th', sg'))) :
+      ScOrc11EvStep g emb lay e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | rmw {t : DeclTid} {th th' : ConcThreadState} {w : EventId}
+      {l : Location} {tid msgIdx : Nat} {ao : OpOrdering}
+      {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+      {pool : AtomicPoolEntry} {msg : AtomicMsgInterval}
+      {mem' : MemoryState} {extras' : List AllocConcExtra} {sg' : MoView}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hrf : g.rf w e) (hu : isRmw g e)
+      (hwl : WriteAt g w l) (hul : WriteAt g e l)
+      (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+          Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+        isAcquire g e)
+      (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+          Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+        isRelease g e)
+      (husc : ao = .seqCst ↔ isSeqCst g e)
+      (hpool : findPool (getExtra s.concExtras (lay.addrOf l).1)
+        (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+      (hmsg : listGet? pool.msgs msgIdx = some msg)
+      (hts : msg.toTs = emb.ts w)
+      (hstep : applyAtomicRmwOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx (emb.ts e) computeNext s th =
+        some (.ok (msg.bytes, mem', extras', th', sg'))) :
+      ScOrc11EvStep g emb lay e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+
+/-- **Unified `Op-SC2'` event step diagram.** -/
+theorem sc_event_step_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hsim : ScSimRel g emb lay done s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hnd : ¬ done e) (hrfDone : ∀ w, g.rf w e → done w ∨ isInit g w)
+    (hr : ScStepReady g emb lay s e) :
+    ∃ s', ScOrc11EvStep g emb lay e s s' ∧
+      ScSimRel g emb lay (Extend done e) s' := by
+  cases hr with
+  | fence hth hthr hfind hlbl hao =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    cases sc_fence_step_simulated hcons.wf hadm hpo hrc hsc hsim hth
+        (front_of_poClosed hcons.wf hpo hnd hthr) hnd hthr hfind hlbl hv
+        hao with
+    | intro th' h =>
+      cases h with
+      | intro sg' h =>
+        exact Exists.intro _ (And.intro
+          (ScOrc11EvStep.fence hth hthr hfind hlbl hao h.1) h.2)
+  | @load t th w l tid msgIdx ao alloc ex1 pool msg hth hthr hrf hwl hread
+      hord halloc hrace hpool hmsg hts =>
+    have hord' : ao = .relaxed ∨ (ao = .acquire ∧ isAcquire g e) ∨
+        (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+      cases hord with
+      | inl h => exact Or.inl h.1
+      | inr h =>
+        cases h with
+        | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+        | inr h => exact Or.inr (Or.inr h)
+    cases sc_load_step_simulated hcons hadm hpo hrc hsc hsim hth
+        (front_of_poClosed hcons.wf hpo hnd hthr) hnd hthr hrf
+        (hrfDone _ hrf) hwl hread hord' halloc hrace hpool hmsg hts with
+    | intro extras' h =>
+      cases h with
+      | intro th' h =>
+        cases h with
+        | intro sg' h =>
+          exact Exists.intro _ (And.intro
+            (ScOrc11EvStep.load hth hthr hrf hwl hread hord hpool hmsg hts h.1)
+            h.2)
+  | @store t th l tid ao alloc ex1 pool newBytes hth hthr hwl haw hord hlen
+      halloc hrace hpool =>
+    have hord' : ao = .relaxed ∨ (ao = .release ∧ isRelease g e) ∨
+        (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+      cases hord with
+      | inl h => exact Or.inl h.1
+      | inr h =>
+        cases h with
+        | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+        | inr h => exact Or.inr (Or.inr h)
+    cases sc_store_step_simulated hcons hadm.futexFree hpo hrc hsc hsim hth
+        (front_of_poClosed hcons.wf hpo hnd hthr) hnd hthr hwl haw hord'
+        hlen halloc hrace hpool with
+    | intro mem' h =>
+      cases h with
+      | intro extras' h =>
+        cases h with
+        | intro th' h =>
+          cases h with
+          | intro sg' h =>
+            exact Exists.intro _ (And.intro
+              (ScOrc11EvStep.store hth hthr hwl haw hord h.1) h.2)
+  | rmw hth hthr hrf hu hwl hul hread haw hacq hrel husc halloc hrace hpool
+      hmsg hts hnext hlen =>
+    cases sc_rmw_step_simulated hcons hadm.futexFree hpo hrc hsc hsim hth
+        (front_of_poClosed hcons.wf hpo hnd hthr) hnd hthr hrf hu hwl hul
+        hread haw hacq hrel husc.1 halloc hrace hpool hmsg hts hnext hlen with
+    | intro mem' h =>
+      cases h with
+      | intro extras' h =>
+        cases h with
+        | intro th' h =>
+          cases h with
+          | intro sg' h =>
+            exact Exists.intro _ (And.intro
+              (ScOrc11EvStep.rmw hth hthr hrf hu hwl hul hacq hrel husc hpool
+                hmsg hts h.1) h.2)
+
+private theorem not_isSeqCst_of_ord_false {g : ExecGraph} {e : EventId}
+    {ev : Event} {ord : DeclOrdering}
+    (hfind : g.findEvent? e = some ev)
+    (ho : ev.label.ordering? = some ord) (hf : ord.isSeqCst = false) :
+    ¬ isSeqCst g e := by
+  intro hsc
+  cases hsc with
+  | intro ev2 h2 =>
+    cases h2 with
+    | intro ord2 h2 =>
+      have heq : some ev = some ev2 := Eq.trans (Eq.symm hfind) h2.1
+      injection heq with heq; subst heq
+      have ho2 : some ord = some ord2 := Eq.trans (Eq.symm ho) h2.2.1
+      injection ho2 with ho2; subst ho2
+      rw [hf] at h2
+      exact nomatch h2.2.2
+
+private theorem sc_load_ord_shape (l : Location) (v : DeclVal) :
+    ∀ ord : DeclOrdering, (EventLabel.read l v ord).validOrdering = true →
+      ord.isAtomic = true →
+      ∃ ao : OpOrdering,
+        (ao = .relaxed ∧ ord.isSeqCst = false) ∨
+        (ao = .acquire ∧ ord.isAcquire = true ∧ ord.isSeqCst = false) ∨
+        (ao = .seqCst ∧ ord.isAcquire = true ∧ ord.isSeqCst = true)
+  | .nonAtomic, _, hat => nomatch hat
+  | .relaxed, _, _ => Exists.intro .relaxed (Or.inl (And.intro rfl rfl))
+  | .acquire, _, _ =>
+    Exists.intro .acquire (Or.inr (Or.inl (And.intro rfl (And.intro rfl rfl))))
+  | .release, hv, _ => nomatch hv
+  | .acqRel, hv, _ => nomatch hv
+  | .seqCst, _, _ =>
+    Exists.intro .seqCst (Or.inr (Or.inr (And.intro rfl (And.intro rfl rfl))))
+
+private theorem sc_store_ord_shape (l : Location) (v : DeclVal) :
+    ∀ ord : DeclOrdering, (EventLabel.write l v ord).validOrdering = true →
+      ord.isAtomic = true →
+      ∃ ao : OpOrdering,
+        (ao = .relaxed ∧ ord.isSeqCst = false) ∨
+        (ao = .release ∧ ord.isRelease = true ∧ ord.isSeqCst = false) ∨
+        (ao = .seqCst ∧ ord.isRelease = true ∧ ord.isSeqCst = true)
+  | .nonAtomic, _, hat => nomatch hat
+  | .relaxed, _, _ => Exists.intro .relaxed (Or.inl (And.intro rfl rfl))
+  | .acquire, hv, _ => nomatch hv
+  | .release, _, _ =>
+    Exists.intro .release (Or.inr (Or.inl (And.intro rfl (And.intro rfl rfl))))
+  | .acqRel, hv, _ => nomatch hv
+  | .seqCst, _, _ =>
+    Exists.intro .seqCst (Or.inr (Or.inr (And.intro rfl (And.intro rfl rfl))))
+
+private theorem sc_rmw_ord_shape (l : Location) (rv wv : DeclVal) :
+    ∀ ord : DeclOrdering,
+      (EventLabel.rmw l rv wv ord).validOrdering = true →
+      ord.isAtomic = true ∧ ∃ ao : OpOrdering,
+        ((Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+            Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+            Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+          ord.isAcquire = true) ∧
+        ((Trusted.MirAst.AtomicOrdering.beq ao .release ||
+            Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+            Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+          ord.isRelease = true) ∧
+        (ao = .seqCst ↔ ord.isSeqCst = true)
+  | .nonAtomic, hv => nomatch hv
+  | .relaxed, _ =>
+    And.intro rfl (Exists.intro .relaxed
+      (And.intro (fun h => nomatch h) (And.intro (fun h => nomatch h)
+        (Iff.intro (fun h => nomatch h) (fun h => nomatch h)))))
+  | .acquire, _ =>
+    And.intro rfl (Exists.intro .acquire
+      (And.intro (fun _ => rfl) (And.intro (fun h => nomatch h)
+        (Iff.intro (fun h => nomatch h) (fun h => nomatch h)))))
+  | .release, _ =>
+    And.intro rfl (Exists.intro .release
+      (And.intro (fun h => nomatch h) (And.intro (fun _ => rfl)
+        (Iff.intro (fun h => nomatch h) (fun h => nomatch h)))))
+  | .acqRel, _ =>
+    And.intro rfl (Exists.intro .acqRel
+      (And.intro (fun _ => rfl) (And.intro (fun _ => rfl)
+        (Iff.intro (fun h => nomatch h) (fun h => nomatch h)))))
+  | .seqCst, _ =>
+    And.intro rfl (Exists.intro .seqCst
+      (And.intro (fun _ => rfl) (And.intro (fun _ => rfl)
+        (Iff.intro (fun _ => rfl) (fun _ => rfl)))))
+
+/-- **Graph-side readiness for full `Rc11Consistent` graphs** (no `SeqCstFree`
+assumption): `LayerReady` directly yields `ScStepReady`. -/
+theorem scStepReady_of_layerReady {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {s : ConcurrentState} {e : EventId}
+    (hcons : Rc11Consistent g) (h : LayerReady g emb lay s e) :
+    ScStepReady g emb lay s e := by
+  cases h with
+  | fence hth hthr hfind hlbl =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    cases fence_ord_shape _ hv with
+    | intro ao hao => exact ScStepReady.fence hth hthr hfind hlbl hao
+  | @load t th ev l v ord tid alloc ex1 pool hth hthr hfind hlbl hat halloc
+      hrace hpool hmsgs =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have ho : ev.label.ordering? = some ord :=
+      congrArg EventLabel.ordering? hlbl
+    have hrd : isRead g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+    have hatm : isAtomic g e :=
+      Exists.intro ev (Exists.intro ord
+        (And.intro hfind (And.intro ho hat)))
+    cases hcons.wf.rfTotal e hrd with
+    | intro w hrf =>
+      have hwl : WriteAt g w l :=
+        writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+      cases hmsgs w hrf with
+      | intro msgIdx hm =>
+        cases hm with
+        | intro msg hm =>
+          cases sc_load_ord_shape l v ord hv hat with
+          | intro ao hsh =>
+            have hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+                (ao = .acquire ∧ isAcquire g e ∧ ¬ isSeqCst g e) ∨
+                (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+              cases hsh with
+              | inl h =>
+                exact Or.inl (And.intro h.1
+                  (not_isSeqCst_of_ord_false hfind ho h.2))
+              | inr h =>
+                cases h with
+                | inl ha =>
+                  exact Or.inr (Or.inl (And.intro ha.1 (And.intro
+                    (Exists.intro ev (Exists.intro ord
+                      (And.intro hfind (And.intro ho ha.2.1))))
+                    (not_isSeqCst_of_ord_false hfind ho ha.2.2))))
+                | inr hs =>
+                  exact Or.inr (Or.inr (And.intro hs.1 (And.intro
+                    (Exists.intro ev (Exists.intro ord
+                      (And.intro hfind (And.intro ho hs.2.1))))
+                    (Exists.intro ev (Exists.intro ord
+                      (And.intro hfind (And.intro ho hs.2.2)))))))
+            exact ScStepReady.load hth hthr hrf hwl (And.intro hrd hatm)
+              hord halloc hrace hpool hm.1 hm.2
+  | @store t th ev l v ord tid alloc ex1 pool newBytes hth hthr hfind hlbl
+      hat hlen halloc hrace hpool =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have ho : ev.label.ordering? = some ord :=
+      congrArg EventLabel.ordering? hlbl
+    have hwr : isWrite g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+    have hatm : isAtomic g e :=
+      Exists.intro ev (Exists.intro ord
+        (And.intro hfind (And.intro ho hat)))
+    have hwl : WriteAt g e l :=
+      Exists.intro ev (And.intro hfind
+        (And.intro (congrArg EventLabel.isWrite hlbl)
+          (congrArg EventLabel.loc? hlbl)))
+    cases sc_store_ord_shape l v ord hv hat with
+    | intro ao hsh =>
+      have hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+          (ao = .release ∧ isRelease g e ∧ ¬ isSeqCst g e) ∨
+          (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+        cases hsh with
+        | inl h =>
+          exact Or.inl (And.intro h.1
+            (not_isSeqCst_of_ord_false hfind ho h.2))
+        | inr h =>
+          cases h with
+          | inl hr =>
+            exact Or.inr (Or.inl (And.intro hr.1 (And.intro
+              (Exists.intro ev (Exists.intro ord
+                (And.intro hfind (And.intro ho hr.2.1))))
+              (not_isSeqCst_of_ord_false hfind ho hr.2.2))))
+          | inr hs =>
+            exact Or.inr (Or.inr (And.intro hs.1 (And.intro
+              (Exists.intro ev (Exists.intro ord
+                (And.intro hfind (And.intro ho hs.2.1))))
+              (Exists.intro ev (Exists.intro ord
+                (And.intro hfind (And.intro ho hs.2.2)))))))
+      exact ScStepReady.store hth hthr hwl (And.intro hwr hatm) hord hlen
+        halloc hrace hpool
+  | @rmw t th ev l rv wv ord tid alloc ex1 pool computeNext hth hthr hfind
+      hlbl halloc hrace hpool hmsgs =>
+    have hv := validOrdering_of_wf hcons.wf hfind
+    rw [hlbl] at hv
+    have ho : ev.label.ordering? = some ord :=
+      congrArg EventLabel.ordering? hlbl
+    have hsh := sc_rmw_ord_shape l rv wv ord hv
+    have hrd : isRead g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+    have hwr : isWrite g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+    have hu : isRmw g e :=
+      Exists.intro ev (And.intro hfind (congrArg EventLabel.isRmw hlbl))
+    have hatm : isAtomic g e :=
+      Exists.intro ev (Exists.intro ord
+        (And.intro hfind (And.intro ho hsh.1)))
+    have hul : WriteAt g e l :=
+      Exists.intro ev (And.intro hfind
+        (And.intro (congrArg EventLabel.isWrite hlbl)
+          (congrArg EventLabel.loc? hlbl)))
+    cases hcons.wf.rfTotal e hrd with
+    | intro w hrf =>
+      have hwl : WriteAt g w l :=
+        writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+      cases hmsgs w hrf with
+      | intro msgIdx hm =>
+        cases hm with
+        | intro msg hm =>
+          cases hm with
+          | intro newBytes hm =>
+            cases hsh.2 with
+            | intro ao hao =>
+              have husc : ao = .seqCst ↔ isSeqCst g e :=
+                Iff.intro
+                  (fun h => Exists.intro ev (Exists.intro ord
+                    (And.intro hfind (And.intro ho (hao.2.2.1 h)))))
+                  (fun hsc => by
+                    cases hsc with
+                    | intro ev2 h2 =>
+                      cases h2 with
+                      | intro ord2 h2 =>
+                        have heq : some ev = some ev2 :=
+                          Eq.trans (Eq.symm hfind) h2.1
+                        injection heq with heq; subst heq
+                        have ho2 : some ord = some ord2 :=
+                          Eq.trans (Eq.symm ho) h2.2.1
+                        injection ho2 with ho2; subst ho2
+                        exact hao.2.2.2 h2.2.2)
+              exact ScStepReady.rmw hth hthr hrf hu hwl hul
+                (And.intro hrd hatm) (And.intro hwr hatm)
+                (fun hb => Exists.intro ev (Exists.intro ord
+                  (And.intro hfind (And.intro ho (hao.1 hb)))))
+                (fun hb => Exists.intro ev (Exists.intro ord
+                  (And.intro hfind (And.intro ho (hao.2.1 hb)))))
+                husc halloc hrace hpool hm.1 hm.2.1 hm.2.2.1 hm.2.2.2
+
+/-- Event `e` is enabled in a `po ∪ rf ∪ g.sc`-respecting schedule. -/
+structure ScEnabled (g : ExecGraph) (done : EventId → Prop) (e : EventId) :
+    Prop where
+  isThread : ∃ t, ThreadOf g e t
+  fresh : ¬ done e
+  poDone : ∀ p, g.po p e → done p
+  rfDone : ∀ w, g.rf w e → done w ∨ isInit g w
+  scDone : ∀ a, g.sc a e → done a
+
+/-- Every event of `es` is `ScEnabled` at the point where it runs. -/
+noncomputable def ScSchedOk (g : ExecGraph) :
+    (EventId → Prop) → List EventId → Prop
+  | _, [] => True
+  | done, e :: es => ScEnabled g done e ∧ ScSchedOk g (Extend done e) es
+
+/-- Multi-step operational `ORC11` + `Op-SC2'` run executing `es` in order. -/
+inductive ScOrc11Run (g : ExecGraph) (emb : MoEmbedding g)
+    (lay : ConcLayout) :
+    ConcurrentState → List EventId → ConcurrentState → Prop where
+  | nil {s : ConcurrentState} : ScOrc11Run g emb lay s [] s
+  | cons {s s' s'' : ConcurrentState} {e : EventId} {es : List EventId}
+      (hstep : ScOrc11EvStep g emb lay e s s')
+      (hrest : ScOrc11Run g emb lay s' es s'') :
+      ScOrc11Run g emb lay s (e :: es) s''
+
+/-- Memory-safety layer invariant for `ScOrc11EvStep` runs. -/
+structure ScMemLayerInv (g : ExecGraph) (emb : MoEmbedding g)
+    (lay : ConcLayout) (I : (EventId → Prop) → ConcurrentState → Prop) :
+    Prop where
+  ready : ∀ done s e, ScSimRel g emb lay done s → I done s →
+    PoClosed g done → RfClosed g done → ScClosed g done →
+    ScEnabled g done e → LayerReady g emb lay s e
+  step : ∀ done s e s', ScSimRel g emb lay done s → I done s →
+    PoClosed g done → RfClosed g done → ScClosed g done →
+    ScEnabled g done e → ScOrc11EvStep g emb lay e s s' →
+    I (Extend done e) s'
+
+/-- **Multi-step `Op-SC2'` forward simulation** for `Rc11Consistent` graphs. -/
+theorem sc_run_simulated {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {I : (EventId → Prop) → ConcurrentState → Prop}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hI : ScMemLayerInv g emb lay I) :
+    ∀ (es : List EventId) (done : EventId → Prop) (s : ConcurrentState),
+      ScSimRel g emb lay done s → I done s →
+      PoClosed g done → RfClosed g done → ScClosed g done →
+      ScSchedOk g done es →
+      ∃ s', ScOrc11Run g emb lay s es s' ∧
+        ScSimRel g emb lay (ExtendAll done es) s' ∧
+        I (ExtendAll done es) s' ∧
+        PoClosed g (ExtendAll done es) ∧
+        RfClosed g (ExtendAll done es) ∧
+        ScClosed g (ExtendAll done es)
+  | [], _, s, hsim, hi, hpo, hrc, hsc, _ =>
+    Exists.intro s (And.intro ScOrc11Run.nil (And.intro hsim
+      (And.intro hi (And.intro hpo (And.intro hrc hsc)))))
+  | e :: es, done, s, hsim, hi, hpo, hrc, hsc, hs =>
+    have hen : ScEnabled g done e := hs.1
+    match sc_event_step_simulated hcons hadm hsim hpo hrc hsc hen.fresh
+        hen.rfDone (scStepReady_of_layerReady hcons
+          (hI.ready done s e hsim hi hpo hrc hsc hen)) with
+    | Exists.intro s1 h1 =>
+      match sc_run_simulated hcons hadm hI es (Extend done e) s1 h1.2
+          (hI.step done s e s1 hsim hi hpo hrc hsc hen h1.1)
+          (poClosed_extend hpo hen.poDone)
+          (rfClosed_extend hrc hen.rfDone)
+          (scClosed_extend hsc hen.scDone) hs.2 with
+      | Exists.intro s' h' =>
+        Exists.intro s' (And.intro (ScOrc11Run.cons h1.1 h'.1) h'.2)
+
+/-- **Finite-prefix trace inclusion for `Rc11Consistent` graphs (removing
+`SeqCstFree`), conditional on `ScMemLayerInv`.** -/
+theorem rc11_consistent_admitted_by_conc {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {I : (EventId → Prop) → ConcurrentState → Prop}
+    {done0 : EventId → Prop} {s0 : ConcurrentState}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hI : ScMemLayerInv g emb lay I)
+    (hsim0 : ScSimRel g emb lay done0 s0) (hI0 : I done0 s0)
+    (hpo0 : PoClosed g done0) (hrc0 : RfClosed g done0)
+    (hsc0 : ScClosed g done0) (es : List EventId)
+    (hs : ScSchedOk g done0 es) :
+    ∃ s', ScOrc11Run g emb lay s0 es s' ∧
+      ScSimRel g emb lay (ExtendAll done0 es) s' :=
+  match sc_run_simulated hcons hadm hI es done0 s0 hsim0 hI0 hpo0 hrc0 hsc0
+      hs with
+  | Exists.intro s' h => Exists.intro s' (And.intro h.1 h.2.1)
+
+/-! ### Gate-Flag Preservation Along `ScOrc11EvStep` / `ScOrc11Run` -/
+
+/-- No event of `g` is a `SeqCst` fence. -/
+def ScFenceFree (g : ExecGraph) : Prop := ∀ e, ¬ isScFence g e
+
+private theorem applyFenceOrc11_flags {ao : OpOrdering} {sg sg' : MoView}
+    {th th' : ConcThreadState}
+    (h : applyFenceOrc11 ao sg th = .ok (th', sg')) :
+    th'.scMixed = th.scMixed ∧ (ao ≠ .seqCst → th'.scFenced = th.scFenced) := by
+  cases ao with
+  | relaxed => nomatch h
+  | acquire =>
+    injection h with h; injection h with h1 _; subst h1
+    exact And.intro rfl (fun _ => rfl)
+  | release =>
+    injection h with h; injection h with h1 _; subst h1
+    exact And.intro rfl (fun _ => rfl)
+  | acqRel =>
+    injection h with h; injection h with h1 _; subst h1
+    exact And.intro rfl (fun _ => rfl)
+  | seqCst =>
+    injection h with h; injection h with h1 _; subst h1
+    exact And.intro rfl (fun hne => absurd rfl hne)
+
+private theorem applyLoadViewUpdate_flags (ao : OpOrdering) (addr : AllocAddr)
+    (msg : AtomicMsgInterval) (sg : MoView) (th : ConcThreadState) :
+    (applyLoadViewUpdate ao addr msg sg th).1.scFenced = th.scFenced ∧
+    (ao = .seqCst →
+      (applyLoadViewUpdate ao addr msg sg th).1.scMixed = th.scMixed) := by
+  refine And.intro rfl (fun h => ?_)
+  subst h
+  cases hm : th.scMixed <;> unfold applyLoadViewUpdate <;> simp only [hm] <;> rfl
+
+private theorem applyAtomicLoadOrc11_flags {tid aid off sz msgIdx : Nat}
+    {ao : OpOrdering} {s : ConcurrentState} {th th' : ConcThreadState}
+    {bs : List AllocByte} {ex' : List AllocConcExtra} {sg' : MoView}
+    (h : applyAtomicLoadOrc11 tid ao aid off sz msgIdx s th =
+      some (.ok (bs, ex', th', sg'))) :
+    th'.scFenced = th.scFenced ∧ (ao = .seqCst → th'.scMixed = th.scMixed) := by
+  unfold Trusted.Concurrency.applyAtomicLoadOrc11 at h
+  cases ao with
+  | release => nomatch h
+  | acqRel => nomatch h
+  | relaxed | acquire | seqCst =>
+    dsimp only at h
+    cases h1 : lookupLiveAllocRange s.mem aid off sz with
+    | none => rw [h1] at h; nomatch h
+    | some alloc =>
+      rw [h1] at h; dsimp only at h
+      cases h2 : applyAtomicReadRange tid th.hbClocks.hbCur off sz
+          (getExtra s.concExtras aid) with
+      | error k => rw [h2] at h; nomatch h
+      | ok p =>
+        rw [h2] at h
+        cases p with
+        | mk ex1 refr =>
+          dsimp only at h
+          cases hp : prepareAtomicPool alloc ex1 refr off sz with
+          | mk ex2 pool =>
+            rw [hp] at h; dsimp only at h
+            cases h3 : listGet? pool.msgs msgIdx with
+            | none => rw [h3] at h; nomatch h
+            | some msg =>
+              rw [h3] at h; dsimp only at h
+              cases hg : (!DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs ||
+                  !(if Trusted.MirAst.AtomicOrdering.beq _ .seqCst = true then
+                      DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                        DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs
+                    else true)) with
+              | true => rw [hg] at h; nomatch h
+              | false =>
+                rw [hg] at h
+                injection h with h; injection h with h
+                injection h with _ h; injection h with _ h
+                injection h with h _
+                subst h
+                exact applyLoadViewUpdate_flags _ _ _ _ _
+
+private theorem applyAtomicStoreOrc11_flags {tid aid off sz : Nat}
+    {ao : OpOrdering} {fromTs toTs : DenseTime} {newBytes : List AllocByte}
+    {s : ConcurrentState} {th th' : ConcThreadState}
+    {mem' : MemoryState} {ex' : List AllocConcExtra} {sg' : MoView}
+    (h : applyAtomicStoreOrc11 tid ao aid off sz fromTs toTs newBytes s th =
+      some (.ok (mem', ex', th', sg'))) :
+    th'.scFenced = th.scFenced ∧ (ao = .seqCst → th'.scMixed = th.scMixed) := by
+  unfold Trusted.Concurrency.applyAtomicStoreOrc11 at h
+  cases ao with
+  | acquire => nomatch h
+  | acqRel => nomatch h
+  | relaxed | release | seqCst =>
+    dsimp only at h
+    cases hl : (!Nat.beq newBytes.length sz) with
+    | true => rw [hl] at h; nomatch h
+    | false =>
+      rw [hl] at h
+      cases h1 : lookupLiveAllocRange s.mem aid off sz with
+      | none => rw [h1] at h; nomatch h
+      | some alloc =>
+        rw [h1] at h; dsimp only at h
+        cases h2 : applyAtomicWriteRange tid false th.hbClocks.hbCur off sz
+            (getExtra s.concExtras aid) with
+        | error k => rw [h2] at h; nomatch h
+        | ok p =>
+          rw [h2] at h
+          cases p with
+          | mk ex1 refr =>
+            dsimp only at h
+            cases hp : prepareAtomicPool alloc ex1 refr off sz with
+            | mk ex2 pool =>
+              rw [hp] at h; dsimp only at h
+              cases hg : (!DenseTime.lt fromTs toTs ||
+                  !DenseTime.lt (moViewGet th.moCur (aid, off)) toTs ||
+                  !disjointFromPool fromTs toTs pool.msgs ||
+                  !(if Trusted.MirAst.AtomicOrdering.beq _ .seqCst = true then
+                      DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+                    else true)) with
+              | true => rw [hg] at h; nomatch h
+              | false =>
+                rw [hg] at h
+                injection h with h; injection h with h
+                injection h with _ h; injection h with _ h
+                injection h with h _
+                subst h
+                refine And.intro rfl (fun hsc => ?_)
+                cases hsc <;>
+                  (cases hm : th.scMixed <;> unfold commitAtomicStoreMsg <;>
+                    simp only [hm] <;> rfl)
+
+private theorem applyAtomicRmwOrc11_flags {tid aid off sz msgIdx : Nat}
+    {ao : OpOrdering} {toTs : DenseTime}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    {s : ConcurrentState} {th th' : ConcThreadState}
+    {bs : List AllocByte} {mem' : MemoryState} {ex' : List AllocConcExtra}
+    {sg' : MoView}
+    (h : applyAtomicRmwOrc11 tid ao aid off sz msgIdx toTs computeNext s th =
+      some (.ok (bs, mem', ex', th', sg'))) :
+    th'.scFenced = th.scFenced ∧ (ao = .seqCst → th'.scMixed = th.scMixed) := by
+  unfold Trusted.Concurrency.applyAtomicRmwOrc11 at h
+  cases h1 : lookupLiveAllocRange s.mem aid off sz with
+  | none => rw [h1] at h; nomatch h
+  | some alloc =>
+    rw [h1] at h; dsimp only at h
+    cases h2 : applyAtomicWriteRange tid true th.hbClocks.hbCur off sz
+        (getExtra s.concExtras aid) with
+    | error k => rw [h2] at h; nomatch h
+    | ok p =>
+      rw [h2] at h
+      cases p with
+      | mk ex1 refr =>
+        dsimp only at h
+        cases hp : prepareAtomicPool alloc ex1 refr off sz with
+        | mk ex2 pool =>
+          rw [hp] at h; dsimp only at h
+          cases h3 : listGet? pool.msgs msgIdx with
+          | none => rw [h3] at h; nomatch h
+          | some msg =>
+            rw [h3] at h; dsimp only at h
+            cases hg : (!DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs ||
+                !DenseTime.lt msg.toTs toTs ||
+                !disjointFromPool msg.toTs toTs pool.msgs ||
+                !(if Trusted.MirAst.AtomicOrdering.beq ao .seqCst = true then
+                    DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                      DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs &&
+                      DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+                  else true)) with
+            | true => rw [hg] at h; nomatch h
+            | false =>
+              cases h4 : computeNext msg.bytes with
+              | error k => simp only [hg, h4] at h; nomatch h
+              | ok nb =>
+                cases hl : (!Nat.beq nb.length sz) with
+                | true => simp only [hg, h4, hl] at h; nomatch h
+                | false =>
+                  simp only [hg, h4, hl] at h
+                  injection h with h; injection h with h
+                  injection h with _ h; injection h with _ h
+                  injection h with _ h; injection h with h _
+                  subst h
+                  refine And.intro rfl (fun hsc => ?_)
+                  subst hsc
+                  cases hm : th.scMixed <;> unfold commitAtomicRmwMsg <;>
+                    simp only [hm] <;> rfl
+
+/-- Any `ScOrc11EvStep` on a `SeqCst` event (or any fence) preserves
+`NoScMixed`. -/
+theorem noScMixed_step_of_allSeqCst {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {e : EventId} {s s' : ConcurrentState}
+    (hall : AllSeqCst g) (hm : NoScMixed s)
+    (hstep : ScOrc11EvStep g emb lay e s s') : NoScMixed s' := by
+  cases hstep with
+  | fence hth _ _ _ _ hs =>
+    have hfl := (applyFenceOrc11_flags hs).1
+    exact noScMixed_listSet hm rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hm hth))
+  | @load t th th' w l tid msgIdx ao pool msg extras' sg' hth hthr _ _ _ hord
+      _ _ _ hs =>
+    have hao : ao = Trusted.MirAst.AtomicOrdering.seqCst := by
+      have hsc := hall e t hthr
+      cases hord with
+      | inl h => exact False.elim (h.2 hsc)
+      | inr h =>
+        cases h with
+        | inl h => exact False.elim (h.2.2 hsc)
+        | inr h => exact h.1
+    have hfl := (applyAtomicLoadOrc11_flags hs).2 hao
+    exact noScMixed_listSet hm rfl
+      (Eq.trans hfl (list_any_false_get s.threads t th hm hth))
+  | @store t th th' l tid ao newBytes mem' extras' sg' hth hthr _ _ hord hs =>
+    have hao : ao = Trusted.MirAst.AtomicOrdering.seqCst := by
+      have hsc := hall e t hthr
+      cases hord with
+      | inl h => exact False.elim (h.2 hsc)
+      | inr h =>
+        cases h with
+        | inl h => exact False.elim (h.2.2 hsc)
+        | inr h => exact h.1
+    have hfl := (applyAtomicStoreOrc11_flags hs).2 hao
+    exact noScMixed_listSet hm rfl
+      (Eq.trans hfl (list_any_false_get s.threads t th hm hth))
+  | rmw hth hthr _ _ _ _ _ _ husc _ _ _ hs =>
+    have hao := husc.2 (hall e _ hthr)
+    have hfl := (applyAtomicRmwOrc11_flags hs).2 hao
+    exact noScMixed_listSet hm rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hm hth))
+
+/-- Any `ScOrc11EvStep` on a `FenceOnly` graph preserves `NoScMixed` (fences
+never set `scMixed`). -/
+theorem noScMixed_step_of_fenceOnly {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {e : EventId} {s s' : ConcurrentState}
+    (hf : FenceOnly g) (hm : NoScMixed s)
+    (hstep : ScOrc11EvStep g emb lay e s s') : NoScMixed s' := by
+  cases hstep with
+  | fence hth _ _ _ _ hs =>
+    have hfl := (applyFenceOrc11_flags hs).1
+    exact noScMixed_listSet hm rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hm hth))
+  | load _ hthr _ _ hread _ _ _ _ _ =>
+    cases hf e _ hthr with
+    | intro ev h =>
+      cases h with
+      | intro ord h =>
+        exact False.elim (not_isRead_of_isFence
+          (Exists.intro ev (And.intro h.1 (by rw [h.2]; rfl))) hread.1)
+  | store _ hthr hwl _ _ _ =>
+    cases hf e _ hthr with
+    | intro ev h =>
+      cases h with
+      | intro ord h =>
+        exact False.elim (not_isWrite_of_isFence
+          (Exists.intro ev (And.intro h.1 (by rw [h.2]; rfl)))
+          (isWrite_of_writeAt hwl))
+  | rmw _ hthr _ hu _ _ _ _ _ _ _ _ _ =>
+    cases hf e _ hthr with
+    | intro ev h =>
+      cases h with
+      | intro ord h =>
+        exact False.elim (not_isWrite_of_isFence
+          (Exists.intro ev (And.intro h.1 (by rw [h.2]; rfl)))
+          (isWrite_of_isRmw hu))
+
+/-- Any `ScOrc11EvStep` on a graph without `SeqCst` fences preserves
+`NoScFenced`. -/
+theorem noScFenced_step_of_scFenceFree {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {e : EventId} {s s' : ConcurrentState}
+    (hff : ScFenceFree g) (hf : NoScFenced s)
+    (hstep : ScOrc11EvStep g emb lay e s s') : NoScFenced s' := by
+  cases hstep with
+  | @fence t th th' ev ord ao sg' hth _ hfind hlbl hao hs =>
+    have hne : ao ≠ Trusted.MirAst.AtomicOrdering.seqCst := by
+      intro heq
+      subst heq
+      cases ord with
+      | nonAtomic => nomatch hao
+      | relaxed => nomatch hao
+      | acquire => nomatch hao
+      | release => nomatch hao
+      | acqRel => nomatch hao
+      | seqCst =>
+        exact hff e (And.intro
+          (Exists.intro _ (And.intro hfind (by rw [hlbl]; rfl)))
+          (Exists.intro _ (Exists.intro .seqCst
+            (And.intro hfind (And.intro (by rw [hlbl]; rfl) rfl)))))
+    have hfl := (applyFenceOrc11_flags hs).2 hne
+    exact noScFenced_listSet hf rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hf hth))
+  | load hth _ _ _ _ _ _ _ _ hs =>
+    have hfl := (applyAtomicLoadOrc11_flags hs).1
+    exact noScFenced_listSet hf rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hf hth))
+  | store hth _ _ _ _ hs =>
+    have hfl := (applyAtomicStoreOrc11_flags hs).1
+    exact noScFenced_listSet hf rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hf hth))
+  | rmw hth _ _ _ _ _ _ _ _ _ _ _ hs =>
+    have hfl := (applyAtomicRmwOrc11_flags hs).1
+    exact noScFenced_listSet hf rfl
+      (Eq.trans hfl (list_any_false_get s.threads _ _ hf hth))
+
+theorem noScMixed_run_of_allSeqCst {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} (hall : AllSeqCst g) :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      ScOrc11Run g emb lay s es s' → NoScMixed s → NoScMixed s'
+  | _, _, _, ScOrc11Run.nil, hm => hm
+  | _, _, _, ScOrc11Run.cons hs hr, hm =>
+    noScMixed_run_of_allSeqCst hall hr (noScMixed_step_of_allSeqCst hall hm hs)
+
+theorem noScMixed_run_of_fenceOnly {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} (hf : FenceOnly g) :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      ScOrc11Run g emb lay s es s' → NoScMixed s → NoScMixed s'
+  | _, _, _, ScOrc11Run.nil, hm => hm
+  | _, _, _, ScOrc11Run.cons hs hr, hm =>
+    noScMixed_run_of_fenceOnly hf hr (noScMixed_step_of_fenceOnly hf hm hs)
+
+theorem noScFenced_run_of_scFenceFree {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} (hff : ScFenceFree g) :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      ScOrc11Run g emb lay s es s' → NoScFenced s → NoScFenced s'
+  | _, _, _, ScOrc11Run.nil, hf => hf
+  | _, _, _, ScOrc11Run.cons hs hr, hf =>
+    noScFenced_run_of_scFenceFree hff hr
+      (noScFenced_step_of_scFenceFree hff hf hs)
+
+/-! ## 30. Complete `po ∪ rf ∪ g.sc` Schedules, `AllSeqCst`, and `FenceOnly`
+Instances -/
+
+private theorem sc_sched_exists_aux {g : ExecGraph}
+    (hirr : Rel.acyclic (Rel.union (Rel.union g.po g.rf) g.sc)) :
+    ∀ (n : Nat) (rem : List EventId) (done : EventId → Prop),
+      rem.length ≤ n →
+      (∀ e, InList e rem → ¬ done e) →
+      (∀ e p, InList e rem → g.po p e → done p ∨ InList p rem) →
+      (∀ e w, InList e rem → g.rf w e →
+        done w ∨ isInit g w ∨ InList w rem) →
+      (∀ e a, InList e rem → g.sc a e → done a ∨ InList a rem) →
+      (∀ e, InList e rem → ∃ t, ThreadOf g e t) →
+      ∃ es, ScSchedOk g done es ∧ ∀ e, InList e rem → ExtendAll done es e
+  | _, [], _, _, _, _, _, _, _ =>
+    Exists.intro [] (And.intro True.intro (fun _ h => False.elim h))
+  | 0, _ :: _, _, hlen, _, _, _, _, _ =>
+    absurd hlen (Nat.not_succ_le_zero _)
+  | n + 1, x :: xs, done, hlen, hnd, hpo, hrf, hsc, hthr =>
+    match exists_minimal
+        (T := Rel.tc (Rel.union (Rel.union g.po g.rf) g.sc)) hirr
+        (fun _ _ _ => tc_trans) xs x with
+    | Exists.intro m hm =>
+      have hen : ScEnabled g done m :=
+        { isThread := hthr m hm.1
+          fresh := hnd m hm.1
+          poDone := fun p hp =>
+            match hpo m p hm.1 hp with
+            | Or.inl h => h
+            | Or.inr h =>
+              False.elim (hm.2 p h (Rel.tc.single (Or.inl (Or.inl hp))))
+          rfDone := fun w hw =>
+            match hrf m w hm.1 hw with
+            | Or.inl h => Or.inl h
+            | Or.inr (Or.inl h) => Or.inr h
+            | Or.inr (Or.inr h) =>
+              False.elim (hm.2 w h (Rel.tc.single (Or.inl (Or.inr hw))))
+          scDone := fun a ha =>
+            match hsc m a hm.1 ha with
+            | Or.inl h => h
+            | Or.inr h =>
+              False.elim (hm.2 a h (Rel.tc.single (Or.inr ha))) }
+      have hlen' : (removeId m (x :: xs)).length ≤ n :=
+        Nat.le_of_lt_succ
+          (Nat.lt_of_lt_of_le (removeId_length_lt m _ hm.1) hlen)
+      match sc_sched_exists_aux hirr n (removeId m (x :: xs)) (Extend done m)
+          hlen'
+          (fun e he hd =>
+            have h2 := inList_of_removeId _ he
+            match hd with
+            | Or.inl h => hnd e h2.1 h
+            | Or.inr h => h2.2 h)
+          (fun e p he hp =>
+            have h2 := inList_of_removeId _ he
+            match hpo e p h2.1 hp with
+            | Or.inl h => Or.inl (Or.inl h)
+            | Or.inr h =>
+              match Nat.decEq p m with
+              | isTrue heq => Or.inl (Or.inr heq)
+              | isFalse hne => Or.inr (inList_removeId hne _ h))
+          (fun e w he hw =>
+            have h2 := inList_of_removeId _ he
+            match hrf e w h2.1 hw with
+            | Or.inl h => Or.inl (Or.inl h)
+            | Or.inr (Or.inl h) => Or.inr (Or.inl h)
+            | Or.inr (Or.inr h) =>
+              match Nat.decEq w m with
+              | isTrue heq => Or.inl (Or.inr heq)
+              | isFalse hne => Or.inr (Or.inr (inList_removeId hne _ h)))
+          (fun e a he ha =>
+            have h2 := inList_of_removeId _ he
+            match hsc e a h2.1 ha with
+            | Or.inl h => Or.inl (Or.inl h)
+            | Or.inr h =>
+              match Nat.decEq a m with
+              | isTrue heq => Or.inl (Or.inr heq)
+              | isFalse hne => Or.inr (inList_removeId hne _ h))
+          (fun e he => hthr e (inList_of_removeId _ he).1)
+      with
+      | Exists.intro es hes =>
+        Exists.intro (m :: es) (And.intro (And.intro hen hes.1)
+          (fun e he =>
+            match Nat.decEq e m with
+            | isTrue heq =>
+              extendAll_of_done es (Extend done m) e (Or.inr heq)
+            | isFalse hne => hes.2 e (inList_removeId hne _ he)))
+
+/-- **Existence of a complete `po ∪ rf ∪ g.sc` schedule.** Whenever
+`po ∪ rf ∪ g.sc` is acyclic, every `Rc11Consistent` graph admits a valid
+`ScSchedOk` schedule executing every thread event. -/
+theorem sc_complete_schedule_exists {g : ExecGraph}
+    (hcons : Rc11Consistent g)
+    (hacyc : Rel.acyclic (Rel.union (Rel.union g.po g.rf) g.sc))
+    (done0 : EventId → Prop) (hd0 : ∀ e, done0 e → isInit g e) :
+    ∃ es, ScSchedOk g done0 es ∧
+      ∀ e t, ThreadOf g e t → ExtendAll done0 es e :=
+  match exists_filtered_ids (fun e => ∃ t, ThreadOf g e t) g.events with
+  | Exists.intro rem hrem =>
+    match sc_sched_exists_aux hacyc rem.length rem done0 (Nat.le_refl _)
+        (fun e he hd =>
+          match hrem.1 e he with
+          | Exists.intro _ hthr =>
+            not_isInit_of_threadOf hcons.wf hthr (hd0 e hd))
+        (fun e p _ hp =>
+          match hcons.wf.poInEvents p e hp with
+          | Exists.intro ev1 (Exists.intro _ (Exists.intro t h)) =>
+            Or.inr (hrem.2 p ev1 h.1 (Exists.intro t
+              (Exists.intro ev1 (And.intro h.1 h.2.2.1)))))
+        (fun _ w _ hw =>
+          match isWrite_of_rf hcons.wf hw with
+          | Exists.intro evW h =>
+            match init_or_threadOf_of_find hcons.wf h.1 with
+            | Or.inl hi => Or.inr (Or.inl hi)
+            | Or.inr (Exists.intro t ht) =>
+              Or.inr (Or.inr (hrem.2 w evW h.1 (Exists.intro t ht))))
+        (fun e a _ ha =>
+          match (hcons.wf.scValid a e ha).1 with
+          | Exists.intro evA (Exists.intro _ hA) =>
+            match init_or_threadOf_of_find hcons.wf hA.1 with
+            | Or.inl hi =>
+              False.elim (not_isInit_of_isSeqCst (hcons.wf.scValid a e ha).1 hi)
+            | Or.inr (Exists.intro t ht) =>
+              Or.inr (hrem.2 a evA hA.1 (Exists.intro t ht)))
+        hrem.1 with
+    | Exists.intro es hes =>
+      Exists.intro es (And.intro hes.1 (fun e t hthr =>
+        match hthr with
+        | Exists.intro ev hf =>
+          hes.2 e (hrem.2 e ev hf.1 (Exists.intro t hthr))))
+
+private theorem sc_edge_of_allSeqCst {g : ExecGraph}
+    (hcons : Rc11Consistent g) (hall : AllSeqCst g) {a b : EventId}
+    (hr : Rel.union (Rel.union g.po g.rf) g.sc a b) (hna : ¬ isInit g a) :
+    g.sc a b := by
+  cases hr with
+  | inl h =>
+    cases h with
+    | inl hpo =>
+      cases hcons.wf.poInEvents a b hpo with
+      | intro ev1 h1 =>
+        cases h1 with
+        | intro ev2 h1 =>
+          cases h1 with
+          | intro t h1 =>
+            have hsa := hall a t (Exists.intro ev1 (And.intro h1.1 h1.2.2.1))
+            have hsb := hall b t (Exists.intro ev2 (And.intro h1.2.1 h1.2.2.2))
+            exact hcons.scConsistent.2 a b (psc_of_sc_po hsa hsb hpo)
+    | inr hrf =>
+      cases hcons.wf.rfValid a b hrf with
+      | intro evW h1 =>
+        cases h1 with
+        | intro evR h1 =>
+          cases h1 with
+          | intro l h1 =>
+            cases h1 with
+            | intro _ h1 =>
+              have hwa : isWrite g a :=
+                Exists.intro evW (And.intro h1.1 h1.2.2.1)
+              have hrb : isRead g b :=
+                Exists.intro evR (And.intro h1.2.1 h1.2.2.2.1)
+              have hsa : isSeqCst g a := by
+                cases init_or_threadOf_of_find hcons.wf h1.1 with
+                | inl hi => exact False.elim (hna hi)
+                | inr ht =>
+                  cases ht with
+                  | intro t ht => exact hall a t ht
+              have hsb : isSeqCst g b := by
+                cases init_or_threadOf_of_find hcons.wf h1.2.1 with
+                | inl hi => exact False.elim (not_isInit_of_isRead hrb hi)
+                | inr ht =>
+                  cases ht with
+                  | intro t ht => exact hall b t ht
+              have hrelA : isRelease g a := by
+                cases hsa with
+                | intro ev h2 =>
+                  cases h2 with
+                  | intro ord h2 =>
+                    cases ord with
+                    | seqCst =>
+                      exact Exists.intro ev (Exists.intro .seqCst
+                        (And.intro h2.1 (And.intro h2.2.1 rfl)))
+                    | nonAtomic | relaxed | acquire | release | acqRel =>
+                      exact nomatch h2.2.2
+              have hatA : isAtomic g a := by
+                cases hsa with
+                | intro ev h2 =>
+                  cases h2 with
+                  | intro ord h2 =>
+                    cases ord with
+                    | seqCst =>
+                      exact Exists.intro ev (Exists.intro .seqCst
+                        (And.intro h2.1 (And.intro h2.2.1 rfl)))
+                    | nonAtomic | relaxed | acquire | release | acqRel =>
+                      exact nomatch h2.2.2
+              have hacqB : isAcquire g b := by
+                cases hsb with
+                | intro ev h2 =>
+                  cases h2 with
+                  | intro ord h2 =>
+                    cases ord with
+                    | seqCst =>
+                      exact Exists.intro ev (Exists.intro .seqCst
+                        (And.intro h2.1 (And.intro h2.2.1 rfl)))
+                    | nonAtomic | relaxed | acquire | release | acqRel =>
+                      exact nomatch h2.2.2
+              have hatB : isAtomic g b := by
+                cases hsb with
+                | intro ev h2 =>
+                  cases h2 with
+                  | intro ord h2 =>
+                    cases ord with
+                    | seqCst =>
+                      exact Exists.intro ev (Exists.intro .seqCst
+                        (And.intro h2.1 (And.intro h2.2.1 rfl)))
+                    | nonAtomic | relaxed | acquire | release | acqRel =>
+                      exact nomatch h2.2.2
+              have hsw : swAtomic g a b :=
+                Exists.intro a (Exists.intro a (Exists.intro b
+                  (And.intro
+                    (And.intro hrelA (Or.inl (And.intro (And.intro hwa hatA) rfl)))
+                    (And.intro (And.intro (And.intro hwa hatA) (Or.inl rfl))
+                      (And.intro hrf
+                        (And.intro hacqB
+                          (Or.inl (And.intro (And.intro hrb hatB) rfl))))))))
+              have hhb : hb g a b := Rel.tc.single (Or.inr (Or.inl hsw))
+              exact hcons.scConsistent.2 a b
+                (psc_of_sc_hbLoc hsa hsb hhb (sameLoc_of_rf hcons.wf hrf))
+  | inr hsc => exact hsc
+
+private theorem not_isInit_target_po_rf_sc {g : ExecGraph}
+    (hwf : WellFormedExec g) {a b : EventId}
+    (hr : Rel.union (Rel.union g.po g.rf) g.sc a b) : ¬ isInit g b := by
+  cases hr with
+  | inl h =>
+    cases h with
+    | inl hpo =>
+      cases hwf.poInEvents a b hpo with
+      | intro _ h1 =>
+        cases h1 with
+        | intro ev2 h1 =>
+          cases h1 with
+          | intro t h1 =>
+            exact not_isInit_of_threadOf hwf
+              (Exists.intro ev2 (And.intro h1.2.1 h1.2.2.2))
+    | inr hrf =>
+      cases hwf.rfValid a b hrf with
+      | intro _ h1 =>
+        cases h1 with
+        | intro evR h1 =>
+          cases h1 with
+          | intro _ h1 =>
+            cases h1 with
+            | intro _ h1 =>
+              exact not_isInit_of_isRead
+                (Exists.intro evR (And.intro h1.2.1 h1.2.2.2.1))
+  | inr hsc => exact not_isInit_of_isSeqCst (hwf.scValid a b hsc).2
+
+private theorem not_isInit_target_tc {g : ExecGraph}
+    (hwf : WellFormedExec g) :
+    ∀ {a b : EventId},
+      Rel.tc (Rel.union (Rel.union g.po g.rf) g.sc) a b → ¬ isInit g b
+  | _, _, Rel.tc.single hr => not_isInit_target_po_rf_sc hwf hr
+  | _, _, Rel.tc.step _ hrest => not_isInit_target_tc hwf hrest
+
+private theorem sc_of_tc_allSeqCst {g : ExecGraph}
+    (hcons : Rc11Consistent g) (hall : AllSeqCst g) :
+    ∀ {a b : EventId},
+      Rel.tc (Rel.union (Rel.union g.po g.rf) g.sc) a b →
+      ¬ isInit g a → g.sc a b
+  | _, _, Rel.tc.single hr, hna => sc_edge_of_allSeqCst hcons hall hr hna
+  | a, b, Rel.tc.step hr hrest, hna =>
+    have ham : g.sc a _ := sc_edge_of_allSeqCst hcons hall hr hna
+    have hmb : g.sc _ b :=
+      sc_of_tc_allSeqCst hcons hall hrest
+        (not_isInit_of_isSeqCst (hcons.wf.scValid _ _ ham).2)
+    hcons.wf.scTrans _ _ _ ham hmb
+
+/-- **On every `AllSeqCst` `Rc11Consistent` graph, `po ∪ rf ∪ g.sc` is
+acyclic** (constructively, with zero extra acyclicity assumption). -/
+theorem po_rf_sc_acyclic_of_allSeqCst {g : ExecGraph}
+    (hcons : Rc11Consistent g) (hall : AllSeqCst g) :
+    Rel.acyclic (Rel.union (Rel.union g.po g.rf) g.sc) :=
+  fun a hcyc =>
+    hcons.wf.scIrrefl a
+      (sc_of_tc_allSeqCst hcons hall hcyc
+        (not_isInit_target_tc hcons.wf hcyc))
+
+private theorem po_or_sc_of_tc_fenceOnly {g : ExecGraph}
+    (hcons : Rc11Consistent g) (hf : FenceOnly g) :
+    ∀ {a b : EventId},
+      Rel.tc (Rel.union (Rel.union g.po g.rf) g.sc) a b →
+      g.po a b ∨ ∃ x y, Rel.rc g.po a x ∧ g.sc x y ∧ Rel.rc g.po y b
+  | a, b, Rel.tc.single hr => by
+    cases hr with
+    | inl h =>
+      cases h with
+      | inl hpo => exact Or.inl hpo
+      | inr hrf =>
+        cases hcons.wf.rfValid a b hrf with
+        | intro _ h1 =>
+          cases h1 with
+          | intro evR h1 =>
+            cases h1 with
+            | intro _ h1 =>
+              cases h1 with
+              | intro _ h1 =>
+                have hrR : isRead g b :=
+                  Exists.intro evR (And.intro h1.2.1 h1.2.2.2.1)
+                cases init_or_threadOf_of_find hcons.wf h1.2.1 with
+                | inl hi => exact False.elim (not_isInit_of_isRead hrR hi)
+                | inr ht =>
+                  cases ht with
+                  | intro t ht =>
+                    cases hf b t ht with
+                    | intro evF hF =>
+                      cases hF with
+                      | intro ord hF =>
+                        exact False.elim (not_isRead_of_isFence
+                          (Exists.intro evF (And.intro hF.1
+                            (by rw [hF.2]; rfl))) hrR)
+    | inr hsc =>
+      exact Or.inr (Exists.intro a (Exists.intro b
+        (And.intro (Or.inl rfl) (And.intro hsc (Or.inl rfl)))))
+  | a, b, Rel.tc.step hr hrest => by
+    have ih := po_or_sc_of_tc_fenceOnly hcons hf hrest
+    cases hr with
+    | inl h =>
+      cases h with
+      | inl hpo =>
+        cases ih with
+        | inl hpo2 => exact Or.inl (hcons.wf.poTrans _ _ _ hpo hpo2)
+        | inr hsc2 =>
+          cases hsc2 with
+          | intro x hx =>
+            cases hx with
+            | intro y hxy =>
+              have hax : Rel.rc g.po a x := by
+                cases hxy.1 with
+                | inl heq => subst heq; exact Or.inr hpo
+                | inr hp => exact Or.inr (hcons.wf.poTrans _ _ _ hpo hp)
+              exact Or.inr (Exists.intro x (Exists.intro y
+                (And.intro hax hxy.2)))
+      | inr hrf =>
+        cases hcons.wf.rfValid a _ hrf with
+        | intro _ h1 =>
+          cases h1 with
+          | intro evR h1 =>
+            cases h1 with
+            | intro _ h1 =>
+              cases h1 with
+              | intro _ h1 =>
+                have hrR : isRead g _ :=
+                  Exists.intro evR (And.intro h1.2.1 h1.2.2.2.1)
+                cases init_or_threadOf_of_find hcons.wf h1.2.1 with
+                | inl hi => exact False.elim (not_isInit_of_isRead hrR hi)
+                | inr ht =>
+                  cases ht with
+                  | intro t ht =>
+                    cases hf _ t ht with
+                    | intro evF hF =>
+                      cases hF with
+                      | intro ord hF =>
+                        exact False.elim (not_isRead_of_isFence
+                          (Exists.intro evF (And.intro hF.1
+                            (by rw [hF.2]; rfl))) hrR)
+    | inr hsc =>
+      cases ih with
+      | inl hpo2 =>
+        exact Or.inr (Exists.intro a (Exists.intro _
+          (And.intro (Or.inl rfl) (And.intro hsc (Or.inr hpo2)))))
+      | inr hsc2 =>
+        cases hsc2 with
+        | intro x hx =>
+          cases hx with
+          | intro y hxy =>
+            have hay : g.sc a y := by
+              cases hxy.1 with
+              | inl heq =>
+                subst heq
+                exact hcons.wf.scTrans _ _ _ hsc hxy.2.1
+              | inr hpo =>
+                have hmx : g.sc _ x :=
+                  hcons.scConsistent.2 _ x
+                    (psc_of_sc_po (hcons.wf.scValid _ _ hsc).2
+                      (hcons.wf.scValid _ _ hxy.2.1).1 hpo)
+                exact hcons.wf.scTrans _ _ _ hsc
+                  (hcons.wf.scTrans _ _ _ hmx hxy.2.1)
+            exact Or.inr (Exists.intro a (Exists.intro y
+              (And.intro (Or.inl rfl) (And.intro hay hxy.2.2))))
+
+/-- **On every `FenceOnly` `Rc11Consistent` graph (including `SeqCst` fences),
+`po ∪ rf ∪ g.sc` is acyclic.** -/
+theorem po_rf_sc_acyclic_of_fenceOnly {g : ExecGraph}
+    (hcons : Rc11Consistent g) (hf : FenceOnly g) :
+    Rel.acyclic (Rel.union (Rel.union g.po g.rf) g.sc) := by
+  intro a hcyc
+  cases po_or_sc_of_tc_fenceOnly hcons hf hcyc with
+  | inl hpo => exact hcons.wf.poIrrefl a hpo
+  | inr hsc =>
+    cases hsc with
+    | intro x hx =>
+      cases hx with
+      | intro y hxy =>
+        have hyx : Rel.rc g.po y x := by
+          cases hxy.2.2 with
+          | inl heq => subst heq; exact hxy.1
+          | inr hya =>
+            cases hxy.1 with
+            | inl heq => subst heq; exact Or.inr hya
+            | inr hax => exact Or.inr (hcons.wf.poTrans _ _ _ hya hax)
+        cases hyx with
+        | inl heq => subst heq; exact hcons.wf.scIrrefl _ hxy.2.1
+        | inr hpo =>
+          have hsc2 : g.sc y x :=
+            hcons.scConsistent.2 y x
+              (psc_of_sc_po (hcons.wf.scValid x y hxy.2.1).2
+                (hcons.wf.scValid x y hxy.2.1).1 hpo)
+          exact hcons.wf.scIrrefl x (hcons.wf.scTrans x y x hxy.2.1 hsc2)
+
+/-- **Complete-run trace inclusion for `Rc11Consistent` + `OpSc2Admissible`
+graphs** whose `po ∪ rf ∪ g.sc` is acyclic (conditional on `ScMemLayerInv`).
+-/
+theorem rc11_consistent_complete_run_admitted {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout}
+    {I : (EventId → Prop) → ConcurrentState → Prop}
+    {done0 : EventId → Prop} {s0 : ConcurrentState}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hacyc : Rel.acyclic (Rel.union (Rel.union g.po g.rf) g.sc))
+    (hI : ScMemLayerInv g emb lay I)
+    (hsim0 : ScSimRel g emb lay done0 s0) (hI0 : I done0 s0)
+    (hpo0 : PoClosed g done0) (hrc0 : RfClosed g done0)
+    (hsc0 : ScClosed g done0) (hd0 : ∀ e, done0 e → isInit g e) :
+    ∃ es s', ScOrc11Run g emb lay s0 es s' ∧
+      ScSimRel g emb lay (ExtendAll done0 es) s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll done0 es e :=
+  match sc_complete_schedule_exists hcons hacyc done0 hd0 with
+  | Exists.intro es hes =>
+    match rc11_consistent_admitted_by_conc hcons hadm hI hsim0 hI0 hpo0 hrc0
+        hsc0 es hes.1 with
+    | Exists.intro s' h =>
+      Exists.intro es (Exists.intro s' (And.intro h.1 (And.intro h.2 hes.2)))
+
+/-- **Complete-run trace inclusion for pure-`SeqCst` (`AllSeqCst`)
+`Rc11Consistent` graphs** (conditional on `ScMemLayerInv`): `OpSc2Admissible`
+and `po ∪ rf ∪ g.sc` acyclicity are discharged automatically, and `NoScMixed`
+is preserved so `scGate` never faults. -/
+theorem rc11_allSeqCst_complete_run_admitted {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout}
+    {I : (EventId → Prop) → ConcurrentState → Prop}
+    {done0 : EventId → Prop} {s0 : ConcurrentState}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hall : AllSeqCst g)
+    (hI : ScMemLayerInv g emb lay I)
+    (hsim0 : ScSimRel g emb lay done0 s0) (hI0 : I done0 s0)
+    (hm0 : NoScMixed s0)
+    (hpo0 : PoClosed g done0) (hrc0 : RfClosed g done0)
+    (hsc0 : ScClosed g done0) (hd0 : ∀ e, done0 e → isInit g e) :
+    ∃ es s', ScOrc11Run g emb lay s0 es s' ∧
+      ScSimRel g emb lay (ExtendAll done0 es) s' ∧
+      NoScMixed s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll done0 es e :=
+  match rc11_consistent_complete_run_admitted hcons
+      (opSc2Admissible_of_allSeqCst hcons.wf hff hall)
+      (po_rf_sc_acyclic_of_allSeqCst hcons hall)
+      hI hsim0 hI0 hpo0 hrc0 hsc0 hd0 with
+  | Exists.intro es (Exists.intro s' h) =>
+    Exists.intro es (Exists.intro s'
+      (And.intro h.1 (And.intro h.2.1
+        (And.intro (noScMixed_run_of_allSeqCst hall h.1 hm0) h.2.2))))
+
+theorem threadSlots_scStep {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {e : EventId} {s s' : ConcurrentState}
+    (hstep : ScOrc11EvStep g emb lay e s s') (hs : ThreadSlots g s) :
+    ThreadSlots g s' := by
+  intro e' t' ht'
+  cases hs e' t' ht' with
+  | intro th0 h0 =>
+    cases hstep <;> exact listGet?_listSet_some _ _ _ _ _ h0
+
+theorem scMemLayerInv_fenceOnly {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} (hf : FenceOnly g) :
+    ScMemLayerInv g emb lay (fun _ s => ThreadSlots g s) :=
+  { ready := fun _ _ e _ hi _ _ _ hen =>
+      match hen.isThread with
+      | Exists.intro t hthr =>
+        match hi e t hthr, hf e t hthr with
+        | Exists.intro _ hth, Exists.intro _ (Exists.intro _ h) =>
+          LayerReady.fence hth hthr h.1 h.2
+    step := fun _ _ _ _ _ hi _ _ _ _ hstep => threadSlots_scStep hstep hi }
+
+/-- **Unconditional complete-run trace inclusion for `FenceOnly` graphs with
+`SeqCst` fences.** Removes `SeqCstFree` from
+`orc11_fenceOnly_complete_run_admitted`: from every `initConcStateCore` state
+with a frame stack per thread, some `ScOrc11Run` executes every thread event
+of `g` (including `SeqCst` fences), maintains `ScSimRel`, and keeps
+`NoScMixed`. -/
+theorem rc11_fenceOnly_complete_run_admitted {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hf : FenceOnly g)
+    (hinit : Trusted.Concurrency.initConcStateCore cm frames = .ok s0)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length) :
+    ∃ es s', ScOrc11Run g emb lay s0 es s' ∧
+      ScSimRel g emb lay (ExtendAll (fun _ => False) es) s' ∧
+      NoScMixed s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (fun _ => False) es e :=
+  match rc11_consistent_complete_run_admitted hcons
+      (opSc2Admissible_of_fenceOnly hcons.wf hff hf)
+      (po_rf_sc_acyclic_of_fenceOnly hcons hf)
+      (scMemLayerInv_fenceOnly hf) (scSimRel_init hinit)
+      (threadSlots_init hinit hT) (poClosed_empty g) (rfClosed_empty g)
+      (scClosed_empty g) (fun _ h => False.elim h) with
+  | Exists.intro es (Exists.intro s' h) =>
+    Exists.intro es (Exists.intro s'
+      (And.intro h.1 (And.intro h.2.1
+        (And.intro (noScMixed_run_of_fenceOnly hf h.1 (noScMixed_init hinit))
+          h.2.2))))
 
 end Anneal.MirCorrespondence.ConcRc11Sim
