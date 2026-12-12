@@ -192,3 +192,6 @@ fn rejects_malformed_json_and_unprobed_source_lock_invariants() {
         expect_policy(&lock, needle);
     }
 }
+
+#[path = "source_lock/schema_and_path_boundaries.rs"]
+mod schema_and_path_boundaries;
