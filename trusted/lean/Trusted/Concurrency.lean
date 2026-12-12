@@ -1984,7 +1984,9 @@ noncomputable def evalFutexWakeV2 (p : Program) (tid : ThreadId) (body : Body)
     StepResult ConcurrentState TerminalOut :=
   let slot0 := getFutexSlot s.futexTable addr
   let slotRel : FutexSlot :=
-    { slot0 with moView := th.moCur, hbClock := th.hbClocks.hbCur }
+    { slot0 with
+      moView := moViewJoin slot0.moView th.moCur
+      hbClock := th.hbClocks.hbCur }
   match slotRel.waiters with
   | [] =>
     finishAtomicConcStepV2 tid body frame
@@ -2011,10 +2013,13 @@ noncomputable def evalFutexWakeV2 (p : Program) (tid : ThreadId) (body : Body)
 `.active` thread `tid`.
 
 `futex_wait(futex, expected, timeout)` takes an `.atomicSelect` action that
-picks the message its `Relaxed` load of the futex word reads. If the loaded
-value differs from `expected` the call returns `false` at once; otherwise the
-thread blocks (`blockFutexWaitV2`). The load is always `Relaxed`, so neither
-outcome acquires the views of the store it read. The timeout value is not
+picks the message its `Relaxed` load of the futex word reads. Under the
+per-futex bucket lock (`hb->lock`), the load observes at least the
+modification-order frontier `slot.moView(addr)` published by prior
+`futex_wake` calls on `addr`, preventing stale-read lost wakes while
+transferring zero `hbClock` and zero views of any other location. If the
+loaded value differs from `expected` the call returns `false` at once;
+otherwise the thread blocks (`blockFutexWaitV2`). The timeout value is not
 interpreted: a timeout is indistinguishable from the spurious wakeup that
 `tryConcStepV2` enables for every `.waiting` thread.
 
@@ -2047,10 +2052,17 @@ noncomputable def evalOsSyncConcV2 (p : Program) (tid : ThreadId)
         | .ok (), none, _ => some (.fault .undefined)
         | .ok (), _, none => some (.fault .unsupported)
         | .ok (), some aid, some lay =>
+          let addr : AllocAddr := (aid, ptr.offsetBytes.toNat)
+          let slot := getFutexSlot s1.futexTable addr
+          let thWaitView : ConcThreadState :=
+            { th with
+              moCur := moViewSet th.moCur addr
+                (DenseTime.max (moViewGet th.moCur addr)
+                  (moViewGet slot.moView addr)) }
           match act with
           | .atomicSelect msgIdx _ _ _ =>
             match applyAtomicLoadGated tid .relaxed aid
-                ptr.offsetBytes.toNat lay.size msgIdx s1 th with
+                ptr.offsetBytes.toNat lay.size msgIdx s1 thWaitView with
             | none => none
             | some (.error k) => some (.fault k)
             | some (.ok (bs, ex2, th', sGlobalSc')) =>
