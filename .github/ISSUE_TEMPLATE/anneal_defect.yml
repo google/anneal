@@ -8,22 +8,29 @@
 
 name: Anneal verifier defect
 description: >-
-  Report a confirmed non-security, non-embargoed Anneal defect with an executed
-  minimal reproducer.
+  Report an alpha soundness bug, false proof, correspondence hole, capture bug,
+  or verifier crash with a minimal reproducer.
 title: "[anneal][defect]: "
 body:
   - type: markdown
     attributes:
       value: |
-        **STOP — Security & Upstream Embargo Split:**
-        - **Anneal security vulnerability, sandbox containment/escape, or
-          unvetted soundness, audit-bypass, or correspondence hole:** report
+        **Security vs. Alpha Soundness Split (see
+        https://github.com/google/anneal/blob/main/SECURITY.md):**
+        - **Alpha verifier soundness bugs, false proofs, or MIR correspondence
+          holes:** During the public alpha, Anneal has not yet completed an
+          independent TCB audit. **Public GitHub issues using this form are
+          explicitly welcomed and encouraged** for fast feedback and community
+          red-teaming! (If you prefer private disclosure, you may still report
+          via https://g.co/vulnz.)
+        - **Host-security vulnerabilities (`cargo-anneal` sandbox escapes,
+          arbitrary code execution / RCE, or supply-chain attacks):** Report
           privately at https://g.co/vulnz (see
           https://github.com/google/anneal/security/policy); if unsure whether
-          an Anneal defect is embargoed or security-relevant, report privately
-          first. Do **not** open a public GitHub issue with an unvetted
-          proof-acceptance or verification-bypass exploit (note that `.olean`
-          cache-root integrity is operator-managed per `THREAT_MODEL.md`).
+          a bug affects host or sandbox security, report privately first. Do
+          **not** post a public sandbox-escape or RCE exploit (note that
+          `.olean` cache-root integrity is operator-managed per
+          `THREAT_MODEL.md`).
         - **Upstream `rustc` or LLVM compiler bug (reproducible without
           Anneal):** report unvetted soundness (miscompilation) or
           security-relevant unfixed compiler bugs privately to
@@ -47,14 +54,13 @@ body:
     attributes:
       label: Defect class
       description: >-
-        Select the confirmed non-embargoed Anneal defect class (route all
-        security, sandbox-containment, and unvetted soundness, audit-bypass, or
-        correspondence holes privately to https://g.co/vulnz first; if unsure,
-        report privately first).
+        Select the defect class. Public reports of alpha soundness bugs and
+        false proofs are encouraged; route `cargo-anneal` sandbox escapes, RCE,
+        and host-security vulnerabilities privately to https://g.co/vulnz.
       options:
-        - "Soundness or correspondence hole (maintainer-vetted for public tracking)"
+        - "Alpha soundness bug, false proof, or correspondence hole"
         - "Capture or MIR translation bug"
-        - "Non-security receipt or taint reporting bug"
+        - "Receipt or taint reporting bug"
         - "Operational crash, ICE, or false refusal"
         - "Bundled skill misguidance"
     validations:
@@ -75,11 +81,10 @@ body:
       description: >-
         Include minimal synthetic Rust (<= 50 LOC where feasible), `Spec.lean`,
         `request.json`, and proof sources referenced by `request.json` (such as
-        `Proof.lean`, required for maintainer-vetted soundness/correspondence
-        and receipt/taint reports). For bundled skill misguidance without a
-        Rust/Lean reproducer, cite the exact `cargo anneal skill <topic>`
-        section and mismatch. Strip proprietary code, secrets, and internal
-        identifiers.
+        `Proof.lean`, required for soundness/correspondence and receipt/taint
+        reports). For bundled skill misguidance without a Rust/Lean reproducer,
+        cite the exact `cargo anneal skill <topic>` section and mismatch. Strip
+        proprietary code, secrets, and internal identifiers.
       placeholder: |
         ```rust
         // lib.rs
@@ -101,7 +106,7 @@ body:
     attributes:
       label: Exact commands, exit codes, and executed output
       description: >-
-        For maintainer-vetted soundness or correspondence holes, include both
+        For soundness bugs, false proofs, or correspondence holes, include both
         (i) executed Miri (`cargo +nightly miri test` or `cargo +nightly miri
         run`) or a Rust Reference refutation on a `Spec.lean`-admitted input
         (nightly `-Z ub-checks=yes` is supplementary only), and (ii) a fresh
@@ -164,13 +169,13 @@ body:
             v3 and not a user-crate or `Spec.lean` bug.
           required: true
         - label: >-
-            This is neither an Anneal security/sandbox vulnerability nor an
-            unvetted Anneal soundness, audit-bypass, or correspondence hole
-            (route privately to https://g.co/vulnz; if unsure, report privately
-            first), nor an upstream `rustc`, LLVM, or Lean 4 bug (route
-            unvetted soundness or security-relevant compiler/kernel bugs
-            privately to Rust, LLVM, or Lean 4 security; file only vetted
-            non-soundness, non-security bugs on those upstream trackers).
+            This is neither a `cargo-anneal` host-security vulnerability
+            (sandbox escape, RCE, or supply-chain attack — route privately to
+            https://g.co/vulnz; if unsure, report privately first), nor an
+            upstream `rustc`, LLVM, or Lean 4 bug (route unvetted soundness or
+            security-relevant compiler/kernel bugs privately to Rust, LLVM, or
+            Lean 4 security; file only vetted non-soundness, non-security bugs
+            on those upstream trackers).
           required: true
         - label: >-
             The report and reproducer contain no proprietary code, credentials,
