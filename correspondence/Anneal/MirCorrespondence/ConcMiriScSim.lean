@@ -21,8 +21,6 @@ namespace Anneal.MirCorrespondence.ConcMiriScSim
 open Trusted.MirAst
 open Trusted.MirSemantics
 open Trusted.Concurrency
-open Anneal.MirCorrespondence.ConcRc11Sim
-  (EntriesSat entriesSat_mono moViewGet_sat moViewSet_sat moViewJoin_sat)
 
 /-!
 # Miri SC Simulation: Top-Message Steps, SC Runs, and Data Races
@@ -589,12 +587,12 @@ theorem sc_append_updates_top_and_flat_bytes {aid : AllocId} {off sz : Nat}
 
 /-- Every entry of `v` is at or below the frontier `front` of its address. -/
 abbrev ViewBounded (front : AllocAddr → DenseTime) (v : MoView) : Prop :=
-  EntriesSat (fun k t => DenseTime.le t (front k) = true) v
+  Anneal.MirCorrespondence.ConcRc11Sim.EntriesSat (fun k t => DenseTime.le t (front k) = true) v
 
 theorem viewBounded_get {front : AllocAddr → DenseTime} {v : MoView}
     (h : ViewBounded front v) (x : AllocAddr) :
     DenseTime.le (moViewGet v x) (front x) = true := by
-  cases moViewGet_sat v x h with
+  cases Anneal.MirCorrespondence.ConcRc11Sim.moViewGet_sat v x h with
   | inl h0 => rw [h0]; exact dt_bot_le _
   | inr hq => exact hq
 
@@ -602,17 +600,17 @@ theorem viewBounded_set {front : AllocAddr → DenseTime} {v : MoView}
     {a : AllocAddr} {t : DenseTime} (hv : ViewBounded front v)
     (ht : DenseTime.le t (front a) = true) :
     ViewBounded front (moViewSet v a t) :=
-  moViewSet_sat v a t hv ht
+  Anneal.MirCorrespondence.ConcRc11Sim.moViewSet_sat v a t hv ht
 
 theorem viewBounded_join {front : AllocAddr → DenseTime} {v1 v2 : MoView}
     (h1 : ViewBounded front v1) (h2 : ViewBounded front v2) :
     ViewBounded front (moViewJoin v1 v2) :=
-  moViewJoin_sat v1 v2 h1 h2
+  Anneal.MirCorrespondence.ConcRc11Sim.moViewJoin_sat v1 v2 h1 h2
 
 theorem viewBounded_mono {front front' : AllocAddr → DenseTime}
     (hmono : ∀ k, DenseTime.le (front k) (front' k) = true) {v : MoView}
     (h : ViewBounded front v) : ViewBounded front' v :=
-  entriesSat_mono (fun k _ ht => dt_le_trans ht (hmono k)) v h
+  Anneal.MirCorrespondence.ConcRc11Sim.entriesSat_mono (fun k _ ht => dt_le_trans ht (hmono k)) v h
 
 /-- SC frontier bounds: the global `Op-SC2'` view `g` and all six
 per-thread modification-order views of `th` are bounded by `front`, the
@@ -809,12 +807,21 @@ theorem sc_store_preserves_sc_bounds (ord : AtomicOrdering)
   have h : ScFrontier front' g th := scFrontier_mono hmono hfr
   have hg : ViewBounded front' (moViewSet g (aid, off) toTs) :=
     viewBounded_set h.sGlobalSc hnew
-  cases ord
-  case seqCst =>
+  cases ord with
+  | seqCst =>
     exact ⟨viewBounded_set h.moCur hnew, h.moAcq, h.moRel, hg,
       viewBounded_set (viewBounded_join h.sHbCur hg) hnew, h.sHbAcq,
       h.sHbRel⟩
-  all_goals
+  | relaxed =>
+    exact ⟨viewBounded_set h.moCur hnew, h.moAcq, h.moRel, h.sGlobalSc,
+      h.sHbCur, h.sHbAcq, h.sHbRel⟩
+  | acquire =>
+    exact ⟨viewBounded_set h.moCur hnew, h.moAcq, h.moRel, h.sGlobalSc,
+      h.sHbCur, h.sHbAcq, h.sHbRel⟩
+  | release =>
+    exact ⟨viewBounded_set h.moCur hnew, h.moAcq, h.moRel, h.sGlobalSc,
+      h.sHbCur, h.sHbAcq, h.sHbRel⟩
+  | acqRel =>
     exact ⟨viewBounded_set h.moCur hnew, h.moAcq, h.moRel, h.sGlobalSc,
       h.sHbCur, h.sHbAcq, h.sHbRel⟩
 
@@ -1062,18 +1069,24 @@ theorem sc_load_preserves_sc_bounds (ord : AtomicOrdering)
     viewBounded_join hfr.moAcq hmo
   have hsacq : ViewBounded front (moViewJoin th.sHbAcq msg.sRel) :=
     viewBounded_join hfr.sHbAcq hs
-  cases ord
-  case acquire =>
+  cases ord with
+  | acquire =>
     exact ⟨viewBounded_join hcur hmo, hacq, hfr.moRel, hfr.sGlobalSc,
       viewBounded_join hfr.sHbCur hs, hsacq, hfr.sHbRel⟩
-  case seqCst =>
+  | seqCst =>
     exact ⟨viewBounded_join hcur hmo, hacq, hfr.moRel,
       viewBounded_set hfr.sGlobalSc hts,
       viewBounded_set
         (viewBounded_join (viewBounded_join hfr.sHbCur hs) hfr.sGlobalSc)
         hts,
       hsacq, hfr.sHbRel⟩
-  all_goals
+  | relaxed =>
+    exact ⟨hcur, hacq, hfr.moRel, hfr.sGlobalSc, hfr.sHbCur, hsacq,
+      hfr.sHbRel⟩
+  | release =>
+    exact ⟨hcur, hacq, hfr.moRel, hfr.sGlobalSc, hfr.sHbCur, hsacq,
+      hfr.sHbRel⟩
+  | acqRel =>
     exact ⟨hcur, hacq, hfr.moRel, hfr.sGlobalSc, hfr.sHbCur, hsacq,
       hfr.sHbRel⟩
 
@@ -1164,13 +1177,25 @@ theorem sc_rmw_enabled_at_top {tid aid off sz msgIdx : Nat}
   have hdisj : disjointFromPool mTop.toTs toTs pool.msgs = true :=
     disjointFromPool_above_top pool.msgs mTop.toTs toTs
       (by rw [htop]; exact dt_le_refl _)
-  cases ord
-  case seqCst =>
+  cases ord with
+  | seqCst =>
     unfold Trusted.Concurrency.applyAtomicRmwOrc11
     simp only [halloc, hrace, hprep, hmsg, h1, h2, h3, h4, hlt, hdisj,
       hnext, hlen]
     rfl
-  all_goals
+  | relaxed =>
+    unfold Trusted.Concurrency.applyAtomicRmwOrc11
+    simp only [halloc, hrace, hprep, hmsg, h1, hlt, hdisj, hnext, hlen]
+    rfl
+  | acquire =>
+    unfold Trusted.Concurrency.applyAtomicRmwOrc11
+    simp only [halloc, hrace, hprep, hmsg, h1, hlt, hdisj, hnext, hlen]
+    rfl
+  | release =>
+    unfold Trusted.Concurrency.applyAtomicRmwOrc11
+    simp only [halloc, hrace, hprep, hmsg, h1, hlt, hdisj, hnext, hlen]
+    rfl
+  | acqRel =>
     unfold Trusted.Concurrency.applyAtomicRmwOrc11
     simp only [halloc, hrace, hprep, hmsg, h1, hlt, hdisj, hnext, hlen]
     rfl
@@ -1208,15 +1233,18 @@ theorem sc_rmw_preserves_sc_bounds (ord : AtomicOrdering) (aid : AllocId)
     viewBounded_set (viewBounded_join h.moCur hm) hnew
   have hsrd : ViewBounded front' (moViewJoin th.sHbCur msg.sRel) :=
     viewBounded_join h.sHbCur hs'
-  cases ord
-  case acquire =>
+  cases ord with
+  | acquire =>
     exact ⟨hrd, hacq, h.moRel, h.sGlobalSc, hsrd, hsacq, h.sHbRel⟩
-  case acqRel =>
+  | acqRel =>
     exact ⟨hrd, hacq, h.moRel, h.sGlobalSc, hsrd, hsacq, h.sHbRel⟩
-  case seqCst =>
+  | seqCst =>
     exact ⟨hrd, hacq, h.moRel, hg,
       viewBounded_set (viewBounded_join hsrd hg) hnew, hsacq, h.sHbRel⟩
-  all_goals
+  | relaxed =>
+    exact ⟨viewBounded_set h.moCur hnew, hacq, h.moRel, h.sGlobalSc,
+      h.sHbCur, hsacq, h.sHbRel⟩
+  | release =>
     exact ⟨viewBounded_set h.moCur hnew, hacq, h.moRel, h.sGlobalSc,
       h.sHbCur, hsacq, h.sHbRel⟩
 
@@ -1920,9 +1948,6 @@ theorem scWordInv_seed {aid : AllocId} {off sz : Nat} {mem : MemoryState}
 
 /-! ## 13. Non-Atomic Data Races against the Vendored Detector -/
 
-open Miri.Concurrency
-  (VClock VTimestamp VectorIdx NaReadType NaWriteType)
-
 private theorem hbLeAux_get :
     ∀ (a b : HbClock) (i : Nat), hbLeAux a b = true →
       hbGet a i ≤ hbGet b i
@@ -1935,17 +1960,17 @@ private theorem hbLeAux_get :
 
 /-- Pointwise reading of the clock embedding: every entry of the trusted
 clock is at or below the decoded Miri time of the same thread. -/
-theorem hbLeMiriVClock_get {hb : HbClock} {vc : VClock}
+theorem hbLeMiriVClock_get {hb : HbClock} {vc : Miri.Concurrency.VClock}
     (h : HbLeMiriVClock hb vc) (i : Nat) :
     hbGet hb i ≤ hbGet (miriClockTimes vc) i :=
   hbLeAux_get hb (miriClockTimes vc) i h
 
 private theorem allLE_of_times_le
-    (f : List VTimestamp → List VTimestamp → Bool)
+    (f : List Miri.Concurrency.VTimestamp → List Miri.Concurrency.VTimestamp → Bool)
     (h1 : ∀ r, f [] r = true) (h2 : ∀ l ls, f (l :: ls) [] = true)
     (h3 : ∀ l ls r rs, f (l :: ls) (r :: rs) =
       (decide (l.time ≤ r.time) && f ls rs)) :
-    ∀ ls rs : List VTimestamp,
+    ∀ ls rs : List Miri.Concurrency.VTimestamp,
       hbLeAux (ls.map (fun t => t.time)) (rs.map (fun t => t.time))
         = true → f ls rs = true
   | [], rs, _ => h1 rs
@@ -1968,18 +1993,18 @@ private theorem lt_length_of_hbLeAux_snoc :
   | _ :: e, x, _ :: ys, hx, h =>
     Nat.succ_le_succ (lt_length_of_hbLeAux_snoc e x ys hx (band_right h))
 
-private theorem miriVClock_length_le {l r : VClock}
+private theorem miriVClock_length_le {l r : Miri.Concurrency.VClock}
     (h : hbLe (miriClockTimes l) (miriClockTimes r) = true) :
     l.length ≤ r.length := by
   cases l with
   | zero => exact Nat.zero_le _
   | nonzero earlier last hne =>
-    have e : List.map (fun t : VTimestamp => t.time) (earlier ++ [last]) =
-        List.map (fun t : VTimestamp => t.time) earlier ++ [last.time] :=
+    have e : List.map (fun t : Miri.Concurrency.VTimestamp => t.time) (earlier ++ [last]) =
+        List.map (fun t : Miri.Concurrency.VTimestamp => t.time) earlier ++ [last.time] :=
       List.map_append
     have h' : hbLeAux
-        (List.map (fun t : VTimestamp => t.time) (earlier ++ [last]))
-        (List.map (fun t : VTimestamp => t.time) r.asList) = true := h
+        (List.map (fun t : Miri.Concurrency.VTimestamp => t.time) (earlier ++ [last]))
+        (List.map (fun t : Miri.Concurrency.VTimestamp => t.time) r.asList) = true := h
     rw [e] at h'
     have hlt := lt_length_of_hbLeAux_snoc _ _ _ hne h'
     rw [List.length_map, List.length_map] at hlt
@@ -1991,7 +2016,7 @@ private theorem miriVClock_length_le {l r : VClock}
 /-- The vendored `VClock.le` holds whenever the decoded times are ordered
 by the trusted `hbLe`. The canonical trailing-nonzero shape of `VClock`
 supplies the length comparison. -/
-theorem miriVClock_le_of_times_le {l r : VClock}
+theorem miriVClock_le_of_times_le {l r : Miri.Concurrency.VClock}
     (h : hbLe (miriClockTimes l) (miriClockTimes r) = true) :
     l.le r = true := by
   unfold Miri.Concurrency.VClock.le
@@ -2008,7 +2033,7 @@ at `i` is the `i`-th entry of the decoded time list. It is a hypothesis
 of the race theorems below, not a proved fact: `VClock.index` is defined
 through a lookup that is private to `Miri.Concurrency.VectorClock` and
 uses well-founded recursion, and that module exports no lemma about it. -/
-def MiriIndexDecodes (vc : VClock) (i : VectorIdx) : Prop :=
+def MiriIndexDecodes (vc : Miri.Concurrency.VClock) (i : Miri.Concurrency.VectorIdx) : Prop :=
   (vc.index i).time = hbGet (miriClockTimes vc) i.toNat
 
 /-- The vendored Miri cell `m` records no more than the trusted cell
@@ -2103,10 +2128,23 @@ theorem naWriteGuard_of_ok {tid : ThreadId} {hbCur : HbClock}
     {off n : Nat} {extra extra' : AllocConcExtra}
     (h : applyNaWriteRange tid hbCur off (n + 1) extra = .ok extra') :
     NaWriteGuard (getCellClock extra off) hbCur := by
-  unfold Trusted.Concurrency.applyNaWriteRange at h
-  split at h
-  next => exact nomatch h
-  next _ hl =>
+  let step : Nat → AllocConcExtra → Except FaultKind AllocConcExtra := fun b ex =>
+    let cell := getCellClock ex b
+    let atomicOk := match cell.atomicOps with
+      | none => true | some ao => hbLe ao.writeVec hbCur && hbLe ao.readVec hbCur
+    if !hbPairLe cell.naWrite hbCur || !hbLe cell.naRead hbCur || !atomicOk then
+      .error .undefined
+    else .ok (setCellClock ex b
+      { naWrite := (tid, hbGet hbCur tid), naRead := [], atomicOps := none })
+  have hmatch :
+      (match natLoop step off (n + 1) extra with
+      | Except.error k => (Except.error k : Except FaultKind AllocConcExtra)
+      | Except.ok ex' => Except.ok (removeOverlappingPools ex' off (n + 1))) = Except.ok extra' := h
+  cases hl : natLoop step off (n + 1) extra with
+  | error k =>
+    rw [hl] at hmatch
+    exact nomatch hmatch
+  | ok ex' =>
     cases natLoop_succ_ok hl with
     | intro st1 hf =>
       have hg := guard3_of_ite hf
@@ -2122,7 +2160,7 @@ theorem naWriteGuard_of_ok {tid : ThreadId} {hbCur : HbClock}
 
 private theorem miri_writeWasBefore
     {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
-    {vc : VClock} {hbCur : HbClock}
+    {vc : Miri.Concurrency.VClock} {hbCur : HbClock}
     (hrel : MiriCellBelow m cell) (hclk : HbLeMiriVClock hbCur vc)
     (hidx : MiriIndexDecodes vc m.write.1)
     (hw : hbPairLe cell.naWrite hbCur = true) :
@@ -2136,8 +2174,8 @@ private theorem miri_writeWasBefore
     (Nat.le_trans (Nat.le_of_ble_eq_true hw)
       (hbLeMiriVClock_get hclk cell.naWrite.1))
 
-private theorem miriVClock_le_of_below {a : VClock} {b hbCur : HbClock}
-    {vc : VClock} (hab : hbLe (miriClockTimes a) b = true)
+private theorem miriVClock_le_of_below {a : Miri.Concurrency.VClock} {b hbCur : HbClock}
+    {vc : Miri.Concurrency.VClock} (hab : hbLe (miriClockTimes a) b = true)
     (hb : hbLe b hbCur = true) (hclk : HbLeMiriVClock hbCur vc) :
     a.le vc = true :=
   miriVClock_le_of_times_le
@@ -2149,7 +2187,7 @@ vendored detector compares against, both race checks of
 `nonAtomicReadDetect` pass. -/
 theorem miri_na_read_checks_of_anneal_guard
     {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
-    {tagged : VClock} {hbCur : HbClock}
+    {tagged : Miri.Concurrency.VClock} {hbCur : HbClock}
     (hrel : MiriCellBelow m cell) (hclk : HbLeMiriVClock hbCur tagged)
     (hidx : MiriIndexDecodes tagged m.write.1)
     (hguard : NaReadGuard cell hbCur) :
@@ -2171,7 +2209,7 @@ vendored `nonAtomicWriteDetect` reports no race. -/
 theorem miri_na_write_ok_of_anneal_guard
     {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
     {thread : Miri.Concurrency.ThreadClockSet} {hbCur : HbClock}
-    (index : VectorIdx) (writeType : NaWriteType)
+    (index : Miri.Concurrency.VectorIdx) (writeType : Miri.Concurrency.NaWriteType)
     (hrel : MiriCellBelow m cell)
     (hclk : HbLeMiriVClock hbCur thread.clock)
     (hidx : MiriIndexDecodes thread.clock m.write.1)
@@ -2203,8 +2241,8 @@ and the trusted thread clock embeds into the read-tagged Miri clock, the
 vendored `nonAtomicReadDetect` does not report a race. -/
 theorem miri_na_read_no_race_of_anneal_guard
     {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
-    {thread : Miri.Concurrency.ThreadClockSet} {tagged : VClock}
-    {hbCur : HbClock} (index : VectorIdx) (readType : NaReadType)
+    {thread : Miri.Concurrency.ThreadClockSet} {tagged : Miri.Concurrency.VClock}
+    {hbCur : HbClock} (index : Miri.Concurrency.VectorIdx) (readType : Miri.Concurrency.NaReadType)
     (htag : thread.clock.applyReadType index readType = .ok tagged)
     (hrel : MiriCellBelow m cell) (hclk : HbLeMiriVClock hbCur tagged)
     (hidx : MiriIndexDecodes tagged m.write.1)
@@ -2230,7 +2268,7 @@ theorem race_miriSc_implies_race_annealConc_write {tid : ThreadId}
     {hbCur : HbClock} {off n : Nat} {extra : AllocConcExtra}
     {m : Miri.Concurrency.MemoryCellClocks}
     {thread : Miri.Concurrency.ThreadClockSet}
-    (index : VectorIdx) (writeType : NaWriteType)
+    (index : Miri.Concurrency.VectorIdx) (writeType : Miri.Concurrency.NaWriteType)
     (hrel : MiriCellBelow m (getCellClock extra off))
     (hclk : HbLeMiriVClock hbCur thread.clock)
     (hidx : MiriIndexDecodes thread.clock m.write.1)
@@ -2252,8 +2290,8 @@ succeed. -/
 theorem race_miriSc_implies_race_annealConc_read {tid : ThreadId}
     {hbCur : HbClock} {off n : Nat} {extra : AllocConcExtra}
     {m : Miri.Concurrency.MemoryCellClocks}
-    {thread : Miri.Concurrency.ThreadClockSet} {tagged : VClock}
-    (index : VectorIdx) (readType : NaReadType)
+    {thread : Miri.Concurrency.ThreadClockSet} {tagged : Miri.Concurrency.VClock}
+    (index : Miri.Concurrency.VectorIdx) (readType : Miri.Concurrency.NaReadType)
     (htag : thread.clock.applyReadType index readType = .ok tagged)
     (hrel : MiriCellBelow m (getCellClock extra off))
     (hclk : HbLeMiriVClock hbCur tagged)
