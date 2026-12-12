@@ -2173,7 +2173,7 @@ theorem copyRuntimePlace_of_noValidate_v2 (rp : RefProg)
 /-- Safe-pointer `visit` of a `&u32` (local immediate or the 8-byte return
 place) that tracks its pointee for the recursive validity pass, passing the
 actual sized `sizeAndAlign` result in `h_sa`. -/
-private theorem visit_ref_u32_v2 (types : List MirTy) (isMem : Bool)
+theorem visit_ref_u32_v2 (types : List MirTy) (isMem : Bool)
     (pRef : Miri.Interpreter.RuntimePlaceRef Miri.Memory.Provenance)
     (pTy : TyId)
     (ptr : Miri.Memory.Pointer Miri.Memory.Provenance)
@@ -2342,7 +2342,7 @@ private theorem misalignmentWith_alloc2_zero_v2 (types : List MirTy)
 
 /-- Validity pointer hooks for a `&u32` at offset `0` of live `alloc2`:
 pointee place resolution, 4-byte dereferenceability, and alignment. -/
-private theorem refValHooksV2_ref_u32_alloc2_v2 (types : List MirTy)
+theorem refValHooksV2_ref_u32_alloc2_v2 (types : List MirTy)
     (st : RefMiriState) (pTy : TyId) (m : Trusted.MirAst.Mutability)
     (mut_ : Miri.Memory.Mutability)
     (h_ty : resolveTy types pTy = some (.ref m u32Ty))
@@ -2397,7 +2397,7 @@ private theorem refValHooksV2_ref_u32_alloc2_v2 (types : List MirTy)
     rw [h_mis]
 
 /-- Ghost validity read of the `u32` at offset `0` of live `alloc2`. -/
-private theorem refValHooksV2_readImm_u32_alloc2_v2 (types : List MirTy)
+theorem refValHooksV2_readImm_u32_alloc2_v2 (types : List MirTy)
     (st : RefMiriState) (kind : Miri.Memory.MemoryKind Unit)
     (alloc : RefMiriAlloc) (sc : Miri.Memory.Scalar Miri.Memory.Provenance)
     (h_find : st.machine.memory.live.find? (fun e => e.1 == alloc2IdV2) =
