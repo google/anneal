@@ -56,6 +56,7 @@ pub fn audit_workflows(
     let mut findings = Vec::new();
     let mut discovered_check_refs: BTreeSet<String> = BTreeSet::new();
     let mut invoked_check_ids: Vec<(String, String, String)> = Vec::new();
+    let mut has_dynamic_plan_matrix = false;
 
     for (filename, content) in workflows {
         let doc: Value =
@@ -133,6 +134,9 @@ pub fn audit_workflows(
                 }
 
                 // Collect matrix-declared check identifiers if present.
+                if has_plan_driven_matrix(job_map) {
+                    has_dynamic_plan_matrix = true;
+                }
                 collect_matrix_check_refs(job_map, &mut discovered_check_refs);
 
                 // Effective permissions: job-level overrides workflow-level
@@ -191,25 +195,32 @@ pub fn audit_workflows(
     }
 
     // Rule 3: Verify ManifestV2 checks stay in sync with workflow job names.
+    // When workflows dispatch checks dynamically via Stage-0 `plan` outputs
+    // (`strategy.matrix: ${{ fromJSON(needs.plan.outputs.*) }}`), every check
+    // declared in `ManifestV2` is materialized from `plan.json` at runtime, so
+    // static enumeration of every check ID in YAML is not required (explicit
+    // static `run-check <id>` invocations are still checked below).
     let manifest_check_ids: BTreeSet<&str> =
         manifest.checks.iter().map(|c| c.id.as_str()).collect();
-    for check in &manifest.checks {
-        if !check.required {
-            continue;
-        }
-        let expanded = ManifestV2::expand_check_ids(check).unwrap_or_default();
-        let has_base = discovered_check_refs.contains(&check.id);
-        let has_all_expanded =
-            !expanded.is_empty() && expanded.iter().all(|id| discovered_check_refs.contains(id));
-        if !has_base && !has_all_expanded {
-            findings.push(WorkflowAuditFinding {
-                workflow: "<manifest-sync>".to_string(),
-                job: Some(check.id.clone()),
-                reason: format!(
-                    "required manifest check `{}` is missing from workflow job definitions",
-                    check.id
-                ),
-            });
+    if !has_dynamic_plan_matrix {
+        for check in &manifest.checks {
+            if !check.required {
+                continue;
+            }
+            let expanded = ManifestV2::expand_check_ids(check).unwrap_or_default();
+            let has_base = discovered_check_refs.contains(&check.id);
+            let has_all_expanded =
+                !expanded.is_empty() && expanded.iter().all(|id| discovered_check_refs.contains(id));
+            if !has_base && !has_all_expanded {
+                findings.push(WorkflowAuditFinding {
+                    workflow: "<manifest-sync>".to_string(),
+                    job: Some(check.id.clone()),
+                    reason: format!(
+                        "required manifest check `{}` is missing from workflow job definitions",
+                        check.id
+                    ),
+                });
+            }
         }
     }
 
@@ -428,6 +439,14 @@ fn find_untrusted_repo_script_exec(script: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn has_plan_driven_matrix(job_map: &Mapping) -> bool {
+    map_get_str(job_map, "strategy")
+        .and_then(Value::as_mapping)
+        .and_then(|s| map_get_str(s, "matrix"))
+        .and_then(Value::as_str)
+        .is_some_and(|expr| expr.contains("fromJSON(needs.plan.outputs."))
 }
 
 fn collect_matrix_check_refs(job_map: &Mapping, out: &mut BTreeSet<String>) {
@@ -712,5 +731,31 @@ jobs:
             err2.to_string()
                 .contains("pull_request workflow must be strictly read-only")
         );
+    }
+
+    #[test]
+    fn accepts_dynamic_plan_driven_matrices() {
+        let manifest = test_manifest();
+        let dynamic_wf = r#"
+on:
+  workflow_call:
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps: []
+  stage2-independent:
+    needs: [plan]
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.ind-matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: /tmp/anneal-ci run-check "${CHECK_ID}"
+"#;
+        let report = audit_workflows(
+            &[("_ci-trusted-impl.yml".to_string(), dynamic_wf.to_string())],
+            &manifest,
+        )
+        .unwrap();
+        assert!(report.is_clean());
     }
 }

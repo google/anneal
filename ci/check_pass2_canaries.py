@@ -3169,10 +3169,12 @@ def verify_canary_closure_with_lean(
                     True,
                 )
 
-        # Stage 1: compile dependency closure (<= 3 workers for 4 GiB Lean).
+        # Stage 1: compile dependency closure (CLI defaults --jobs <= 3 for
+        # 16 GiB hosts; callers on larger runners may pass a higher bounded
+        # --jobs value).
         dep_mods = {m for m in needed if roles_cfg[m][0] != "canaries"}
         dep_levels = _topo_levels(dep_mods, imports_map)
-        pass2_workers = min(max(1, jobs), 3)
+        pass2_workers = max(1, jobs)
         _compile_levels(
             dep_levels,
             lean_bin=lean_bin_resolved,

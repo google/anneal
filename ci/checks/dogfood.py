@@ -8,7 +8,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Stage-2 dogfood verification driver (`dogfood-zerocopy` and `dogfood-starnix-and-installed`)."""
+"""Stage-2 dogfood verification driver (`zerocopy`, `starnix`, and `starnix-and-installed`)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ CONSTRUCTIVE_AXIOMS = "propext,Quot.sound"
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Run dogfood verification suites.")
-    ap.add_argument("--target", required=True, choices=("zerocopy", "starnix-and-installed"))
+    ap.add_argument("--target", required=True, choices=("zerocopy", "starnix", "starnix-and-installed"))
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--bundle-dir", type=pathlib.Path, default=_common.CANONICAL_BUNDLE_DIR)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
@@ -121,8 +121,7 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
         f'--lean "{args.lean_bin}" '
         f'--lower "{spec_target}/debug/anneal-spec-lower"'
     )
-    smoke_script = str(pathlib.Path(__file__).resolve().parent / "installed_smoke.py")
-    return [
+    starnix_steps = [
         unpack_oleans,
         (
             "starnix-ebpf-e2e",
@@ -144,6 +143,12 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
             work,
             base_env,
         ),
+    ]
+    if args.target == "starnix":
+        return starnix_steps
+    smoke_script = str(pathlib.Path(__file__).resolve().parent / "installed_smoke.py")
+    return [
+        *starnix_steps,
         (
             "installed-smoke-suite",
             [

@@ -12,7 +12,7 @@
 
 [profile.default]
 retries = 0
-slow-timeout = { period = "30s", terminate-after = 4 }
+slow-timeout = { period = "30s", terminate-after = 8 }
 fail-fast = false
 
 # Serialize tests that copy the real Lean sysroot (~2.85 GiB) into `/tmp` so
@@ -114,11 +114,12 @@ slow-timeout = { period = "45s", terminate-after = 4 }
 # every `cargo anneal verify` call; multi-case E2E tests in
 # `ndjson_comparator_e2e` and multi-verify `suite` tests (including
 # `populated_prebuilt_supports_readonly_no_cache_and_precedes_disk`, which runs
-# six sequential `cargo anneal verify` invocations and has timed out at 120s on
-# contended CI runners) can exceed the default 120s timeout on contended CI
-# runners.
+# six sequential `cargo anneal verify` invocations, plus
+# `zerocopy_style_slice_and_ordering_verify_e2e` and
+# `cargo_shortcut_verifies_std_and_nostd_nomain_binaries`, which hit 120.0s on
+# contended 4-vCPU runners) can exceed 120s and need 2-slot throttling.
 [[profile.default.overrides]]
-filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|ffi_export_entry_e2e|populated_prebuilt_supports_readonly_no_cache_and_precedes_disk|verifies_under_hostile_environment_and_cargo_configs/)'
+filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|ffi_export_entry_e2e|populated_prebuilt_supports_readonly_no_cache_and_precedes_disk|verifies_under_hostile_environment_and_cargo_configs|zerocopy_style_slice_and_ordering_verify_e2e|cargo_shortcut_verifies_std_and_nostd_nomain_binaries/)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
@@ -149,6 +150,6 @@ slow-timeout = { period = "90s", terminate-after = 4 }
 
 [profile.ci]
 retries = 0
-slow-timeout = { period = "30s", terminate-after = 4 }
+slow-timeout = { period = "30s", terminate-after = 8 }
 status-level = "pass"
 final-status-level = "slow"

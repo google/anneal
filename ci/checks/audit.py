@@ -21,6 +21,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _common  # noqa: E402
 
 
+PASS1_MAX_WORKERS = 16
+PASS2_MAX_WORKERS = 12
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Run clean TCB-isolated Pass-1 or Pass-2 audit.")
     ap.add_argument("--pass", dest="audit_pass", required=True, choices=("1", "2"))
@@ -74,11 +78,12 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
 
     if args.audit_pass == "1":
         shard = args.shard or os.environ.get("ANNEAL_CI_SHARD") or ""
+        p1_workers = min(PASS1_MAX_WORKERS, workers["pass1_workers"])
         env = stable_toolchain_env(
             args.stable_bin,
             args.stable_rustup,
             target_dir,
-            workers["pass1_workers"],
+            p1_workers,
             workers["pass1_mem_mib"],
         )
         if shard:
@@ -110,11 +115,12 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
             steps.append(("run-audit-cargo-boundary", run_cargo_boundary, work, env))
         return steps
 
+    p2_workers = min(PASS2_MAX_WORKERS, workers["pass2_workers"])
     env = stable_toolchain_env(
         args.stable_bin,
         args.stable_rustup,
         target_dir,
-        workers["pass2_workers"],
+        p2_workers,
         workers["pass2_mem_mib"],
     )
     miri_cache = args.miri_cache_dir or (args.scratch_dir / "miri-cache")
@@ -130,6 +136,7 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
         "python3", "-I", "-B", str(work / "ci/check_pass2_canaries.py"),
         "--lean", str(args.lean_bin),
         "--miri-cache-dir", str(miri_cache),
+        "--jobs", str(p2_workers),
         "--allow-unsandboxed",
     ]
     return [

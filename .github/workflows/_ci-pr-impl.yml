@@ -15,7 +15,12 @@ on:
         description: Path to the v2 CI manifest file
         required: false
         type: string
-        default: ci/checks.v2.toml
+        default: ci/checks.toml
+      runner_profile:
+        description: Runner profile override for PR jobs ("free" clamps to free runners; "manifest" honors ci/checks.toml)
+        required: false
+        type: string
+        default: free
 
 permissions:
   contents: read # Strictly read-only baseline for untrusted pull_request runs
@@ -38,7 +43,14 @@ jobs:
     outputs:
       commit-sha: ${{ steps.plan.outputs.commit_sha }}
       needs-ws-bundle: ${{ steps.plan.outputs.needs_ws_bundle }}
-      cached-checks: ${{ steps.plan.outputs.cached_checks }}
+      preflight-cached: ${{ steps.plan.outputs.preflight_cached }}
+      build-ws-runner: ${{ steps.plan.outputs.build_ws_runner }}
+      ind-matrix: ${{ steps.plan.outputs.ind_matrix }}
+      ws-test-matrix: ${{ steps.plan.outputs.ws_test_matrix }}
+      bundle-matrix: ${{ steps.plan.outputs.bundle_matrix }}
+      has-ind: ${{ steps.plan.outputs.has_ind }}
+      has-ws-test: ${{ steps.plan.outputs.has_ws_test }}
+      has-bundle: ${{ steps.plan.outputs.has_bundle }}
     steps:
       - name: Bootstrap verified anneal-ci engine
         env:
@@ -68,6 +80,7 @@ jobs:
           TARGET_REF: ${{ github.ref }}
           TARGET_SHA: ${{ github.sha }}
           MANIFEST_PATH: ${{ inputs.manifest_path }}
+          RUNNER_PROFILE: ${{ inputs.runner_profile }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/plan-bundle/cached-claims"
@@ -76,6 +89,7 @@ jobs:
             --remote-url "https://github.com/${REPO_SLUG}.git" \
             --refspec "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" \
             --refspec "+${TARGET_REF}:refs/remotes/origin/candidate" \
+            --refspec "+${TARGET_SHA}:refs/remotes/origin/target" \
             --base "refs/remotes/origin/${BASE_REF}" \
             --commit "${TARGET_SHA}" \
             --event "${EVENT_NAME}" \
@@ -84,25 +98,80 @@ jobs:
             --cached-claims-out-dir "${RUNNER_TEMP}/plan-bundle/cached-claims" \
             --out "${RUNNER_TEMP}/plan-bundle/plan.json"
           python3 -I -B -c '
-          import json, os, pathlib, re, sys
+          import json, os, pathlib, re, sys, tomllib
           d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          m = tomllib.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
           commit_sha = str(d["commit_sha"])
           assert re.fullmatch(r"[0-9a-f]{40}", commit_sha), f"invalid plan.commit_sha: {commit_sha!r}"
           if "needs_ws_bundle" in d:
               needs_ws = bool(d["needs_ws_bundle"])
           else:
               needs_ws = any(c.get("needs_ws_bundle", False) and not c.get("cached_hit", False) for c in d.get("required_checks", []))
-          cached_map = {
-              str(c["check_id"]): True
-              for c in d.get("required_checks", [])
-              if c.get("cached_hit", False)
+
+          free_runners = {"ubuntu-24.04", "ubuntu-24.04-arm"}
+          all_runners = free_runners | {
+              "ubuntu-24.04-8core", "ubuntu-24.04-16core",
+              "ubuntu-24.04-32core", "ubuntu-24.04-64core",
           }
-          cached_json = json.dumps(cached_map, separators=(",", ":"), sort_keys=True)
+          req_prof = os.environ.get("RUNNER_PROFILE", "free").strip().lower()
+          runners_cfg = m.get("runners", {})
+          eff_prof = str(runners_cfg.get("profile", "free")).strip().lower() if req_prof in ("", "manifest") else req_prof
+          prof_tbl = runners_cfg.get("profiles", {}).get(eff_prof) or runners_cfg.get("labels", {})
+
+          def resolve_runner(size_key, arch, cached):
+              free_default = "ubuntu-24.04-arm" if arch == "aarch64" else "ubuntu-24.04"
+              if cached or eff_prof == "free":
+                  return free_default
+              cand = str(prof_tbl.get(size_key) or runners_cfg.get("labels", {}).get(size_key) or free_default)
+              assert cand in all_runners, f"disallowed runner label: {cand!r}"
+              return cand
+
+          checks_raw = m.get("checks", {})
+          checks_tbl = checks_raw if isinstance(checks_raw, dict) else {str(c["id"]): c for c in checks_raw}
+          shard_re = re.compile(r"^(.+) \(([^()]+)\)$")
+
+          preflight_cached = False
+          ind_inc, ws_inc, bundle_inc = [], [], []
+          for c in d.get("required_checks", []):
+              label = str(c["check_id"])
+              cached = bool(c.get("cached_hit", False))
+              needs_b = bool(c.get("needs_ws_bundle", False))
+              match = shard_re.match(label)
+              if match and match.group(1) in checks_tbl:
+                  base_id, shard = match.group(1), match.group(2)
+              else:
+                  base_id, shard = label, ""
+              spec = checks_tbl.get(base_id, {})
+              arch = str(spec.get("arch", "x86_64"))
+              rsize = str(spec.get("runner_size", "arm64" if arch == "aarch64" else "medium"))
+              runner = resolve_runner(rsize, arch, cached)
+              if base_id == "preflight":
+                  preflight_cached = cached
+              elif base_id == "ws-test":
+                  ws_inc.append({"shard": shard, "label": label, "runner": runner, "cached": cached})
+              elif needs_b:
+                  bundle_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "cached": cached})
+              else:
+                  ind_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "arch": arch, "cached": cached})
+
+          ws_size = str(m.get("stage1", {}).get("ws_bundle", {}).get("runner_size", "heavy"))
+          build_ws_runner = resolve_runner(ws_size, "x86_64", not needs_ws)
+          dump = lambda obj: json.dumps(obj, separators=(",", ":"), sort_keys=True)
+          ind_json = dump({"include": ind_inc})
+          ws_json = dump({"include": ws_inc})
+          bundle_json = dump({"include": bundle_inc})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"commit_sha={commit_sha}\n")
               fh.write(f"needs_ws_bundle={str(needs_ws).lower()}\n")
-              fh.write(f"cached_checks={cached_json}\n")
-          ' "${RUNNER_TEMP}/plan-bundle/plan.json"
+              fh.write(f"preflight_cached={str(preflight_cached).lower()}\n")
+              fh.write(f"build_ws_runner={build_ws_runner}\n")
+              fh.write(f"ind_matrix={ind_json}\n")
+              fh.write(f"ws_test_matrix={ws_json}\n")
+              fh.write(f"bundle_matrix={bundle_json}\n")
+              fh.write(f"has_ind={str(bool(ind_inc)).lower()}\n")
+              fh.write(f"has_ws_test={str(bool(ws_inc)).lower()}\n")
+              fh.write(f"has_bundle={str(bool(bundle_inc)).lower()}\n")
+          ' "${RUNNER_TEMP}/plan-bundle/plan.json" "${RUNNER_TEMP}/plan-bundle/checks.v2.toml"
       - name: Upload plan bundle artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -119,6 +188,7 @@ jobs:
       packages: read # Pull verified anneal-base OCI rootfs from GHCR
     steps:
       - name: Checkout planned commit
+        if: ${{ needs.plan.outputs.preflight-cached != 'true' }}
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ needs.plan.outputs.commit-sha }}
@@ -163,7 +233,7 @@ jobs:
     name: Stage-1b build-workspace
     needs: [plan]
     if: needs.plan.outputs.needs-ws-bundle == 'true'
-    runs-on: ubuntu-24.04-64core
+    runs-on: ${{ needs.plan.outputs.build-ws-runner }}
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
       packages: read # Pull verified anneal-verify rootfs, vendor-crates blob, and base caches
@@ -218,62 +288,17 @@ jobs:
   stage2-independent:
     name: "anneal-ci: ${{ matrix.label }}"
     needs: [plan]
-    runs-on: ${{ fromJSON(needs.plan.outputs.cached-checks || '{}')[matrix.label] && 'ubuntu-24.04' || matrix.runner }}
+    if: needs.plan.outputs.has-ind == 'true'
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
       packages: read # Pull verified OCI environments, data blobs, and signed receipts
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - check: lint-and-tools
-            label: lint-and-tools
-            shard: ""
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: ws-meta-and-ring0
-            label: ws-meta-and-ring0
-            shard: ""
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: audit-pass1
-            label: audit-pass1
-            shard: ""
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: audit-pass2
-            label: audit-pass2
-            shard: ""
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: guard-mutation-lean
-            label: guard-mutation-lean (1/2)
-            shard: "1/2"
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: guard-mutation-lean
-            label: guard-mutation-lean (2/2)
-            shard: "2/2"
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: guard-mutation-extract
-            label: guard-mutation-extract
-            shard: ""
-            runner: ubuntu-24.04-64core
-            arch: x86_64
-          - check: platform-arm64
-            label: platform-arm64
-            shard: ""
-            runner: ubuntu-24.04-arm
-            arch: aarch64
-          - check: nix-flake-eval
-            label: nix-flake-eval
-            shard: ""
-            runner: ubuntu-24.04
-            arch: x86_64
+      matrix: ${{ fromJSON(needs.plan.outputs.ind-matrix) }}
     steps:
       - name: Checkout planned commit
-        if: ${{ !fromJSON(needs.plan.outputs.cached-checks || '{}')[matrix.label] }}
+        if: ${{ !matrix.cached }}
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ needs.plan.outputs.commit-sha }}
@@ -343,18 +368,18 @@ jobs:
     if: >-
       always() &&
       needs.plan.result == 'success' &&
+      needs.plan.outputs.has-ws-test == 'true' &&
       (needs.build-workspace.result == 'success' || (needs.build-workspace.result == 'skipped' && needs.plan.outputs.needs-ws-bundle != 'true'))
-    runs-on: ${{ fromJSON(needs.plan.outputs.cached-checks || '{}')[format('ws-test ({0})', matrix.shard)] && 'ubuntu-24.04' || 'ubuntu-24.04-64core' }}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
       packages: read # Pull verified anneal-verify rootfs, data blobs, and signed receipts
     strategy:
       fail-fast: false
-      matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+      matrix: ${{ fromJSON(needs.plan.outputs.ws-test-matrix) }}
     steps:
       - name: Checkout planned commit
-        if: ${{ !fromJSON(needs.plan.outputs.cached-checks || '{}')[format('ws-test ({0})', matrix.shard)] }}
+        if: ${{ !matrix.cached }}
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ needs.plan.outputs.commit-sha }}
@@ -365,7 +390,7 @@ jobs:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
       - name: Download workspace bundle
-        if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !fromJSON(needs.plan.outputs.cached-checks || '{}')[format('ws-test ({0})', matrix.shard)] }}
+        if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !matrix.cached }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ws-bundle
@@ -415,27 +440,23 @@ jobs:
             "${BUNDLE_ARGS[@]}"
 
   stage2-bundle-consumers:
-    name: "anneal-ci: ${{ matrix.check }}"
+    name: "anneal-ci: ${{ matrix.label }}"
     needs: [plan, build-workspace]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
+      needs.plan.outputs.has-bundle == 'true' &&
       (needs.build-workspace.result == 'success' || (needs.build-workspace.result == 'skipped' && needs.plan.outputs.needs-ws-bundle != 'true'))
-    runs-on: ${{ fromJSON(needs.plan.outputs.cached-checks || '{}')[matrix.check] && 'ubuntu-24.04' || 'ubuntu-24.04-64core' }}
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
       packages: read # Pull verified anneal-verify rootfs, dogfood blobs, and signed receipts
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - check: ws-heavy-diff-and-corresp
-          - check: ws-heavy-suite
-          - check: dogfood-zerocopy
-          - check: dogfood-starnix-and-installed
+      matrix: ${{ fromJSON(needs.plan.outputs.bundle-matrix) }}
     steps:
       - name: Checkout planned commit
-        if: ${{ !fromJSON(needs.plan.outputs.cached-checks || '{}')[matrix.check] }}
+        if: ${{ !matrix.cached }}
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ needs.plan.outputs.commit-sha }}
@@ -446,7 +467,7 @@ jobs:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
       - name: Download workspace bundle
-        if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !fromJSON(needs.plan.outputs.cached-checks || '{}')[matrix.check] }}
+        if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !matrix.cached }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ws-bundle
@@ -457,15 +478,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO_SLUG: ${{ github.repository }}
           CHECK_ID: ${{ matrix.check }}
+          SHARD: ${{ matrix.shard }}
           NEEDS_WS_BUNDLE: ${{ needs.plan.outputs.needs-ws-bundle }}
           ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
           RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
           TARGET_ARCH: x86_64
         run: |
           set -euo pipefail
-          IS_CACHED="$(jq -r --arg id "${CHECK_ID}" '.required_checks[] | select(.check_id == $id) | .cached_hit // false' "${RUNNER_TEMP}/plan-bundle/plan.json" | head -n1)"
+          INSTANCE_ID="${CHECK_ID}"
+          if [ -n "${SHARD}" ]; then
+            INSTANCE_ID="${CHECK_ID} (${SHARD})"
+          fi
+          IS_CACHED="$(jq -r --arg id "${INSTANCE_ID}" '.required_checks[] | select(.check_id == $id) | .cached_hit // false' "${RUNNER_TEMP}/plan-bundle/plan.json" | head -n1)"
           if [ "${IS_CACHED}" = "true" ]; then
-            echo "[cache-hit] ${CHECK_ID}: reusing verified signed GHCR receipt from Stage-0 plan"
+            echo "[cache-hit] ${INSTANCE_ID}: reusing verified signed GHCR receipt from Stage-0 plan"
             exit 0
           fi
           gh release download "${RELEASE_TAG}" \
@@ -481,11 +507,16 @@ jobs:
             sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          SHARD_ARGS=()
+          if [ -n "${SHARD}" ]; then
+            SHARD_ARGS=(--shard "${SHARD}")
+          fi
           BUNDLE_ARGS=()
           if [ "${NEEDS_WS_BUNDLE}" = "true" ]; then
             BUNDLE_ARGS=(--bundle "${RUNNER_TEMP}/ws-bundle")
           fi
           "${RUNNER_TEMP}/anneal-ci" run-check "${CHECK_ID}" \
+            "${SHARD_ARGS[@]}" \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
             --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
             --source-dir "${GITHUB_WORKSPACE}" \
@@ -504,6 +535,9 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           NEEDS_WS_BUNDLE: ${{ needs.plan.outputs.needs-ws-bundle }}
+          HAS_IND: ${{ needs.plan.outputs.has-ind }}
+          HAS_WS_TEST: ${{ needs.plan.outputs.has-ws-test }}
+          HAS_BUNDLE: ${{ needs.plan.outputs.has-bundle }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           BUILD_WS_RESULT: ${{ needs.build-workspace.result }}
           STAGE2_IND_RESULT: ${{ needs.stage2-independent.result }}
@@ -514,10 +548,7 @@ jobs:
           ok=true
           for pair in \
             "plan:${PLAN_RESULT}" \
-            "preflight:${PREFLIGHT_RESULT}" \
-            "stage2-independent:${STAGE2_IND_RESULT}" \
-            "ws-test:${WS_TEST_RESULT}" \
-            "stage2-bundle-consumers:${STAGE2_BUNDLE_RESULT}"; do
+            "preflight:${PREFLIGHT_RESULT}"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "${res}" != "success" ]; then
@@ -525,17 +556,24 @@ jobs:
               ok=false
             fi
           done
-          if [ "${NEEDS_WS_BUNDLE}" = "true" ]; then
-            if [ "${BUILD_WS_RESULT}" != "success" ]; then
-              echo "::error::PR gate failed: job 'build-workspace' result is '${BUILD_WS_RESULT}' (expected 'success')"
-              ok=false
+          for cond_pair in \
+            "build-workspace:${NEEDS_WS_BUNDLE}:${BUILD_WS_RESULT}" \
+            "stage2-independent:${HAS_IND}:${STAGE2_IND_RESULT}" \
+            "ws-test:${HAS_WS_TEST}:${WS_TEST_RESULT}" \
+            "stage2-bundle-consumers:${HAS_BUNDLE}:${STAGE2_BUNDLE_RESULT}"; do
+            IFS=':' read -r name required res <<< "${cond_pair}"
+            if [ "${required}" = "true" ]; then
+              if [ "${res}" != "success" ]; then
+                echo "::error::PR gate failed: job '${name}' result is '${res}' (expected 'success')"
+                ok=false
+              fi
+            else
+              if [ "${res}" != "success" ] && [ "${res}" != "skipped" ]; then
+                echo "::error::PR gate failed: job '${name}' result is '${res}' (expected 'success' or 'skipped')"
+                ok=false
+              fi
             fi
-          else
-            if [ "${BUILD_WS_RESULT}" != "success" ] && [ "${BUILD_WS_RESULT}" != "skipped" ]; then
-              echo "::error::PR gate failed: job 'build-workspace' result is '${BUILD_WS_RESULT}' (expected 'success' or 'skipped')"
-              ok=false
-            fi
-          fi
+          done
           if [ "${ok}" != "true" ]; then
             exit 1
           fi

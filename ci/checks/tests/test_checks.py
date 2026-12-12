@@ -165,13 +165,19 @@ class TestDriverWiring(unittest.TestCase):
         self.assertEqual(build_env["RUSTUP_HOME"], "/opt/anneal-rust-stable-rustup")
         self.assertEqual(build_env["CARGO"], "/opt/anneal-rust-stable/bin/cargo")
         self.assertEqual(build_env["RUSTC"], "/opt/anneal-rust-stable/bin/rustc")
-        self.assertEqual(build_env["ANNEAL_COMPILE_WORKERS"], "32")
+        self.assertEqual(build_env["ANNEAL_COMPILE_WORKERS"], "16")
         self.assertIn("--no-olean-cache", steps1[1][1])
         self.assertIn("--pass1-scope", steps1[1][1])
         self.assertIn("--lean", steps1[1][1])
         self.assertIn("--anneal-root", steps1[1][1])
         self.assertNotIn("--pass", steps1[1][1])
         self.assertIn("--cargo-boundary-only", steps1[2][1])
+
+        args1_sh2 = audit.parse_args(["--pass", "1", "--shard", "2/4", "--mem-mib", "16384", "--nproc", "4"])
+        steps1_sh2 = audit.build_steps(args1_sh2)
+        self.assertEqual([s[0] for s in steps1_sh2], ["build-anneal-audit-stable", "run-audit-pass1"])
+        self.assertIn("--pass1-theory-shard", steps1_sh2[1][1])
+        self.assertIn("2/4", steps1_sh2[1][1])
 
         args2 = audit.parse_args(["--pass", "2", "--mem-mib", "65536", "--nproc", "16", "--miri-cache-dir", "/scratch/miri"])
         steps2 = audit.build_steps(args2)
@@ -181,6 +187,13 @@ class TestDriverWiring(unittest.TestCase):
         self.assertIn("--require-correspondence", steps2[1][1])
         self.assertIn("--miri-cache-dir", steps2[1][1])
         self.assertTrue(any("check_pass2_canaries.py" in a for a in steps2[2][1]))
+        self.assertIn("--jobs", steps2[2][1])
+        self.assertEqual(steps2[2][1][steps2[2][1].index("--jobs") + 1], "10")
+
+        args2_64 = audit.parse_args(["--pass", "2", "--mem-mib", "262144", "--nproc", "64"])
+        steps2_64 = audit.build_steps(args2_64)
+        self.assertEqual(steps2_64[1][3]["ANNEAL_COMPILE_WORKERS"], "12")
+        self.assertEqual(steps2_64[2][1][steps2_64[2][1].index("--jobs") + 1], "12")
 
     def test_ws_build_sub_sandboxes_and_direct_lean_merkle_cache(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -318,6 +331,8 @@ class TestDriverWiring(unittest.TestCase):
         st = dogfood.build_steps(dogfood.parse_args(["--target", "starnix-and-installed"]))
         self.assertEqual([s[0] for s in st], ["unpack-bundled-oleans", "starnix-ebpf-e2e", "anneal-spec-zerocopy", "installed-smoke-suite"])
         self.assertEqual(st[1][3]["ANNEAL_STARNIX_SOURCE_DIR"], "/opt/starnix-ebpf-src")
+        st_only = dogfood.build_steps(dogfood.parse_args(["--target", "starnix"]))
+        self.assertEqual([s[0] for s in st_only], ["unpack-bundled-oleans", "starnix-ebpf-e2e", "anneal-spec-zerocopy"])
         sm = installed_smoke.build_steps(installed_smoke.parse_args([]))
         self.assertEqual([s[0] for s in sm], [
             "assemble-omnibus-archive", "setup-local-archive", "probe-alpha-scalar",

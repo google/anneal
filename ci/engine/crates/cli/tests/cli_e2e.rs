@@ -1276,28 +1276,26 @@ jobs:
             } else {
                 cleanroom_root.join("checks.toml")
             };
-            let wf_dir = if cleanroom_root.join("checks.v2.toml").is_file() {
-                // During Phase-1 shadow coexistence, audit only the v2 shadow
-                // workflows
-                // (legacy release.yml is retired in Phase-2 cutover).
+            let wf_dir = {
+                // Audit all deployed CI workflows (excluding manual
+                // `workflow_dispatch`-only crates.io `release.yml`, which uses
+                // `cargo publish` OIDC outside the CI trust boundary).
                 let shadow_wfs = tempfile::tempdir().unwrap();
-                for name in [
-                    "_ci-pr-impl.yml",
-                    "_ci-trusted-impl.yml",
-                    "ci-pr.yml",
-                    "ci-trusted.yml",
-                    "ci-engine-release.yml",
-                ] {
-                    let src = deployed_root.join(".github/workflows").join(name);
-                    if src.is_file() {
-                        fs::copy(&src, shadow_wfs.path().join(name)).unwrap();
+                for entry in fs::read_dir(deployed_root.join(".github/workflows")).unwrap() {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    if !name_str.ends_with(".yml") && !name_str.ends_with(".yaml") {
+                        continue;
                     }
+                    if name_str == "release.yml" {
+                        continue;
+                    }
+                    fs::copy(entry.path(), shadow_wfs.path().join(&name)).unwrap();
                 }
                 let path = shadow_wfs.path().to_path_buf();
                 _shadow_wf_guard = Some(shadow_wfs);
                 path
-            } else {
-                deployed_root.join(".github/workflows")
             };
             (manifest, wf_dir, deployed_root, true)
         };
