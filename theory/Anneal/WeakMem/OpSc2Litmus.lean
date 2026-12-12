@@ -415,7 +415,8 @@ for each atomic location `1 .. numLocs` and `numThreads` freshly initialized
         callerMem := cm
         concExtras := syncExtrasWithMem mem0 []
         threads := mkLitmusThreadsAux 0 numThreads
-        sGlobalSc := [] }
+        sGlobalSc := []
+        futexTable := [] }
     pcs := replicateNat 0 numThreads
     regs := replicateEmptyRegs numThreads }
 

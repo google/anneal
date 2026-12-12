@@ -52,11 +52,17 @@ Standalone Ring-0 operational weak-memory foundation (Wave 1, Layer 1
   (`ValidConcurrentEntryArgsV2`), constructive anti-vacuity
   (`NonVacuousConcurrentEntry`), and an unbridged reference-oracle grade
   (`concurrentMirV2OracleGrade`).
+- OS `futex` synchronization (`T2`): per-address `FutexSlot`s holding a
+  `(MoView, HbClock)` pair and a FIFO waiter queue, `futex_wait` /
+  `futex_wake` transitions (`evalOsSyncConcV2`) with demonic spurious
+  wakeups, and the `waitEpisodeDepth` ghost field with the deadlock
+  predicates built on it (`IsDeadlockedSubsystem*`, `DeadlockFree*`). There
+  is no global futex clock: a wake synchronizes only with waiters of the same
+  futex word.
 
 Pure tactic-free kernel definitions: zero `by`, zero `termination_by`, zero
 `partial`, zero `sorry`, zero `._unsafe_rec`, and zero `Anneal.*`/`Miri.*`
-imports. OS `futex` (`FutexSlot`, `waitEpisodeDepth`, deadlock predicates) is
-staged in follow-up layers.
+imports.
 -/
 
 /-! ## 1. Shared Identifiers, List Primitives, and `ORC11` Orderings -/
@@ -453,9 +459,42 @@ noncomputable def applyMemAccesses (tid : ThreadId) (hbCur : HbClock) :
 
 /-! ## 4. Core `ConcurrentState` Machine & `ORC11` Transition Primitives -/
 
-/-- Thread status in `T1a` core machine (OS futex blocking waits for `T2`). -/
+/-- Per-futex OS synchronization slot keyed by the address of the futex word.
+
+`moView` and `hbClock` hold the views published by the most recent
+`futex_wake` on this address; a waiter woken by that wake joins them into its
+own views. `waiters` is the FIFO queue of threads blocked in `futex_wait`.
+Slots of distinct addresses never exchange views. -/
+structure FutexSlot where
+  moView : MoView
+  hbClock : HbClock
+  waiters : List ThreadId
+
+noncomputable def FutexSlot.empty : FutexSlot :=
+  { moView := [], hbClock := [], waiters := [] }
+
+/-- Slot of `addr` in a futex table (absent entries are `FutexSlot.empty`). -/
+noncomputable def getFutexSlot :
+    List (AllocAddr × FutexSlot) → AllocAddr → FutexSlot
+  | [], _ => FutexSlot.empty
+  | (k, slot) :: rest, addr =>
+    if allocAddrBeq k addr then slot else getFutexSlot rest addr
+
+/-- Replace the slot of `addr` in a futex table (inserting it if absent). -/
+noncomputable def setFutexSlot :
+    List (AllocAddr × FutexSlot) → AllocAddr → FutexSlot →
+    List (AllocAddr × FutexSlot)
+  | [], addr, slot => [(addr, slot)]
+  | (k, old) :: rest, addr, slot =>
+    if allocAddrBeq k addr then (addr, slot) :: rest
+    else (k, old) :: setFutexSlot rest addr slot
+
+/-- Thread status. `.waiting addr` is a thread blocked in `futex_wait` on the
+futex word at `addr`; its top frame stays at the `.osSync .futexWait`
+terminator until a `futex_wake` or a spurious wakeup resumes it. -/
 inductive ConcThreadStatus where
   | active
+  | waiting (addr : AllocAddr)
   | finished (out : TerminalOut)
 
 /-- Per-thread machine state in `ConcurrentState`.
@@ -463,7 +502,13 @@ inductive ConcThreadStatus where
 `scMixed` and `scFenced` are monotone fail-closed `SeqCst` gate flags (see
 `scGate`): `scMixed` records that this thread executed a non-`SeqCst` atomic
 access, and `scFenced` records that it executed a `SeqCst` fence whose
-`sGlobalSc` join exceeded its own `moCur ⊔ moAcq` view. -/
+`sGlobalSc` join exceeded its own `moCur ⊔ moAcq` view.
+
+`waitEpisodeDepth` is ghost bookkeeping read only by the deadlock predicates
+(`IsDeadlockedSubsystemWaitEpisode`): no transition or fault depends on it.
+It is `some d` from the first time the thread blocks in `futex_wait` with a
+call stack of depth `d` until its stack becomes shallower than `d`, so it
+stays set across the spurious wakeups and retries of one logical wait. -/
 structure ConcThreadState where
   tid : ThreadId
   frames : List FrameState
@@ -477,16 +522,23 @@ structure ConcThreadState where
   status : ConcThreadStatus
   scMixed : Bool
   scFenced : Bool
+  -- FIXME(WM-D2): Evaluate a more nuanced TCB architecture that splits out
+  -- "definition-only" spec vocabulary (standardized spec predicates and
+  -- purely derived ghost bookkeeping that never alter operational transitions
+  -- or UB) from the core operational-semantics soundness TCB.
+  waitEpisodeDepth : Option Nat
 
 /-- Core multi-thread weak-memory state combining Profile v2 `MemoryState`
-with per-allocation `ORC11` race/pool metadata, per-thread views/clocks, and
-global `Op-SC2'` `SeqCst` bound `sGlobalSc` (`FutexSlot` waits for `T2`). -/
+with per-allocation `ORC11` race/pool metadata, per-thread views/clocks,
+global `Op-SC2'` `SeqCst` bound `sGlobalSc`, and the per-address futex slots
+`futexTable`. -/
 structure ConcurrentState where
   mem : MemoryState
   callerMem : CallerMemory
   concExtras : List AllocConcExtra
   threads : List ConcThreadState
   sGlobalSc : MoView
+  futexTable : List (AllocAddr × FutexSlot)
 
 /-- Nondeterministic thread-action choice payload for core `ORC11` steps. -/
 inductive ConcThreadAction where
@@ -506,7 +558,7 @@ noncomputable def initConcThreadState (tid : ThreadId)
   { tid := tid, frames := frames, moCur := [], moAcq := [], moRel := []
     sHbCur := [], sHbAcq := [], sHbRel := []
     hbClocks := initThreadClockSet tid, status := .active
-    scMixed := false, scFenced := false }
+    scMixed := false, scFenced := false, waitEpisodeDepth := none }
 
 noncomputable def initConcThreadsAux : Nat → List (List FrameState) → List ConcThreadState
   | _, [] => []
@@ -519,7 +571,8 @@ noncomputable def initConcStateCore (cm : CallerMemory)
   else
     let mem0 := entryMemoryWithCaller cm
     .ok { mem := mem0, callerMem := cm, concExtras := syncExtrasWithMem mem0 []
-          threads := initConcThreadsAux 0 threadFrames, sGlobalSc := [] }
+          threads := initConcThreadsAux 0 threadFrames, sGlobalSc := []
+          futexTable := [] }
 
 noncomputable def lookupLiveAllocRange (m : MemoryState) (aid : AllocId)
     (off sz : Nat) : Option Allocation :=
@@ -1020,7 +1073,9 @@ def ConcStepCore
 /-- All threads in `s` have terminated with outputs `outs` in thread order. -/
 def ConcAllFinished (s : ConcurrentState) (outs : List TerminalOut) : Prop :=
   s.threads.map (fun th =>
-    match th.status with | .finished o => some o | .active => none) = outs.map some
+    match th.status with
+    | .finished o => some o
+    | .active | .waiting _ => none) = outs.map some
 
 /-- Reflexive-transitive closure of `.step` transitions under `step`. -/
 inductive ConcReachesCore
@@ -1803,6 +1858,263 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
         argReadAccs dst target inner argInner p rhsTy rhsVal ordVal
     | _, _ => some (.fault .unsupported)
 
+/-! ## 7a. OS Futex Transitions (`evalOsSyncConcV2`, `T2`) -/
+
+/-- Static type of a futex word (`u32`). -/
+noncomputable def futexWordTyV2 : MirTy := .int .i32 false
+
+/-- Clear `waitEpisodeDepth` once the call stack of `th` is shallower than the
+depth recorded when it first blocked in `futex_wait`. -/
+noncomputable def settleWaitEpisode (th : ConcThreadState) :
+    ConcThreadState :=
+  match th.waitEpisodeDepth with
+  | none => th
+  | some d =>
+    if Nat.blt th.frames.length d then { th with waitEpisodeDepth := none }
+    else th
+
+/-- Join the views published in `slot` into `th`, as an acquire of the
+matching `futex_wake`. -/
+noncomputable def futexAcquireSlot (slot : FutexSlot)
+    (th : ConcThreadState) : ConcThreadState :=
+  { th with
+    moCur := moViewJoin th.moCur slot.moView
+    moAcq := moViewJoin th.moAcq slot.moView
+    hbClocks := { th.hbClocks with
+      hbCur := hbJoin th.hbClocks.hbCur slot.hbClock
+      hbFenceAcq := hbJoin th.hbClocks.hbFenceAcq slot.hbClock } }
+
+/-- Resume the blocked `futex_wait` of `wth`: write `ret` to the call's
+destination, jump to its target, and make the thread `.active` again. Faults
+`.unsupported` unless `wth` is `.waiting` with its top frame at an
+`.osSync .futexWait` terminator. -/
+noncomputable def resumeFutexWaitV2 (p : Program) (wth : ConcThreadState)
+    (ret : Bool) (mem : MemoryState) (extras : List AllocConcExtra) :
+    Except FaultKind
+      (ConcThreadState × MemoryState × List AllocConcExtra) :=
+  match wth.status, wth.frames with
+  | .waiting _, frame :: rest =>
+    match Trusted.MirSemantics.getElem? p.bodies frame.defId with
+    | none => .error .unsupported
+    | some body =>
+      match Trusted.MirSemantics.getElem? body.basicBlocks
+          frame.blockIdx with
+      | none => .error .unsupported
+      | some bb =>
+        if !Nat.beq frame.stmtIdx bb.statements.length then
+          .error .unsupported
+        else
+          match bb.terminator with
+          | .osSync .futexWait _ dst target _ =>
+            match writeCallResultV2 body frame mem frame.locals dst
+                (.bool ret) target with
+            | .error k => .error k
+            | .ok (frame', mem', accs) =>
+              match applyMemAccesses wth.tid wth.hbClocks.hbCur accs
+                  extras with
+              | .error k => .error k
+              | .ok extras' =>
+                .ok (tickThreadHb { wth with
+                       frames := frame' :: rest, status := .active },
+                     mem', extras')
+          | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- Block thread `tid` in `futex_wait` on `addr` after its `Relaxed` load
+observed the expected value: commit the load (`memPost`, `extrasPost`,
+`thPost`, `sGlobalScPost`) and the evaluated arguments (`locals1`), append
+`tid` to the waiter queue of `addr`, and start a wait episode if none is
+running. No view is read from or written to the futex slot. -/
+noncomputable def blockFutexWaitV2 (tid : ThreadId) (frame : FrameState)
+    (s : ConcurrentState) (th : ConcThreadState) (locals1 : List LocalSlot)
+    (argReadAccs : List MemAccess) (addr : AllocAddr)
+    (memPost : MemoryState) (extrasPost : List AllocConcExtra)
+    (thPost : ConcThreadState) (sGlobalScPost : MoView) :
+    StepResult ConcurrentState TerminalOut :=
+  match applyMemAccesses tid th.hbClocks.hbCur argReadAccs extrasPost with
+  | .error k => .fault k
+  | .ok ex1 =>
+    let slot := getFutexSlot s.futexTable addr
+    let depth :=
+      match thPost.waitEpisodeDepth with
+      | some d => d
+      | none => th.frames.length
+    let thWait := tickThreadHb { thPost with
+      frames := { frame with locals := locals1 } :: th.frames.drop 1
+      status := .waiting addr
+      waitEpisodeDepth := some depth }
+    .step { s with
+      mem := memPost
+      concExtras := syncExtrasWithMem memPost ex1
+      threads := listSet s.threads tid thWait
+      sGlobalSc := sGlobalScPost
+      futexTable := setFutexSlot s.futexTable addr
+        { slot with waiters := slot.waiters ++ [tid] } }
+
+/-- Spurious wakeup or timeout of thread `tid` blocked on `addr`: remove it
+from the waiter queue and return `false` from its `futex_wait`. The futex
+slot's views are neither read nor written, so the thread gains no
+synchronization with any waker. -/
+noncomputable def futexSpuriousWakeV2 (p : Program) (tid : ThreadId)
+    (s : ConcurrentState) (th : ConcThreadState) (addr : AllocAddr) :
+    StepResult ConcurrentState TerminalOut :=
+  match resumeFutexWaitV2 p th false s.mem s.concExtras with
+  | .error k => .fault k
+  | .ok (th', mem', extras') =>
+    let slot := getFutexSlot s.futexTable addr
+    .step { s with
+      mem := mem'
+      concExtras := syncExtrasWithMem mem' extras'
+      threads := listSet s.threads tid th'
+      futexTable := setFutexSlot s.futexTable addr
+        { slot with
+          waiters := slot.waiters.filter (fun w => !Nat.beq w tid) } }
+
+/-- `futex_wake` by thread `tid` on `addr`. It first overwrites the slot's
+views with the waker's current `(moCur, hbCur)`, even when no thread waits
+(Miri `concurrency/sync.rs` `futex_wake` releases the clock before it
+extracts waiters). It then wakes the longest-waiting thread, if any: that
+thread joins the slot's views into its own, returns `true` from its
+`futex_wait`, and leaves the queue. The waker returns whether a thread was
+woken, and its own clock entry advances when the step completes. -/
+noncomputable def evalFutexWakeV2 (p : Program) (tid : ThreadId) (body : Body)
+    (frame : FrameState) (s : ConcurrentState) (th : ConcThreadState)
+    (locals1 : List LocalSlot) (argReadAccs : List MemAccess) (dst : Place)
+    (target : Option BasicBlockId) (mem1 : MemoryState) (addr : AllocAddr) :
+    StepResult ConcurrentState TerminalOut :=
+  let slot0 := getFutexSlot s.futexTable addr
+  let slotRel : FutexSlot :=
+    { slot0 with moView := th.moCur, hbClock := th.hbClocks.hbCur }
+  match slotRel.waiters with
+  | [] =>
+    finishAtomicConcStepV2 tid body frame
+      { s with futexTable := setFutexSlot s.futexTable addr slotRel }
+      th locals1 argReadAccs dst target (.bool false) mem1 s.concExtras th
+      s.sGlobalSc
+  | w :: restWaiters =>
+    match Nat.beq w tid, listGet? s.threads w with
+    | false, some wth =>
+      match resumeFutexWaitV2 p (futexAcquireSlot slotRel wth) true mem1
+          s.concExtras with
+      | .error k => .fault k
+      | .ok (wth', mem2, ex2) =>
+        finishAtomicConcStepV2 tid body frame
+          { s with
+            threads := listSet s.threads w wth'
+            futexTable := setFutexSlot s.futexTable addr
+              { slotRel with waiters := restWaiters } }
+          th locals1 argReadAccs dst target (.bool true) mem2 ex2 th
+          s.sGlobalSc
+    | _, _ => .fault .unsupported
+
+/-- Execute one `.osSync` terminator (`futex_wait` or `futex_wake`) of the
+`.active` thread `tid`.
+
+`futex_wait(futex, expected, timeout)` takes an `.atomicSelect` action that
+picks the message its `Relaxed` load of the futex word reads. If the loaded
+value differs from `expected` the call returns `false` at once; otherwise the
+thread blocks (`blockFutexWaitV2`). The load is always `Relaxed`, so neither
+outcome acquires the views of the store it read. The timeout value is not
+interpreted: a timeout is indistinguishable from the spurious wakeup that
+`tryConcStepV2` enables for every `.waiting` thread.
+
+`futex_wake(futex)` takes a `.stepNormal` action (`evalFutexWakeV2`).
+
+Both require `futex` to be a valid shared reference to a live `Atomic<u32>`
+and the destination to have type `bool`; an unwind edge is never taken. -/
+noncomputable def evalOsSyncConcV2 (p : Program) (tid : ThreadId)
+    (body : Body) (frame : FrameState) (s : ConcurrentState)
+    (th : ConcThreadState) (act : ConcThreadAction) (eff : FutexEff)
+    (args : List Operand) (dst : Place) (target : Option BasicBlockId) :
+    Option (StepResult ConcurrentState TerminalOut) :=
+  match evalArgOperandsV2 body.locals frame.locals s.mem args,
+        placeStaticTyV2 body.locals dst with
+  | .error k, _ => some (.fault k)
+  | .ok _, none => some (.fault .unsupported)
+  | .ok (argVals, locals1, mem1), some dstTy =>
+    let argReadAccs := operandsReadAccesses body.locals frame.locals s.mem args
+    let s1 := { s with mem := mem1 }
+    match eff, argVals with
+    | .futexWait,
+        [(.ref .shared (.atomic inner), .ptr ptr), (expTy, expVal), _] =>
+      if !MirTy.beq inner futexWordTyV2 || !MirTy.beq expTy inner ||
+          !MirTy.beq dstTy .bool then
+        some (.fault .unsupported)
+      else
+        match refValidInMem mem1 .shared (.atomic inner) (.ptr ptr),
+              ptr.allocId, layoutOfTyV2 inner with
+        | .error k, _, _ => some (.fault k)
+        | .ok (), none, _ => some (.fault .undefined)
+        | .ok (), _, none => some (.fault .unsupported)
+        | .ok (), some aid, some lay =>
+          match act with
+          | .atomicSelect msgIdx _ _ _ =>
+            match applyAtomicLoadGated tid .relaxed aid
+                ptr.offsetBytes.toNat lay.size msgIdx s1 th with
+            | none => none
+            | some (.error k) => some (.fault k)
+            | some (.ok (bs, ex2, th', sGlobalSc')) =>
+              match decodeValV2 profileV2TargetEndian inner bs with
+              | .error k => some (.fault k)
+              | .ok none => some (.fault .undefined)
+              | .ok (some curVal) =>
+                match atomicValsEqual curVal expVal with
+                | none => some (.fault .unsupported)
+                | some false =>
+                  some (finishAtomicConcStepV2 tid body frame s th locals1
+                    argReadAccs dst target (.bool false) mem1 ex2 th'
+                    sGlobalSc')
+                | some true =>
+                  some (blockFutexWaitV2 tid frame s th locals1 argReadAccs
+                    (aid, ptr.offsetBytes.toNat) mem1 ex2 th' sGlobalSc')
+          | _ => none
+    | .futexWake, [(.ref .shared (.atomic inner), .ptr ptr)] =>
+      if !MirTy.beq inner futexWordTyV2 || !MirTy.beq dstTy .bool then
+        some (.fault .unsupported)
+      else
+        match refValidInMem mem1 .shared (.atomic inner) (.ptr ptr),
+              ptr.allocId, layoutOfTyV2 inner with
+        | .error k, _, _ => some (.fault k)
+        | .ok (), none, _ => some (.fault .undefined)
+        | .ok (), _, none => some (.fault .unsupported)
+        | .ok (), some aid, some lay =>
+          match act with
+          | .stepNormal =>
+            match lookupLiveAllocRange mem1 aid ptr.offsetBytes.toNat
+                lay.size with
+            | none => some (.fault .undefined)
+            | some _ =>
+              some (evalFutexWakeV2 p tid body frame s th locals1
+                argReadAccs dst target mem1 (aid, ptr.offsetBytes.toNat))
+          | _ => none
+    | _, _ => some (.fault .unsupported)
+
+/-- Static well-typedness of every `.osSync` terminator in `body`: the
+destination is a `bool` place, the return target is a block of `body`, and
+the arguments are `(&Atomic<u32>, u32, timeout)` for `futex_wait` and
+`(&Atomic<u32>)` for `futex_wake`. -/
+noncomputable def osSyncTerminatorsWellTypedV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    match bb.terminator with
+    | .osSync eff args dst target _ =>
+      let dstOk :=
+        match placeStaticTyV2 body.locals dst with
+        | some ty => MirTy.beq ty .bool
+        | none => false
+      let targetOk :=
+        match target with
+        | some tgt => Nat.blt tgt body.basicBlocks.length
+        | none => false
+      let refTy : MirTy := .ref .shared (.atomic futexWordTyV2)
+      let argsOk :=
+        match eff, args.map (operandTy? body.locals) with
+        | .futexWait, [some futexTy, some expTy, some _] =>
+          MirTy.beq futexTy refTy && MirTy.beq expTy futexWordTyV2
+        | .futexWake, [some futexTy] => MirTy.beq futexTy refTy
+        | _, _ => false
+      dstOk && targetOk && argsOk
+    | _ => true)
+
 /-- Check that all intra-body `& -> *` raw-pointer derivations stay confined to
 `CoreCallOp.{unsafeCellGet, atomicAsPtr}` without pointer-offset arithmetic,
 `intToPtr`, or size-widening `ptrToPtr` casts. -/
@@ -1845,8 +2157,10 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
     stmtsOk && termOk)
 
 /-- Closed-world callee admission predicate for concurrent MIR execution:
-permits `unsafe fn` callees (discharged jointly in closed-world traces) and
-replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`. -/
+permits `unsafe fn` callees (discharged jointly in closed-world traces),
+replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
+and admits `.osSync` terminators only when well typed
+(`osSyncTerminatorsWellTypedV2`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
@@ -1856,6 +2170,7 @@ noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
     assertConditionTypesValid callee &&
     callee.locals.all isSupportedV2LocalTy &&
     rawPtrsConfinedToUnsafeCellV2 callee &&
+    osSyncTerminatorsWellTypedV2 callee &&
     !bodyHasNestedRefSignatureV2 callee &&
     callee.locals.all (recTyWfV2 none)
 
@@ -1946,12 +2261,14 @@ noncomputable def evalNonAtomicConcStepV2 (p : Program) (tid : ThreadId)
           match seqRes with
           | .fault k => .fault k
           | .done out =>
-            let thDone := tickThreadHb { th with frames := [], status := .finished out }
+            let thDone := tickThreadHb (settleWaitEpisode
+              { th with frames := [], status := .finished out })
             .step { s with
               concExtras := syncExtrasWithMem s.mem ex1
               threads := listSet s.threads tid thDone }
           | .step seqNext =>
-            let thNext := tickThreadHb { th with frames := seqNext.frames }
+            let thNext := tickThreadHb (settleWaitEpisode
+              { th with frames := seqNext.frames })
             .step { s with
               mem := seqNext.mem
               callerMem := seqNext.callerMem
@@ -1959,7 +2276,9 @@ noncomputable def evalNonAtomicConcStepV2 (p : Program) (tid : ThreadId)
               threads := listSet s.threads tid thNext }
 
 /-- Raw single-thread concurrent step attempt (`none` iff `c.action` is not
-enabled for `c.tid` at `s`). -/
+enabled for `c.tid` at `s`). A `.waiting` thread enables exactly
+`.stepNormal`, which is its spurious wakeup or timeout
+(`futexSpuriousWakeV2`); the scheduler may take it at any time. -/
 noncomputable def tryConcStepV2 (p : Program) (s : ConcurrentState)
     (c : ConcChoice) : Option (StepResult ConcurrentState TerminalOut) :=
   match listGet? s.threads c.tid with
@@ -1967,6 +2286,10 @@ noncomputable def tryConcStepV2 (p : Program) (s : ConcurrentState)
   | some th =>
     match th.status with
     | .finished _ => none
+    | .waiting addr =>
+      match c.action with
+      | .stepNormal => some (futexSpuriousWakeV2 p c.tid s th addr)
+      | _ => none
     | .active =>
       match th.frames with
       | [] => some (.fault .unsupported)
@@ -1987,6 +2310,9 @@ noncomputable def tryConcStepV2 (p : Program) (s : ConcurrentState)
                   match c.action with
                   | .stepNormal => some (evalNonAtomicConcStepV2 p c.tid s th)
                   | _ => none
+              | .osSync eff args dst target _ =>
+                evalOsSyncConcV2 p c.tid body frame s th c.action eff args
+                  dst target
               | _ =>
                 match c.action with
                 | .stepNormal => some (evalNonAtomicConcStepV2 p c.tid s th)
@@ -2307,6 +2633,92 @@ theorem concurrentClientClaim_rejects_vacuous_pre (c : ConcurrentClient)
         Exists.elim hnv fun initMem hargs =>
           Exists.elim hargs fun argss hboth =>
             hvac n hn initMem argss (And.right hboth)
+
+/-! ## 9. Deadlock Predicates (`WM-D2`) -/
+
+/-- Thread `tid` is blocked in `futex_wait` at `s`. -/
+def IsFutexWaiting (s : ConcurrentState) (tid : ThreadId) : Prop :=
+  ∃ th addr, listGet? s.threads tid = some th ∧ th.status = .waiting addr
+
+/-- Thread `tid` is inside a wait episode at `s` (see
+`ConcThreadState.waitEpisodeDepth`). -/
+def InWaitEpisode (s : ConcurrentState) (tid : ThreadId) : Prop :=
+  ∃ th d, listGet? s.threads tid = some th ∧ th.waitEpisodeDepth = some d
+
+/-- Single-step relation restricted to scheduler choices of threads outside
+`tids`. While every thread of `tids` is `.waiting`, these are exactly the
+steps other than spurious wakeups of `tids`. -/
+def ConcStepOutside
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (tids : List ThreadId) (s : ConcurrentState)
+    (res : StepResult ConcurrentState TerminalOut) : Prop :=
+  ∃ c : ConcChoice, ¬ c.tid ∈ tids ∧ ValidConcChoice tryStep s c ∧
+    evalConcChoiceCore tryStep c s = res
+
+-- FIXME(WM-D2): Evaluate a more nuanced TCB architecture that splits out
+-- "definition-only" spec vocabulary (standardized spec predicates and
+-- purely derived ghost bookkeeping that never alter operational transitions
+-- or UB) from the core operational-semantics soundness TCB.
+
+/-- Progress deadlock: `tids` is non-empty and, however the threads outside
+`tids` run from `s`, every thread of `tids` stays blocked in `futex_wait`.
+Only a spurious wakeup or timeout can then resume a thread of `tids`. -/
+def IsDeadlockedSubsystemProgress
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s : ConcurrentState) (tids : List ThreadId) : Prop :=
+  tids ≠ [] ∧
+  ∀ s', ConcReachesCore (ConcStepOutside tryStep tids) s s' →
+    ∀ tid, tid ∈ tids → IsFutexWaiting s' tid
+
+/-- Wait-episode deadlock: `tids` is non-empty and, in every state reachable
+from `s` (spurious wakeups included), every thread of `tids` is still inside
+a wait episode. No schedule lets any of their logical waits complete, even
+though each thread may wake spuriously and retry forever. -/
+def IsDeadlockedSubsystemWaitEpisode
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s : ConcurrentState) (tids : List ThreadId) : Prop :=
+  tids ≠ [] ∧
+  ∀ s', ConcReachesCore (ConcStepCore tryStep) s s' →
+    ∀ tid, tid ∈ tids → InWaitEpisode s' tid
+
+/-- `tids` is a deadlocked subsystem at `s` in either sense. -/
+def IsDeadlockedSubsystem
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s : ConcurrentState) (tids : List ThreadId) : Prop :=
+  IsDeadlockedSubsystemProgress tryStep s tids ∨
+    IsDeadlockedSubsystemWaitEpisode tryStep s tids
+
+/-- No state reachable from `s₀` has a progress-deadlocked subsystem. -/
+def DeadlockFreeProgress
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s₀ : ConcurrentState) : Prop :=
+  ∀ s tids, ConcReachesCore (ConcStepCore tryStep) s₀ s →
+    ¬ IsDeadlockedSubsystemProgress tryStep s tids
+
+/-- No state reachable from `s₀` has a wait-episode-deadlocked subsystem. -/
+def DeadlockFreeWaitEpisode
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s₀ : ConcurrentState) : Prop :=
+  ∀ s tids, ConcReachesCore (ConcStepCore tryStep) s₀ s →
+    ¬ IsDeadlockedSubsystemWaitEpisode tryStep s tids
+
+/-- No state reachable from `s₀` has a deadlocked subsystem. -/
+def DeadlockFree
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s₀ : ConcurrentState) : Prop :=
+  ∀ s tids, ConcReachesCore (ConcStepCore tryStep) s₀ s →
+    ¬ IsDeadlockedSubsystem tryStep s tids
+
+/-- `DeadlockFree` for concurrent Profile v2 execution of `p`. -/
+def DeadlockFreeV2 (p : Program) (s₀ : ConcurrentState) : Prop :=
+  DeadlockFree (tryConcStepV2 p) s₀
 
 end Trusted.Concurrency
 

@@ -121,6 +121,8 @@ inductive RefTerminatorKind where
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
   | callIndirect (abi : CallAbi) (func : RefOperand) (args : List RefOperand)
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | osSync (eff : FutexEff) (args : List RefOperand) (dst : RefPlace)
+      (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : RefPlace) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 
@@ -360,7 +362,8 @@ noncomputable def collectTerminator (acc : List MirTy) :
   | .switchInt d _ => collectOperand acc d
   | .assert c _ _ _ _ => collectOperand acc c
   | .call _ args dst _ _ | .coreCall _ args dst _ _ | .callNe _ args dst _ _
-  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _
+  | .osSync _ args dst _ _ =>
     collectPlace (args.foldl collectOperand acc) dst
   | .callIndirect _ func args dst _ _ =>
     collectPlace (args.foldl collectOperand (collectOperand acc func)) dst
@@ -493,6 +496,8 @@ noncomputable def encodeTerminator (ts : List MirTy) :
   | .callIndirect abi func args dst t u =>
     .callIndirect abi (encodeOperand ts func) (args.map (encodeOperand ts))
       (encodePlace ts dst) t u
+  | .osSync eff args dst t u =>
+    .osSync eff (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .drop place t u => .drop (encodePlace ts place) t u
   | .unsupported => .unsupported
 
@@ -666,6 +671,9 @@ noncomputable def decodeTerminator (ts : List MirTy) :
     | some func', some args', some dst' =>
       some (.callIndirect abi func' args' dst' t u)
     | _, _, _ => none
+  | .osSync eff args dst t u =>
+    optMap2 (fun args' dst' => .osSync eff args' dst' t u)
+      (mapOption (decodeOperand ts) args) (decodePlace ts dst)
   | .drop place t u =>
     optMap (fun place' => .drop place' t u) (decodePlace ts place)
   | .unsupported => some .unsupported

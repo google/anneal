@@ -1013,8 +1013,8 @@ noncomputable def toMiriAssertKind (types : List MirTy) :
 `Miri.MIR.TerminatorKind.Assert` with `toMiriAssertKind` and
 `toMiriUnwindAction`; `.call` and `.sysrootCall` lower to
 `Miri.MIR.TerminatorKind.Call`; remaining Profile v1 unmodeled terminators
-(`.unwindResume`, `.coreCall`, `.callNe`, `.callVia`, `.drop`, and
-`.unsupported`) map to
+(`.unwindResume`, `.coreCall`, `.callNe`, `.callVia`, `.osSync`, `.drop`,
+and `.unsupported`) map to
 `.CoroutineDrop`, which `ControlFlow.evalTerminator` rejects fail-closed with
 `.invalidProgram` (`.blocked`). -/
 noncomputable def toMiriTerminator (types : List MirTy) :
@@ -1051,7 +1051,7 @@ noncomputable def toMiriTerminator (types : List MirTy) :
         (toMiriAssertKind types msg) target (toMiriUnwindAction unwind) }
   | .unwindResume | .coreCall _ _ _ _ _ | .callNe _ _ _ _ _
   | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _
-  | .drop _ _ _
+  | .osSync _ _ _ _ _ | .drop _ _ _
   | .unsupported =>
     { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .CoroutineDrop }
 
