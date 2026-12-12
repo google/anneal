@@ -1,0 +1,57 @@
+{
+  "topics": [
+    "build/hermeticity",
+    "build/isolation",
+    "cargo/config",
+    "cargo/lints",
+    "cargo/vendor",
+    "lake/configuration",
+    "rust/toolchains",
+    "security/supply-chain",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustup",
+      "identity": {
+        "repository": "rust-lang/rustup",
+        "version": "1.29.3",
+        "revision": "edbc831ce"
+      }
+    },
+    {
+      "name": "rustc and cargo nightly",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "rustc_revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "cargo_revision": "c07ac2c4d12237effc4b94f4543769b421790045"
+      }
+    },
+    {
+      "name": "elan",
+      "identity": {
+        "repository": "leanprover/elan",
+        "version": "4.2.1",
+        "revision": "3d5138e15"
+      }
+    },
+    {
+      "name": "Lean 4 and Lake",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "version": "v4.28.0-rc1",
+        "revision": "3b0f2862196c6a8af9eb0025ee650252694013dd"
+      }
+    },
+    {
+      "name": "google/zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd",
+        "crate_version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

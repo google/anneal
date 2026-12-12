@@ -1,0 +1,46 @@
+{
+  "topics": [
+    "lake/security",
+    "lean/kernel",
+    "lean/module-system",
+    "lean/olean",
+    "security/confinement",
+    "security/landlock",
+    "systems/bubblewrap",
+    "verification/tcb"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4 v4.28.0-rc1",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "version": "v4.28.0-rc1",
+        "revision": "3b0f2862196c6a8af9eb0025ee650252694013dd"
+      }
+    },
+    {
+      "name": "Lean 4 v4.35.0",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "version": "v4.35.0",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc"
+      }
+    },
+    {
+      "name": "bubblewrap",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0"
+      }
+    },
+    {
+      "name": "Linux kernel Landlock LSM",
+      "identity": {
+        "kernel_release": "7.1.6",
+        "landlock_abi": "9",
+        "architecture": "x86_64"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

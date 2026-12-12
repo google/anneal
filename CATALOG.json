@@ -30093,6 +30093,63 @@
         "verification/performance-metrics"
       ]
     },
+    "ci-toolchain-ancestor-traversal-elan-plus-workspace-lints-and-zerocopy-cleanroom": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/rustup",
+            "revision": "edbc831ce",
+            "version": "1.29.3"
+          },
+          "name": "rustup"
+        },
+        {
+          "identity": {
+            "cargo_revision": "c07ac2c4d12237effc4b94f4543769b421790045",
+            "repository": "rust-lang/rust",
+            "rustc_revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc and cargo nightly"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/elan",
+            "revision": "3d5138e15",
+            "version": "4.2.1"
+          },
+          "name": "elan"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "3b0f2862196c6a8af9eb0025ee650252694013dd",
+            "version": "v4.28.0-rc1"
+          },
+          "name": "Lean 4 and Lake"
+        },
+        {
+          "identity": {
+            "crate_version": "0.8.66",
+            "repository": "google/zerocopy",
+            "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+          },
+          "name": "google/zerocopy"
+        }
+      ],
+      "topics": [
+        "build/hermeticity",
+        "build/isolation",
+        "cargo/config",
+        "cargo/lints",
+        "cargo/vendor",
+        "lake/configuration",
+        "rust/toolchains",
+        "security/supply-chain",
+        "zerocopy"
+      ]
+    },
     "ckd-epi-2021-race-free-refit-idms-creatinine-standardization-cockcroft-gault-drug-dosing-ekfc-equation-and-calvert-carboplatin-formula": {
       "observed_at": "2026-11-21",
       "subjects": [
@@ -54326,34 +54383,6 @@
         "vcs/github"
       ]
     },
-    "github-org-required-workflow-checkrun-appid": {
-      "observed_at": "2026-12-12",
-      "subjects": [
-        {
-          "identity": {
-            "check_suite_id": "129005737865",
-            "repository": "google/zerocopy",
-            "revision": "491825bcdbd10e1357c10658819c148da26a9cdd",
-            "workflow_run_id": "47713978111"
-          },
-          "name": "GitHub Organization Required Workflow merge_group run on google/zerocopy"
-        },
-        {
-          "identity": {
-            "api_version": "2022-11-28",
-            "endpoint": "https://api.github.com/repos/{owner}/{repo}/commits/{ref}/check-runs"
-          },
-          "name": "GitHub REST API commits check-runs endpoint"
-        }
-      ],
-      "topics": [
-        "security/ci",
-        "security/supply-chain",
-        "vcs/github-rulesets",
-        "vcs/github-api",
-        "tooling/github-actions"
-      ]
-    },
     "github-org-required-workflows-fulcio-oidc-and-public-auditability": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -69767,6 +69796,52 @@
         "verification/tcb"
       ]
     },
+    "lean4-v428rc1-vs-v435-leanchecker-lakefile-ctor-and-dlopen-vs-bwrap-outer-gate": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "3b0f2862196c6a8af9eb0025ee650252694013dd",
+            "version": "v4.28.0-rc1"
+          },
+          "name": "Lean 4 v4.28.0-rc1"
+        },
+        {
+          "identity": {
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0"
+        },
+        {
+          "identity": {
+            "repository": "containers/bubblewrap",
+            "version": "0.12.0"
+          },
+          "name": "bubblewrap"
+        },
+        {
+          "identity": {
+            "architecture": "x86_64",
+            "kernel_release": "7.1.6",
+            "landlock_abi": "9"
+          },
+          "name": "Linux kernel Landlock LSM"
+        }
+      ],
+      "topics": [
+        "lake/security",
+        "lean/kernel",
+        "lean/module-system",
+        "lean/olean",
+        "security/confinement",
+        "security/landlock",
+        "systems/bubblewrap",
+        "verification/tcb"
+      ]
+    },
     "lean4-v435-16prim-checker-matrix-and-prelude-closures": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -71760,34 +71835,6 @@
         "verification/iris",
         "verification/refinement",
         "lean/mechanization"
-      ]
-    },
-    "linux-bwrap-session-keyring-leak-and-seccomp-closure": {
-      "observed_at": "2026-12-12",
-      "subjects": [
-        {
-          "identity": {
-            "kernel": "Linux 7.1.6 (x86_64)",
-            "machine": "x86_64",
-            "syscalls": "add_key (248), request_key (249), keyctl (250)"
-          },
-          "name": "Linux kernel keyrings, unprivileged user namespaces, and seccomp-bpf"
-        },
-        {
-          "identity": {
-            "repository": "containers/bubblewrap",
-            "sha256": "f61203cd78ded7831b60554e19cdb123383559ace8b0f8a86058f801936406dd",
-            "version": "0.12.0"
-          },
-          "name": "bubblewrap (bwrap)"
-        }
-      ],
-      "topics": [
-        "systems/linux",
-        "systems/bubblewrap",
-        "systems/seccomp",
-        "security/confinement",
-        "security/keyrings"
       ]
     },
     "linux-confinement-syscalls-aarch64-and-github-azure-runner-physics": {
