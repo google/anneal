@@ -259,3 +259,6 @@ fn rejects_target_escapes_proc_macros_patch_replace_and_external_deps() {
     fs::write(&audit_toml, orig_audit).unwrap();
     fs::remove_file(&sym_dep).unwrap();
 }
+
+#[path = "build_scripts/workspace_zones_and_lockfile.rs"]
+mod workspace_zones_and_lockfile;
