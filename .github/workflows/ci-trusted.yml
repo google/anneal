@@ -21,9 +21,9 @@ concurrency:
 
 jobs:
   ci-trusted:
-    name: Trusted Verification Pipeline
+    name: anneal-ci
     permissions:
       contents: read # Fetch merge_group/main commits and evaluate GraphQL approvals
       id-token: write # Mint Fulcio OIDC certificates inside checkout-free publisher jobs
       packages: write # Publish signed OCI environments, caches, and check receipts to GHCR
-    uses: google/anneal/.github/workflows/_ci-trusted-impl.yml@d371ed34768e080d86360c81b86e6588b52dea85
+    uses: google/anneal/.github/workflows/_ci-trusted-impl.yml@6bfa75bb3564418d48fbc2607e4241d93eb2488a

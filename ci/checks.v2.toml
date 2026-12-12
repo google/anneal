@@ -26,6 +26,7 @@ trusted_workflow_path = ".github/workflows/_ci-trusted-impl.yml"
 trusted_engine_shas = [
   "65fc442653888da43297e008f42a6db0007d4f8c",
   "d371ed34768e080d86360c81b86e6588b52dea85",
+  "6bfa75bb3564418d48fbc2607e4241d93eb2488a",
 ]
 
 [tcb]
@@ -91,18 +92,18 @@ owned_paths = [
 ]
 
 [runners]
-profile = "free"
+profile = "large"
 
 [runners.labels]
 control = "ubuntu-24.04"
-medium = "ubuntu-24.04"
-heavy = "ubuntu-24.04"
+medium = "ubuntu-24.04-64core"
+heavy = "ubuntu-24.04-64core"
 arm64 = "ubuntu-24.04-arm"
 
 [runners.profiles.large]
 control = "ubuntu-24.04"
-medium = "ubuntu-24.04"
-heavy = "ubuntu-24.04"
+medium = "ubuntu-24.04-64core"
+heavy = "ubuntu-24.04-64core"
 arm64 = "ubuntu-24.04-arm"
 
 [runners.profiles.free]
@@ -382,7 +383,7 @@ input_paths = [
   ".github/workflows/**",
   ".githooks/**",
 ]
-command = ["python3", "-I", "-B", "/work/ci/checks/lint_and_tools.py", "--jobs", "16"]
+command = ["python3", "-I", "-B", "/work/ci/checks/lint_and_tools.py", "--jobs", "64"]
 
 [checks.lint-and-tools.env_vars]
 ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy"
@@ -480,7 +481,7 @@ RUSTUP_HOME = "/opt/anneal-rust-stable-rustup"
 [checks.guard-mutation-lean]
 env = "anneal-base"
 runner_size = "medium"
-matrix = ["1/4", "2/4", "3/4", "4/4"]
+matrix = ["1/2", "2/2"]
 required = true
 timeout_secs = 3600
 input_paths = [
@@ -494,14 +495,13 @@ input_paths = [
   "ci/checks/guard_mutation.py",
   "ci/checks/_common.py",
 ]
-command = ["python3", "-I", "-B", "/work/ci/checks/guard_mutation.py", "--lean-only", "--jobs", "16"]
+command = ["python3", "-I", "-B", "/work/ci/checks/guard_mutation.py", "--lean-only", "--jobs", "64"]
 
 [checks.guard-mutation-extract]
 env = "anneal-verify"
 data_blobs = ["vendor-crates"]
 needs_ws_bundle = false
 runner_size = "medium"
-matrix = ["1/4", "2/4", "3/4", "4/4"]
 required = true
 timeout_secs = 3600
 input_paths = [
@@ -517,7 +517,7 @@ input_paths = [
 ]
 command = [
   "python3", "-I", "-B", "/work/ci/checks/guard_mutation.py",
-  "--suite", "extract_guards", "--jobs", "16",
+  "--suite", "extract_guards", "--jobs", "64",
 ]
 
 [checks.platform-arm64]
@@ -568,7 +568,7 @@ needs_sub_sandboxes = [
   "anneal-bundled-oleans-v1",
 ]
 runner_size = "medium"
-matrix = ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+matrix = ["1/4", "2/4", "3/4", "4/4"]
 required = true
 timeout_secs = 3600
 input_paths = [
