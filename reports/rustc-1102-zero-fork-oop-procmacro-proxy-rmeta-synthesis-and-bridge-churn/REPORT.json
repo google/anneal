@@ -1,0 +1,55 @@
+{
+  "topics": [
+    "rustc",
+    "rustc/proc-macro",
+    "rustc/metadata",
+    "security",
+    "security/sandboxing",
+    "build",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustc 1.102.0-nightly",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly",
+        "host": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "rustc proc_macro::bridge history (1.85.0 through 1.100.0)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "release_range": "1.85.0..1.100.0",
+        "end_revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1"
+      }
+    },
+    {
+      "name": "zerocopy and zerocopy-derive",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "6ad9091bae1e9e2d7007c3c77ee85a3386e688e2",
+        "version": "0.8.66"
+      }
+    },
+    {
+      "name": "serde and serde_derive",
+      "identity": {
+        "repository": "serde-rs/serde",
+        "revision": "0233d417233589e5429d6235cacdb93d738d543a",
+        "version": "1.0.230"
+      }
+    },
+    {
+      "name": "thiserror and thiserror-impl",
+      "identity": {
+        "repository": "dtolnay/thiserror",
+        "revision": "b1827ee06f81a7d7f954e676771e19a97f9f8e3b",
+        "version": "2.0.21"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

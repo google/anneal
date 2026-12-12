@@ -1,0 +1,49 @@
+{
+  "topics": [
+    "rustc/cfg",
+    "rustc/mir",
+    "rustc/svh",
+    "anneal/spec-binding",
+    "zerocopy/verification",
+    "security/build-integrity"
+  ],
+  "subjects": [
+    {
+      "name": "rustc nightly toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "commit_date": "2026-11-11",
+        "llvm_version": "23.1.5"
+      }
+    },
+    {
+      "name": "rustc stable toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.100.0",
+        "revision": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+        "commit_date": "2026-11-09"
+      }
+    },
+    {
+      "name": "rustc MSRV toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.56.0",
+        "revision": "09c42c45858d5f3aedfa670698275303a3d19afa",
+        "commit_date": "2021-10-18"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "version": "0.8.66",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

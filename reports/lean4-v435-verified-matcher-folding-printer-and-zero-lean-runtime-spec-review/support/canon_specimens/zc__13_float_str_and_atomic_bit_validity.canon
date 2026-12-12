@@ -1,0 +1,554 @@
+def Spec.AllInitBytes : (Nat -> ((List.{0} Trusted.MirSemantics.AllocByte) -> Prop)) :=
+  (fun (n : Nat) => (fun (bs : (List.{0} Trusted.MirSemantics.AllocByte)) => (((List.length.{0} Trusted.MirSemantics.AllocByte
+            bs) =[Nat] n) /\ (exists (raw : (List.{0} UInt8)), ((Trusted.MirSemantics.initBytes? bs) =[(Option.{0}
+              (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw))))))
+
+def Spec.AtomicKind : Type :=
+  (Option.{0} (Prod.{0, 0} Trusted.MirAst.IntWidth Bool))
+
+def Spec.BoolTryFromBytesSound : (Trusted.MirSemantics.TargetEndian -> Prop) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)),
+      (forall (raw : (List.{0} UInt8)), (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat] 1)
+          -> (((Trusted.MirSemantics.initBytes? bs) =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0}
+                  UInt8) raw)) -> ((((Trusted.MirSemantics.decodeUInt endian raw) < 2) -> (exists (b :
+                  Bool), (((Trusted.MirSemantics.decodeVal endian Trusted.MirAst.MirTy.bool bs) =[(Except.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0}
+                  Trusted.MirSemantics.Val (Trusted.MirSemantics.Val.bool b)))) /\ ((Trusted.MirSemantics.checkVal
+                  (Trusted.MirSemantics.Val.bool b) Trusted.MirAst.MirTy.bool) =[Bool] Bool.true)))) /\
+              ((2 <= (Trusted.MirSemantics.decodeUInt endian raw)) -> ((Trusted.MirSemantics.decodeVal
+                  endian Trusted.MirAst.MirTy.bool bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.error.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) Trusted.MirSemantics.FaultKind.undefined)))))))))
+
+def Spec.CapturedFloatStrAtomicMatrixSpec : (Trusted.MirAst.Program -> Prop) :=
+  (fun (program : Trusted.MirAst.Program) => (((List.length.{0} Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+            program)) =[Nat] (List.length.{0} String Spec.floatStrAtomicMarkerIdentities)) /\ (forall (defId
+          : Trusted.MirAst.DefId), (forall (identity : String), (((Trusted.MirSemantics.getElem? String
+                Spec.floatStrAtomicMarkerIdentities defId) =[(Option.{0} String)] (Option.some.{0} String
+                identity)) -> (Spec.UnitMarkerAt program defId identity))))))
+
+def Spec.ContainsUnsafeCell : (Spec.SurfaceWrapperKind -> Bool) :=
+  (fun (k : Spec.SurfaceWrapperKind) => (Nat.ble 5 (Fin.val 8 k)))
+
+def Spec.FloatFromBytesSound : (Spec.FloatWidth -> Prop) :=
+  (fun (fw : Spec.FloatWidth) => (forall (endian : Trusted.MirSemantics.TargetEndian), (forall (bs : (List.{0}
+            Trusted.MirSemantics.AllocByte)), (forall (raw : (List.{0} UInt8)), (((List.length.{0} Trusted.MirSemantics.AllocByte
+                bs) =[Nat] (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw))) -> (((Trusted.MirSemantics.initBytes?
+                  bs) =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) -> ((Spec.FloatValidBytes
+                  fw bs) /\ (((Trusted.MirSemantics.decodeUInt endian raw) < (Nat.pow 2 (8 * (Trusted.MirSemantics.LayoutData.size
+                  (Spec.floatLayout fw))))) /\ ((Trusted.MirSemantics.encodeUInt endian (Trusted.MirSemantics.LayoutData.size
+                  (Spec.floatLayout fw)) (Trusted.MirSemantics.decodeUInt endian raw)) =[(List.{0} UInt8)]
+                  raw)))))))))
+
+def Spec.FloatIntoBytesSound : (Spec.FloatWidth -> Prop) :=
+  (fun (fw : Spec.FloatWidth) => (forall (endian : Trusted.MirSemantics.TargetEndian), (forall (bits :
+          Nat), ((bits < (Nat.pow 2 (8 * (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw)))))
+          -> ((Spec.FloatValidBytes fw (List.map.{0, 0} UInt8 Trusted.MirSemantics.AllocByte (fun (b :
+                  UInt8) => (Trusted.MirSemantics.AllocByte.init b (Option.none.{0} Trusted.MirAst.AllocId)))
+                (Trusted.MirSemantics.encodeUInt endian (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout
+                  fw)) bits))) /\ ((Trusted.MirSemantics.decodeUInt endian (Trusted.MirSemantics.encodeUInt
+                  endian (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw)) bits)) =[Nat] bits))))))
+
+def Spec.FloatStrAtomicBitValiditySpec : Prop :=
+  (((Trusted.MirSemantics.layoutOfTy Trusted.MirAst.MirTy.unsupported) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+      (Option.none.{0} Trusted.MirSemantics.LayoutData)) /\ ((forall (endian : Trusted.MirSemantics.TargetEndian),
+        (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), ((Trusted.MirSemantics.decodeVal endian
+              Trusted.MirAst.MirTy.unsupported bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+                Trusted.MirSemantics.Val))] (Except.error.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+                Trusted.MirSemantics.Val) Trusted.MirSemantics.FaultKind.unsupported)))) /\ (((Trusted.MirSemantics.LayoutData.size
+            (Spec.floatLayout Spec.floatF32)) =[Nat] 4) /\ (((Trusted.MirSemantics.LayoutData.size (Spec.floatLayout
+                Spec.floatF64)) =[Nat] 8) /\ ((forall (fw : Spec.FloatWidth), ((Spec.FloatValidBytes fw
+                  (Spec.zeroAllocBytes (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw)))) /\
+                ((Spec.FloatFromBytesSound fw) /\ ((forall (endian : Trusted.MirSemantics.TargetEndian),
+                  ((Spec.FloatValidBytes fw (List.map.{0, 0} UInt8 Trusted.MirSemantics.AllocByte (fun
+                  (b : UInt8) => (Trusted.MirSemantics.AllocByte.init b (Option.none.{0} Trusted.MirAst.AllocId)))
+                  (Trusted.MirSemantics.encodeUInt endian (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout
+                  fw)) (Spec.floatQuietNanBits fw)))) /\ (Spec.FloatValidBytes fw (List.map.{0, 0} UInt8
+                  Trusted.MirSemantics.AllocByte (fun (b : UInt8) => (Trusted.MirSemantics.AllocByte.init
+                  b (Option.none.{0} Trusted.MirAst.AllocId))) (Trusted.MirSemantics.encodeUInt endian
+                  (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw)) (Spec.floatSignalingNanBits
+                  fw)))))) /\ ((Spec.FloatIntoBytesSound fw) /\ (((Spec.floatQuietNanBits fw) < (Nat.pow
+                  2 (8 * (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw))))) /\ (((Spec.floatSignalingNanBits
+                  fw) < (Nat.pow 2 (8 * (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw)))))
+                  /\ ((forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), ((Trusted.MirSemantics.AllocByte.uninit
+                  in[List Trusted.MirSemantics.AllocByte] bs) -> (~ (Spec.FloatValidBytes fw bs)))) /\
+                  (0 < (Trusted.MirSemantics.LayoutData.alignLog2 (Spec.floatLayout fw))))))))))) /\ ((forall
+                (raw : (List.{0} UInt8)), (((Spec.IsValidUtf8Bytes raw) =[Bool] Bool.true) <-> (Spec.ValidUtf8StepDecomp
+                  raw))) /\ ((forall (raw\u{2081} : (List.{0} UInt8)), (forall (raw\u{2082} : (List.{0}
+                  UInt8)), (((Spec.IsValidUtf8Bytes raw\u{2081}) =[Bool] Bool.true) -> (((Spec.IsValidUtf8Bytes
+                  raw\u{2082}) =[Bool] Bool.true) -> ((Spec.IsValidUtf8Bytes (raw\u{2081} ++[List UInt8]
+                  raw\u{2082})) =[Bool] Bool.true))))) /\ (Spec.StrFromZerosSound /\ (Spec.StrIntoBytesSound
+                  /\ ((forall (raw : (List.{0} UInt8)), ((Spec.IsValidUtf8Bytes raw) =[Bool] (Trusted.MirSemantics.validUtf8Bytes
+                  raw))) /\ ((forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), ((Spec.IsValidUtf8AllocBytes
+                  bs) <-> (exists (raw : (List.{0} UInt8)), (((Trusted.MirSemantics.initBytes? bs) =[(Option.{0}
+                  (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) /\ ((Trusted.MirSemantics.validUtf8Bytes
+                  raw) =[Bool] Bool.true))))) /\ (Spec.StrSliceUtf8InMemSound /\ (Spec.StrSplitAtCheckedSound
+                  /\ (((Spec.isStrCharBoundary (List.cons.{0} UInt8 (226 : UInt8) (List.cons.{0} UInt8
+                  (130 : UInt8) (List.cons.{0} UInt8 (172 : UInt8) (List.nil.{0} UInt8)))) 0) =[Bool] Bool.true)
+                  /\ (((Spec.isStrCharBoundary (List.cons.{0} UInt8 (226 : UInt8) (List.cons.{0} UInt8
+                  (130 : UInt8) (List.cons.{0} UInt8 (172 : UInt8) (List.nil.{0} UInt8)))) 1) =[Bool] Bool.false)
+                  /\ (((Spec.isStrCharBoundary (List.cons.{0} UInt8 (226 : UInt8) (List.cons.{0} UInt8
+                  (130 : UInt8) (List.cons.{0} UInt8 (172 : UInt8) (List.nil.{0} UInt8)))) 2) =[Bool] Bool.false)
+                  /\ (((Spec.isStrCharBoundary (List.cons.{0} UInt8 (226 : UInt8) (List.cons.{0} UInt8
+                  (130 : UInt8) (List.cons.{0} UInt8 (172 : UInt8) (List.nil.{0} UInt8)))) 3) =[Bool] Bool.true)
+                  /\ (((Spec.IsValidUtf8Bytes (List.nil.{0} UInt8)) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (0 : UInt8) (List.nil.{0} UInt8))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (65 : UInt8) (List.nil.{0} UInt8))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (127 : UInt8) (List.nil.{0} UInt8))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (194 : UInt8) (List.cons.{0} UInt8 (128 : UInt8) (List.nil.{0} UInt8))))
+                  =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes (List.cons.{0} UInt8 (223 : UInt8) (List.cons.{0}
+                  UInt8 (191 : UInt8) (List.nil.{0} UInt8)))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (224 : UInt8) (List.cons.{0} UInt8 (160 : UInt8) (List.cons.{0}
+                  UInt8 (128 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (226 : UInt8) (List.cons.{0} UInt8 (130 : UInt8) (List.cons.{0}
+                  UInt8 (172 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (237 : UInt8) (List.cons.{0} UInt8 (159 : UInt8) (List.cons.{0}
+                  UInt8 (191 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (238 : UInt8) (List.cons.{0} UInt8 (128 : UInt8) (List.cons.{0}
+                  UInt8 (128 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (240 : UInt8) (List.cons.{0} UInt8 (144 : UInt8) (List.cons.{0}
+                  UInt8 (128 : UInt8) (List.cons.{0} UInt8 (128 : UInt8) (List.nil.{0} UInt8)))))) =[Bool]
+                  Bool.true) /\ (((Spec.IsValidUtf8Bytes (List.cons.{0} UInt8 (241 : UInt8) (List.cons.{0}
+                  UInt8 (128 : UInt8) (List.cons.{0} UInt8 (128 : UInt8) (List.cons.{0} UInt8 (128 : UInt8)
+                  (List.nil.{0} UInt8)))))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes (List.cons.{0}
+                  UInt8 (244 : UInt8) (List.cons.{0} UInt8 (143 : UInt8) (List.cons.{0} UInt8 (191 : UInt8)
+                  (List.cons.{0} UInt8 (191 : UInt8) (List.nil.{0} UInt8)))))) =[Bool] Bool.true) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (255 : UInt8) (List.nil.{0} UInt8))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (128 : UInt8) (List.nil.{0} UInt8))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (192 : UInt8) (List.cons.{0} UInt8 (128 : UInt8) (List.nil.{0} UInt8))))
+                  =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes (List.cons.{0} UInt8 (193 : UInt8) (List.cons.{0}
+                  UInt8 (191 : UInt8) (List.nil.{0} UInt8)))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (224 : UInt8) (List.cons.{0} UInt8 (159 : UInt8) (List.cons.{0}
+                  UInt8 (191 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (237 : UInt8) (List.cons.{0} UInt8 (160 : UInt8) (List.cons.{0}
+                  UInt8 (128 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (237 : UInt8) (List.cons.{0} UInt8 (191 : UInt8) (List.cons.{0}
+                  UInt8 (191 : UInt8) (List.nil.{0} UInt8))))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes
+                  (List.cons.{0} UInt8 (240 : UInt8) (List.cons.{0} UInt8 (143 : UInt8) (List.cons.{0}
+                  UInt8 (191 : UInt8) (List.cons.{0} UInt8 (191 : UInt8) (List.nil.{0} UInt8)))))) =[Bool]
+                  Bool.false) /\ (((Spec.IsValidUtf8Bytes (List.cons.{0} UInt8 (244 : UInt8) (List.cons.{0}
+                  UInt8 (144 : UInt8) (List.cons.{0} UInt8 (128 : UInt8) (List.cons.{0} UInt8 (128 : UInt8)
+                  (List.nil.{0} UInt8)))))) =[Bool] Bool.false) /\ (((Spec.IsValidUtf8Bytes (List.cons.{0}
+                  UInt8 (226 : UInt8) (List.cons.{0} UInt8 (130 : UInt8) (List.nil.{0} UInt8)))) =[Bool]
+                  Bool.false) /\ ((forall (n : Nat), ((Spec.AllInitBytes (n + 1) (List.replicate.{0} Trusted.MirSemantics.AllocByte
+                  (n + 1) (Trusted.MirSemantics.AllocByte.init (255 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId))))
+                  /\ (~ (Spec.IsValidUtf8AllocBytes (List.replicate.{0} Trusted.MirSemantics.AllocByte
+                  (n + 1) (Trusted.MirSemantics.AllocByte.init (255 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId)))))))
+                  /\ ((forall (endian : Trusted.MirSemantics.TargetEndian), ((Spec.IsFromZeros endian (Spec.atomicBackingMirTy
+                  Spec.atomicBoolKind)) /\ ((Spec.IsIntoBytes endian (Spec.atomicBackingMirTy Spec.atomicBoolKind))
+                  /\ ((Spec.BoolTryFromBytesSound endian) /\ ((((Trusted.MirSemantics.decodeVal endian
+                  (Spec.atomicBackingMirTy Spec.atomicBoolKind) (List.cons.{0} Trusted.MirSemantics.AllocByte
+                  (Trusted.MirSemantics.AllocByte.init (2 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId))
+                  (List.nil.{0} Trusted.MirSemantics.AllocByte))) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.error.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) Trusted.MirSemantics.FaultKind.undefined)) /\ (~
+                  (Spec.IsFromBytes endian (Spec.atomicBackingMirTy Spec.atomicBoolKind)))) /\ (forall
+                  (w : Trusted.MirAst.IntWidth), (forall (s : Bool), ((Spec.IsFromZeros endian (Spec.atomicBackingMirTy
+                  (Spec.atomicIntKind w s))) /\ ((Spec.IsFromBytes endian (Spec.atomicBackingMirTy (Spec.atomicIntKind
+                  w s))) /\ (Spec.IsIntoBytes endian (Spec.atomicBackingMirTy (Spec.atomicIntKind w s))))))))))))
+                  /\ (((Trusted.MirSemantics.layoutOfTy (Spec.atomicBackingMirTy Spec.atomicBoolKind))
+                  =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+                  (Trusted.MirSemantics.LayoutData.mk 1 0))) /\ ((forall (s : Bool), ((Trusted.MirSemantics.layoutOfTy
+                  (Spec.atomicBackingMirTy (Spec.atomicIntKind Trusted.MirAst.IntWidth.i8 s))) =[(Option.{0}
+                  Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData (Trusted.MirSemantics.LayoutData.mk
+                  1 0)))) /\ ((forall (l : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.LayoutData.size
+                  l) =[Nat] 1) -> ((Spec.SizeMultipleOfAlign l) -> ((Trusted.MirSemantics.LayoutData.alignLog2
+                  l) =[Nat] 0)))) /\ ((Spec.SizeMultipleOfAlign (Trusted.MirSemantics.LayoutData.mk 1 0))
+                  /\ ((forall (w : Trusted.MirAst.IntWidth), (forall (s : Bool), ((w !=[Trusted.MirAst.IntWidth]
+                  Trusted.MirAst.IntWidth.i8) -> ((exists (layout : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy
+                  (Trusted.MirAst.MirTy.int w s)) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0}
+                  Trusted.MirSemantics.LayoutData layout)) /\ (0 < (Trusted.MirSemantics.LayoutData.alignLog2
+                  layout)))) /\ (~ (Spec.IsUnaligned (Trusted.MirAst.MirTy.int w s))))))) /\ ((Spec.ImmutableSound
+                  Spec.wrapperPrimitiveScalar) /\ ((Spec.ImmutableSound Spec.wrapperIeeeFloat) /\ ((Spec.ImmutableSound
+                  Spec.wrapperStrSlice) /\ ((Spec.ImmutableSound Spec.wrapperNonZeroInt) /\ ((Spec.ImmutableSound
+                  Spec.wrapperOptionNonZeroInt) /\ ((~ (Spec.ImmutableSound Spec.wrapperUnsafeCell)) /\
+                  ((~ (Spec.ImmutableSound Spec.wrapperAtomicBool)) /\ (~ (Spec.ImmutableSound Spec.wrapperAtomicInt))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+def Spec.FloatValidBytes : (Spec.FloatWidth -> ((List.{0} Trusted.MirSemantics.AllocByte) -> Prop)) :=
+  (fun (fw : Spec.FloatWidth) => (fun (bs : (List.{0} Trusted.MirSemantics.AllocByte)) => (Spec.AllInitBytes
+        (Trusted.MirSemantics.LayoutData.size (Spec.floatLayout fw)) bs)))
+
+def Spec.FloatWidth : Type :=
+  Bool
+
+def Spec.ImmutableSound : (Spec.SurfaceWrapperKind -> Prop) :=
+  (fun (k : Spec.SurfaceWrapperKind) => ((Spec.ContainsUnsafeCell k) =[Bool] Bool.false))
+
+def Spec.IsFromBytes : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> Prop)) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (exists (layout
+          : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+            (Option.some.{0} Trusted.MirSemantics.LayoutData layout)) /\ (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)),
+            (forall (raw : (List.{0} UInt8)), (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat]
+                  (Trusted.MirSemantics.LayoutData.size layout)) -> (((Trusted.MirSemantics.initBytes?
+                  bs) =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) -> (exists
+                  (v : Trusted.MirSemantics.Val), (((Trusted.MirSemantics.decodeVal endian ty bs) =[(Except.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0}
+                  Trusted.MirSemantics.Val v))) /\ ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true)))))))))))
+
+def Spec.IsFromZeros : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> Prop)) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (exists (layout
+          : Trusted.MirSemantics.LayoutData), (exists (v : Trusted.MirSemantics.Val), (((Trusted.MirSemantics.layoutOfTy
+                ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+                layout)) /\ (((Trusted.MirSemantics.decodeVal endian ty (List.replicate.{0} Trusted.MirSemantics.AllocByte
+                  (Trusted.MirSemantics.LayoutData.size layout) (Trusted.MirSemantics.AllocByte.init (0
+                  : UInt8) (Option.none.{0} Trusted.MirAst.AllocId)))) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0} Trusted.MirSemantics.Val v)))
+              /\ ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true)))))))
+
+def Spec.IsIntoBytes : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> Prop)) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (exists (layout
+          : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+            (Option.some.{0} Trusted.MirSemantics.LayoutData layout)) /\ ((forall (v : Trusted.MirSemantics.Val),
+              (((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true) -> (exists (bs : (List.{0} Trusted.MirSemantics.AllocByte)),
+                  ((Trusted.MirSemantics.encodeVal endian ty v) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte) bs))))) /\ (forall (v : Trusted.MirSemantics.Val),
+              (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), (((Trusted.MirSemantics.encodeVal
+                  endian ty v) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  bs)) -> (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat] (Trusted.MirSemantics.LayoutData.size
+                  layout)) /\ (exists (raw : (List.{0} UInt8)), (((Trusted.MirSemantics.initBytes? bs)
+                  =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) /\ (bs =[(List.{0}
+                  Trusted.MirSemantics.AllocByte)] (List.map.{0, 0} UInt8 Trusted.MirSemantics.AllocByte
+                  (fun (b : UInt8) => (Trusted.MirSemantics.AllocByte.init b (Option.none.{0} Trusted.MirAst.AllocId)))
+                  raw)))))))))))))
+
+def Spec.IsUnaligned : (Trusted.MirAst.MirTy -> Prop) :=
+  (fun (ty : Trusted.MirAst.MirTy) => (exists (layout : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy
+            ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+            layout)) /\ ((Trusted.MirSemantics.LayoutData.alignLog2 layout) =[Nat] 0))))
+
+def Spec.IsValidUtf8AllocBytes : ((List.{0} Trusted.MirSemantics.AllocByte) -> Prop) :=
+  (fun (bs : (List.{0} Trusted.MirSemantics.AllocByte)) => (exists (raw : (List.{0} UInt8)), (((Trusted.MirSemantics.initBytes?
+            bs) =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) /\ ((Spec.IsValidUtf8Bytes
+            raw) =[Bool] Bool.true))))
+
+def Spec.IsValidUtf8Bytes : ((List.{0} UInt8) -> Bool) :=
+  (fun (raw : (List.{0} UInt8)) => (Nat.beq (List.foldl.{0, 0} Nat UInt8 Spec.utf8Step 0 raw) 0))
+
+def Spec.ReturnsTotal : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> ((List.{0} Trusted.MirSemantics.Val)
+      -> (Trusted.MirSemantics.Val -> Prop)))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (args : (List.{0}
+            Trusted.MirSemantics.Val)) => (fun (ret : Trusted.MirSemantics.Val) => (let entry : Trusted.MirAst.Program
+            := (Trusted.MirSemantics.entryProgForBody program defId); (let call : Trusted.MirSemantics.Query
+              := (Trusted.MirSemantics.Query.mk args (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0}
+                  Trusted.MirSemantics.Allocation))); (let expected : Trusted.MirSemantics.TerminalOut
+                := (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk ret (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)))); ((Trusted.MirSemantics.SatisfiesPost
+                  entry call (fun (outcome : Trusted.MirSemantics.TerminalOut) => (outcome =[Trusted.MirSemantics.TerminalOut]
+                  expected))) /\ ((~ (Trusted.MirSemantics.Diverges entry call)) /\ (Trusted.MirSemantics.Behavior
+                  entry call expected))))))))))
+
+def Spec.SizeMultipleOfAlign : (Trusted.MirSemantics.LayoutData -> Prop) :=
+  (fun (l : Trusted.MirSemantics.LayoutData) => ((Nat.mod (Trusted.MirSemantics.LayoutData.size l) (Nat.pow
+          2 (Trusted.MirSemantics.LayoutData.alignLog2 l))) =[Nat] 0))
+
+def Spec.StrFromZerosSound : Prop :=
+  (forall (n : Nat), (Spec.IsValidUtf8AllocBytes (Spec.zeroAllocBytes n)))
+
+def Spec.StrIntoBytesSound : Prop :=
+  ((forall (endian : Trusted.MirSemantics.TargetEndian), (forall (b : UInt8), ((Trusted.MirSemantics.encodeVal
+            endian (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 Bool.false) (Trusted.MirSemantics.Val.scalar
+              (Trusted.MirSemantics.ScalarVal.mk Trusted.MirAst.IntWidth.i8 Bool.false (BitVec.ofNat 128
+                  (UInt8.toNat b))))) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+          (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte) (List.cons.{0}
+              Trusted.MirSemantics.AllocByte (Trusted.MirSemantics.AllocByte.init b (Option.none.{0} Trusted.MirAst.AllocId))
+              (List.nil.{0} Trusted.MirSemantics.AllocByte)))))) /\ ((forall (raw : (List.{0} UInt8)),
+        (((Spec.IsValidUtf8Bytes raw) =[Bool] Bool.true) -> (Spec.IsValidUtf8AllocBytes (List.map.{0, 0}
+              UInt8 Trusted.MirSemantics.AllocByte (fun (b : UInt8) => (Trusted.MirSemantics.AllocByte.init
+                  b (Option.none.{0} Trusted.MirAst.AllocId))) raw)))) /\ (Spec.IsUnaligned (Trusted.MirAst.MirTy.int
+          Trusted.MirAst.IntWidth.i8 Bool.false))))
+
+def Spec.StrSliceUtf8InMemSound : Prop :=
+  (forall (m : Trusted.MirSemantics.MemoryState), (forall (p : Trusted.MirSemantics.PtrVal), (forall (aid
+          : Trusted.MirAst.AllocId), (forall (a : Trusted.MirSemantics.Allocation), (forall (len : UInt64),
+            (((Trusted.MirSemantics.PtrVal.allocId p) =[(Option.{0} Trusted.MirAst.AllocId)] (Option.some.{0}
+                  Trusted.MirAst.AllocId aid)) -> (((Trusted.MirSemantics.findAllocation aid (Trusted.MirSemantics.MemoryState.allocations
+                  m)) =[(Option.{0} Trusted.MirSemantics.Allocation)] (Option.some.{0} Trusted.MirSemantics.Allocation
+                  a)) -> ((((UInt64.toNat (Trusted.MirSemantics.PtrVal.offsetBytes p)) + (UInt64.toNat
+                  len)) <= (List.length.{0} Trusted.MirSemantics.AllocByte (Trusted.MirSemantics.Allocation.bytes
+                  a))) -> (((Trusted.MirSemantics.strSliceUtf8InMem m p len) =[Bool] Bool.true) <-> (Spec.IsValidUtf8AllocBytes
+                  (List.take.{0} Trusted.MirSemantics.AllocByte (UInt64.toNat len) (List.drop.{0} Trusted.MirSemantics.AllocByte
+                  (UInt64.toNat (Trusted.MirSemantics.PtrVal.offsetBytes p)) (Trusted.MirSemantics.Allocation.bytes
+                  a)))))))))))))
+
+def Spec.StrSplitAtCheckedSound : Prop :=
+  (forall (raw : (List.{0} UInt8)), (forall (idx : Nat), (((Spec.IsValidUtf8Bytes raw) =[Bool] Bool.true)
+        -> ((idx <= (List.length.{0} UInt8 raw)) -> ((Bool.and (Spec.IsValidUtf8Bytes (List.take.{0} UInt8
+                  idx raw)) (Spec.IsValidUtf8Bytes (List.drop.{0} UInt8 idx raw))) =[Bool] (Spec.isStrCharBoundary
+              raw idx))))))
+
+def Spec.SurfaceWrapperKind : Type :=
+  (Fin 8)
+
+def Spec.UnitMarkerAt : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> (String -> Prop))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (identity : String)
+        => (exists (b : Trusted.MirAst.Body), (((Trusted.MirSemantics.getElem? Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+                  program) defId) =[(Option.{0} Trusted.MirAst.Body)] (Option.some.{0} Trusted.MirAst.Body
+                b)) /\ (((Trusted.MirAst.Body.identity b) =[String] identity) /\ (((Trusted.MirAst.Body.isUnsafe
+                  b) =[Bool] Bool.false) /\ (((Trusted.MirAst.Body.argumentCount b) =[Nat] 0) /\ ((Spec.ReturnsTotal
+                  program defId (List.nil.{0} Trusted.MirSemantics.Val) Trusted.MirSemantics.Val.unit)
+                  /\ (forall (mem : Trusted.MirSemantics.MemoryState), (exists (s\u{2081} : Trusted.MirSemantics.State),
+                  ((Trusted.MirSemantics.Step program (Trusted.MirSemantics.State.mk (List.cons.{0} Trusted.MirSemantics.FrameState
+                  (Trusted.MirSemantics.FrameState.mk defId (0 : Trusted.MirAst.BasicBlockId) 0 (List.cons.{0}
+                  Trusted.MirSemantics.LocalSlot (Trusted.MirSemantics.LocalSlot.immediate (Option.none.{0}
+                  Trusted.MirSemantics.Val)) (List.nil.{0} Trusted.MirSemantics.LocalSlot)) (Option.none.{0}
+                  Trusted.MirAst.SysrootNumOp) (Option.none.{0} Trusted.MirAst.Place) (Option.none.{0}
+                  Trusted.MirAst.BasicBlockId)) (List.nil.{0} Trusted.MirSemantics.FrameState)) (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)) mem) (Trusted.MirSemantics.StepResult.step
+                  Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut s\u{2081})) /\ (((Trusted.MirSemantics.State.mem
+                  s\u{2081}) =[Trusted.MirSemantics.MemoryState] mem) /\ (Trusted.MirSemantics.Step program
+                  s\u{2081} (Trusted.MirSemantics.StepResult.done Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut
+                  (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk Trusted.MirSemantics.Val.unit
+                  (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0} Trusted.MirSemantics.Allocation)))))))))))))))))))
+
+def Spec.Utf8State : Type :=
+  Nat
+
+def Spec.ValidUtf8StepDecomp : ((List.{0} UInt8) -> Prop) :=
+  (fun (raw : (List.{0} UInt8)) => ((raw =[(List.{0} UInt8)] (List.nil.{0} UInt8)) \/ ((exists (b\u{2080}
+            : UInt8), (exists (rest : (List.{0} UInt8)), ((raw =[(List.{0} UInt8)] (List.cons.{0} UInt8
+                  b\u{2080} rest)) /\ (((Nat.ble (UInt8.toNat b\u{2080}) 127) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes
+                  rest) =[Bool] Bool.true))))) \/ ((exists (b\u{2080} : UInt8), (exists (b\u{2081} : UInt8),
+              (exists (rest : (List.{0} UInt8)), ((raw =[(List.{0} UInt8)] (List.cons.{0} UInt8 b\u{2080}
+                  (List.cons.{0} UInt8 b\u{2081} rest))) /\ (((Spec.inByteRange 194 223 b\u{2080}) =[Bool]
+                  Bool.true) /\ (((Spec.inByteRange 128 191 b\u{2081}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes
+                  rest) =[Bool] Bool.true))))))) \/ ((exists (b\u{2081} : UInt8), (exists (b\u{2082} :
+                  UInt8), (exists (rest : (List.{0} UInt8)), ((raw =[(List.{0} UInt8)] (List.cons.{0} UInt8
+                  (224 : UInt8) (List.cons.{0} UInt8 b\u{2081} (List.cons.{0} UInt8 b\u{2082} rest))))
+                  /\ (((Spec.inByteRange 160 191 b\u{2081}) =[Bool] Bool.true) /\ (((Spec.inByteRange 128
+                  191 b\u{2082}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes rest) =[Bool] Bool.true)))))))
+            \/ ((exists (b\u{2080} : UInt8), (exists (b\u{2081} : UInt8), (exists (b\u{2082} : UInt8),
+                  (exists (rest : (List.{0} UInt8)), ((raw =[(List.{0} UInt8)] (List.cons.{0} UInt8 b\u{2080}
+                  (List.cons.{0} UInt8 b\u{2081} (List.cons.{0} UInt8 b\u{2082} rest)))) /\ (((Bool.or
+                  (Spec.inByteRange 225 236 b\u{2080}) (Spec.inByteRange 238 239 b\u{2080})) =[Bool] Bool.true)
+                  /\ (((Spec.inByteRange 128 191 b\u{2081}) =[Bool] Bool.true) /\ (((Spec.inByteRange 128
+                  191 b\u{2082}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes rest) =[Bool] Bool.true)))))))))
+              \/ ((exists (b\u{2081} : UInt8), (exists (b\u{2082} : UInt8), (exists (rest : (List.{0} UInt8)),
+                  ((raw =[(List.{0} UInt8)] (List.cons.{0} UInt8 (237 : UInt8) (List.cons.{0} UInt8 b\u{2081}
+                  (List.cons.{0} UInt8 b\u{2082} rest)))) /\ (((Spec.inByteRange 128 159 b\u{2081}) =[Bool]
+                  Bool.true) /\ (((Spec.inByteRange 128 191 b\u{2082}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes
+                  rest) =[Bool] Bool.true))))))) \/ ((exists (b\u{2081} : UInt8), (exists (b\u{2082} :
+                  UInt8), (exists (b\u{2083} : UInt8), (exists (rest : (List.{0} UInt8)), ((raw =[(List.{0}
+                  UInt8)] (List.cons.{0} UInt8 (240 : UInt8) (List.cons.{0} UInt8 b\u{2081} (List.cons.{0}
+                  UInt8 b\u{2082} (List.cons.{0} UInt8 b\u{2083} rest))))) /\ (((Spec.inByteRange 144 191
+                  b\u{2081}) =[Bool] Bool.true) /\ (((Spec.inByteRange 128 191 b\u{2082}) =[Bool] Bool.true)
+                  /\ (((Spec.inByteRange 128 191 b\u{2083}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes
+                  rest) =[Bool] Bool.true))))))))) \/ ((exists (b\u{2080} : UInt8), (exists (b\u{2081}
+                  : UInt8), (exists (b\u{2082} : UInt8), (exists (b\u{2083} : UInt8), (exists (rest : (List.{0}
+                  UInt8)), ((raw =[(List.{0} UInt8)] (List.cons.{0} UInt8 b\u{2080} (List.cons.{0} UInt8
+                  b\u{2081} (List.cons.{0} UInt8 b\u{2082} (List.cons.{0} UInt8 b\u{2083} rest))))) /\
+                  (((Spec.inByteRange 241 243 b\u{2080}) =[Bool] Bool.true) /\ (((Spec.inByteRange 128
+                  191 b\u{2081}) =[Bool] Bool.true) /\ (((Spec.inByteRange 128 191 b\u{2082}) =[Bool] Bool.true)
+                  /\ (((Spec.inByteRange 128 191 b\u{2083}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes
+                  rest) =[Bool] Bool.true))))))))))) \/ (exists (b\u{2081} : UInt8), (exists (b\u{2082}
+                  : UInt8), (exists (b\u{2083} : UInt8), (exists (rest : (List.{0} UInt8)), ((raw =[(List.{0}
+                  UInt8)] (List.cons.{0} UInt8 (244 : UInt8) (List.cons.{0} UInt8 b\u{2081} (List.cons.{0}
+                  UInt8 b\u{2082} (List.cons.{0} UInt8 b\u{2083} rest))))) /\ (((Spec.inByteRange 128 143
+                  b\u{2081}) =[Bool] Bool.true) /\ (((Spec.inByteRange 128 191 b\u{2082}) =[Bool] Bool.true)
+                  /\ (((Spec.inByteRange 128 191 b\u{2083}) =[Bool] Bool.true) /\ ((Spec.IsValidUtf8Bytes
+                  rest) =[Bool] Bool.true))))))))))))))))))
+
+def Spec.atomicBackingMirTy : (Spec.AtomicKind -> Trusted.MirAst.MirTy) :=
+  (fun (ak : Spec.AtomicKind) => (match ak : Trusted.MirAst.MirTy with | Option.none => Trusted.MirAst.MirTy.bool
+      | (Option.some pair) => (Trusted.MirAst.MirTy.int (Prod.fst.{0, 0} Trusted.MirAst.IntWidth Bool pair)
+        (Prod.snd.{0, 0} Trusted.MirAst.IntWidth Bool pair))))
+
+def Spec.atomicBoolKind : Spec.AtomicKind :=
+  (Option.none.{0} (Prod.{0, 0} Trusted.MirAst.IntWidth Bool))
+
+def Spec.atomicIntKind : (Trusted.MirAst.IntWidth -> (Bool -> Spec.AtomicKind)) :=
+  (fun (w : Trusted.MirAst.IntWidth) => (fun (signed : Bool) => (Option.some.{0} (Prod.{0, 0} Trusted.MirAst.IntWidth
+          Bool) (Prod.mk.{0, 0} Trusted.MirAst.IntWidth Bool w signed))))
+
+def Spec.floatF32 : Spec.FloatWidth :=
+  Bool.false
+
+def Spec.floatF64 : Spec.FloatWidth :=
+  Bool.true
+
+def Spec.floatLayout : (Spec.FloatWidth -> Trusted.MirSemantics.LayoutData) :=
+  (fun (fw : Spec.FloatWidth) => (if (fw =[Bool] Bool.true) then (Trusted.MirSemantics.LayoutData.mk 8
+        3) else (Trusted.MirSemantics.LayoutData.mk 4 2) : Trusted.MirSemantics.LayoutData))
+
+def Spec.floatQuietNanBits : (Spec.FloatWidth -> Nat) :=
+  (fun (fw : Spec.FloatWidth) => (if (fw =[Bool] Bool.true) then 9221120237041090560 else 2143289344 :
+      Nat))
+
+def Spec.floatSignalingNanBits : (Spec.FloatWidth -> Nat) :=
+  (fun (fw : Spec.FloatWidth) => (if (fw =[Bool] Bool.true) then 9218868437227405313 else 2139095041 :
+      Nat))
+
+def Spec.floatStrAtomicMarkerIdentities : (List.{0} String) :=
+  (let y : (List.{0} String) := (let y : (List.{0} String) := (let y : (List.{0} String) := (let y : (List.{0}
+            String) := (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl IntoBytes for core::sync::atomic::Atomic<isize>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl IntoBytes for core::sync::atomic::Atomic<usize>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl TryFromBytes for core::sync::atomic::Atomic<isize>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl TryFromBytes for core::sync::atomic::Atomic<usize>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.nil.{0} String))))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl FromBytes for core::sync::atomic::Atomic<isize>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl FromBytes for core::sync::atomic::Atomic<usize>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl FromZeros for core::sync::atomic::Atomic<isize>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl FromZeros for core::sync::atomic::Atomic<usize>>::only_derive_is_allowed_to_implement_this_trait"
+                  y))))); (let y_1 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl TryFromBytes for core::sync::atomic::Atomic<u8>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl Unaligned for core::sync::atomic::Atomic<bool>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl Unaligned for core::sync::atomic::Atomic<i8>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl Unaligned for core::sync::atomic::Atomic<u8>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl IntoBytes for core::sync::atomic::Atomic<i8>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl IntoBytes for core::sync::atomic::Atomic<u8>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl TryFromBytes for core::sync::atomic::Atomic<bool>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl TryFromBytes for core::sync::atomic::Atomic<i8>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (let y_1 : (List.{0} String) := (let y_1 : (List.{0} String) := (List.cons.{0}
+            String "rust-path-v1::impls::atomics::atomic_8::_::<impl FromZeros for core::sync::atomic::Atomic<bool>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl FromZeros for core::sync::atomic::Atomic<i8>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl FromZeros for core::sync::atomic::Atomic<u8>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl IntoBytes for core::sync::atomic::Atomic<bool>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl TryFromBytes for core::sync::atomic::Atomic<i64>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl TryFromBytes for core::sync::atomic::Atomic<u64>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl FromBytes for core::sync::atomic::Atomic<i8>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl FromBytes for core::sync::atomic::Atomic<u8>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1))))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl TryFromBytes for core::sync::atomic::Atomic<u32>>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl FromBytes for core::sync::atomic::Atomic<i64>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl FromBytes for core::sync::atomic::Atomic<u64>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl FromZeros for core::sync::atomic::Atomic<i64>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl FromZeros for core::sync::atomic::Atomic<u64>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl IntoBytes for core::sync::atomic::Atomic<i64>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl IntoBytes for core::sync::atomic::Atomic<u64>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1))))))))); (let y_1 : (List.{0} String) := (let y_1 : (List.{0} String) := (let y_1
+          : (List.{0} String) := (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl FromZeros for core::sync::atomic::Atomic<u32>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl IntoBytes for core::sync::atomic::Atomic<i32>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl IntoBytes for core::sync::atomic::Atomic<u32>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl TryFromBytes for core::sync::atomic::Atomic<i32>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl TryFromBytes for core::sync::atomic::Atomic<u16>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl FromBytes for core::sync::atomic::Atomic<i32>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl FromBytes for core::sync::atomic::Atomic<u32>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl FromZeros for core::sync::atomic::Atomic<i32>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1))))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl FromBytes for core::sync::atomic::Atomic<i16>>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl FromBytes for core::sync::atomic::Atomic<u16>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl FromZeros for core::sync::atomic::Atomic<i16>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl FromZeros for core::sync::atomic::Atomic<u16>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl IntoBytes for core::sync::atomic::Atomic<i16>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl IntoBytes for core::sync::atomic::Atomic<u16>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl TryFromBytes for core::sync::atomic::Atomic<i16>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))))); (let y_2 : (List.{0} String) := (let y_2 : (List.{0} String) := (List.cons.{0}
+            String "rust-path-v1::impls::_::<impl TryFromBytes for f32>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::_::<impl TryFromBytes for f64>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::_::<impl TryFromBytes for str>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::_::<impl Unaligned for str>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))); (List.cons.{0} String "rust-path-v1::impls::_::<impl Immutable for str>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::_::<impl IntoBytes for f32>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::_::<impl IntoBytes for f64>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::_::<impl IntoBytes for str>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2))))); (List.cons.{0} String "rust-path-v1::impls::_::<impl FromBytes for f32>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::impls::_::<impl FromBytes for f64>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::_::<impl FromZeros for f32>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::_::<impl FromZeros for f64>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::_::<impl FromZeros for str>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::_::<impl Immutable for f32>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::_::<impl Immutable for f64>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2))))))))))
+
+def Spec.inByteRange : (Nat -> (Nat -> (UInt8 -> Bool))) :=
+  (fun (lo : Nat) => (fun (hi : Nat) => (fun (b : UInt8) => (Bool.and (Nat.ble lo (UInt8.toNat b)) (Nat.ble
+            (UInt8.toNat b) hi)))))
+
+def Spec.isStrCharBoundary : ((List.{0} UInt8) -> (Nat -> Bool)) :=
+  (fun (raw : (List.{0} UInt8)) => (fun (idx : Nat) => (match (List.drop.{0} UInt8 idx raw) : Bool with
+        | [] => (Nat.beq idx (List.length.{0} UInt8 raw)) | (b :: tail) => (Bool.not (Spec.inByteRange
+            128 191 b)))))
+
+def Spec.safetyPrecondition : (String -> ((List.{0} Trusted.MirSemantics.Val) -> Prop)) :=
+  (fun (identity : String) => (fun (args : (List.{0} Trusted.MirSemantics.Val)) => ((identity in[List String]
+          Spec.floatStrAtomicMarkerIdentities) /\ (args =[(List.{0} Trusted.MirSemantics.Val)] (List.nil.{0}
+            Trusted.MirSemantics.Val)))))
+
+def Spec.specs : Trusted.MirSemantics.Specs :=
+  (Trusted.MirSemantics.Specs.mk Spec.safetyPrecondition (fun (program : Trusted.MirAst.Program) => ((Spec.CapturedFloatStrAtomicMatrixSpec
+          program) /\ Spec.FloatStrAtomicBitValiditySpec)))
+
+def Spec.utf8Step : (Spec.Utf8State -> (UInt8 -> Spec.Utf8State)) :=
+  (fun (st : Spec.Utf8State) => (fun (b : UInt8) => (if ((Nat.beq st 0) =[Bool] Bool.true) then (if ((Nat.ble
+              (UInt8.toNat b) 127) =[Bool] Bool.true) then (0 : Spec.Utf8State) else (if ((Spec.inByteRange
+                194 223 b) =[Bool] Bool.true) then (1 : Spec.Utf8State) else (if ((Nat.beq (UInt8.toNat
+                  b) 224) =[Bool] Bool.true) then (2 : Spec.Utf8State) else (if ((Bool.or (Spec.inByteRange
+                  225 236 b) (Spec.inByteRange 238 239 b)) =[Bool] Bool.true) then (3 : Spec.Utf8State)
+                else (if ((Nat.beq (UInt8.toNat b) 237) =[Bool] Bool.true) then (4 : Spec.Utf8State) else
+                  (if ((Nat.beq (UInt8.toNat b) 240) =[Bool] Bool.true) then (5 : Spec.Utf8State) else
+                  (if ((Spec.inByteRange 241 243 b) =[Bool] Bool.true) then (6 : Spec.Utf8State) else (if
+                  ((Nat.beq (UInt8.toNat b) 244) =[Bool] Bool.true) then (7 : Spec.Utf8State) else (8 :
+                  Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State)
+                : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq
+              st 1) =[Bool] Bool.true) then (if ((Spec.inByteRange 128 191 b) =[Bool] Bool.true) then (0
+              : Spec.Utf8State) else (8 : Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq st 2) =[Bool]
+              Bool.true) then (if ((Spec.inByteRange 160 191 b) =[Bool] Bool.true) then (1 : Spec.Utf8State)
+              else (8 : Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq st 3) =[Bool] Bool.true) then
+              (if ((Spec.inByteRange 128 191 b) =[Bool] Bool.true) then (1 : Spec.Utf8State) else (8 :
+                  Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq st 4) =[Bool] Bool.true) then (if
+                  ((Spec.inByteRange 128 159 b) =[Bool] Bool.true) then (1 : Spec.Utf8State) else (8 :
+                  Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq st 5) =[Bool] Bool.true) then (if
+                  ((Spec.inByteRange 144 191 b) =[Bool] Bool.true) then (3 : Spec.Utf8State) else (8 :
+                  Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq st 6) =[Bool] Bool.true) then (if
+                  ((Spec.inByteRange 128 191 b) =[Bool] Bool.true) then (3 : Spec.Utf8State) else (8 :
+                  Spec.Utf8State) : Spec.Utf8State) else (if ((Nat.beq st 7) =[Bool] Bool.true) then (if
+                  ((Spec.inByteRange 128 143 b) =[Bool] Bool.true) then (3 : Spec.Utf8State) else (8 :
+                  Spec.Utf8State) : Spec.Utf8State) else (8 : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State)
+                  : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State) : Spec.Utf8State)
+        : Spec.Utf8State)))
+
+def Spec.wrapperAtomicBool : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 6 Spec.wrapperAtomicBool._proof_1)
+
+thm Spec.wrapperAtomicBool._proof_1 : ((Nat.succ 5) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 5 7 (Nat.succ_lt_succ 4 6 (Nat.succ_lt_succ 3 5 (Nat.succ_lt_succ 2 4 (Nat.succ_lt_succ
+            1 3 (Nat.succ_lt_succ 0 2 (Nat.zero_lt_succ 1)))))))
+
+def Spec.wrapperAtomicInt : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 7 Spec.wrapperAtomicInt._proof_1)
+
+thm Spec.wrapperAtomicInt._proof_1 : ((Nat.succ 6) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 6 7 (Nat.succ_lt_succ 5 6 (Nat.succ_lt_succ 4 5 (Nat.succ_lt_succ 3 4 (Nat.succ_lt_succ
+            2 3 (Nat.succ_lt_succ 1 2 (Nat.succ_lt_succ 0 1 (Nat.zero_lt_succ 0))))))))
+
+def Spec.wrapperIeeeFloat : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 1 Spec.wrapperIeeeFloat._proof_1)
+
+thm Spec.wrapperIeeeFloat._proof_1 : ((Nat.succ 0) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 0 7 (Nat.zero_lt_succ 6))
+
+def Spec.wrapperNonZeroInt : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 3 Spec.wrapperNonZeroInt._proof_1)
+
+thm Spec.wrapperNonZeroInt._proof_1 : ((Nat.succ 2) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 2 7 (Nat.succ_lt_succ 1 6 (Nat.succ_lt_succ 0 5 (Nat.zero_lt_succ 4))))
+
+def Spec.wrapperOptionNonZeroInt : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 4 Spec.wrapperOptionNonZeroInt._proof_1)
+
+thm Spec.wrapperOptionNonZeroInt._proof_1 : ((Nat.succ 3) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 3 7 (Nat.succ_lt_succ 2 6 (Nat.succ_lt_succ 1 5 (Nat.succ_lt_succ 0 4 (Nat.zero_lt_succ
+            3)))))
+
+def Spec.wrapperPrimitiveScalar : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 0 Spec.wrapperPrimitiveScalar._proof_1)
+
+thm Spec.wrapperPrimitiveScalar._proof_1 : (0 < (Nat.succ 7)) :=
+  (Nat.zero_lt_succ 7)
+
+def Spec.wrapperStrSlice : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 2 Spec.wrapperStrSlice._proof_1)
+
+thm Spec.wrapperStrSlice._proof_1 : ((Nat.succ 1) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 1 7 (Nat.succ_lt_succ 0 6 (Nat.zero_lt_succ 5)))
+
+def Spec.wrapperUnsafeCell : Spec.SurfaceWrapperKind :=
+  (Fin.mk 8 5 Spec.wrapperUnsafeCell._proof_1)
+
+thm Spec.wrapperUnsafeCell._proof_1 : ((Nat.succ 4) < (Nat.succ 7)) :=
+  (Nat.succ_lt_succ 4 7 (Nat.succ_lt_succ 3 6 (Nat.succ_lt_succ 2 5 (Nat.succ_lt_succ 1 4 (Nat.succ_lt_succ
+            0 3 (Nat.zero_lt_succ 2))))))
+
+def Spec.zeroAllocBytes : (Nat -> (List.{0} Trusted.MirSemantics.AllocByte)) :=
+  (fun (n : Nat) => (List.replicate.{0} Trusted.MirSemantics.AllocByte n (Trusted.MirSemantics.AllocByte.init
+        (0 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId))))

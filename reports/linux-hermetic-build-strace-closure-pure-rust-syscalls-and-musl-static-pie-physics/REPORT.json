@@ -1,0 +1,71 @@
+{
+  "topics": [
+    "build/hermeticity",
+    "rust/musl",
+    "rust/static-linking",
+    "security/confinement",
+    "systems/elf",
+    "systems/linux-abi",
+    "verification/con-ron",
+    "zerocopy/verification"
+  ],
+  "subjects": [
+    {
+      "name": "Rust compiler and standard library (x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl targets)",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "version": "1.102.0-nightly",
+        "llvm_version": "23.1.5"
+      }
+    },
+    {
+      "name": "musl libc (bundled in rust-std-x86_64-unknown-linux-musl)",
+      "identity": {
+        "project": "musl",
+        "version": "1.2.5",
+        "bundled_in_rust_revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1"
+      }
+    },
+    {
+      "name": "GNU C Library (glibc)",
+      "identity": {
+        "project": "glibc",
+        "version": "2.43",
+        "target": "x86_64-unknown-linux-gnu"
+      }
+    },
+    {
+      "name": "GNU Compiler Collection (gcc)",
+      "identity": {
+        "project": "gcc",
+        "version": "15.2.0",
+        "target": "x86_64-linux-gnu"
+      }
+    },
+    {
+      "name": "Linux kernel and UAPI (x86_64 and asm-generic / aarch64)",
+      "identity": {
+        "kernel": "Linux",
+        "version": "7.1.6",
+        "architecture": "x86_64"
+      }
+    },
+    {
+      "name": "con-ron verified Rust Lean kernel checker",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "cc268a983e189e86385df0c671c4c494a9bf8eb8"
+      }
+    },
+    {
+      "name": "google/zerocopy (19 Anneal proof cones; 18 exported NDJSON cones)",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47",
+        "version": "0.8.66"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

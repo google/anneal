@@ -1,0 +1,565 @@
+def Spec.ArrayCodecSound : Prop :=
+  ((forall (endian : Trusted.MirSemantics.TargetEndian), (forall (ty : Trusted.MirAst.MirTy), (forall (n
+            : Nat), (((Spec.IsFromZeros endian ty) -> (Spec.ArrayFromZeros endian ty n)) /\ (((Spec.IsFromBytes
+                  endian ty) -> (Spec.ArrayFromBytes endian ty n)) /\ ((Spec.IsIntoBytes endian ty) ->
+                (Spec.ArrayIntoBytes endian ty n))))))) /\ ((forall (endian : Trusted.MirSemantics.TargetEndian),
+        (forall (w : Trusted.MirAst.IntWidth), (forall (s : Bool), (forall (n : Nat), ((Spec.ArrayFromZeros
+                  endian (Trusted.MirAst.MirTy.int w s) n) /\ ((Spec.ArrayFromBytes endian (Trusted.MirAst.MirTy.int
+                  w s) n) /\ (Spec.ArrayIntoBytes endian (Trusted.MirAst.MirTy.int w s) n))))))) /\ (forall
+        (endian : Trusted.MirSemantics.TargetEndian), ((Spec.ArrayFromZeros endian Trusted.MirAst.MirTy.bool
+            4) /\ ((Spec.ArrayIntoBytes endian Trusted.MirAst.MirTy.bool 4) /\ (((Spec.decodeArray endian
+                  Trusted.MirAst.MirTy.bool 1 4 (List.cons.{0} Trusted.MirSemantics.AllocByte (Trusted.MirSemantics.AllocByte.init
+                  (0 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId)) (List.cons.{0} Trusted.MirSemantics.AllocByte
+                  (Trusted.MirSemantics.AllocByte.init (0 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId))
+                  (List.cons.{0} Trusted.MirSemantics.AllocByte (Trusted.MirSemantics.AllocByte.init (2
+                  : UInt8) (Option.none.{0} Trusted.MirAst.AllocId)) (List.cons.{0} Trusted.MirSemantics.AllocByte
+                  (Trusted.MirSemantics.AllocByte.init (0 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId))
+                  (List.nil.{0} Trusted.MirSemantics.AllocByte)))))) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val)))] (Except.error.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val)) Trusted.MirSemantics.FaultKind.undefined))
+              /\ (~ (Spec.ArrayFromBytes endian Trusted.MirAst.MirTy.bool 4))))))))
+
+def Spec.ArrayFromBytes : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> (Nat -> Prop)))
+:=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (n : Nat)
+        => (exists (layout : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0}
+                Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData layout))
+            /\ (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), (forall (raw : (List.{0} UInt8)),
+                (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat] (n * (Trusted.MirSemantics.LayoutData.size
+                  layout))) -> (((Trusted.MirSemantics.initBytes? bs) =[(Option.{0} (List.{0} UInt8))]
+                  (Option.some.{0} (List.{0} UInt8) raw)) -> (exists (vs : (List.{0} Trusted.MirSemantics.Val)),
+                  (((Spec.decodeArray endian ty (Trusted.MirSemantics.LayoutData.size layout) n bs) =[(Except.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val))
+                  (Option.some.{0} (List.{0} Trusted.MirSemantics.Val) vs))) /\ (((List.length.{0} Trusted.MirSemantics.Val
+                  vs) =[Nat] n) /\ (forall (v : Trusted.MirSemantics.Val), ((v in[List Trusted.MirSemantics.Val]
+                  vs) -> ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true)))))))))))))))
+
+def Spec.ArrayFromZeros : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> (Nat -> Prop)))
+:=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (n : Nat)
+        => (exists (layout : Trusted.MirSemantics.LayoutData), (exists (vs : (List.{0} Trusted.MirSemantics.Val)),
+            (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0}
+                  Trusted.MirSemantics.LayoutData layout)) /\ (((Spec.decodeArray endian ty (Trusted.MirSemantics.LayoutData.size
+                  layout) n (List.replicate.{0} Trusted.MirSemantics.AllocByte (n * (Trusted.MirSemantics.LayoutData.size
+                  layout)) (Trusted.MirSemantics.AllocByte.init (0 : UInt8) (Option.none.{0} Trusted.MirAst.AllocId))))
+                  =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val))
+                  (Option.some.{0} (List.{0} Trusted.MirSemantics.Val) vs))) /\ (((List.length.{0} Trusted.MirSemantics.Val
+                  vs) =[Nat] n) /\ (forall (v : Trusted.MirSemantics.Val), ((v in[List Trusted.MirSemantics.Val]
+                  vs) -> ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true)))))))))))
+
+def Spec.ArrayIntoBytes : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> (Nat -> Prop)))
+:=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (n : Nat)
+        => (exists (layout : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0}
+                Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData layout))
+            /\ (forall (vs : (List.{0} Trusted.MirSemantics.Val)), (((List.length.{0} Trusted.MirSemantics.Val
+                  vs) =[Nat] n) -> ((forall (v : Trusted.MirSemantics.Val), ((v in[List Trusted.MirSemantics.Val]
+                  vs) -> ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true))) -> (exists (bs : (List.{0}
+                  Trusted.MirSemantics.AllocByte)), (exists (raw : (List.{0} UInt8)), (((Spec.encodeArray
+                  endian ty vs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  bs)) /\ (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat] (n * (Trusted.MirSemantics.LayoutData.size
+                  layout))) /\ (((Trusted.MirSemantics.initBytes? bs) =[(Option.{0} (List.{0} UInt8))]
+                  (Option.some.{0} (List.{0} UInt8) raw)) /\ (bs =[(List.{0} Trusted.MirSemantics.AllocByte)]
+                  (List.map.{0, 0} UInt8 Trusted.MirSemantics.AllocByte (fun (b : UInt8) => (Trusted.MirSemantics.AllocByte.init
+                  b (Option.none.{0} Trusted.MirAst.AllocId))) raw)))))))))))))))
+
+def Spec.BodyContract : Type :=
+  (Prod.{0, 0} (Fin 6) String)
+
+def Spec.BodyContractAt : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> (Spec.BodyContract -> Prop)))
+:=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (c : Spec.BodyContract)
+        => (if ((Nat.beq (Fin.val 6 (Prod.fst.{0, 0} (Fin 6) String c)) 0) =[Bool] Bool.true) then (Spec.ZeroArgUnitBodyAt
+            program defId (Prod.snd.{0, 0} (Fin 6) String c) Bool.true) else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0,
+                  0} (Fin 6) String c)) 2) =[Bool] Bool.true) then (Spec.UnaryMoveIdentityAt Bool program
+              defId (Prod.snd.{0, 0} (Fin 6) String c) Trusted.MirAst.MirTy.bool Trusted.MirSemantics.Val.bool)
+            else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0, 0} (Fin 6) String c)) 3) =[Bool] Bool.true) then
+              (Spec.UnaryMoveIdentityAt (BitVec 32) program defId (Prod.snd.{0, 0} (Fin 6) String c) (Trusted.MirAst.MirTy.int
+                  Trusted.MirAst.IntWidth.i32 Bool.false) Spec.u32Val) else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0,
+                  0} (Fin 6) String c)) 4) =[Bool] Bool.true) then (Spec.UnaryMoveIdentityAt (BitVec 8)
+                  program defId (Prod.snd.{0, 0} (Fin 6) String c) (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8
+                  Bool.false) Spec.u8Val) else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0, 0} (Fin 6) String
+                  c)) 5) =[Bool] Bool.true) then (Spec.UnaryMoveIdentityAt (BitVec 64) program defId (Prod.snd.{0,
+                  0} (Fin 6) String c) (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.isize Bool.false)
+                  Spec.usizeVal) else (Spec.ZeroArgUnitBodyAt program defId (Prod.snd.{0, 0} (Fin 6) String
+                  c) Bool.false) : Prop) : Prop) : Prop) : Prop) : Prop))))
+
+def Spec.CapturedGenericMatrixSpec : (Trusted.MirAst.Program -> Prop) :=
+  (fun (program : Trusted.MirAst.Program) => (((List.length.{0} Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+            program)) =[Nat] (List.length.{0} Spec.BodyContract Spec.genericUnitCatalog)) /\ (forall (defId
+          : Trusted.MirAst.DefId), (forall (c : Spec.BodyContract), (((Trusted.MirSemantics.getElem? Spec.BodyContract
+                Spec.genericUnitCatalog defId) =[(Option.{0} Spec.BodyContract)] (Option.some.{0} Spec.BodyContract
+                c)) -> (Spec.BodyContractAt program defId c))))))
+
+def Spec.ContractValidArgs : ((List.{0} Trusted.MirSemantics.Val) -> (Spec.BodyContract -> Prop)) :=
+  (fun (args : (List.{0} Trusted.MirSemantics.Val)) => (fun (c : Spec.BodyContract) => (if ((Nat.beq (Fin.val
+              6 (Prod.fst.{0, 0} (Fin 6) String c)) 2) =[Bool] Bool.true) then (exists (b : Bool), (args
+            =[(List.{0} Trusted.MirSemantics.Val)] (List.cons.{0} Trusted.MirSemantics.Val (Trusted.MirSemantics.Val.bool
+                b) (List.nil.{0} Trusted.MirSemantics.Val)))) else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0,
+                  0} (Fin 6) String c)) 3) =[Bool] Bool.true) then (exists (n : (BitVec 32)), (args =[(List.{0}
+                Trusted.MirSemantics.Val)] (List.cons.{0} Trusted.MirSemantics.Val (Spec.u32Val n) (List.nil.{0}
+                  Trusted.MirSemantics.Val)))) else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0, 0} (Fin 6) String
+                  c)) 4) =[Bool] Bool.true) then (exists (n : (BitVec 8)), (args =[(List.{0} Trusted.MirSemantics.Val)]
+                (List.cons.{0} Trusted.MirSemantics.Val (Spec.u8Val n) (List.nil.{0} Trusted.MirSemantics.Val))))
+            else (if ((Nat.beq (Fin.val 6 (Prod.fst.{0, 0} (Fin 6) String c)) 5) =[Bool] Bool.true) then
+              (exists (n : (BitVec 64)), (args =[(List.{0} Trusted.MirSemantics.Val)] (List.cons.{0} Trusted.MirSemantics.Val
+                  (Spec.usizeVal n) (List.nil.{0} Trusted.MirSemantics.Val)))) else (args =[(List.{0} Trusted.MirSemantics.Val)]
+                (List.nil.{0} Trusted.MirSemantics.Val)) : Prop) : Prop) : Prop) : Prop)))
+
+def Spec.GenericWrapperAndArrayModelSpec : Prop :=
+  (Spec.UnalignMemorySound /\ (Spec.ArrayCodecSound /\ (Spec.MaybeUninitSound /\ Spec.PointerAndZstSound)))
+
+def Spec.IsFromBytes : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> Prop)) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (exists (layout
+          : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+            (Option.some.{0} Trusted.MirSemantics.LayoutData layout)) /\ (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)),
+            (forall (raw : (List.{0} UInt8)), (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat]
+                  (Trusted.MirSemantics.LayoutData.size layout)) -> (((Trusted.MirSemantics.initBytes?
+                  bs) =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) -> (exists
+                  (v : Trusted.MirSemantics.Val), (((Trusted.MirSemantics.decodeVal endian ty bs) =[(Except.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0}
+                  Trusted.MirSemantics.Val v))) /\ ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true)))))))))))
+
+def Spec.IsFromZeros : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> Prop)) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (exists (layout
+          : Trusted.MirSemantics.LayoutData), (exists (v : Trusted.MirSemantics.Val), (((Trusted.MirSemantics.layoutOfTy
+                ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+                layout)) /\ (((Trusted.MirSemantics.decodeVal endian ty (List.replicate.{0} Trusted.MirSemantics.AllocByte
+                  (Trusted.MirSemantics.LayoutData.size layout) (Trusted.MirSemantics.AllocByte.init (0
+                  : UInt8) (Option.none.{0} Trusted.MirAst.AllocId)))) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0} Trusted.MirSemantics.Val v)))
+              /\ ((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true)))))))
+
+def Spec.IsIntoBytes : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> Prop)) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (exists (layout
+          : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+            (Option.some.{0} Trusted.MirSemantics.LayoutData layout)) /\ ((forall (v : Trusted.MirSemantics.Val),
+              (((Trusted.MirSemantics.checkVal v ty) =[Bool] Bool.true) -> (exists (bs : (List.{0} Trusted.MirSemantics.AllocByte)),
+                  ((Trusted.MirSemantics.encodeVal endian ty v) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte) bs))))) /\ (forall (v : Trusted.MirSemantics.Val),
+              (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), (((Trusted.MirSemantics.encodeVal
+                  endian ty v) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  bs)) -> (((List.length.{0} Trusted.MirSemantics.AllocByte bs) =[Nat] (Trusted.MirSemantics.LayoutData.size
+                  layout)) /\ (exists (raw : (List.{0} UInt8)), (((Trusted.MirSemantics.initBytes? bs)
+                  =[(Option.{0} (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw)) /\ (bs =[(List.{0}
+                  Trusted.MirSemantics.AllocByte)] (List.map.{0, 0} UInt8 Trusted.MirSemantics.AllocByte
+                  (fun (b : UInt8) => (Trusted.MirSemantics.AllocByte.init b (Option.none.{0} Trusted.MirAst.AllocId)))
+                  raw)))))))))))))
+
+def Spec.IsUnaligned : (Trusted.MirAst.MirTy -> Prop) :=
+  (fun (ty : Trusted.MirAst.MirTy) => (exists (layout : Trusted.MirSemantics.LayoutData), (((Trusted.MirSemantics.layoutOfTy
+            ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+            layout)) /\ ((Trusted.MirSemantics.LayoutData.alignLog2 layout) =[Nat] 0))))
+
+def Spec.MaybeUninitSound : Prop :=
+  (forall (endian : Trusted.MirSemantics.TargetEndian), (forall (w : Trusted.MirAst.IntWidth), (forall
+        (s : Bool), (let uninitBuf : (List.{0} Trusted.MirSemantics.AllocByte) := (List.replicate.{0} Trusted.MirSemantics.AllocByte
+            (Trusted.MirAst.IntWidth.byteSize w) Trusted.MirSemantics.AllocByte.uninit); (((Trusted.MirSemantics.initBytes?
+                uninitBuf) =[(Option.{0} (List.{0} UInt8))] (Option.none.{0} (List.{0} UInt8))) /\ (((Trusted.MirSemantics.decodeVal
+                  endian (Trusted.MirAst.MirTy.int w s) uninitBuf) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) (Option.none.{0} Trusted.MirSemantics.Val))) /\
+              (forall (v : Trusted.MirSemantics.Val), ((Trusted.MirSemantics.encodeVal endian (Trusted.MirAst.MirTy.int
+                  w s) v) !=[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  uninitBuf)))))))))
+
+def Spec.PointerAndZstSound : Prop :=
+  ((((Trusted.MirSemantics.LayoutData.size (Trusted.MirSemantics.intLayout Trusted.MirAst.IntWidth.isize))
+        =[Nat] 8) /\ (forall (endian : Trusted.MirSemantics.TargetEndian), (((Trusted.MirSemantics.decodeUInt
+              endian (List.replicate.{0} UInt8 8 (0 : UInt8))) =[Nat] 0) /\ (((Trusted.MirSemantics.decodeUInt
+                endian (List.cons.{0} UInt8 (1 : UInt8) (List.replicate.{0} UInt8 7 (0 : UInt8)))) !=[Nat]
+              0) /\ (forall (raw : (List.{0} UInt8)), (((List.length.{0} UInt8 raw) =[Nat] 8) -> (((Trusted.MirSemantics.decodeUInt
+                  endian raw) =[Nat] 0) <-> (raw =[(List.{0} UInt8)] (List.replicate.{0} UInt8 8 (0 : UInt8))))))))))
+    /\ (((Trusted.MirSemantics.layoutOfTy Trusted.MirAst.MirTy.unit) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+        (Option.some.{0} Trusted.MirSemantics.LayoutData (Trusted.MirSemantics.LayoutData.mk 0 0))) /\
+      ((forall (endian : Trusted.MirSemantics.TargetEndian), ((Spec.IsFromZeros endian Trusted.MirAst.MirTy.unit)
+            /\ ((Spec.IsFromBytes endian Trusted.MirAst.MirTy.unit) /\ ((Spec.IsIntoBytes endian Trusted.MirAst.MirTy.unit)
+                /\ (Spec.IsUnaligned Trusted.MirAst.MirTy.unit))))) /\ (forall (m : Trusted.MirSemantics.MemoryState),
+          (forall (place : Trusted.MirSemantics.MemPlace), (forall (a : Trusted.MirSemantics.Allocation),
+              (((Trusted.MirSemantics.findAllocation (Trusted.MirSemantics.MemPlace.allocId place) (Trusted.MirSemantics.MemoryState.allocations
+                  m)) =[(Option.{0} Trusted.MirSemantics.Allocation)] (Option.some.{0} Trusted.MirSemantics.Allocation
+                  a)) -> (((Trusted.MirSemantics.readBytes m place 0 0) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte) (List.nil.{0} Trusted.MirSemantics.AllocByte)))
+                  /\ ((Trusted.MirSemantics.writeBytes m place 0 (List.nil.{0} Trusted.MirSemantics.AllocByte))
+                  =[(Except.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState)] (Except.ok.{0,
+                  0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState m))))))))))
+
+def Spec.ReturnsTotal : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> ((List.{0} Trusted.MirSemantics.Val)
+      -> (Trusted.MirSemantics.Val -> Prop)))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (args : (List.{0}
+            Trusted.MirSemantics.Val)) => (fun (ret : Trusted.MirSemantics.Val) => (let entry : Trusted.MirAst.Program
+            := (Trusted.MirSemantics.entryProgForBody program defId); (let call : Trusted.MirSemantics.Query
+              := (Trusted.MirSemantics.Query.mk args (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0}
+                  Trusted.MirSemantics.Allocation))); (let expected : Trusted.MirSemantics.TerminalOut
+                := (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk ret (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)))); ((Trusted.MirSemantics.SatisfiesPost
+                  entry call (fun (outcome : Trusted.MirSemantics.TerminalOut) => (outcome =[Trusted.MirSemantics.TerminalOut]
+                  expected))) /\ ((~ (Trusted.MirSemantics.Diverges entry call)) /\ (Trusted.MirSemantics.Behavior
+                  entry call expected))))))))))
+
+def Spec.UnalignMemorySound : Prop :=
+  ((forall (alloc : Trusted.MirSemantics.Allocation), (forall (nextId : Nat), (forall (off : Nat), (forall
+            (ty : Trusted.MirAst.MirTy), (forall (layout : Trusted.MirSemantics.LayoutData), (forall (v
+                  : Trusted.MirSemantics.Val), (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)),
+                  (((Trusted.MirSemantics.Allocation.live alloc) =[Bool] Bool.true) -> (((Trusted.MirSemantics.Allocation.mutability
+                  alloc) =[Trusted.MirAst.Mutability] Trusted.MirAst.Mutability.mut) -> (((Trusted.MirSemantics.layoutOfTy
+                  ty) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+                  layout)) -> ((0 < (Trusted.MirSemantics.LayoutData.size layout)) -> (((Trusted.MirSemantics.encodeVal
+                  Trusted.MirSemantics.profileTargetEndian ty v) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte) bs)) -> (((List.length.{0} Trusted.MirSemantics.AllocByte
+                  bs) =[Nat] (Trusted.MirSemantics.LayoutData.size layout)) -> (((off + (Trusted.MirSemantics.LayoutData.size
+                  layout)) <= (List.length.{0} Trusted.MirSemantics.AllocByte (Trusted.MirSemantics.Allocation.bytes
+                  alloc))) -> (let m : Trusted.MirSemantics.MemoryState := (Trusted.MirSemantics.MemoryState.mk
+                  nextId (List.cons.{0} Trusted.MirSemantics.Allocation alloc (List.nil.{0} Trusted.MirSemantics.Allocation)));
+                  (let place : Trusted.MirSemantics.MemPlace := (Trusted.MirSemantics.MemPlace.mk (Trusted.MirSemantics.Allocation.allocId
+                  alloc) off); (exists (m' : Trusted.MirSemantics.MemoryState), (((Trusted.MirSemantics.writeBytes
+                  m place 0 bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState)]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState m'))
+                  /\ ((Trusted.MirSemantics.readBytes m' place (Trusted.MirSemantics.LayoutData.size layout)
+                  0) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  bs)))))))))))))))))))) /\ ((forall (w : Trusted.MirAst.IntWidth), (forall (s : Bool),
+          ((w !=[Trusted.MirAst.IntWidth] Trusted.MirAst.IntWidth.i8) -> (((Trusted.MirSemantics.loadIndirect
+                  Spec.sampleUnalignedArena (Trusted.MirAst.MirTy.int w s) (Trusted.MirSemantics.MemPlace.mk
+                  (1 : Trusted.MirAst.AllocId) 1)) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+                  Trusted.MirSemantics.Val))] (Except.error.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+                  Trusted.MirSemantics.Val) Trusted.MirSemantics.FaultKind.undefined)) /\ (forall (v :
+                  Trusted.MirSemantics.Val), (((Trusted.MirSemantics.checkVal v (Trusted.MirAst.MirTy.int
+                  w s)) =[Bool] Bool.true) -> ((Trusted.MirSemantics.storeIndirect Spec.sampleUnalignedArena
+                  (Trusted.MirAst.MirTy.int w s) (Trusted.MirSemantics.MemPlace.mk (1 : Trusted.MirAst.AllocId)
+                  1) v) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState)]
+                  (Except.error.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState
+                  Trusted.MirSemantics.FaultKind.undefined)))))))) /\ (forall (x : (BitVec 32)), (exists
+          (bs : (List.{0} Trusted.MirSemantics.AllocByte)), (exists (m' : Trusted.MirSemantics.MemoryState),
+            (((Trusted.MirSemantics.encodeVal Trusted.MirSemantics.profileTargetEndian (Trusted.MirAst.MirTy.int
+                  Trusted.MirAst.IntWidth.i32 Bool.false) (Spec.u32Val x)) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte) bs)) /\ (((Trusted.MirSemantics.writeBytes
+                  Spec.sampleUnalignedArena (Trusted.MirSemantics.MemPlace.mk (1 : Trusted.MirAst.AllocId)
+                  1) 0 bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState)]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind Trusted.MirSemantics.MemoryState m'))
+                /\ (((Trusted.MirSemantics.readBytes m' (Trusted.MirSemantics.MemPlace.mk (1 : Trusted.MirAst.AllocId)
+                  1) 4 0) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  bs)) /\ ((Trusted.MirSemantics.decodeVal Trusted.MirSemantics.profileTargetEndian (Trusted.MirAst.MirTy.int
+                  Trusted.MirAst.IntWidth.i32 Bool.false) bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0} Trusted.MirSemantics.Val (Spec.u32Val
+                  x))))))))))))
+
+def Spec.UnaryMoveIdentityAt : (forall (\u{03B1} : Type), (Trusted.MirAst.Program -> (Trusted.MirAst.DefId
+      -> (String -> (Trusted.MirAst.MirTy -> ((\u{03B1} -> Trusted.MirSemantics.Val) -> Prop)))))) :=
+  (fun (\u{03B1} : Type) => (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId)
+        => (fun (identity : String) => (fun (ty : Trusted.MirAst.MirTy) => (fun (encode : (\u{03B1} ->
+                  Trusted.MirSemantics.Val)) => (exists (b : Trusted.MirAst.Body), (((Trusted.MirSemantics.getElem?
+                  Trusted.MirAst.Body (Trusted.MirAst.Program.bodies program) defId) =[(Option.{0} Trusted.MirAst.Body)]
+                  (Option.some.{0} Trusted.MirAst.Body b)) /\ (((Trusted.MirAst.Body.identity b) =[String]
+                  identity) /\ (((Trusted.MirAst.Body.isUnsafe b) =[Bool] Bool.false) /\ (((Trusted.MirAst.Body.argumentCount
+                  b) =[Nat] 1) /\ (((Trusted.MirAst.Body.locals b) =[(List.{0} Trusted.MirAst.MirTy)] (List.cons.{0}
+                  Trusted.MirAst.MirTy ty (List.cons.{0} Trusted.MirAst.MirTy ty (List.nil.{0} Trusted.MirAst.MirTy))))
+                  /\ (forall (x : \u{03B1}), ((Spec.ReturnsTotal program defId (List.cons.{0} Trusted.MirSemantics.Val
+                  (encode x) (List.nil.{0} Trusted.MirSemantics.Val)) (encode x)) /\ (forall (mem : Trusted.MirSemantics.MemoryState),
+                  (exists (s\u{2081} : Trusted.MirSemantics.State), ((Trusted.MirSemantics.Step program
+                  (Trusted.MirSemantics.State.mk (List.cons.{0} Trusted.MirSemantics.FrameState (Trusted.MirSemantics.FrameState.mk
+                  defId (0 : Trusted.MirAst.BasicBlockId) 0 (List.cons.{0} Trusted.MirSemantics.LocalSlot
+                  (Trusted.MirSemantics.LocalSlot.immediate (Option.none.{0} Trusted.MirSemantics.Val))
+                  (List.cons.{0} Trusted.MirSemantics.LocalSlot (Trusted.MirSemantics.LocalSlot.immediate
+                  (Option.some.{0} Trusted.MirSemantics.Val (encode x))) (List.nil.{0} Trusted.MirSemantics.LocalSlot)))
+                  (Option.none.{0} Trusted.MirAst.SysrootNumOp) (Option.none.{0} Trusted.MirAst.Place)
+                  (Option.none.{0} Trusted.MirAst.BasicBlockId)) (List.nil.{0} Trusted.MirSemantics.FrameState))
+                  (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0} Trusted.MirSemantics.Allocation))
+                  mem) (Trusted.MirSemantics.StepResult.step Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut
+                  s\u{2081})) /\ (((Trusted.MirSemantics.State.mem s\u{2081}) =[Trusted.MirSemantics.MemoryState]
+                  mem) /\ (Trusted.MirSemantics.Step program s\u{2081} (Trusted.MirSemantics.StepResult.done
+                  Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut (Trusted.MirSemantics.TerminalOut.returned
+                  (Trusted.MirSemantics.Out.mk (encode x) (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0}
+                  Trusted.MirSemantics.Allocation))))))))))))))))))))))))
+
+def Spec.ZeroArgUnitBodyAt : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> (String -> (Bool ->
+        Prop)))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (identity : String)
+        => (fun (expectedUnsafe : Bool) => (exists (b : Trusted.MirAst.Body), (((Trusted.MirSemantics.getElem?
+                  Trusted.MirAst.Body (Trusted.MirAst.Program.bodies program) defId) =[(Option.{0} Trusted.MirAst.Body)]
+                (Option.some.{0} Trusted.MirAst.Body b)) /\ (((Trusted.MirAst.Body.identity b) =[String]
+                  identity) /\ (((Trusted.MirAst.Body.isUnsafe b) =[Bool] expectedUnsafe) /\ (((Trusted.MirAst.Body.argumentCount
+                  b) =[Nat] 0) /\ ((Spec.ReturnsTotal program defId (List.nil.{0} Trusted.MirSemantics.Val)
+                  Trusted.MirSemantics.Val.unit) /\ (forall (mem : Trusted.MirSemantics.MemoryState), (exists
+                  (s\u{2081} : Trusted.MirSemantics.State), ((Trusted.MirSemantics.Step program (Trusted.MirSemantics.State.mk
+                  (List.cons.{0} Trusted.MirSemantics.FrameState (Trusted.MirSemantics.FrameState.mk defId
+                  (0 : Trusted.MirAst.BasicBlockId) 0 (List.cons.{0} Trusted.MirSemantics.LocalSlot (Trusted.MirSemantics.LocalSlot.immediate
+                  (Option.none.{0} Trusted.MirSemantics.Val)) (List.nil.{0} Trusted.MirSemantics.LocalSlot))
+                  (Option.none.{0} Trusted.MirAst.SysrootNumOp) (Option.none.{0} Trusted.MirAst.Place)
+                  (Option.none.{0} Trusted.MirAst.BasicBlockId)) (List.nil.{0} Trusted.MirSemantics.FrameState))
+                  (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0} Trusted.MirSemantics.Allocation))
+                  mem) (Trusted.MirSemantics.StepResult.step Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut
+                  s\u{2081})) /\ (((Trusted.MirSemantics.State.mem s\u{2081}) =[Trusted.MirSemantics.MemoryState]
+                  mem) /\ (Trusted.MirSemantics.Step program s\u{2081} (Trusted.MirSemantics.StepResult.done
+                  Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut (Trusted.MirSemantics.TerminalOut.returned
+                  (Trusted.MirSemantics.Out.mk Trusted.MirSemantics.Val.unit (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation))))))))))))))))))))
+
+def Spec.bcMustUseBool : (String -> Spec.BodyContract) :=
+  (fun (identity : String) => (Prod.mk.{0, 0} (Fin 6) String (Fin.mk 6 2 Spec.bcMustUseBool._proof_1) identity))
+
+thm Spec.bcMustUseBool._proof_1 : ((Nat.succ 1) < (Nat.succ 5)) :=
+  (Nat.succ_lt_succ 1 5 (Nat.succ_lt_succ 0 4 (Nat.zero_lt_succ 3)))
+
+def Spec.bcMustUseU32 : (String -> Spec.BodyContract) :=
+  (fun (identity : String) => (Prod.mk.{0, 0} (Fin 6) String (Fin.mk 6 3 Spec.bcMustUseU32._proof_1) identity))
+
+thm Spec.bcMustUseU32._proof_1 : ((Nat.succ 2) < (Nat.succ 5)) :=
+  (Nat.succ_lt_succ 2 5 (Nat.succ_lt_succ 1 4 (Nat.succ_lt_succ 0 3 (Nat.zero_lt_succ 2))))
+
+def Spec.bcMustUseU8 : (String -> Spec.BodyContract) :=
+  (fun (identity : String) => (Prod.mk.{0, 0} (Fin 6) String (Fin.mk 6 4 Spec.bcMustUseU8._proof_1) identity))
+
+thm Spec.bcMustUseU8._proof_1 : ((Nat.succ 3) < (Nat.succ 5)) :=
+  (Nat.succ_lt_succ 3 5 (Nat.succ_lt_succ 2 4 (Nat.succ_lt_succ 1 3 (Nat.succ_lt_succ 0 2 (Nat.zero_lt_succ
+            1)))))
+
+def Spec.bcMustUseUsize : (String -> Spec.BodyContract) :=
+  (fun (identity : String) => (Prod.mk.{0, 0} (Fin 6) String (Fin.mk 6 5 Spec.bcMustUseUsize._proof_1)
+      identity))
+
+thm Spec.bcMustUseUsize._proof_1 : ((Nat.succ 4) < (Nat.succ 5)) :=
+  (Nat.succ_lt_succ 4 5 (Nat.succ_lt_succ 3 4 (Nat.succ_lt_succ 2 3 (Nat.succ_lt_succ 1 2 (Nat.succ_lt_succ
+            0 1 (Nat.zero_lt_succ 0))))))
+
+def Spec.bcSafeMarker : (String -> Spec.BodyContract) :=
+  (fun (identity : String) => (Prod.mk.{0, 0} (Fin 6) String (Fin.mk 6 1 Spec.bcSafeMarker._proof_1) identity))
+
+thm Spec.bcSafeMarker._proof_1 : ((Nat.succ 0) < (Nat.succ 5)) :=
+  (Nat.succ_lt_succ 0 5 (Nat.zero_lt_succ 4))
+
+def Spec.bcUnsafeFence : (String -> Spec.BodyContract) :=
+  (fun (identity : String) => (Prod.mk.{0, 0} (Fin 6) String (Fin.mk 6 0 Spec.bcUnsafeFence._proof_1) identity))
+
+thm Spec.bcUnsafeFence._proof_1 : (0 < (Nat.succ 5)) :=
+  (Nat.zero_lt_succ 5)
+
+def Spec.decodeArray : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> (Nat -> (Nat ->
+        ((List.{0} Trusted.MirSemantics.AllocByte) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+              (List.{0} Trusted.MirSemantics.Val)))))))) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (elemSize
+          : Nat) => (fun (x : Nat) => (fun (x_1 : (List.{0} Trusted.MirSemantics.AllocByte)) => (Nat.brecOn.{1}
+              (fun (x_2 : Nat) => ((List.{0} Trusted.MirSemantics.AllocByte) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val))))) x (Spec.decodeArray._f endian ty
+                elemSize) x_1))))))
+
+def Spec.decodeArray._f : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> (Nat -> (forall
+        (x : Nat), ((Nat.below.{1} (fun (x_1 : Nat) => ((List.{0} Trusted.MirSemantics.AllocByte) ->
+                (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))))
+            x) -> ((List.{0} Trusted.MirSemantics.AllocByte) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+              (Option.{0} (List.{0} Trusted.MirSemantics.Val))))))))) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (elemSize
+          : Nat) => (fun (x : Nat) => (fun (f : (Nat.below.{1} (fun (x_1 : Nat) => ((List.{0} Trusted.MirSemantics.AllocByte)
+                  -> (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))))
+                x)) => (fun (x_1 : (List.{0} Trusted.MirSemantics.AllocByte)) => ((match x, x_1 [motive
+                  := (fun (x_2 : Nat) => (fun (x_3 : (List.{0} Trusted.MirSemantics.AllocByte)) => ((Nat.below.{1}
+                  (fun (x_4 : Nat) => ((List.{0} Trusted.MirSemantics.AllocByte) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val))))) x_2) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val))))))] with | 0, bs => (fun (x_2 : (Nat.below.{1}
+                  (fun (x_2 : Nat) => ((List.{0} Trusted.MirSemantics.AllocByte) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val))))) 0)) => (if ((Nat.beq (List.length.{0}
+                  Trusted.MirSemantics.AllocByte bs) 0) =[Bool] Bool.true) then (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val)) (Option.some.{0} (List.{0} Trusted.MirSemantics.Val)
+                  (List.nil.{0} Trusted.MirSemantics.Val))) else (Except.error.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val)) Trusted.MirSemantics.FaultKind.unsupported)
+                  : (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))))
+                  | (Nat.succ n), bs => (fun (x_2 : (Nat.below.{1} (fun (x_2 : Nat) => ((List.{0} Trusted.MirSemantics.AllocByte)
+                  -> (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))))
+                  (Nat.succ n))) => (if ((Bool.not (Nat.beq (List.length.{0} Trusted.MirSemantics.AllocByte
+                  bs) ((n + 1) * elemSize))) =[Bool] Bool.true) then (Except.error.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val)) Trusted.MirSemantics.FaultKind.unsupported)
+                  else (match (Trusted.MirSemantics.decodeVal endian ty (List.take.{0} Trusted.MirSemantics.AllocByte
+                  elemSize bs)), ((x_2).(PProd.0) (List.drop.{0} Trusted.MirSemantics.AllocByte elemSize
+                  bs)) : (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)))
+                  with | (Except.error k), x_3 => (Except.error.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+                  (List.{0} Trusted.MirSemantics.Val)) k) | (Except.ok a), (Except.error k) => (Except.error.{0,
+                  0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val)) k)
+                  | (Except.ok (Option.some v)), (Except.ok (Option.some vs)) => (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} (List.{0} Trusted.MirSemantics.Val)) (Option.some.{0} (List.{0} Trusted.MirSemantics.Val)
+                  (List.cons.{0} Trusted.MirSemantics.Val v vs))) | (Except.ok Option.none), (Except.ok
+                  a) => (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val))
+                  (Option.none.{0} (List.{0} Trusted.MirSemantics.Val))) | (Except.ok (Option.some val)),
+                  (Except.ok Option.none) => (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0}
+                  (List.{0} Trusted.MirSemantics.Val)) (Option.none.{0} (List.{0} Trusted.MirSemantics.Val))))
+                  : (Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} (List.{0} Trusted.MirSemantics.Val))))))
+                f)))))))
+
+def Spec.encodeArray : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> ((List.{0} Trusted.MirSemantics.Val)
+      -> (Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)))))
+:=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (x : (List.{0}
+            Trusted.MirSemantics.Val)) => (List.brecOn.{1, 0} Trusted.MirSemantics.Val (fun (x_1 : (List.{0}
+                Trusted.MirSemantics.Val)) => (Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)))
+          x (Spec.encodeArray._f endian ty)))))
+
+def Spec.encodeArray._f : (Trusted.MirSemantics.TargetEndian -> (Trusted.MirAst.MirTy -> (forall (x :
+        (List.{0} Trusted.MirSemantics.Val)), ((List.below.{1, 0} Trusted.MirSemantics.Val (fun (x_1
+              : (List.{0} Trusted.MirSemantics.Val)) => (Except.{0, 0} Trusted.MirSemantics.FaultKind
+              (List.{0} Trusted.MirSemantics.AllocByte))) x) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+          (List.{0} Trusted.MirSemantics.AllocByte)))))) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (ty : Trusted.MirAst.MirTy) => (fun (x : (List.{0}
+            Trusted.MirSemantics.Val)) => (fun (f : (List.below.{1, 0} Trusted.MirSemantics.Val (fun (x_1
+                  : (List.{0} Trusted.MirSemantics.Val)) => (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))) x)) => ((match x [motive := (fun (x_1 : (List.{0}
+                  Trusted.MirSemantics.Val)) => ((List.below.{1, 0} Trusted.MirSemantics.Val (fun (x_2
+                  : (List.{0} Trusted.MirSemantics.Val)) => (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))) x_1) -> (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))))] with | [] => (fun (x_2 : (List.below.{1,
+                  0} Trusted.MirSemantics.Val (fun (x_2 : (List.{0} Trusted.MirSemantics.Val)) => (Except.{0,
+                  0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte))) (List.nil.{0}
+                  Trusted.MirSemantics.Val))) => (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0}
+                  Trusted.MirSemantics.AllocByte) (List.nil.{0} Trusted.MirSemantics.AllocByte))) | (v
+                :: vs) => (fun (x_1 : (List.below.{1, 0} Trusted.MirSemantics.Val (fun (x_1 : (List.{0}
+                  Trusted.MirSemantics.Val)) => (Except.{0, 0} Trusted.MirSemantics.FaultKind (List.{0}
+                  Trusted.MirSemantics.AllocByte))) (List.cons.{0} Trusted.MirSemantics.Val v vs))) =>
+                (match (Trusted.MirSemantics.encodeVal endian ty v), (x_1).(PProd.0) : (Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte)) with | (Except.ok bs), (Except.ok rest) =>
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte)
+                  (bs ++[List Trusted.MirSemantics.AllocByte] rest)) | (Except.error k), x_2 => (Except.error.{0,
+                  0} Trusted.MirSemantics.FaultKind (List.{0} Trusted.MirSemantics.AllocByte) k) | (Except.ok
+                  a), (Except.error k) => (Except.error.{0, 0} Trusted.MirSemantics.FaultKind (List.{0}
+                  Trusted.MirSemantics.AllocByte) k)))) f)))))
+
+def Spec.genericUnitCatalog : (List.{0} Spec.BodyContract) :=
+  (let y : (List.{0} Spec.BodyContract) := (let y : (List.{0} Spec.BodyContract) := (let y : (List.{0}
+          Spec.BodyContract) := (let y : (List.{0} Spec.BodyContract) := (List.cons.{0} Spec.BodyContract
+            (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl KnownLayout for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl KnownLayout for wrappers::read_only_def::ReadOnly<u32>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl TryFromBytes for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl TryFromBytes for wrappers::read_only_def::ReadOnly<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl Unaligned for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl Unaligned for wrappers::read_only_def::ReadOnly<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.nil.{0} Spec.BodyContract))))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker
+              "rust-path-v1::wrappers::_::<impl FromZeros for wrappers::read_only_def::ReadOnly<u32>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl Immutable for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl Immutable for wrappers::read_only_def::ReadOnly<core::cell::UnsafeCell<u32>>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl Immutable for wrappers::read_only_def::ReadOnly<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl IntoBytes for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl IntoBytes for wrappers::read_only_def::ReadOnly<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  y))))))); (let y_1 : (List.{0} Spec.BodyContract) := (List.cons.{0} Spec.BodyContract
+            (Spec.bcMustUseU8 "rust-path-v1::util::macro_util::must_use::<u8>") (List.cons.{0} Spec.BodyContract
+              (Spec.bcMustUseUsize "rust-path-v1::util::macro_util::must_use::<usize>") (List.cons.{0}
+                Spec.BodyContract (Spec.bcUnsafeFence "rust-path-v1::util::macros::__unsafe") (List.cons.{0}
+                  Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl FromBytes for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl FromBytes for wrappers::read_only_def::ReadOnly<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::wrappers::_::<impl FromZeros for wrappers::Unalign<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  y)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::atomics::atomic_ptr::_::<impl FromZeros for core::sync::atomic::Atomic<*mut u8>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::atomics::atomic_ptr::_::<impl KnownLayout for core::sync::atomic::Atomic<*mut u8>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::atomics::atomic_ptr::_::<impl TryFromBytes for core::sync::atomic::Atomic<*mut u8>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcMustUseBool "rust-path-v1::util::macro_util::must_use::<bool>")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcMustUseU32 "rust-path-v1::util::macro_util::must_use::<u32>")
+                  y_1))))))); (let y_1 : (List.{0} Spec.BodyContract) := (let y_1 : (List.{0} Spec.BodyContract)
+          := (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for core::cell::Cell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for core::cell::UnsafeCell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for core::mem::manually_drop::ManuallyDrop<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for core::mem::maybe_uninit::MaybeUninit<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for core::num::wrapping::Wrapping<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  y)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::mem::maybe_uninit::MaybeUninit<u32>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::num::wrapping::Wrapping<u32>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::option::Option<&u8>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::option::Option<core::ptr::non_null::NonNull<u8>>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Unaligned for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                  y_1)))))); (let y_2 : (List.{0} Spec.BodyContract) := (List.cons.{0} Spec.BodyContract
+            (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for *mut u8>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for [u32; 4]>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::cell::Cell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for core::mem::manually_drop::ManuallyDrop<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_1)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for core::cell::UnsafeCell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for core::mem::manually_drop::ManuallyDrop<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for core::num::wrapping::Wrapping<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl TryFromBytes for *const u8>::only_derive_is_allowed_to_implement_this_trait")
+                  y_2)))))))); (let y_1 : (List.{0} Spec.BodyContract) := (let y_1 : (List.{0} Spec.BodyContract)
+        := (let y_1 : (List.{0} Spec.BodyContract) := (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker
+              "rust-path-v1::impls::_::<impl Immutable for core::mem::maybe_uninit::MaybeUninit<u32>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for core::num::wrapping::Wrapping<u32>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for core::option::Option<core::num::nonzero::NonZero<u32>>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for [u32; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl IntoBytes for core::cell::Cell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  y)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for *const u8>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for *mut u8>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for [u32; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl Immutable for core::mem::manually_drop::ManuallyDrop<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_1))))))); (let y_2 : (List.{0} Spec.BodyContract) := (List.cons.{0} Spec.BodyContract
+            (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::mem::manually_drop::ManuallyDrop<u32>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::mem::maybe_uninit::MaybeUninit<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::num::wrapping::Wrapping<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::option::Option<&u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::option::Option<core::ptr::non_null::NonNull<u8>>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_1)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for *mut u8>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for [u32; 4]>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::cell::Cell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for core::cell::UnsafeCell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_2))))))); (let y_2 : (List.{0} Spec.BodyContract) := (let y_2 : (List.{0} Spec.BodyContract)
+          := (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for core::cell::UnsafeCell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for core::mem::manually_drop::ManuallyDrop<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for core::mem::maybe_uninit::MaybeUninit<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for core::num::wrapping::Wrapping<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromZeros for *const u8>::only_derive_is_allowed_to_implement_this_trait")
+                  y_1)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for wrappers::MaybeUninit<u32>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::<impl TryFromBytes for core::cell::UnsafeCell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for [u32; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::impls::_::<impl FromBytes for core::cell::Cell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_2)))))); (let y_3 : (List.{0} Spec.BodyContract) := (List.cons.{0} Spec.BodyContract
+            (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::cell::UnsafeCell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::marker::PhantomData<*const u8>>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::mem::manually_drop::ManuallyDrop<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::mem::maybe_uninit::MaybeUninit<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::num::wrapping::Wrapping<u32>>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::option::Option<core::num::nonzero::NonZero<u32>>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_2)))))); (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for *const u8>::only_derive_is_allowed_to_implement_this_trait")
+            (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for *mut u8>::only_derive_is_allowed_to_implement_this_trait")
+              (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for [u32; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for [u8; 4]>::only_derive_is_allowed_to_implement_this_trait")
+                  (List.cons.{0} Spec.BodyContract (Spec.bcSafeMarker "rust-path-v1::_::<impl KnownLayout for core::cell::Cell<u8>>::only_derive_is_allowed_to_implement_this_trait")
+                  y_3)))))))))
+
+def Spec.safetyPrecondition : (String -> ((List.{0} Trusted.MirSemantics.Val) -> Prop)) :=
+  (fun (identity : String) => (fun (args : (List.{0} Trusted.MirSemantics.Val)) => (exists (c : Spec.BodyContract),
+        ((c in[List Spec.BodyContract] Spec.genericUnitCatalog) /\ (((Prod.snd.{0, 0} (Fin 6) String c)
+              =[String] identity) /\ (Spec.ContractValidArgs args c))))))
+
+def Spec.sampleUnalignedArena : Trusted.MirSemantics.MemoryState :=
+  (Trusted.MirSemantics.MemoryState.mk (2 : Trusted.MirAst.AllocId) (List.cons.{0} Trusted.MirSemantics.Allocation
+      (Trusted.MirSemantics.Allocation.mk (1 : Trusted.MirAst.AllocId) 4 Trusted.MirAst.Mutability.mut
+        (List.replicate.{0} Trusted.MirSemantics.AllocByte 17 Trusted.MirSemantics.AllocByte.uninit) Bool.true)
+      (List.nil.{0} Trusted.MirSemantics.Allocation)))
+
+def Spec.specs : Trusted.MirSemantics.Specs :=
+  (Trusted.MirSemantics.Specs.mk Spec.safetyPrecondition (fun (program : Trusted.MirAst.Program) => ((Spec.CapturedGenericMatrixSpec
+          program) /\ Spec.GenericWrapperAndArrayModelSpec)))
+
+def Spec.u32Val : ((BitVec 32) -> Trusted.MirSemantics.Val) :=
+  (fun (n : (BitVec 32)) => (Trusted.MirSemantics.Val.scalar (Trusted.MirSemantics.ScalarVal.mk Trusted.MirAst.IntWidth.i32
+        Bool.false (BitVec.ofNat 128 (BitVec.toNat 32 n)))))
+
+def Spec.u8Val : ((BitVec 8) -> Trusted.MirSemantics.Val) :=
+  (fun (n : (BitVec 8)) => (Trusted.MirSemantics.Val.scalar (Trusted.MirSemantics.ScalarVal.mk Trusted.MirAst.IntWidth.i8
+        Bool.false (BitVec.ofNat 128 (BitVec.toNat 8 n)))))
+
+def Spec.usizeVal : ((BitVec 64) -> Trusted.MirSemantics.Val) :=
+  (fun (n : (BitVec 64)) => (Trusted.MirSemantics.Val.scalar (Trusted.MirSemantics.ScalarVal.mk Trusted.MirAst.IntWidth.isize
+        Bool.false (BitVec.ofNat 128 (BitVec.toNat 64 n)))))

@@ -1,0 +1,46 @@
+{
+  "topics": [
+    "lean",
+    "lean/canonical-printing",
+    "lean/matcher-folding",
+    "verification",
+    "verification/tcb",
+    "verification/zero-lean-runtime",
+    "security",
+    "security/unicode-confusables",
+    "anneal",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "Lean 4",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "version": "v4.35.0"
+      }
+    },
+    {
+      "name": "con-ron",
+      "identity": {
+        "repository": "leanprover/con-ron",
+        "revision": "cc268a983e189e86385df0c671c4c494a9bf8eb8"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+      }
+    },
+    {
+      "name": "anneal",
+      "identity": {
+        "repository": "google/anneal",
+        "revision": "05c55059cca9179c9baf5210f372acf58c834e87"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

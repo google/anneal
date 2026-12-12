@@ -1,0 +1,129 @@
+{
+  "topics": [
+    "security/sigstore",
+    "security/cryptography",
+    "security/transparency-logs",
+    "security/c2sp-witness",
+    "security/asn1-der",
+    "rust/crypto-footprints",
+    "tooling/archive-formats"
+  ],
+  "subjects": [
+    {
+      "name": "Sigstore Public Good trusted_root.json",
+      "identity": {
+        "repository": "sigstore/root-signing",
+        "revision": "41971fc68506fe5a0aa2dd85d7f7346d518cc742",
+        "path": "targets/trusted_root.json",
+        "tuf_targets_version": "14",
+        "sha256": "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
+      }
+    },
+    {
+      "name": "Sigstore Public Good signing_config.v0.2.json",
+      "identity": {
+        "repository": "sigstore/root-signing",
+        "revision": "41971fc68506fe5a0aa2dd85d7f7346d518cc742",
+        "path": "targets/signing_config.v0.2.json",
+        "tuf_targets_version": "14",
+        "sha256": "9711a6d5375706957a4859af31c5866a4474f81f0544f9f4b76c9c4f4c8a539c"
+      }
+    },
+    {
+      "name": "Sigstore Public Good signing_config_rekor_v2.v0.2.json",
+      "identity": {
+        "repository": "sigstore/root-signing",
+        "revision": "41971fc68506fe5a0aa2dd85d7f7346d518cc742",
+        "path": "targets/signing_config_rekor_v2.v0.2.json",
+        "tuf_targets_version": "14",
+        "sha256": "0f5f38554e29e770d4d5d6f0e1b51fcbf84f61dc6934530a09b7a901eaad5bee"
+      }
+    },
+    {
+      "name": "GitHub Artifact Attestations trusted_root.json",
+      "identity": {
+        "artifact": "gh attestation trusted-root (line 1, GitHub Internal Services Root TUF target)",
+        "sha256": "6927a9dbde2d0e1023558eb3dde08a4acc84da862ee4ddb55a2f710ca9a17c60"
+      }
+    },
+    {
+      "name": "sigstore-go verifier",
+      "identity": {
+        "repository": "sigstore/sigstore-go",
+        "revision": "93e81d7978560c07687893c941ed993c7c2206fb"
+      }
+    },
+    {
+      "name": "Sigstore timestamp-authority verifier",
+      "identity": {
+        "repository": "sigstore/timestamp-authority",
+        "revision": "462298bc8e97b693a9bc4ece06906daf2c9cb6b5"
+      }
+    },
+    {
+      "name": "RustCrypto formats (const-oid 0.9.6 and 0.10.3, der)",
+      "identity": {
+        "repository": "RustCrypto/formats",
+        "revision": "b90098f2ce10c85386fd7420baa4b2e02f890222",
+        "versions": "const-oid@0.9.6, const-oid@0.10.3, der@0.7.10"
+      }
+    },
+    {
+      "name": "RustCrypto, ruzstd, zstd, miniz_oxide, flate2, tar, serde_json, and sha1-checked crates.io releases",
+      "identity": {
+        "registry": "crates.io",
+        "versions": "p256@0.13.2, p384@0.13.1, ed25519-dalek@2.2.0, ed25519-compact@2.6.1, sha2@0.10.9, x509-cert@0.2.5, cms@0.2.3, ruzstd@0.8.3, zstd@0.13.6, miniz_oxide@0.8.9/0.9.1, flate2@1.1.11, tar@0.4.46, serde_json@1.0.157, sha1-checked@0.10.0"
+      }
+    },
+    {
+      "name": "C2SP transparency-log specifications",
+      "identity": {
+        "repository": "C2SP/C2SP",
+        "revision": "036496465e60816d209d67dbf550e5f3d7c79d81"
+      }
+    },
+    {
+      "name": "torchwood litewitness",
+      "identity": {
+        "repository": "FiloSottile/torchwood",
+        "revision": "7ab3d248729f0251e1963f5b8fe916370588b87f"
+      }
+    },
+    {
+      "name": "transparency-dev omniwitness",
+      "identity": {
+        "repository": "transparency-dev/witness",
+        "revision": "beb422d5c80ebdba7ec03e206876e2b02ac3d320"
+      }
+    },
+    {
+      "name": "transparency-dev Tessera tiled log library",
+      "identity": {
+        "repository": "transparency-dev/tessera",
+        "revision": "722a65d032beaa5b2e651bfaa0c5e5b8b718b9ed"
+      }
+    },
+    {
+      "name": "Public Witness Network log-list registry",
+      "identity": {
+        "repository": "transparency-dev/witness-network",
+        "revision": "ff8887b0788475758397aefea8b301badf4ee101"
+      }
+    },
+    {
+      "name": "Sigsum witness and protocol library (sigsum-go)",
+      "identity": {
+        "repository": "sigsum/sigsum-go",
+        "revision": "99dfa61aab9bc6d38efce2affc075d3cb098b262"
+      }
+    },
+    {
+      "name": "Sigsum log server (log-go)",
+      "identity": {
+        "repository": "sigsum/log-go",
+        "revision": "bbb470b993272abd119f2a01f3f42535d0705c3a"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

@@ -1,0 +1,426 @@
+def Spec.CapturedKnownLayoutMatrixSpec : (Trusted.MirAst.Program -> Prop) :=
+  (fun (program : Trusted.MirAst.Program) => (((List.length.{0} Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+            program)) =[Nat] (List.length.{0} String Spec.knownLayoutMarkerIdentities)) /\ (forall (defId
+          : Trusted.MirAst.DefId), (forall (identity : String), (((Trusted.MirSemantics.getElem? String
+                Spec.knownLayoutMarkerIdentities defId) =[(Option.{0} String)] (Option.some.{0} String
+                identity)) -> (Spec.UnitMarkerAt program defId identity))))))
+
+def Spec.DstLayoutSpec : Prop :=
+  (((Spec.usizeBits =[Nat] (Trusted.MirAst.IntWidth.bitWidth Trusted.MirAst.IntWidth.isize)) /\ ((Trusted.MirSemantics.layoutOfTy
+          (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.isize Bool.false)) =[(Option.{0} Trusted.MirSemantics.LayoutData)]
+        (Option.some.{0} Trusted.MirSemantics.LayoutData (Trusted.MirSemantics.LayoutData.mk 8 3)))) /\
+    ((((Spec.bv64And (BitVec.ofNat 64 17361641477401499256) (BitVec.ofNat 64 1148435432721922712)) =[(BitVec
+            64)] (BitVec.ofNat 64 (Nat.land 17361641477401499256 1148435432721922712))) /\ (((Spec.bv64Or
+              (BitVec.ofNat 64 9223372036854775808) (BitVec.ofNat 64 9223372036854775807)) =[(BitVec 64)]
+            (BitVec.ofNat 64 (Nat.lor 9223372036854775808 9223372036854775807))) /\ ((Spec.bv64Xor (BitVec.ofNat
+                64 1311768467463790320) (BitVec.ofNat 64 18446744073709551615)) =[(BitVec 64)] (BitVec.ofNat
+              64 (Nat.xor 1311768467463790320 18446744073709551615))))) /\ ((forall (align : (BitVec 64)),
+          ((Spec.isPowerOfTwo64 align) <-> (exists (k : Nat), ((k < 64) /\ (align =[(BitVec 64)] (BitVec.ofNat
+                  64 (2 ^ k))))))) /\ ((forall (k : Nat), (forall (phase : (BitVec 64)), ((k < 64) -> (let
+                  align : (BitVec 64) := (Spec.bv64Shl (BitVec.ofNat 64 1) k); (((BitVec.toNat 64 phase)
+                  < (BitVec.toNat 64 align)) -> (let encoded : (BitVec 64) := (Spec.roundingNew64 align
+                  phase); ((Spec.isPowerOfTwo64 align) /\ (((BitVec.toNat 64 align) =[Nat] (2 ^ k)) /\
+                  ((encoded =[(BitVec 64)] (align +[BitVec 64] phase)) /\ (((BitVec.toNat 64 encoded) =[Nat]
+                  ((BitVec.toNat 64 align) + (BitVec.toNat 64 phase))) /\ ((0 < (BitVec.toNat 64 encoded))
+                  /\ (((Spec.highestSetBit64 encoded) =[Nat] k) /\ (((Spec.bv64Shl (BitVec.ofNat 64 1)
+                  (Spec.highestSetBit64 encoded)) =[(BitVec 64)] align) /\ (((Spec.bv64Xor encoded align)
+                  =[(BitVec 64)] phase) /\ (((Spec.roundingComponents64 encoded) =[(Prod.{0, 0} (BitVec
+                  64) (BitVec 64))] (Prod.mk.{0, 0} (BitVec 64) (BitVec 64) align phase)) /\ ((Spec.roundingAlign64
+                  encoded) =[(BitVec 64)] align)))))))))))))))) /\ ((forall (encoded : (BitVec 64)), ((0
+                  < (BitVec.toNat 64 encoded)) -> (match (Spec.roundingComponents64 encoded) : Prop with
+                  | (Prod.mk align phase) => ((Spec.isPowerOfTwo64 align) /\ (((BitVec.toNat 64 phase)
+                  < (BitVec.toNat 64 align)) /\ (((Spec.checkedAdd64 align phase) =[(Option.{0} (BitVec
+                  64))] (Option.some.{0} (BitVec 64) encoded)) /\ (((Spec.bv64Or align phase) =[(BitVec
+                  64)] encoded) /\ (((BitVec.toNat 64 align) <= (BitVec.toNat 64 encoded)) /\ (((BitVec.toNat
+                  64 encoded) - (BitVec.toNat 64 align)) < (BitVec.toNat 64 align)))))))))) /\ ((forall
+                (sizeBase : (BitVec 64)), (forall (align : (BitVec 64)), (forall (phase : (BitVec 64)),
+                  ((Spec.isPowerOfTwo64 align) -> (((BitVec.toNat 64 phase) < (BitVec.toNat 64 align))
+                  -> (let alignedBase : (BitVec 64) := (Spec.roundDown64 sizeBase align); (((Spec.sizeOffset64
+                  sizeBase align phase) =[(BitVec 64)] (alignedBase +[BitVec 64] phase)) /\ ((BitVec.toNat
+                  64 (Spec.sizeOffset64 sizeBase align phase)) =[Nat] ((BitVec.toNat 64 alignedBase) +
+                  (BitVec.toNat 64 phase)))))))))) /\ ((forall (len : (BitVec 64)), (forall (align : (BitVec
+                  64)), ((Spec.isPowerOfTwo64 align) -> (((BitVec.toNat 64 (Spec.paddingNeededFor64 len
+                  align)) =[Nat] (if (((BitVec.toNat 64 len) % (BitVec.toNat 64 align)) =[Nat] 0) then
+                  0 else ((BitVec.toNat 64 align) - ((BitVec.toNat 64 len) % (BitVec.toNat 64 align)))
+                  : Nat)) /\ ((((BitVec.toNat 64 (len +[BitVec 64] (Spec.paddingNeededFor64 len align)))
+                  % (BitVec.toNat 64 align)) =[Nat] 0) /\ ((BitVec.toNat 64 (Spec.paddingNeededFor64 len
+                  align)) < (BitVec.toNat 64 align))))))) /\ ((forall (n : (BitVec 64)), (forall (align
+                  : (BitVec 64)), ((Spec.isPowerOfTwo64 align) -> (((BitVec.toNat 64 (Spec.roundDown64
+                  n align)) =[Nat] (((BitVec.toNat 64 n) / (BitVec.toNat 64 align)) * (BitVec.toNat 64
+                  align))) /\ (((BitVec.toNat 64 (Spec.roundDown64 n align)) <= (BitVec.toNat 64 n)) /\
+                  ((((BitVec.toNat 64 (Spec.roundDown64 n align)) % (BitVec.toNat 64 align)) =[Nat] 0)
+                  /\ ((BitVec.toNat 64 n) < ((BitVec.toNat 64 (Spec.roundDown64 n align)) + (BitVec.toNat
+                  64 align))))))))) /\ ((forall (sizeBase : (BitVec 64)), (forall (offset : (BitVec 64)),
+                  (forall (elemSize : (BitVec 64)), (forall (align : (BitVec 64)), (forall (phase : (BitVec
+                  64)), (forall (elems : (BitVec 64)), ((Spec.isPowerOfTwo64 align) -> (((BitVec.toNat
+                  64 phase) < (BitVec.toNat 64 align)) -> (((Spec.paddingForElemsFast sizeBase offset elemSize
+                  align phase elems) =[(BitVec 64)] (Spec.paddingForElemsNaive sizeBase offset elemSize
+                  align phase elems)) /\ ((((BitVec.toNat 64 elemSize) % (BitVec.toNat 64 align)) =[Nat]
+                  0) -> ((Spec.paddingForElemsFast sizeBase offset elemSize align phase elems) =[(BitVec
+                  64)] (Spec.paddingForElemsFast sizeBase offset elemSize align phase (BitVec.ofNat 64
+                  0))))))))))))) /\ ((forall (sizeBase : (BitVec 64)), (forall (align : (BitVec 64)), (forall
+                  (phase : (BitVec 64)), (forall (available : (BitVec 64)), ((Spec.isPowerOfTwo64 align)
+                  -> (((BitVec.toNat 64 phase) < (BitVec.toNat 64 align)) -> (((Spec.maxTrailingBytesImpl64
+                  sizeBase align phase available) =[(Option.{0} (BitVec 64))] (Spec.maxTrailingBytesKaniSpec64
+                  sizeBase align phase available)) /\ (((exists (m : (BitVec 64)), ((Spec.maxTrailingBytesImpl64
+                  sizeBase align phase available) =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec
+                  64) m))) <-> ((Spec.objectSizeNat (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align)
+                  (BitVec.toNat 64 phase) 0) <= (BitVec.toNat 64 available))) /\ (forall (m : (BitVec 64)),
+                  (((Spec.maxTrailingBytesImpl64 sizeBase align phase available) =[(Option.{0} (BitVec
+                  64))] (Option.some.{0} (BitVec 64) m)) -> ((let rp : (BitVec 64) := (if ((phase ==[(BitVec
+                  64)] (BitVec.ofNat 64 0)) =[Bool] Bool.true) then (BitVec.ofNat 64 0) else align : (BitVec
+                  64)); (let eb : (BitVec 64) := (available -[BitVec 64] (sizeBase +[BitVec 64] rp)); (let
+                  ab : (BitVec 64) := (Spec.roundDown64 eb align); (let ip : (BitVec 64) := (rp -[BitVec
+                  64] phase); (((Spec.bv64Or ab ip) =[(BitVec 64)] (ab +[BitVec 64] ip)) /\ (((BitVec.toNat
+                  64 ab) + (BitVec.toNat 64 ip)) =[Nat] (BitVec.toNat 64 m))))))) /\ (forall (tb : Nat),
+                  (((Spec.objectSizeNat (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align) (BitVec.toNat
+                  64 phase) tb) <= (BitVec.toNat 64 available)) <-> (tb <= (BitVec.toNat 64 m)))))))))))))))
+                  /\ ((forall (sizeBase : (BitVec 64)), (forall (offset : (BitVec 64)), (forall (elemSize
+                  : (BitVec 64)), (forall (align : (BitVec 64)), (forall (phase : (BitVec 64)), (forall
+                  (elems : (BitVec 64)), ((Spec.isPowerOfTwo64 align) -> (((BitVec.toNat 64 phase) < (BitVec.toNat
+                  64 align)) -> (((Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase elems)
+                  =[(Option.{0} (BitVec 64))] (Spec.sizeForElemsKaniSpec64 sizeBase elemSize align phase
+                  elems)) /\ (((exists (s : (BitVec 64)), ((Spec.sizeForElemsImpl64 sizeBase offset elemSize
+                  align phase elems) =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec 64) s))) <->
+                  ((((BitVec.toNat 64 elems) * (BitVec.toNat 64 elemSize)) <= Spec.usizeMaxNat) /\ ((Spec.objectSizeNat
+                  (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align) (BitVec.toNat 64 phase) ((BitVec.toNat
+                  64 elems) * (BitVec.toNat 64 elemSize))) <= Spec.usizeMaxNat))) /\ ((forall (s : (BitVec
+                  64)), (((Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase elems) =[(Option.{0}
+                  (BitVec 64))] (Option.some.{0} (BitVec 64) s)) -> ((BitVec.toNat 64 s) =[Nat] (Spec.objectSizeNat
+                  (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align) (BitVec.toNat 64 phase) ((BitVec.toNat
+                  64 elems) * (BitVec.toNat 64 elemSize)))))) /\ (forall (trailingSize : (BitVec 64)),
+                  (forall (trailingEnd : (BitVec 64)), (forall (s : (BitVec 64)), (((Spec.checkedMul64
+                  elems elemSize) =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec 64) trailingSize))
+                  -> (((Spec.checkedAdd64 offset trailingSize) =[(Option.{0} (BitVec 64))] (Option.some.{0}
+                  (BitVec 64) trailingEnd)) -> (((Spec.sizeForElemsImpl64 sizeBase offset elemSize align
+                  phase elems) =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec 64) s)) -> ((trailingEnd
+                  <=u[BitVec 64] s) -> (let pad : (BitVec 64) := (Spec.paddingForElemsFast sizeBase offset
+                  elemSize align phase elems); ((((BitVec.toNat 64 elems) * (BitVec.toNat 64 elemSize))
+                  =[Nat] (BitVec.toNat 64 trailingSize)) /\ (((BitVec.toNat 64 trailingSize) <= Spec.usizeMaxNat)
+                  /\ ((((BitVec.toNat 64 offset) + (BitVec.toNat 64 trailingSize)) =[Nat] (BitVec.toNat
+                  64 trailingEnd)) /\ (((BitVec.toNat 64 trailingEnd) <= Spec.usizeMaxNat) /\ ((((BitVec.toNat
+                  64 trailingEnd) + (BitVec.toNat 64 pad)) =[Nat] (BitVec.toNat 64 s)) /\ ((trailingEnd
+                  +[BitVec 64] pad) =[(BitVec 64)] s))))))))))))))))))))))))) /\ ((Spec.ValidDstTrailingSlice64
+                  0 2 (BitVec.ofNat 64 5) (BitVec.ofNat 64 6) (BitVec.ofNat 64 1) (BitVec.ofNat 64 4) (BitVec.ofNat
+                  64 1)) /\ ((Spec.ValidDstTrailingSlice64 2 2 (BitVec.ofNat 64 4) (BitVec.ofNat 64 4)
+                  (BitVec.ofNat 64 4) (BitVec.ofNat 64 4) (BitVec.ofNat 64 0)) /\ (((Spec.sizeForElemsImpl64
+                  (BitVec.ofNat 64 4) (BitVec.ofNat 64 4) (BitVec.ofNat 64 4) (BitVec.ofNat 64 4) (BitVec.ofNat
+                  64 0) (BitVec.ofNat 64 0)) =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec 64) (BitVec.ofNat
+                  64 4))) /\ ((forall (elems : Nat), ((Spec.roundUpNat (1 + (Spec.roundUpNat (5 + (elems
+                  * 1)) 4)) 1) =[Nat] (Spec.objectSizeNat 5 4 1 (elems * 1)))) /\ (forall (outerAlignLog2
+                  : Nat), (forall (sizeAlignLog2 : Nat), (forall (sizeBase : (BitVec 64)), (forall (offset
+                  : (BitVec 64)), (forall (elemSize : (BitVec 64)), (forall (align : (BitVec 64)), (forall
+                  (phase : (BitVec 64)), ((Spec.ValidDstTrailingSlice64 outerAlignLog2 sizeAlignLog2 sizeBase
+                  offset elemSize align phase) -> ((forall (elems : Nat), (((BitVec.toNat 64 offset) +
+                  (elems * (BitVec.toNat 64 elemSize))) <= (Spec.objectSizeNat (BitVec.toNat 64 sizeBase)
+                  (BitVec.toNat 64 align) (BitVec.toNat 64 phase) (elems * (BitVec.toNat 64 elemSize)))))
+                  /\ ((forall (elems : (BitVec 64)), (forall (s : (BitVec 64)), (((Spec.sizeForElemsImpl64
+                  sizeBase offset elemSize align phase elems) =[(Option.{0} (BitVec 64))] (Option.some.{0}
+                  (BitVec 64) s)) -> (exists (trailingSize : (BitVec 64)), (exists (trailingEnd : (BitVec
+                  64)), (((Spec.checkedMul64 elems elemSize) =[(Option.{0} (BitVec 64))] (Option.some.{0}
+                  (BitVec 64) trailingSize)) /\ (((Spec.checkedAdd64 offset trailingSize) =[(Option.{0}
+                  (BitVec 64))] (Option.some.{0} (BitVec 64) trailingEnd)) /\ (((BitVec.toNat 64 trailingEnd)
+                  <= (BitVec.toNat 64 s)) /\ ((((BitVec.toNat 64 trailingEnd) + (BitVec.toNat 64 (Spec.paddingForElemsFast
+                  sizeBase offset elemSize align phase elems))) =[Nat] (BitVec.toNat 64 s)) /\ ((trailingEnd
+                  +[BitVec 64] (Spec.paddingForElemsFast sizeBase offset elemSize align phase elems)) =[(BitVec
+                  64)] s)))))))))) /\ ((forall (elems : Nat), (((Spec.objectSizeNat (BitVec.toNat 64 sizeBase)
+                  (BitVec.toNat 64 align) (BitVec.toNat 64 phase) (elems * (BitVec.toNat 64 elemSize)))
+                  % (2 ^ outerAlignLog2)) =[Nat] 0)) /\ ((forall (addr : Nat), (forall (bytesLen : Nat),
+                  (forall (elems : Nat), (let sz : Nat := (Spec.objectSizeNat (BitVec.toNat 64 sizeBase)
+                  (BitVec.toNat 64 align) (BitVec.toNat 64 phase) (elems * (BitVec.toNat 64 elemSize)));
+                  ((sz <= bytesLen) -> ((((addr + bytesLen) % (2 ^ outerAlignLog2)) =[Nat] 0) -> (((addr
+                  + (bytesLen - sz)) % (2 ^ outerAlignLog2)) =[Nat] 0))))))) /\ ((((Spec.sizeForElemsImpl64
+                  sizeBase offset elemSize align phase (BitVec.ofNat 64 0)) =[(Option.{0} (BitVec 64))]
+                  (Option.some.{0} (BitVec 64) offset)) -> ((((BitVec.toNat 64 elemSize) % (BitVec.toNat
+                  64 align)) =[Nat] 0) -> (forall (elems : (BitVec 64)), (((Spec.paddingForElemsFast sizeBase
+                  offset elemSize align phase elems) =[(BitVec 64)] (BitVec.ofNat 64 0)) /\ (forall (s
+                  : (BitVec 64)), (((Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase elems)
+                  =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec 64) s)) -> ((BitVec.toNat 64 s)
+                  =[Nat] ((BitVec.toNat 64 offset) + ((BitVec.toNat 64 elems) * (BitVec.toNat 64 elemSize))))))))))
+                  /\ ((forall (l_len : Nat), (forall (totalElems : Nat), ((l_len <= totalElems) -> (((Spec.objectSizeNat
+                  (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align) (BitVec.toNat 64 phase) (l_len * (BitVec.toNat
+                  64 elemSize))) <= (Spec.objectSizeNat (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align)
+                  (BitVec.toNat 64 phase) (totalElems * (BitVec.toNat 64 elemSize)))) /\ (((((BitVec.toNat
+                  64 offset) + (l_len * (BitVec.toNat 64 elemSize))) + ((totalElems - l_len) * (BitVec.toNat
+                  64 elemSize))) <= (Spec.objectSizeNat (BitVec.toNat 64 sizeBase) (BitVec.toNat 64 align)
+                  (BitVec.toNat 64 phase) (totalElems * (BitVec.toNat 64 elemSize)))) /\ (forall (elemAlignLog2
+                  : Nat), ((((BitVec.toNat 64 offset) % (2 ^ elemAlignLog2)) =[Nat] 0) -> ((((BitVec.toNat
+                  64 elemSize) % (2 ^ elemAlignLog2)) =[Nat] 0) -> ((((BitVec.toNat 64 offset) + (l_len
+                  * (BitVec.toNat 64 elemSize))) % (2 ^ elemAlignLog2)) =[Nat] 0))))))))) /\ (forall (l_len
+                  : (BitVec 64)), (forall (pSize : (BitVec 64)), (((Spec.sizeForElemsImpl64 sizeBase offset
+                  elemSize align phase l_len) =[(Option.{0} (BitVec 64))] (Option.some.{0} (BitVec 64)
+                  pSize)) -> ((((BitVec.toNat 64 offset) + ((BitVec.toNat 64 l_len) * (BitVec.toNat 64
+                  elemSize))) <= (BitVec.toNat 64 pSize)) /\ (((BitVec.toNat 64 pSize) <= ((BitVec.toNat
+                  64 offset) + ((BitVec.toNat 64 l_len) * (BitVec.toNat 64 elemSize)))) <-> ((Spec.paddingForElemsFast
+                  sizeBase offset elemSize align phase l_len) =[(BitVec 64)] (BitVec.ofNat 64 0))))))))))))))))))))))))))))))))))))
+
+def Spec.ReturnsTotal : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> ((List.{0} Trusted.MirSemantics.Val)
+      -> (Trusted.MirSemantics.Val -> Prop)))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (args : (List.{0}
+            Trusted.MirSemantics.Val)) => (fun (ret : Trusted.MirSemantics.Val) => (let entry : Trusted.MirAst.Program
+            := (Trusted.MirSemantics.entryProgForBody program defId); (let call : Trusted.MirSemantics.Query
+              := (Trusted.MirSemantics.Query.mk args (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0}
+                  Trusted.MirSemantics.Allocation))); (let expected : Trusted.MirSemantics.TerminalOut
+                := (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk ret (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)))); ((Trusted.MirSemantics.SatisfiesPost
+                  entry call (fun (outcome : Trusted.MirSemantics.TerminalOut) => (outcome =[Trusted.MirSemantics.TerminalOut]
+                  expected))) /\ ((~ (Trusted.MirSemantics.Diverges entry call)) /\ (Trusted.MirSemantics.Behavior
+                  entry call expected))))))))))
+
+def Spec.UnitMarkerAt : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> (String -> Prop))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (identity : String)
+        => (exists (b : Trusted.MirAst.Body), (((Trusted.MirSemantics.getElem? Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+                  program) defId) =[(Option.{0} Trusted.MirAst.Body)] (Option.some.{0} Trusted.MirAst.Body
+                b)) /\ (((Trusted.MirAst.Body.identity b) =[String] identity) /\ (((Trusted.MirAst.Body.isUnsafe
+                  b) =[Bool] Bool.false) /\ (((Trusted.MirAst.Body.argumentCount b) =[Nat] 0) /\ ((Spec.ReturnsTotal
+                  program defId (List.nil.{0} Trusted.MirSemantics.Val) Trusted.MirSemantics.Val.unit)
+                  /\ (forall (mem : Trusted.MirSemantics.MemoryState), (exists (s\u{2081} : Trusted.MirSemantics.State),
+                  ((Trusted.MirSemantics.Step program (Trusted.MirSemantics.State.mk (List.cons.{0} Trusted.MirSemantics.FrameState
+                  (Trusted.MirSemantics.FrameState.mk defId (0 : Trusted.MirAst.BasicBlockId) 0 (List.cons.{0}
+                  Trusted.MirSemantics.LocalSlot (Trusted.MirSemantics.LocalSlot.immediate (Option.none.{0}
+                  Trusted.MirSemantics.Val)) (List.nil.{0} Trusted.MirSemantics.LocalSlot)) (Option.none.{0}
+                  Trusted.MirAst.SysrootNumOp) (Option.none.{0} Trusted.MirAst.Place) (Option.none.{0}
+                  Trusted.MirAst.BasicBlockId)) (List.nil.{0} Trusted.MirSemantics.FrameState)) (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)) mem) (Trusted.MirSemantics.StepResult.step
+                  Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut s\u{2081})) /\ (((Trusted.MirSemantics.State.mem
+                  s\u{2081}) =[Trusted.MirSemantics.MemoryState] mem) /\ (Trusted.MirSemantics.Step program
+                  s\u{2081} (Trusted.MirSemantics.StepResult.done Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut
+                  (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk Trusted.MirSemantics.Val.unit
+                  (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0} Trusted.MirSemantics.Allocation)))))))))))))))))))
+
+def Spec.ValidDstTrailingSlice64 : (Nat -> (Nat -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec
+              64) -> ((BitVec 64) -> Prop))))))) :=
+  (fun (outerAlignLog2 : Nat) => (fun (sizeAlignLog2 : Nat) => (fun (sizeBase : (BitVec 64)) => (fun (offset
+            : (BitVec 64)) => (fun (elemSize : (BitVec 64)) => (fun (align : (BitVec 64)) => (fun (phase
+                  : (BitVec 64)) => ((outerAlignLog2 <= sizeAlignLog2) /\ ((sizeAlignLog2 < 64) /\ ((align
+                  =[(BitVec 64)] (BitVec.ofNat 64 (2 ^ sizeAlignLog2))) /\ ((0 < (BitVec.toNat 64 elemSize))
+                  /\ (((BitVec.toNat 64 phase) < (BitVec.toNat 64 align)) /\ ((((BitVec.toNat 64 sizeBase)
+                  % (2 ^ outerAlignLog2)) =[Nat] 0) /\ ((BitVec.toNat 64 offset) <= ((BitVec.toNat 64 sizeBase)
+                  + (BitVec.toNat 64 phase))))))))))))))))
+
+def Spec.bitwiseNatRec : ((Bool -> (Bool -> Bool)) -> (Nat -> (Nat -> (Nat -> Nat)))) :=
+  (fun (f : (Bool -> (Bool -> Bool))) => (fun (w : Nat) => (fun (a : Nat) => (fun (b : Nat) => (Nat.rec.{1}
+            (fun (x : Nat) => (Nat -> (Nat -> Nat))) (fun (x : Nat) => (fun (x_1 : Nat) => 0)) (fun (x
+                : Nat) => (fun (ih : (Nat -> (Nat -> Nat))) => (fun (x_1 : Nat) => (fun (y : Nat) => ((2
+                  * (ih (x_1 / 2) (y / 2))) + (if ((f (Nat.beq (x_1 % 2) 1) (Nat.beq (y % 2) 1)) =[Bool]
+                  Bool.true) then 1 else 0 : Nat)))))) w a b)))))
+
+def Spec.bv64And : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (x : (BitVec 64)) => (fun (y : (BitVec 64)) => (BitVec.ofNat 64 (Spec.bitwiseNatRec Bool.and 64
+          (BitVec.toNat 64 x) (BitVec.toNat 64 y)))))
+
+def Spec.bv64Mul : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (x : (BitVec 64)) => (fun (y : (BitVec 64)) => (BitVec.ofNat 64 ((BitVec.toNat 64 x) * (BitVec.toNat
+            64 y)))))
+
+def Spec.bv64Not : ((BitVec 64) -> (BitVec 64)) :=
+  (fun (x : (BitVec 64)) => (BitVec.ofNat 64 (Spec.bitwiseNatRec (fun (a : Bool) => (fun (x_1 : Bool) =>
+            (Bool.not a))) 64 (BitVec.toNat 64 x) 0)))
+
+def Spec.bv64Or : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (x : (BitVec 64)) => (fun (y : (BitVec 64)) => (BitVec.ofNat 64 (Spec.bitwiseNatRec Bool.or 64 (BitVec.toNat
+            64 x) (BitVec.toNat 64 y)))))
+
+def Spec.bv64Shl : ((BitVec 64) -> (Nat -> (BitVec 64))) :=
+  (fun (x : (BitVec 64)) => (fun (k : Nat) => (BitVec.ofNat 64 (Nat.shiftLeft (BitVec.toNat 64 x) k))))
+
+def Spec.bv64Xor : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (x : (BitVec 64)) => (fun (y : (BitVec 64)) => (BitVec.ofNat 64 (Spec.bitwiseNatRec (bne.{0} Bool
+            (instBEqOfDecidableEq.{0} Bool instDecidableEqBool)) 64 (BitVec.toNat 64 x) (BitVec.toNat 64
+            y)))))
+
+def Spec.checkedAdd64 : ((BitVec 64) -> ((BitVec 64) -> (Option.{0} (BitVec 64)))) :=
+  (fun (a : (BitVec 64)) => (fun (b : (BitVec 64)) => (if ((Nat.ble ((BitVec.toNat 64 a) + (BitVec.toNat
+                64 b)) Spec.usizeMaxNat) =[Bool] Bool.true) then (Option.some.{0} (BitVec 64) (a +[BitVec
+            64] b)) else (Option.none.{0} (BitVec 64)) : (Option.{0} (BitVec 64)))))
+
+def Spec.checkedMul64 : ((BitVec 64) -> ((BitVec 64) -> (Option.{0} (BitVec 64)))) :=
+  (fun (a : (BitVec 64)) => (fun (b : (BitVec 64)) => (if ((Nat.ble ((BitVec.toNat 64 a) * (BitVec.toNat
+                64 b)) Spec.usizeMaxNat) =[Bool] Bool.true) then (Option.some.{0} (BitVec 64) (Spec.bv64Mul
+            a b)) else (Option.none.{0} (BitVec 64)) : (Option.{0} (BitVec 64)))))
+
+def Spec.checkedSub64 : ((BitVec 64) -> ((BitVec 64) -> (Option.{0} (BitVec 64)))) :=
+  (fun (a : (BitVec 64)) => (fun (b : (BitVec 64)) => (if ((Nat.ble (BitVec.toNat 64 b) (BitVec.toNat 64
+              a)) =[Bool] Bool.true) then (Option.some.{0} (BitVec 64) (a -[BitVec 64] b)) else (Option.none.{0}
+          (BitVec 64)) : (Option.{0} (BitVec 64)))))
+
+def Spec.highestSetBit64 : ((BitVec 64) -> Nat) :=
+  (fun (x : (BitVec 64)) => (63 - (Spec.leadingZeros64 x)))
+
+def Spec.isPowerOfTwo64 : ((BitVec 64) -> Prop) :=
+  (fun (x : (BitVec 64)) => ((0 < (BitVec.toNat 64 x)) /\ ((Spec.bv64And x (x -[BitVec 64] (BitVec.ofNat
+              64 1))) =[(BitVec 64)] (BitVec.ofNat 64 0))))
+
+def Spec.knownLayoutMarkerIdentities : (List.{0} String) :=
+  (let y : (List.{0} String) := (let y : (List.{0} String) := (let y : (List.{0} String) := (List.cons.{0}
+          String "rust-path-v1::impls::atomics::atomic_64::_::<impl KnownLayout for core::sync::atomic::Atomic<u64>>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl KnownLayout for core::sync::atomic::Atomic<bool>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl KnownLayout for core::sync::atomic::Atomic<i8>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_8::_::<impl KnownLayout for core::sync::atomic::Atomic<u8>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl KnownLayout for core::sync::atomic::Atomic<isize>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_ptr::_::<impl KnownLayout for core::sync::atomic::Atomic<usize>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.nil.{0} String))))))); (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl KnownLayout for core::sync::atomic::Atomic<i16>>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_16::_::<impl KnownLayout for core::sync::atomic::Atomic<u16>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl KnownLayout for core::sync::atomic::Atomic<i32>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_32::_::<impl KnownLayout for core::sync::atomic::Atomic<u32>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::atomics::atomic_64::_::<impl KnownLayout for core::sync::atomic::Atomic<i64>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))))); (let y_1 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for u16>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for u32>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for u64>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for u8>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for usize>::only_derive_is_allowed_to_implement_this_trait"
+                  y))))); (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for i64>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for i8>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for isize>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for str>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for u128>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1))))))); (let y_1 : (List.{0} String) := (let y_1 : (List.{0} String) := (List.cons.{0}
+          String "rust-path-v1::_::<impl KnownLayout for f32>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for f64>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for i128>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for i16>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for i32>::only_derive_is_allowed_to_implement_this_trait"
+                  y))))); (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<u16>>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<u32>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<u64>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<u8>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<usize>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (let y_2 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<i32>>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<i64>>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<i8>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<isize>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<u128>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1))))); (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for ()>::only_derive_is_allowed_to_implement_this_trait"
+          (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for bool>::only_derive_is_allowed_to_implement_this_trait"
+            (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for char>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<i128>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for core::num::nonzero::NonZero<i16>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2))))))))
+
+def Spec.leadingZeros64 : ((BitVec 64) -> Nat) :=
+  (fun (x : (BitVec 64)) => (Spec.leadingZerosAux (BitVec.toNat 64 x) Spec.usizeBits))
+
+def Spec.leadingZerosAux : (Nat -> (Nat -> Nat)) :=
+  (fun (n : Nat) => (fun (w : Nat) => (Nat.rec.{1} (fun (x : Nat) => Nat) 0 (fun (k : Nat) => (fun (ih
+              : Nat) => (if ((Spec.nthBit n k) =[Bool] Bool.true) then 0 else (1 + ih) : Nat))) w)))
+
+def Spec.maxTrailingBytesImpl64 : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> (Option.{0}
+          (BitVec 64)))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (fun (available
+            : (BitVec 64)) => (let roundedPhase : (BitVec 64) := (if ((phase ==[(BitVec 64)] (BitVec.ofNat
+                  64 0)) =[Bool] Bool.true) then (BitVec.ofNat 64 0) else align : (BitVec 64)); (match
+              (Spec.checkedAdd64 sizeBase roundedPhase) : (Option.{0} (BitVec 64)) with | Option.none =>
+              (Option.none.{0} (BitVec 64)) | (Option.some minimumSize) => (match (Spec.checkedSub64 available
+                  minimumSize) : (Option.{0} (BitVec 64)) with | Option.none => (Option.none.{0} (BitVec
+                  64)) | (Option.some extraBytes) => (let alignedBytes : (BitVec 64) := (Spec.roundDown64
+                  extraBytes align); (let initialPadding : (BitVec 64) := (roundedPhase -[BitVec 64] phase);
+                  (Option.some.{0} (BitVec 64) (Spec.bv64Or alignedBytes initialPadding)))))))))))
+
+def Spec.maxTrailingBytesKaniSpec64 : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) ->
+        (Option.{0} (BitVec 64)))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (fun (available
+            : (BitVec 64)) => (match (Spec.checkedSub64 available sizeBase) : (Option.{0} (BitVec 64))
+            with | Option.none => (Option.none.{0} (BitVec 64)) | (Option.some bytes) => (Spec.checkedSub64
+              (Spec.roundDown64 bytes align) phase))))))
+
+def Spec.nthBit : (Nat -> (Nat -> Bool)) :=
+  (fun (a : Nat) => (fun (i : Nat) => (Nat.beq ((a / (2 ^ i)) % 2) 1)))
+
+def Spec.objectSizeNat : (Nat -> (Nat -> (Nat -> (Nat -> Nat)))) :=
+  (fun (sizeBase : Nat) => (fun (align : Nat) => (fun (phase : Nat) => (fun (tb : Nat) => (sizeBase + (Spec.roundUpNat
+              (phase + tb) align))))))
+
+def Spec.paddingForElemsFast : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec
+            64) -> ((BitVec 64) -> (BitVec 64))))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (offset : (BitVec 64)) => (fun (elemSize : (BitVec 64)) => (fun
+          (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (fun (elems : (BitVec 64)) => (let sizeMask
+                : (BitVec 64) := (align -[BitVec 64] (BitVec.ofNat 64 1)); (let elemRemainder : (BitVec
+                  64) := (Spec.bv64And elemSize sizeMask); (let trailingRemainder : (BitVec 64) := (Spec.bv64And
+                  (Spec.bv64Mul elems elemRemainder) sizeMask); (let roundingInput : (BitVec 64) := (phase
+                  +[BitVec 64] trailingRemainder); (let roundingPadding : (BitVec 64) := (Spec.paddingNeededFor64
+                  roundingInput align); (((sizeBase +[BitVec 64] phase) -[BitVec 64] offset) +[BitVec 64]
+                  roundingPadding))))))))))))
+
+def Spec.paddingForElemsNaive : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec
+            64) -> ((BitVec 64) -> (BitVec 64))))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (offset : (BitVec 64)) => (fun (elemSize : (BitVec 64)) => (fun
+          (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (fun (elems : (BitVec 64)) => (let trailingBytes
+                : (BitVec 64) := (Spec.bv64Mul elems elemSize); (let mask : (BitVec 64) := (align -[BitVec
+                  64] (BitVec.ofNat 64 1)); (let rounded : (BitVec 64) := (Spec.bv64And ((phase +[BitVec
+                  64] trailingBytes) +[BitVec 64] mask) (Spec.bv64Not mask)); (let objectSize : (BitVec
+                  64) := (sizeBase +[BitVec 64] rounded); (objectSize -[BitVec 64] (offset +[BitVec 64]
+                  trailingBytes))))))))))))
+
+def Spec.paddingNeededFor64 : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (len : (BitVec 64)) => (fun (align : (BitVec 64)) => (let mask : (BitVec 64) := (align -[BitVec
+          64] (BitVec.ofNat 64 1)); (Spec.bv64And (Spec.bv64Not (len -[BitVec 64] (BitVec.ofNat 64 1)))
+          mask))))
+
+def Spec.roundDown64 : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (n : (BitVec 64)) => (fun (align : (BitVec 64)) => (let mask : (BitVec 64) := (Spec.bv64Not (align
+            -[BitVec 64] (BitVec.ofNat 64 1))); (Spec.bv64And n mask))))
+
+def Spec.roundUpNat : (Nat -> (Nat -> Nat)) :=
+  (fun (x : Nat) => (fun (a : Nat) => (if ((x % a) =[Nat] 0) then x else (x + (a - (x % a))) : Nat)))
+
+def Spec.roundingAlign64 : ((BitVec 64) -> (BitVec 64)) :=
+  (fun (encoded : (BitVec 64)) => (Prod.fst.{0, 0} (BitVec 64) (BitVec 64) (Spec.roundingComponents64 encoded)))
+
+def Spec.roundingComponents64 : ((BitVec 64) -> (Prod.{0, 0} (BitVec 64) (BitVec 64))) :=
+  (fun (encoded : (BitVec 64)) => (let shift : Nat := (Spec.highestSetBit64 encoded); (let align : (BitVec
+          64) := (Spec.bv64Shl (BitVec.ofNat 64 1) shift); (let phase : (BitVec 64) := (Spec.bv64Xor encoded
+            align); (Prod.mk.{0, 0} (BitVec 64) (BitVec 64) align phase)))))
+
+def Spec.roundingNew64 : ((BitVec 64) -> ((BitVec 64) -> (BitVec 64))) :=
+  (fun (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (Spec.bv64Or align phase)))
+
+def Spec.safetyPrecondition : (String -> ((List.{0} Trusted.MirSemantics.Val) -> Prop)) :=
+  (fun (identity : String) => (fun (args : (List.{0} Trusted.MirSemantics.Val)) => ((identity in[List String]
+          Spec.knownLayoutMarkerIdentities) /\ (args =[(List.{0} Trusted.MirSemantics.Val)] (List.nil.{0}
+            Trusted.MirSemantics.Val)))))
+
+def Spec.sizeForElemsImpl64 : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec
+            64) -> ((BitVec 64) -> (Option.{0} (BitVec 64)))))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (offset : (BitVec 64)) => (fun (elemSize : (BitVec 64)) => (fun
+          (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (fun (elems : (BitVec 64)) => (match (Spec.maxTrailingBytesImpl64
+                  sizeBase align phase Spec.usizeMax64) : (Option.{0} (BitVec 64)) with | Option.none =>
+                (Option.none.{0} (BitVec 64)) | (Option.some maxTrailingBytes) => (match (Spec.checkedMul64
+                  elemSize elems) : (Option.{0} (BitVec 64)) with | Option.none => (Option.none.{0} (BitVec
+                  64)) | (Option.some trailingSize) => (if ((BitVec.toNat 64 maxTrailingBytes) < (BitVec.toNat
+                  64 trailingSize)) then (Option.none.{0} (BitVec 64)) else (let trailingEnd : (BitVec
+                  64) := (offset +[BitVec 64] trailingSize); (Option.some.{0} (BitVec 64) (trailingEnd
+                  +[BitVec 64] (Spec.paddingForElemsFast sizeBase offset elemSize align phase elems))))
+                  : (Option.{0} (BitVec 64)))))))))))
+
+def Spec.sizeForElemsKaniSpec64 : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec
+            64) -> (Option.{0} (BitVec 64))))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (elemSize : (BitVec 64)) => (fun (align : (BitVec 64)) => (fun
+          (phase : (BitVec 64)) => (fun (elems : (BitVec 64)) => (match (Spec.checkedMul64 elems elemSize)
+              : (Option.{0} (BitVec 64)) with | Option.none => (Option.none.{0} (BitVec 64)) | (Option.some
+                bytes) => (Spec.sliceDstSizeForTrailingBytes64 sizeBase align phase bytes)))))))
+
+def Spec.sizeOffset64 : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> (BitVec 64)))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (Spec.bv64Or
+          (Spec.roundDown64 sizeBase align) phase))))
+
+def Spec.sliceDstSizeForTrailingBytes64 : ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64) -> ((BitVec 64)
+        -> (Option.{0} (BitVec 64)))))) :=
+  (fun (sizeBase : (BitVec 64)) => (fun (align : (BitVec 64)) => (fun (phase : (BitVec 64)) => (fun (trailingSize
+            : (BitVec 64)) => (match (Spec.checkedAdd64 phase trailingSize) : (Option.{0} (BitVec 64))
+            with | Option.none => (Option.none.{0} (BitVec 64)) | (Option.some withoutPadding) => (let
+              padding : (BitVec 64) := (Spec.paddingNeededFor64 withoutPadding align); (match (Spec.checkedAdd64
+                  withoutPadding padding) : (Option.{0} (BitVec 64)) with | Option.none => (Option.none.{0}
+                  (BitVec 64)) | (Option.some rounded) => (Spec.checkedAdd64 sizeBase rounded))))))))
+
+def Spec.specs : Trusted.MirSemantics.Specs :=
+  (Trusted.MirSemantics.Specs.mk Spec.safetyPrecondition (fun (program : Trusted.MirAst.Program) => ((Spec.CapturedKnownLayoutMatrixSpec
+          program) /\ Spec.DstLayoutSpec)))
+
+def Spec.usizeBits : Nat :=
+  64
+
+def Spec.usizeMax64 : (BitVec 64) :=
+  (BitVec.ofNat 64 Spec.usizeMaxNat)
+
+def Spec.usizeMaxNat : Nat :=
+  ((2 ^ Spec.usizeBits) - 1)

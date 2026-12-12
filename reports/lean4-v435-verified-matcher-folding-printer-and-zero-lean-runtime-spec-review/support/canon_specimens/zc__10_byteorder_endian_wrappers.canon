@@ -1,0 +1,360 @@
+def Spec.AllInitBytes : (Nat -> ((List.{0} Trusted.MirSemantics.AllocByte) -> Prop)) :=
+  (fun (n : Nat) => (fun (bs : (List.{0} Trusted.MirSemantics.AllocByte)) => (((List.length.{0} Trusted.MirSemantics.AllocByte
+            bs) =[Nat] n) /\ (exists (raw : (List.{0} UInt8)), ((Trusted.MirSemantics.initBytes? bs) =[(Option.{0}
+              (List.{0} UInt8))] (Option.some.{0} (List.{0} UInt8) raw))))))
+
+def Spec.ByteorderModelSpec : Prop :=
+  (((Trusted.MirSemantics.layoutOfTy (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 Bool.false))
+      =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData
+        (Trusted.MirSemantics.LayoutData.mk 1 0))) /\ ((forall (e1 : Trusted.MirSemantics.TargetEndian),
+        (forall (e2 : Trusted.MirSemantics.TargetEndian), (forall (b : UInt8), (forall (v : Nat), (((Trusted.MirSemantics.decodeUInt
+                  e1 (List.cons.{0} UInt8 b (List.nil.{0} UInt8))) =[Nat] (UInt8.toNat b)) /\ (((Trusted.MirSemantics.decodeUInt
+                  e1 (List.cons.{0} UInt8 b (List.nil.{0} UInt8))) =[Nat] (Trusted.MirSemantics.decodeUInt
+                  e2 (List.cons.{0} UInt8 b (List.nil.{0} UInt8)))) /\ (((Trusted.MirSemantics.encodeUInt
+                  e1 1 v) =[(List.{0} UInt8)] (List.cons.{0} UInt8 (UInt8.ofNat (v % 256)) (List.nil.{0}
+                  UInt8))) /\ ((Trusted.MirSemantics.decodeVal e1 (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8
+                  Bool.false) (List.cons.{0} Trusted.MirSemantics.AllocByte (Trusted.MirSemantics.AllocByte.init
+                  b (Option.none.{0} Trusted.MirAst.AllocId)) (List.nil.{0} Trusted.MirSemantics.AllocByte)))
+                  =[(Except.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val))]
+                  (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind (Option.{0} Trusted.MirSemantics.Val)
+                  (Option.some.{0} Trusted.MirSemantics.Val (Trusted.MirSemantics.Val.scalar (Trusted.MirSemantics.ScalarVal.mk
+                  Trusted.MirAst.IntWidth.i8 Bool.false (BitVec.ofNat 128 (UInt8.toNat b))))))))))))))
+      /\ ((forall (e : Trusted.MirSemantics.TargetEndian), ((Spec.swapEndian (Spec.swapEndian e)) =[Trusted.MirSemantics.TargetEndian]
+            e)) /\ ((forall (e : Trusted.MirSemantics.TargetEndian), (forall (n : Nat), (forall (value
+                  : Nat), (((List.length.{0} UInt8 (Trusted.MirSemantics.encodeUInt e n value)) =[Nat]
+                  n) /\ ((Trusted.MirSemantics.encodeUInt (Spec.swapEndian e) n value) =[(List.{0} UInt8)]
+                  (List.reverse.{0} UInt8 (Trusted.MirSemantics.encodeUInt e n value))))))) /\ ((forall
+              (e : Trusted.MirSemantics.TargetEndian), (forall (bs : (List.{0} UInt8)), ((Trusted.MirSemantics.decodeUInt
+                  e (List.reverse.{0} UInt8 bs)) =[Nat] (Trusted.MirSemantics.decodeUInt (Spec.swapEndian
+                  e) bs)))) /\ ((forall (e : Trusted.MirSemantics.TargetEndian), (forall (n : Nat), (forall
+                  (value : Nat), ((Trusted.MirSemantics.decodeUInt e (Trusted.MirSemantics.encodeUInt e
+                  n value)) =[Nat] (value % (Nat.pow 2 (8 * n))))))) /\ ((forall (e : Trusted.MirSemantics.TargetEndian),
+                  (forall (n : Nat), (forall (value : Nat), ((value < (Nat.pow 2 (8 * n))) -> ((Trusted.MirSemantics.decodeUInt
+                  e (Trusted.MirSemantics.encodeUInt e n value)) =[Nat] value))))) /\ ((forall (e : Trusted.MirSemantics.TargetEndian),
+                  (forall (bs : (List.{0} UInt8)), (((Trusted.MirSemantics.encodeUInt e (List.length.{0}
+                  UInt8 bs) (Trusted.MirSemantics.decodeUInt e bs)) =[(List.{0} UInt8)] bs) /\ ((Trusted.MirSemantics.encodeUInt
+                  e (List.length.{0} UInt8 bs) (Trusted.MirSemantics.decodeUInt (Spec.swapEndian e) bs))
+                  =[(List.{0} UInt8)] (List.reverse.{0} UInt8 bs))))) /\ ((((Trusted.MirSemantics.encodeUInt
+                  Trusted.MirSemantics.TargetEndian.big 2 258) =[(List.{0} UInt8)] (List.cons.{0} UInt8
+                  (1 : UInt8) (List.cons.{0} UInt8 (2 : UInt8) (List.nil.{0} UInt8)))) /\ (((Trusted.MirSemantics.encodeUInt
+                  Trusted.MirSemantics.TargetEndian.little 2 258) =[(List.{0} UInt8)] (List.cons.{0} UInt8
+                  (2 : UInt8) (List.cons.{0} UInt8 (1 : UInt8) (List.nil.{0} UInt8)))) /\ (((Trusted.MirSemantics.encodeUInt
+                  Trusted.MirSemantics.TargetEndian.big 2 258) !=[(List.{0} UInt8)] (Trusted.MirSemantics.encodeUInt
+                  Trusted.MirSemantics.TargetEndian.little 2 258)) /\ (((Trusted.MirSemantics.decodeUInt
+                  Trusted.MirSemantics.TargetEndian.big (List.cons.{0} UInt8 (1 : UInt8) (List.cons.{0}
+                  UInt8 (2 : UInt8) (List.nil.{0} UInt8)))) =[Nat] 258) /\ (((Trusted.MirSemantics.decodeUInt
+                  Trusted.MirSemantics.TargetEndian.little (List.cons.{0} UInt8 (1 : UInt8) (List.cons.{0}
+                  UInt8 (2 : UInt8) (List.nil.{0} UInt8)))) =[Nat] 513) /\ (((Trusted.MirSemantics.decodeUInt
+                  Trusted.MirSemantics.TargetEndian.big (List.cons.{0} UInt8 (1 : UInt8) (List.cons.{0}
+                  UInt8 (2 : UInt8) (List.nil.{0} UInt8)))) !=[Nat] (Trusted.MirSemantics.decodeUInt Trusted.MirSemantics.TargetEndian.little
+                  (List.cons.{0} UInt8 (1 : UInt8) (List.cons.{0} UInt8 (2 : UInt8) (List.nil.{0} UInt8)))))
+                  /\ (((Trusted.MirSemantics.encodeUInt Trusted.MirSemantics.TargetEndian.big 4 16909060)
+                  =[(List.{0} UInt8)] (List.cons.{0} UInt8 (1 : UInt8) (List.cons.{0} UInt8 (2 : UInt8)
+                  (List.cons.{0} UInt8 (3 : UInt8) (List.cons.{0} UInt8 (4 : UInt8) (List.nil.{0} UInt8))))))
+                  /\ (((Trusted.MirSemantics.encodeUInt Trusted.MirSemantics.TargetEndian.little 4 16909060)
+                  =[(List.{0} UInt8)] (List.cons.{0} UInt8 (4 : UInt8) (List.cons.{0} UInt8 (3 : UInt8)
+                  (List.cons.{0} UInt8 (2 : UInt8) (List.cons.{0} UInt8 (1 : UInt8) (List.nil.{0} UInt8))))))
+                  /\ (((Trusted.MirSemantics.decodeUInt Trusted.MirSemantics.TargetEndian.big (List.cons.{0}
+                  UInt8 (1 : UInt8) (List.cons.{0} UInt8 (2 : UInt8) (List.cons.{0} UInt8 (3 : UInt8) (List.cons.{0}
+                  UInt8 (4 : UInt8) (List.nil.{0} UInt8)))))) =[Nat] 16909060) /\ (((Trusted.MirSemantics.decodeUInt
+                  Trusted.MirSemantics.TargetEndian.little (List.cons.{0} UInt8 (1 : UInt8) (List.cons.{0}
+                  UInt8 (2 : UInt8) (List.cons.{0} UInt8 (3 : UInt8) (List.cons.{0} UInt8 (4 : UInt8) (List.nil.{0}
+                  UInt8)))))) =[Nat] 67305985) /\ (((Trusted.MirSemantics.decodeUInt Trusted.MirSemantics.TargetEndian.big
+                  (List.reverse.{0} UInt8 (Trusted.MirSemantics.encodeUInt Trusted.MirSemantics.TargetEndian.little
+                  8 81985529216486895))) =[Nat] 81985529216486895) /\ ((Trusted.MirSemantics.decodeUInt
+                  Trusted.MirSemantics.TargetEndian.little (List.reverse.{0} UInt8 (Trusted.MirSemantics.encodeUInt
+                  Trusted.MirSemantics.TargetEndian.big 16 81985529216486895))) =[Nat] 81985529216486895))))))))))))
+                  /\ ((forall (e : Trusted.MirSemantics.TargetEndian), (forall (signed : Bool), (forall
+                  (w : Trusted.MirAst.IntWidth), ((Spec.IntFromBytesEndianSound e signed w) /\ (Spec.IntIntoBytesEndianSound
+                  e signed w))))) /\ ((forall (w : Trusted.MirAst.IntWidth), (forall (signed : Bool), ((w
+                  !=[Trusted.MirAst.IntWidth] Trusted.MirAst.IntWidth.i8) -> (exists (l : Trusted.MirSemantics.LayoutData),
+                  (((Trusted.MirSemantics.layoutOfTy (Trusted.MirAst.MirTy.int w signed)) =[(Option.{0}
+                  Trusted.MirSemantics.LayoutData)] (Option.some.{0} Trusted.MirSemantics.LayoutData l))
+                  /\ (((Trusted.MirSemantics.LayoutData.size l) =[Nat] (Trusted.MirAst.IntWidth.byteSize
+                  w)) /\ (0 < (Trusted.MirSemantics.LayoutData.alignLog2 l)))))))) /\ (((Trusted.MirSemantics.layoutOfTy
+                  Trusted.MirAst.MirTy.unsupported) =[(Option.{0} Trusted.MirSemantics.LayoutData)] (Option.none.{0}
+                  Trusted.MirSemantics.LayoutData)) /\ ((forall (e : Trusted.MirSemantics.TargetEndian),
+                  (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), ((Trusted.MirSemantics.decodeVal
+                  e Trusted.MirAst.MirTy.unsupported bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.error.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) Trusted.MirSemantics.FaultKind.unsupported))))
+                  /\ ((forall (e : Trusted.MirSemantics.TargetEndian), (forall (bits : Nat), ((bits < (Nat.pow
+                  2 32)) -> (((Trusted.MirSemantics.decodeUInt e (Trusted.MirSemantics.encodeUInt e 4 bits))
+                  =[Nat] bits) /\ (((Trusted.MirSemantics.decodeUInt (Spec.swapEndian e) (List.reverse.{0}
+                  UInt8 (Trusted.MirSemantics.encodeUInt e 4 bits))) =[Nat] bits) /\ ((List.length.{0}
+                  UInt8 (Trusted.MirSemantics.encodeUInt e 4 bits)) =[Nat] 4)))))) /\ (forall (e : Trusted.MirSemantics.TargetEndian),
+                  (forall (bits : Nat), ((bits < (Nat.pow 2 64)) -> (((Trusted.MirSemantics.decodeUInt
+                  e (Trusted.MirSemantics.encodeUInt e 8 bits)) =[Nat] bits) /\ (((Trusted.MirSemantics.decodeUInt
+                  (Spec.swapEndian e) (List.reverse.{0} UInt8 (Trusted.MirSemantics.encodeUInt e 8 bits)))
+                  =[Nat] bits) /\ ((List.length.{0} UInt8 (Trusted.MirSemantics.encodeUInt e 8 bits)) =[Nat]
+                  8))))))))))))))))))))
+
+def Spec.CapturedByteorderMatrixSpec : (Trusted.MirAst.Program -> Prop) :=
+  (fun (program : Trusted.MirAst.Program) => (((List.length.{0} Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+            program)) =[Nat] (List.length.{0} String Spec.byteorderMarkerIdentities)) /\ (forall (defId
+          : Trusted.MirAst.DefId), (forall (identity : String), (((Trusted.MirSemantics.getElem? String
+                Spec.byteorderMarkerIdentities defId) =[(Option.{0} String)] (Option.some.{0} String identity))
+            -> (Spec.UnitMarkerAt program defId identity))))))
+
+def Spec.IntFromBytesEndianSound : (Trusted.MirSemantics.TargetEndian -> (Bool -> (Trusted.MirAst.IntWidth
+      -> Prop))) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (signed : Bool) => (fun (w : Trusted.MirAst.IntWidth)
+        => (forall (bs : (List.{0} Trusted.MirSemantics.AllocByte)), ((Spec.AllInitBytes (Trusted.MirAst.IntWidth.byteSize
+                w) bs) -> (exists (sv : Trusted.MirSemantics.ScalarVal), (((Trusted.MirSemantics.decodeVal
+                  endian (Trusted.MirAst.MirTy.int w signed) bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0} Trusted.MirSemantics.Val (Trusted.MirSemantics.Val.scalar
+                  sv)))) /\ ((Trusted.MirSemantics.checkVal (Trusted.MirSemantics.Val.scalar sv) (Trusted.MirAst.MirTy.int
+                  w signed)) =[Bool] Bool.true))))))))
+
+def Spec.IntIntoBytesEndianSound : (Trusted.MirSemantics.TargetEndian -> (Bool -> (Trusted.MirAst.IntWidth
+      -> Prop))) :=
+  (fun (endian : Trusted.MirSemantics.TargetEndian) => (fun (signed : Bool) => (fun (w : Trusted.MirAst.IntWidth)
+        => (forall (sv : Trusted.MirSemantics.ScalarVal), (((Trusted.MirSemantics.checkVal (Trusted.MirSemantics.Val.scalar
+                  sv) (Trusted.MirAst.MirTy.int w signed)) =[Bool] Bool.true) -> (exists (bs : (List.{0}
+                  Trusted.MirSemantics.AllocByte)), (((Trusted.MirSemantics.encodeVal endian (Trusted.MirAst.MirTy.int
+                  w signed) (Trusted.MirSemantics.Val.scalar sv)) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (List.{0} Trusted.MirSemantics.AllocByte) bs)) /\ (((List.length.{0} Trusted.MirSemantics.AllocByte
+                  bs) =[Nat] (Trusted.MirAst.IntWidth.byteSize w)) /\ ((exists (raw : (List.{0} UInt8)),
+                  (((Trusted.MirSemantics.initBytes? bs) =[(Option.{0} (List.{0} UInt8))] (Option.some.{0}
+                  (List.{0} UInt8) raw)) /\ (bs =[(List.{0} Trusted.MirSemantics.AllocByte)] (List.map.{0,
+                  0} UInt8 Trusted.MirSemantics.AllocByte (fun (b : UInt8) => (Trusted.MirSemantics.AllocByte.init
+                  b (Option.none.{0} Trusted.MirAst.AllocId))) raw)))) /\ ((Trusted.MirSemantics.decodeVal
+                  endian (Trusted.MirAst.MirTy.int w signed) bs) =[(Except.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val))] (Except.ok.{0, 0} Trusted.MirSemantics.FaultKind
+                  (Option.{0} Trusted.MirSemantics.Val) (Option.some.{0} Trusted.MirSemantics.Val (Trusted.MirSemantics.Val.scalar
+                  sv)))))))))))))
+
+def Spec.ReturnsTotal : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> ((List.{0} Trusted.MirSemantics.Val)
+      -> (Trusted.MirSemantics.Val -> Prop)))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (args : (List.{0}
+            Trusted.MirSemantics.Val)) => (fun (ret : Trusted.MirSemantics.Val) => (let entry : Trusted.MirAst.Program
+            := (Trusted.MirSemantics.entryProgForBody program defId); (let call : Trusted.MirSemantics.Query
+              := (Trusted.MirSemantics.Query.mk args (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0}
+                  Trusted.MirSemantics.Allocation))); (let expected : Trusted.MirSemantics.TerminalOut
+                := (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk ret (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)))); ((Trusted.MirSemantics.SatisfiesPost
+                  entry call (fun (outcome : Trusted.MirSemantics.TerminalOut) => (outcome =[Trusted.MirSemantics.TerminalOut]
+                  expected))) /\ ((~ (Trusted.MirSemantics.Diverges entry call)) /\ (Trusted.MirSemantics.Behavior
+                  entry call expected))))))))))
+
+def Spec.UnitMarkerAt : (Trusted.MirAst.Program -> (Trusted.MirAst.DefId -> (String -> Prop))) :=
+  (fun (program : Trusted.MirAst.Program) => (fun (defId : Trusted.MirAst.DefId) => (fun (identity : String)
+        => (exists (b : Trusted.MirAst.Body), (((Trusted.MirSemantics.getElem? Trusted.MirAst.Body (Trusted.MirAst.Program.bodies
+                  program) defId) =[(Option.{0} Trusted.MirAst.Body)] (Option.some.{0} Trusted.MirAst.Body
+                b)) /\ (((Trusted.MirAst.Body.identity b) =[String] identity) /\ (((Trusted.MirAst.Body.isUnsafe
+                  b) =[Bool] Bool.false) /\ (((Trusted.MirAst.Body.argumentCount b) =[Nat] 0) /\ ((Spec.ReturnsTotal
+                  program defId (List.nil.{0} Trusted.MirSemantics.Val) Trusted.MirSemantics.Val.unit)
+                  /\ (forall (mem : Trusted.MirSemantics.MemoryState), (exists (s\u{2081} : Trusted.MirSemantics.State),
+                  ((Trusted.MirSemantics.Step program (Trusted.MirSemantics.State.mk (List.cons.{0} Trusted.MirSemantics.FrameState
+                  (Trusted.MirSemantics.FrameState.mk defId (0 : Trusted.MirAst.BasicBlockId) 0 (List.cons.{0}
+                  Trusted.MirSemantics.LocalSlot (Trusted.MirSemantics.LocalSlot.immediate (Option.none.{0}
+                  Trusted.MirSemantics.Val)) (List.nil.{0} Trusted.MirSemantics.LocalSlot)) (Option.none.{0}
+                  Trusted.MirAst.SysrootNumOp) (Option.none.{0} Trusted.MirAst.Place) (Option.none.{0}
+                  Trusted.MirAst.BasicBlockId)) (List.nil.{0} Trusted.MirSemantics.FrameState)) (Trusted.MirSemantics.CallerMemory.mk
+                  (List.nil.{0} Trusted.MirSemantics.Allocation)) mem) (Trusted.MirSemantics.StepResult.step
+                  Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut s\u{2081})) /\ (((Trusted.MirSemantics.State.mem
+                  s\u{2081}) =[Trusted.MirSemantics.MemoryState] mem) /\ (Trusted.MirSemantics.Step program
+                  s\u{2081} (Trusted.MirSemantics.StepResult.done Trusted.MirSemantics.State Trusted.MirSemantics.TerminalOut
+                  (Trusted.MirSemantics.TerminalOut.returned (Trusted.MirSemantics.Out.mk Trusted.MirSemantics.Val.unit
+                  (Trusted.MirSemantics.CallerMemory.mk (List.nil.{0} Trusted.MirSemantics.Allocation)))))))))))))))))))
+
+def Spec.byteorderMarkerIdentities : (List.{0} String) :=
+  (let y : (List.{0} String) := (let y : (List.{0} String) := (let y : (List.{0} String) := (let y : (List.{0}
+            String) := (let y : (List.{0} String) := (List.cons.{0} String "rust-path-v1::impls::_::<impl FromBytes for u8>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::impls::_::<impl FromZeros for u8>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::impls::_::<impl Immutable for u8>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::_::<impl IntoBytes for u8>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::_::<impl TryFromBytes for u8>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::impls::_::<impl Unaligned for u8>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.nil.{0} String))))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))))); (let y_1 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1))))))); (let y_1 : (List.{0} String) := (let y_1 : (List.{0} String) := (List.cons.{0}
+              String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Unaligned for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (let y_2 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))))); (let y_1 : (List.{0} String) := (let y_1 : (List.{0} String) := (let y_1
+            : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl TryFromBytes for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (let y_2 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2))))))); (let y_2 : (List.{0} String) := (let y_2 : (List.{0} String) := (List.cons.{0}
+              String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (let y_3 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl KnownLayout for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_3))))))))); (let y_1 : (List.{0} String) := (let y_1 : (List.{0} String) := (let y_1
+          : (List.{0} String) := (let y_1 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (let y_2 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl IntoBytes for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2))))))); (let y_2 : (List.{0} String) := (let y_2 : (List.{0} String) := (List.cons.{0}
+              String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (let y_3 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl Immutable for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_3)))))))); (let y_2 : (List.{0} String) := (let y_2 : (List.{0} String) := (let y_2
+            : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_1)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (let y_3 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::Usize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::Usize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromZeros for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_3))))))); (let y_3 : (List.{0} String) := (let y_3 : (List.{0} String) := (List.cons.{0}
+              String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::U32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_2)))))); (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::Isize<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::Isize<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_3)))))); (let y_4 : (List.{0} String) := (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I128<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I128<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I16<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I16<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::I32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_3))))); (List.cons.{0} String "rust-path-v1::_::<impl KnownLayout for u8>::only_derive_is_allowed_to_implement_this_trait"
+              (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::F32<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::F32<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::F64<byteorder::BigEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  (List.cons.{0} String "rust-path-v1::byteorder::_::<impl FromBytes for byteorder::F64<byteorder::LittleEndian>>::only_derive_is_allowed_to_implement_this_trait"
+                  y_4))))))))))
+
+def Spec.safetyPrecondition : (String -> ((List.{0} Trusted.MirSemantics.Val) -> Prop)) :=
+  (fun (identity : String) => (fun (args : (List.{0} Trusted.MirSemantics.Val)) => ((identity in[List String]
+          Spec.byteorderMarkerIdentities) /\ (args =[(List.{0} Trusted.MirSemantics.Val)] (List.nil.{0}
+            Trusted.MirSemantics.Val)))))
+
+def Spec.specs : Trusted.MirSemantics.Specs :=
+  (Trusted.MirSemantics.Specs.mk Spec.safetyPrecondition (fun (program : Trusted.MirAst.Program) => ((Spec.CapturedByteorderMatrixSpec
+          program) /\ Spec.ByteorderModelSpec)))
+
+def Spec.swapEndian : (Trusted.MirSemantics.TargetEndian -> Trusted.MirSemantics.TargetEndian) :=
+  (fun (x : Trusted.MirSemantics.TargetEndian) => (match x : Trusted.MirSemantics.TargetEndian with | Trusted.MirSemantics.TargetEndian.little
+      => Trusted.MirSemantics.TargetEndian.big | Trusted.MirSemantics.TargetEndian.big => Trusted.MirSemantics.TargetEndian.little))

@@ -1,0 +1,31 @@
+{
+  "topics": [
+    "rustc/mir",
+    "rustc/codegen",
+    "llvm/optimization",
+    "zerocopy/benchmarks",
+    "anneal/single-pass-compilation",
+    "systems/embedded-size"
+  ],
+  "subjects": [
+    {
+      "name": "rustc nightly toolchain",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "commit_date": "2026-11-11",
+        "llvm_version": "23.1.5"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "version": "0.8.66",
+        "revision": "d633d6be90c9699564b24e856b1d51b4bcbe8f47"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}
