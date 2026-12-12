@@ -33,9 +33,9 @@ importing only `Init.NotationExtra` (zero `Anneal.*`, `Miri.*`, or
   model: `coherence`, `atomicity`, `psc_base`, `psc_f`, and `acyclic (po ∪ rf)`
   no-thin-air).
 - ISO/IEC JTC1/SC22/WG21 `P0982R1` (*"Weaken Release Sequences"*, adopted in
-  C++20 `[intro.races]/13`): release sequences include optional same-thread
-  same-location atomic writes and contiguous `rf`-linked RMW chains, never
-  non-RMW writes from other threads.
+  C++20 `[intro.races]/13`): release sequences consist of the release-head
+  atomic write followed by contiguous `rf`-linked RMW chains only; non-RMW
+  writes (including same-thread same-location writes) do not extend `rs`.
 - ISO/IEC JTC1/SC22/WG21 `P0668R5` (*"Revising the C++ memory model"*, adopted
   in C++20 `[atomics.order]/3-4`): strong SC consistency via `scb`, `psc_base`,
   `psc_f`, and total SC order `S` (`ExecGraph.sc`).
@@ -593,19 +593,16 @@ Under `Atomicity`, every such edge is an immediate step in `mo`. -/
 def rfRmwStep (g : ExecGraph) : Rel EventId :=
   fun a b => g.rf a b ∧ isRmw g b
 
-/-- Release sequence (`rs`, RC11 / C++20 `P0982R1`):
-`[W_atomic] ; (po|_{loc})? ; [W_atomic] ; (rf ; [RMW])*`.
+/-- Release sequence (`rs`, C++20 `P0982R1` / Rust):
+`[W_atomic] ; (rf ; [RMW])*`.
 
-Starts at an atomic write `a`, optionally moves to a same-thread same-location
-atomic write, and continues along zero or more contiguous `rf`-linked atomic
-RMWs. Non-RMW writes from other threads never extend `rs`. -/
+Starts at an atomic write `a` and continues along zero or more contiguous
+`rf`-linked atomic RMWs. Non-RMW writes (whether from the same thread or from
+other threads) never extend `rs`. -/
 def rs (g : ExecGraph) : Rel EventId :=
   fun a b =>
     isAtomicWrite g a ∧
-    ∃ w,
-      (w = a ∨ poLoc g a w) ∧
-      isAtomicWrite g w ∧
-      Rel.rtc (rfRmwStep g) w b
+    Rel.rtc (rfRmwStep g) a b
 
 /-- Release side of atomic `sw`: either `a` is itself a release atomic write
 (`w0 = a`), or `a` is a release fence `po`-before an atomic write `w0`. -/

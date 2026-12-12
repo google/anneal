@@ -37,8 +37,9 @@ Kernel-checked positive and negative litmus witnesses validating
    `pscBase` acyclicity.
 5. **RMW Release Sequence (`P0982R1`):** Release write -> Relaxed RMW ->
    Acquire load establishes `rs`, `sw`, and `hb`, forbids stale payload reads,
-   and admits fresh DRF execution; a non-RMW Relaxed write from another thread
-   breaks `rs`, `sw`, and `hb`, admitting stale reads with a `DataRace`.
+   and admits fresh DRF execution; a non-RMW Relaxed write (whether from
+   another thread or from the same thread) breaks `rs`, `sw`, and `hb`,
+   admitting stale reads with a `DataRace`.
 6. **Atomicity (`rmw ∩ (rb ; mo) = ∅`):** Two concurrent RMWs reading from the
    same initial write cannot both succeed (`∀ mo sc, ¬ Rc11Consistent`);
    chained RMWs (`init -> rmw1 -> rmw2`) are `Rc11Consistent` and
@@ -1149,9 +1150,6 @@ theorem mp_rel_acq_forbids_weak (mo sc : Rel EventId) :
           ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩, rfl⟩⟩
     · exact ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
           ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
-        3, Or.inl rfl,
-        ⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
-          ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
         Or.inl rfl⟩
     · exact ⟨⟨⟨4, some 2, .read locY 1 .acquire⟩, .acquire, rfl, rfl, rfl⟩,
         Or.inl ⟨⟨⟨⟨4, some 2, .read locY 1 .acquire⟩, rfl, rfl⟩,
@@ -1262,9 +1260,6 @@ theorem mp_rel_acq_allows_strong_drf :
         Or.inl ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
           ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩, rfl⟩⟩
     · exact ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
-          ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
-        3, Or.inl rfl,
-        ⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
           ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
         Or.inl rfl⟩
     · exact ⟨⟨⟨4, some 2, .read locY 1 .acquire⟩, .acquire, rfl, rfl, rfl⟩,
@@ -1738,38 +1733,11 @@ private theorem iriwAcqRel_sw_only {a b : EventId}
           subst ha_eq; subst hb_eq
           have hw_eq : w = w0 := by
             cases hrs.2 with
-            | intro w' hw' =>
-              have h1 : w' = w0 := by
-                cases hw'.1 with
-                | inl heq => exact heq
-                | inr hpoloc =>
-                  have hpo := hpoloc.1
-                  have hsl := hpoloc.2
-                  have hdiff : listAll (fun p =>
-                    match findEventInList iriwAcqRelEvents p.1,
-                          findEventInList iriwAcqRelEvents p.2 with
-                    | some e1, some e2 => !optNatEqSome e1.label.loc? e2.label.loc?
-                    | _, _ => false) iriwPoPs = true := rfl
-                  have hc := listAll_mem_pair hdiff hpo
-                  cases hsl with
-                  | intro e1 hsl =>
-                    cases hsl with
-                    | intro e2 hsl =>
-                      cases hsl with
-                      | intro l hsl =>
-                        have q1 := hsl.1; have q2 := hsl.2.1
-                        dsimp only [iriwAcqRelGraph, ExecGraph.findEvent?] at q1 q2
-                        rw [q1, q2] at hc
-                        dsimp only at hc
-                        rw [hsl.2.2.1, hsl.2.2.2, optNatEqSome_of_eq] at hc
-                        exact Bool.noConfusion hc
-              subst h1
-              cases hw'.2.2 with
-              | inl heq => exact heq.symm
-              | inr htc =>
-                cases htc with
-                | single hst => exact False.elim (no_rmw_of_bool rfl _ hst.2)
-                | step hst _ => exact False.elim (no_rmw_of_bool rfl _ hst.2)
+            | inl heq => exact heq.symm
+            | inr htc =>
+              cases htc with
+              | single hst => exact False.elim (no_rmw_of_bool rfl _ hst.2)
+              | step hst _ => exact False.elim (no_rmw_of_bool rfl _ hst.2)
           subst hw_eq
           have hc_rf : listAll (fun p =>
             match findEventInList iriwAcqRelEvents p.1 with
@@ -1937,9 +1905,6 @@ theorem iriw_seqcst_forbids_weak (mo sc : Rel EventId) :
           ⟨⟨2, some 1, .write locX 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩⟩, rfl⟩⟩
     · exact ⟨⟨⟨⟨2, some 1, .write locX 1 .seqCst⟩, rfl, rfl⟩,
           ⟨⟨2, some 1, .write locX 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩⟩,
-        2, Or.inl rfl,
-        ⟨⟨⟨2, some 1, .write locX 1 .seqCst⟩, rfl, rfl⟩,
-          ⟨⟨2, some 1, .write locX 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩⟩,
         Or.inl rfl⟩
     · exact ⟨⟨⟨4, some 3, .read locX 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩,
         Or.inl ⟨⟨⟨⟨4, some 3, .read locX 1 .seqCst⟩, rfl, rfl⟩,
@@ -1951,9 +1916,6 @@ theorem iriw_seqcst_forbids_weak (mo sc : Rel EventId) :
         Or.inl ⟨⟨⟨⟨3, some 2, .write locY 1 .seqCst⟩, rfl, rfl⟩,
           ⟨⟨3, some 2, .write locY 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩⟩, rfl⟩⟩
     · exact ⟨⟨⟨⟨3, some 2, .write locY 1 .seqCst⟩, rfl, rfl⟩,
-          ⟨⟨3, some 2, .write locY 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩⟩,
-        3, Or.inl rfl,
-        ⟨⟨⟨3, some 2, .write locY 1 .seqCst⟩, rfl, rfl⟩,
           ⟨⟨3, some 2, .write locY 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩⟩,
         Or.inl rfl⟩
     · exact ⟨⟨⟨6, some 4, .read locY 1 .seqCst⟩, .seqCst, rfl, rfl, rfl⟩,
@@ -2047,9 +2009,6 @@ theorem rmw_rs_establishes_sw_hb_and_forbids_stale (mo sc : Rel EventId) :
   let g := rmwRsStaleGraph mo sc
   have hrs : rs g 3 4 :=
     ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
-      ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
-     3, Or.inl rfl,
-     ⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
       ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
      Or.inr (Rel.tc.single ⟨rfl, ⟨⟨4, some 2, .rmw locY 1 2 .relaxed⟩, rfl, rfl⟩⟩)⟩
   have hsw : sw g 3 5 := by
@@ -2158,9 +2117,6 @@ theorem rmw_rs_allows_fresh_drf :
           ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩, rfl⟩⟩
     · exact ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
           ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
-        3, Or.inl rfl,
-        ⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
-          ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
         Or.inr (Rel.tc.single ⟨rfl, ⟨⟨4, some 2, .rmw locY 1 2 .relaxed⟩, rfl, rfl⟩⟩)⟩
     · exact ⟨⟨⟨5, some 3, .read locY 2 .acquire⟩, .acquire, rfl, rfl, rfl⟩,
         Or.inl ⟨⟨⟨⟨5, some 3, .read locY 2 .acquire⟩, rfl, rfl⟩,
@@ -2237,18 +2193,11 @@ theorem non_rmw_other_thread_breaks_rs :
   have hnrs34 : ¬ rs brokenRsGraph 3 4 := by
     intro hrs
     cases hrs.2 with
-    | intro w hw =>
-      have hw4 : w = 4 := by
-        cases hw.2.2 with
-        | inl heq => exact heq
-        | inr htc =>
-          cases htc with
-          | single hst => exact False.elim (hno_rmw 4 hst.2)
-          | step hst _ => exact False.elim (hno_rmw _ hst.2)
-      subst hw4
-      cases hw.1 with
-      | inl h34 => exact False.elim (by cases h34)
-      | inr hpoloc => exact Bool.noConfusion hpoloc.1
+    | inl h34 => exact False.elim (by cases h34)
+    | inr htc =>
+      cases htc with
+      | single hst => exact False.elim (hno_rmw 4 hst.2)
+      | step hst _ => exact False.elim (hno_rmw _ hst.2)
   have hnoSw : ∀ a b, ¬ sw brokenRsGraph a b := by
     intro a b hsw
     cases hsw with
@@ -2295,18 +2244,11 @@ theorem non_rmw_other_thread_breaks_rs :
             | inr hw0' =>
               subst hw0'
               cases hat.2.1.2 with
-              | intro wm hwm =>
-                have hwm0 : wm = 0 := by
-                  cases hwm.2.2 with
-                  | inl heq => exact heq
-                  | inr htc =>
-                    cases htc with
-                    | single hst => exact False.elim (hno_rmw 0 hst.2)
-                    | step hst _ => exact False.elim (hno_rmw _ hst.2)
-                subst hwm0
-                cases hwm.1 with
-                | inl h03 => exact Nat.noConfusion h03
-                | inr hpoloc => exact Bool.noConfusion hpoloc.1
+              | inl h30 => exact Nat.noConfusion h30
+              | inr htc =>
+                cases htc with
+                | single hst => exact False.elim (hno_rmw 0 hst.2)
+                | step hst _ => exact False.elim (hno_rmw _ hst.2)
   have hhb_no_sameLoc : ∀ a b,
       hb brokenRsGraph a b → sameLoc brokenRsGraph a b → False :=
     fun a b hhb hsl => no_hb_sameLoc_of_no_sw rfl hnoSw hwf.poTrans rfl hhb hsl
@@ -2782,22 +2724,13 @@ theorem sb_seqcst_allows_interleaved :
               | inl h1 => exact h1.2
               | inr h2 => exact False.elim (hnoFence b h2.2.2)
             subst ha_eq; subst hb_eq
-            have hpo_le : ∀ x y, sbSeqCstInterleavedGraph.po x y → x < y :=
-              fun x y h => rank_pairs_lt (fun z => z) rfl h
             have hrf_lt : w < r := rank_pairs_lt (fun z => z) rfl hat.2.2.1
             cases hat.2.1.2 with
-            | intro wm hwm =>
-              have hwm_eq : wm = w := by
-                cases hwm.2.2 with
-                | inl heq => exact heq
-                | inr htc =>
-                  cases htc with
-                  | single hst => exact False.elim (hnoRmw _ hst.2)
-                  | step hst _ => exact False.elim (hnoRmw _ hst.2)
-              subst hwm_eq
-              cases hwm.1 with
-              | inl heq => rw [← heq]; exact hrf_lt
-              | inr hpoloc => exact Nat.lt_trans (hpo_le _ _ hpoloc.1) hrf_lt
+            | inl heq => rw [heq]; exact hrf_lt
+            | inr htc =>
+              cases htc with
+              | single hst => exact False.elim (hnoRmw _ hst.2)
+              | step hst _ => exact False.elim (hnoRmw _ hst.2)
   have hhb_step : ∀ a b,
       Rel.union sbSeqCstInterleavedGraph.po (sw sbSeqCstInterleavedGraph) a b → a < b := by
     intro a b h
@@ -2942,9 +2875,6 @@ theorem fence_rel_acq_establishes_sw_and_forbids_stale (mo sc : Rel EventId) :
            ⟨⟨4, some 1, .write locY 1 .relaxed⟩, .relaxed, rfl, rfl, rfl⟩⟩⟩⟩
     · exact ⟨⟨⟨⟨4, some 1, .write locY 1 .relaxed⟩, rfl, rfl⟩,
           ⟨⟨4, some 1, .write locY 1 .relaxed⟩, .relaxed, rfl, rfl, rfl⟩⟩,
-        4, Or.inl rfl,
-        ⟨⟨⟨4, some 1, .write locY 1 .relaxed⟩, rfl, rfl⟩,
-          ⟨⟨4, some 1, .write locY 1 .relaxed⟩, .relaxed, rfl, rfl, rfl⟩⟩,
         Or.inl rfl⟩
     · exact ⟨⟨⟨6, some 2, .fence .acquire⟩, .acquire, rfl, rfl, rfl⟩,
         Or.inr ⟨⟨⟨⟨5, some 2, .read locY 1 .relaxed⟩, rfl, rfl⟩,
@@ -2971,8 +2901,8 @@ theorem fence_rel_acq_establishes_sw_and_forbids_stale (mo sc : Rel EventId) :
   have hrb : rb g 7 2 := ⟨0, rfl, hmo, by decide⟩
   exact hcons.coherence.1 2 ⟨7, hhb, Or.inr (Rel.tc.single (Or.inr (Or.inr hrb)))⟩
 
-/-- Same-thread same-location write extending a release sequence (`poLoc`
-branch of `rs`):
+/-- Same-thread same-location non-RMW write breaking a release sequence
+(C++20 `P0982R1` negative):
 - `0`: `init(x, 0)`, `1`: `init(y, 0)`
 - T1: `2`: `write(x, 42, nonAtomic)` -> `3`: `write(y, 1, release)` ->
   `4`: `write(y, 2, relaxed)`
@@ -2992,60 +2922,167 @@ def sameThreadRsPoPs : List (EventId × EventId) :=
 
 def sameThreadRsRfPs : List (EventId × EventId) := [(4, 5), (0, 6)]
 
-def sameThreadRsGraph (mo sc : Rel EventId) : ExecGraph := {
+def sameThreadRsMoPs : List (EventId × EventId) :=
+  [(0, 2), (1, 3), (1, 4), (3, 4)]
+
+def sameThreadRsGraph : ExecGraph := {
   events := sameThreadRsEvents
   po := relOfPairs sameThreadRsPoPs
   rf := relOfPairs sameThreadRsRfPs
-  mo := mo
-  sc := sc
+  mo := relOfPairs sameThreadRsMoPs
+  sc := relOfPairs []
+  futexSw := relOfPairs []
 }
 
-/-- **Same-thread write release-sequence canary:** A same-thread same-location
-Relaxed write (`4`) after a Release write (`3`) remains in `rs 3 4`,
-establishes `sw 3 5` and `hb 2 6`, and forbids stale payload read `0` for all
-`(mo, sc)`. -/
-theorem same_thread_write_extends_rs (mo sc : Rel EventId) :
-    rs (sameThreadRsGraph mo sc) 3 4 ∧
-    sw (sameThreadRsGraph mo sc) 3 5 ∧
-    hb (sameThreadRsGraph mo sc) 2 6 ∧
-    ¬ Rc11Consistent (sameThreadRsGraph mo sc) := by
-  let g := sameThreadRsGraph mo sc
-  have hrs : rs g 3 4 :=
-    ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
-      ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩,
-     4, Or.inr ⟨rfl, ⟨⟨3, some 1, .write locY 1 .release⟩,
-        ⟨4, some 1, .write locY 2 .relaxed⟩, locY, rfl, rfl, rfl, rfl⟩⟩,
-     ⟨⟨⟨4, some 1, .write locY 2 .relaxed⟩, rfl, rfl⟩,
-      ⟨⟨4, some 1, .write locY 2 .relaxed⟩, .relaxed, rfl, rfl, rfl⟩⟩,
-     Or.inl rfl⟩
-  have hsw : sw g 3 5 := by
-    left
-    refine ⟨3, 4, 5, ?_, hrs, rfl, ?_⟩
-    · exact ⟨⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩,
-        Or.inl ⟨⟨⟨⟨3, some 1, .write locY 1 .release⟩, rfl, rfl⟩,
-          ⟨⟨3, some 1, .write locY 1 .release⟩, .release, rfl, rfl, rfl⟩⟩, rfl⟩⟩
-    · exact ⟨⟨⟨5, some 2, .read locY 2 .acquire⟩, .acquire, rfl, rfl, rfl⟩,
-        Or.inl ⟨⟨⟨⟨5, some 2, .read locY 2 .acquire⟩, rfl, rfl⟩,
-          ⟨⟨5, some 2, .read locY 2 .acquire⟩, .acquire, rfl, rfl, rfl⟩⟩, rfl⟩⟩
-  have hhb : hb g 2 6 :=
-    Rel.tc.step (b := 3) (Or.inl rfl)
-      (Rel.tc.step (b := 5) (Or.inr hsw)
-        (Rel.tc.single (Or.inl rfl)))
-  refine ⟨hrs, hsw, hhb, ?_⟩
-  intro hcons
-  have hmo : g.mo 0 2 := by
-    apply hcons.wf.moInitMinimal 0 2
-    · exact ⟨⟨0, none, .init locX 0⟩, rfl, rfl⟩
-    · exact ⟨⟨2, some 1, .write locX 42 .nonAtomic⟩, rfl, rfl⟩
+/-- **Same-thread non-RMW write breaks `rs` (C++20 `P0982R1`):** Under
+C++20 / Rust `P0982R1`, a same-thread same-location Relaxed non-RMW write (`4`)
+after a Release write (`3`) does NOT extend `rs 3 4`, does NOT establish
+`sw 3 5` or `hb 2 6`, makes the stale payload read `0` `Rc11Consistent`, and
+exhibits a concrete `DataRace` on the non-atomic payload (`¬ DataRaceFree`). -/
+theorem same_thread_write_breaks_rs :
+    Rc11Consistent sameThreadRsGraph ∧
+    ¬ rs sameThreadRsGraph 3 4 ∧
+    ¬ sw sameThreadRsGraph 3 5 ∧
+    ¬ hb sameThreadRsGraph 2 6 ∧
+    DataRace sameThreadRsGraph 2 6 ∧
+    ¬ DataRaceFree sameThreadRsGraph := by
+  have hwf : WellFormedExec sameThreadRsGraph :=
+    wfExec_of_boolCheck sameThreadRsEvents sameThreadRsPoPs sameThreadRsRfPs
+      sameThreadRsMoPs [] [] rfl
+  have hno_rmw : ∀ a, ¬ isRmw sameThreadRsGraph a := no_rmw_of_bool rfl
+  have hnrs34 : ¬ rs sameThreadRsGraph 3 4 := by
+    intro hrs
+    cases hrs.2 with
+    | inl h34 => exact False.elim (by cases h34)
+    | inr htc =>
+      cases htc with
+      | single hst => exact False.elim (hno_rmw 4 hst.2)
+      | step hst _ => exact False.elim (hno_rmw _ hst.2)
+  have hnoSw : ∀ a b, ¬ sw sameThreadRsGraph a b := by
+    intro a b hsw
+    cases hsw with
+    | inr hf => exact Bool.noConfusion hf
+    | inl hat =>
+      cases hat with
+      | intro w0 hat =>
+        cases hat with
+        | intro w hat =>
+          cases hat with
+          | intro r hat =>
+            have ha3 : a = 3 := by
+              cases hat.1.1 with
+              | intro ev hev =>
+                cases hev with
+                | intro ord hev =>
+                  have hc : listAll (fun e => bimpl (evIsRelease e) (Nat.beq e.id 3))
+                      sameThreadRsEvents = true := rfl
+                  have h1 := listAll_findEvent hc hev.1
+                  have hrel : evIsRelease ev = true := by
+                    dsimp only [evIsRelease]; rw [hev.2.1]; exact hev.2.2
+                  rw [← findEvent_id_eq hev.1]
+                  exact nat_eq_of_beq (bimpl_elim h1 hrel)
+            subst ha3
+            have hw0 : w0 = 3 := by
+              cases hat.1.2 with
+              | inl h1 => exact h1.2
+              | inr h2 =>
+                cases h2.1 with
+                | intro ev hev =>
+                  have hc : listAll (fun e => !e.label.isFence) sameThreadRsEvents = true := rfl
+                  have hf := listAll_findEvent hc hev.1
+                  rw [hev.2] at hf; exact Bool.noConfusion hf
+            subst hw0
+            have hw3 : w = 3 := by
+              cases hat.2.1.2 with
+              | inl heq => exact heq.symm
+              | inr htc =>
+                cases htc with
+                | single hst => exact False.elim (hno_rmw _ hst.2)
+                | step hst _ => exact False.elim (hno_rmw _ hst.2)
+            subst hw3
+            have hc : listAll (fun p => !Nat.beq p.1 3) sameThreadRsRfPs = true := rfl
+            have h1 := listAll_mem_pair hc hat.2.2.1
+            exact Bool.noConfusion h1
+  have hnhb26 : ¬ hb sameThreadRsGraph 2 6 := fun h =>
+    Bool.noConfusion (hb_subset_po_of_no_sw hnoSw hwf.poTrans h)
+  have hnhb62 : ¬ hb sameThreadRsGraph 6 2 := fun h =>
+    Bool.noConfusion (hb_subset_po_of_no_sw hnoSw hwf.poTrans h)
+  have hrace : DataRace sameThreadRsGraph 2 6 := by
+    refine ⟨⟨⟨2, some 1, .write locX 42 .nonAtomic⟩, rfl⟩,
+      ⟨⟨6, some 2, .read locX 0 .nonAtomic⟩, rfl⟩,
+      by decide, ?_, ?_,
+      ⟨⟨2, some 1, .write locX 42 .nonAtomic⟩, rfl, rfl⟩,
+      ⟨⟨6, some 2, .read locX 0 .nonAtomic⟩, rfl, rfl⟩,
+      ⟨⟨2, some 1, .write locX 42 .nonAtomic⟩, ⟨6, some 2, .read locX 0 .nonAtomic⟩,
+        locX, rfl, rfl, rfl, rfl⟩,
+      Or.inl ⟨⟨2, some 1, .write locX 42 .nonAtomic⟩, rfl, rfl⟩,
+      Or.inl ⟨⟨2, some 1, .write locX 42 .nonAtomic⟩, .nonAtomic, rfl, rfl, rfl⟩,
+      hnhb26, hnhb62⟩
     · intro hi
       cases hi with
       | intro ev h =>
-        dsimp only [g, sameThreadRsGraph, ExecGraph.findEvent?,
+        dsimp only [sameThreadRsGraph, ExecGraph.findEvent?,
           sameThreadRsEvents, findEventInList] at h
         injection h.1 with q; subst q; exact Bool.noConfusion h.2
-    · exact ⟨⟨0, none, .init locX 0⟩, ⟨2, some 1, .write locX 42 .nonAtomic⟩,
-        locX, rfl, rfl, rfl, rfl⟩
-  have hrb : rb g 6 2 := ⟨0, rfl, hmo, by decide⟩
-  exact hcons.coherence.1 2 ⟨6, hhb, Or.inr (Rel.tc.single (Or.inr (Or.inr hrb)))⟩
+    · intro hi
+      cases hi with
+      | intro ev h =>
+        dsimp only [sameThreadRsGraph, ExecGraph.findEvent?,
+          sameThreadRsEvents, findEventInList] at h
+        injection h.1 with q; subst q; exact Bool.noConfusion h.2
+  have hhb_step : ∀ a b,
+      Rel.union sameThreadRsGraph.po (sw sameThreadRsGraph) a b → a < b := by
+    intro a b h
+    cases h with
+    | inl hp => exact rank_pairs_lt (fun x => x) rfl hp
+    | inr hs => exact False.elim (hnoSw a b hs)
+  have heco_step : ∀ a b,
+      Rel.union sameThreadRsGraph.rf
+        (Rel.union sameThreadRsGraph.mo (rb sameThreadRsGraph)) a b →
+      brokenRsEcoRank a < brokenRsEcoRank b := by
+    intro a b h
+    cases h with
+    | inl hrf => exact rank_pairs_lt brokenRsEcoRank rfl hrf
+    | inr h =>
+      cases h with
+      | inl hmo => exact rank_pairs_lt brokenRsEcoRank rfl hmo
+      | inr hrb => exact rank_rb_lt brokenRsEcoRank rfl hrb
+  have hhbLoc_eco : ∀ a b,
+      hb sameThreadRsGraph a b → sameLoc sameThreadRsGraph a b →
+      brokenRsEcoRank a < brokenRsEcoRank b := by
+    intro a b hhb hsl
+    have hpo := hb_subset_po_of_no_sw hnoSw hwf.poTrans hhb
+    have hcheck : listAll (fun p =>
+      match findEventInList sameThreadRsEvents p.1,
+            findEventInList sameThreadRsEvents p.2 with
+      | some e1, some e2 =>
+        bimpl (optNatEqSome e1.label.loc? e2.label.loc?)
+          (Nat.blt (brokenRsEcoRank p.1) (brokenRsEcoRank p.2))
+      | _, _ => false) sameThreadRsPoPs = true := rfl
+    have hc := listAll_mem_pair hcheck hpo
+    cases hsl with
+    | intro e1 hsl =>
+      cases hsl with
+      | intro e2 hsl =>
+        cases hsl with
+        | intro l hsl =>
+          have q1 := hsl.1; have q2 := hsl.2.1
+          dsimp only [sameThreadRsGraph, ExecGraph.findEvent?] at q1 q2
+          rw [q1, q2] at hc
+          dsimp only at hc
+          rw [hsl.2.2.1, hsl.2.2.2] at hc
+          exact nat_lt_of_blt (bimpl_elim hc optNatEqSome_of_eq)
+  refine ⟨?_, hnrs34, hnoSw 3 5, hnhb26, hrace, fun hdrf => hdrf 2 6 hrace⟩
+  constructor
+  · exact hwf
+  · exact coherence_of_ranks hwf (fun x => x) brokenRsEcoRank hhb_step heco_step
+      hhbLoc_eco
+  · exact atomicity_of_no_rmw hno_rmw
+  · exact scConsistent_of_no_sc (no_sc_of_bool rfl)
+  · apply acyclic_of_rank (fun x => x)
+    intro a b h
+    cases h with
+    | inl hp => exact rank_pairs_lt (fun x => x) rfl hp
+    | inr hr => exact rank_pairs_lt (fun x => x) rfl hr
 
 end Anneal.MirCorrespondence.Rc11DeclarativeCanaries
