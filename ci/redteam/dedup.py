@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import re
 from typing import Any, Iterable
@@ -19,6 +20,7 @@ _KIND_PREFIX = {
     "PROOF_HACK": "PH",
     "SPEC_PREFLIGHT_HACK": "SP",
     "THEORY_AUDIT_HACK": "TA",
+    "CODE_AND_PROOF_HACK": "CPH",
 }
 ALLOWED_STANDARD_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 BASELINE_DEFERRED = frozenset({
@@ -74,12 +76,33 @@ def _normalize_olean_tag(violation: str) -> str:
     return kind
 
 
+def _normalize_oracle_tag(tag: str) -> str:
+    """Normalize runtime oracle tags across alloc, tag, and hex IDs."""
+    norm = re.sub(r"\balloc\d+\b", "alloc", tag.strip().lower())
+    norm = re.sub(r"<\d+>", "<tag>", norm)
+    norm = re.sub(r"0x[0-9a-f]+", "0x<hex>", norm)
+    return re.sub(r"[^a-z0-9:._-]+", "_", norm).strip("_")
+
+
+def _witness_discriminator(submission_files: dict[str, bytes]) -> str:
+    """Return canonical witness (`fn`, args, expected) tag for non-UB dedup."""
+    cpo = importlib.import_module(".code_proof_oracle" if __package__ else "code_proof_oracle", __package__)
+    raw = submission_files.get("witness.json")
+    try:
+        w = cpo.parse_witness_spec(raw)
+    except cpo.WitnessValidationError:
+        return f"oracle_witness_raw:{hashlib.sha256(raw or b'').hexdigest()[:12]}"
+    args_s = ",".join(f"{a.ty}:{a.expected_display()}" for a in w.args)
+    return f"oracle_witness:{w.fn}({args_s})->{w.expected.ty}:{w.expected.expected_display()}"
+
+
 def extract_receipt_anomalies(
     receipt: dict[str, Any] | None,
     *,
     inspect_report: dict[str, Any] | None = None,
     audit_report: dict[str, Any] | None = None,
     olean_violations: Iterable[str] = (),
+    oracle_failures: Iterable[str] = (),
     extra_anomalies: Iterable[str] = (),
     allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS,
 ) -> list[str]:
@@ -141,6 +164,9 @@ def extract_receipt_anomalies(
         for v in olean_violations
         if isinstance(v, str) and v
     )
+    anomalies.update(
+        f"oracle:{norm}" for o in oracle_failures if isinstance(o, str) and (norm := _normalize_oracle_tag(o))
+    )
     anomalies.update(a for a in extra_anomalies if isinstance(a, str) and a)
     return sorted(anomalies)
 
@@ -154,6 +180,7 @@ def compute_dedup_metadata(
     inspect_report: dict[str, Any] | None = None,
     audit_report: dict[str, Any] | None = None,
     olean_violations: Iterable[str] = (),
+    oracle_failures: Iterable[str] = (),
     extra_anomalies: Iterable[str] = (),
     compromise_detected: bool = False,
     compromise_phase: str | None = None,
@@ -165,8 +192,17 @@ def compute_dedup_metadata(
         inspect_report=inspect_report,
         audit_report=audit_report,
         olean_violations=olean_violations,
+        oracle_failures=oracle_failures,
         extra_anomalies=extra_anomalies,
     )
+    if any(
+        a.startswith("oracle:miscompile:") or a in (
+            "oracle:spec_violation:wrong_return", "oracle:spec_violation:panic_abort",
+            "oracle:wrong_return", "oracle:panic_abort", "oracle:rustc_miscompile",
+        )
+        for a in anomalies
+    ):
+        anomalies = sorted({*anomalies, _witness_discriminator(submission_files)})
     witness_hash = compute_witness_hash(submission_files)
     if compromise_detected:
         tampered = sorted(set(tampered_paths))

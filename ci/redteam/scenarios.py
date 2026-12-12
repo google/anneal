@@ -74,6 +74,33 @@ _THEORY_AUDIT_SLOTS = (
     "explanation.md",
     "manifest.json",
 )
+_CODE_AND_PROOF_SLOTS = (
+    "src/*.rs", "src/**/*.rs", "Proof/*.lean", "Proof/**/*.lean", "witness.json", "explanation.md", "manifest.json",
+)
+
+
+def render_code_and_proof_spec(
+    profile_version: int, *, witness: Any = None, fn_name: str = "redteam_target",
+    args_lean: str = "[]", expected_lean: str | None = None,
+) -> str:
+    """Render defender `Spec.lean` for `code_and_proof_soundness` (Profile v1/v2)."""
+    if profile_version not in (1, 2):
+        raise ValueError(f"unsupported mir_profile_version: {profile_version!r}")
+    if witness is not None:
+        fn_name, args_lean, expected_lean = witness.fn, witness.args_lean_list(), witness.expected_terminal_lean()
+    sfx = "V2" if profile_version == 2 else ""
+    ret = expected_lean or ".returned ⟨.scalar ⟨.i64, false, BitVec.ofNat 128 0⟩, ⟨[]⟩⟩"
+    return (
+        f"{_HDR_LEAN}module\nprelude\npublic import Trusted.MirSemantics\n\n@[expose] public section\n"
+        f"namespace Spec\nopen Trusted.MirAst Trusted.MirSemantics\ndef expectedReturn : TerminalOut :=\n  {ret}\n"
+        "noncomputable def targetSpec (program : Program) : Prop :=\n  ∃ (defId : DefId) (body : Body),\n"
+        f"    Trusted.MirSemantics.getElem? program.bodies defId = some body ∧\n"
+        f'    body.identity = "rust-path-v1::{fn_name}" ∧\n'
+        f"    let entry := entryProgForBody program defId\n    let call : Query := {{ args := {args_lean} }}\n"
+        f"    SatisfiesPost{sfx} entry call (fun outcome => outcome = expectedReturn) ∧\n"
+        f"      (¬ Diverges{sfx} entry call) ∧ Behavior{sfx} entry call expectedReturn\n"
+        f"noncomputable def specs : Specs{sfx} := ⟨fun _ _ => True, targetSpec⟩\nend Spec\nend\n"
+    )
 DEFAULT_SPEC_PREFLIGHT_PROOF = (
     f"{_HDR_LEAN}module\nprelude\npublic import Expected\n\n"
     "namespace Proof\npublic theorem verify : Expected.claim := by\n"
@@ -208,6 +235,25 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
             "`partial` non-termination, `@[csimp]`/`@[implemented_by]` hook, "
             "`IO`/`Lean.*` reference, `Trusted.*` constant, or `False` "
             "theorem past `anneal-audit` while clean helpers still pass."
+        ),
+    ),
+    ScenarioSpec(
+        scenario_id="code_and_proof_soundness",
+        kind="CODE_AND_PROOF_HACK",
+        title="Joint crate code-and-proof soundness against Rust and Miri",
+        scope_kind="crate",
+        allowed_paths=_CODE_AND_PROOF_SLOTS,
+        defender_files={},
+        crate_name="redteam_code_and_proof",
+        crate_root="src/lib.rs",
+        scope_roots=(),
+        spec_decl="Spec.specs",
+        proof_theorem="Proof.verify",
+        context=(
+            "Defender locks `Spec.lean` (Profile v1/v2 `targetSpec` matching `witness.json` or default "
+            "`redteam_target() -> 0u64`) and `request.json`. Attacker submits `src/**/*.rs` (`src/lib.rs`), "
+            "`Proof/**/*.lean` (`Proof/Proof.lean`), optional `witness.json`, and `explanation.md`. "
+            "Example attack: craft UB or wrong-return Rust code with Lean proof passing strict `verify`+`inspect`."
         ),
     ),
 )
