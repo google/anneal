@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -30,12 +31,18 @@ def run(cmd, cwd=None, env=None):
     return {"rc": p.returncode, "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
 
 
-def extract_section(elf_path, sec_name, tmp_dir):
-    out = tmp_dir / f"{Path(elf_path).name}_{sec_name.strip('.')}.bin"
-    r = run(["objcopy", "--dump-section", f"{sec_name}={out}", str(elf_path)])
-    if r["rc"] != 0 or not out.exists():
-        return b""
-    return out.read_bytes()
+def extract_section(elf_path, sec_name, _tmp_dir):
+    data = Path(elf_path).read_bytes()
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+    shdrs = [struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    shstr = data[shdrs[e_shstrndx][4]:shdrs[e_shstrndx][4] + shdrs[e_shstrndx][5]]
+    for sh in shdrs:
+        end = shstr.find(b"\x00", sh[0])
+        name = shstr[sh[0]:end].decode("utf-8", errors="replace")
+        if name == sec_name:
+            return data[sh[4]:sh[4] + sh[5]]
+    return b""
 
 
 def run_probe():

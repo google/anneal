@@ -33,7 +33,7 @@ Basis: execution (`rustc 1.102.0-nightly`, `gcc 15.2.0`, GNU `ld 2.47`, `support
 Basis: execution (`rustc 1.102.0-nightly`, GNU `ld 2.47`, `support/probe_linker_shadowing_and_crti.py`).
 
 In `x86_64-linux-gnu/crti.o`, `.init` contains `R_X86_64_REX_GOTPCRELX` against `__gmon_start__`. Consequently:
-- Raw `crti.o(.init) + crtn.o(.init)` (`23` bytes) differs from the linked binary's `.init` (`23` bytes) strictly at offsets `[7, 8, 9, 10]` (the 4-byte PC-relative GOT displacement).
+- Raw `crti.o(.init) + crtn.o(.init)` (`23` bytes) differs from the linked binary's `.init` (`23` bytes) strictly within the 4-byte PC-relative GOT displacement field `[7..11)` (bytes `[7, 8]` differ in the linked binary while `[9, 10]` remain `0x00`).
 - Masking bytes `[7..11)` makes raw and linked `.init` identical (`init_masked_7_to_11_eq == true`), while `.fini` matches byte-for-byte without masking (`fini_raw_eq_lnk == true`).
 
 ## Boundaries
