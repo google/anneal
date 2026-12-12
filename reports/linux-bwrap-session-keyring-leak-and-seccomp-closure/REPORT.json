@@ -1,0 +1,28 @@
+{
+  "topics": [
+    "systems/linux",
+    "systems/bubblewrap",
+    "systems/seccomp",
+    "security/confinement",
+    "security/keyrings"
+  ],
+  "subjects": [
+    {
+      "name": "Linux kernel keyrings, unprivileged user namespaces, and seccomp-bpf",
+      "identity": {
+        "kernel": "Linux 7.1.6 (x86_64)",
+        "machine": "x86_64",
+        "syscalls": "add_key (248), request_key (249), keyctl (250)"
+      }
+    },
+    {
+      "name": "bubblewrap (bwrap)",
+      "identity": {
+        "repository": "containers/bubblewrap",
+        "version": "0.12.0",
+        "sha256": "f61203cd78ded7831b60554e19cdb123383559ace8b0f8a86058f801936406dd"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}

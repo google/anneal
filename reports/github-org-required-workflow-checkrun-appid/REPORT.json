@@ -1,0 +1,28 @@
+{
+  "topics": [
+    "security/ci",
+    "security/supply-chain",
+    "vcs/github-rulesets",
+    "vcs/github-api",
+    "tooling/github-actions"
+  ],
+  "subjects": [
+    {
+      "name": "GitHub Organization Required Workflow merge_group run on google/zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd",
+        "workflow_run_id": "47713978111",
+        "check_suite_id": "129005737865"
+      }
+    },
+    {
+      "name": "GitHub REST API commits check-runs endpoint",
+      "identity": {
+        "endpoint": "https://api.github.com/repos/{owner}/{repo}/commits/{ref}/check-runs",
+        "api_version": "2022-11-28"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}
