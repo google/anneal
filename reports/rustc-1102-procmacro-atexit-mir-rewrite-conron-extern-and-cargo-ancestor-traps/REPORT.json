@@ -1,0 +1,50 @@
+{
+  "topics": [
+    "cargo/config",
+    "cargo/build-scripts",
+    "lean/con-ron",
+    "lean/export",
+    "rust/proc-macros",
+    "rustc/mir",
+    "rustc/rustc-private",
+    "security/confinement",
+    "zerocopy"
+  ],
+  "subjects": [
+    {
+      "name": "rustc and cargo nightly",
+      "identity": {
+        "repository": "rust-lang/rust",
+        "version": "1.102.0-nightly",
+        "rustc_revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+        "cargo_revision": "c07ac2c4d12237effc4b94f4543769b421790045"
+      }
+    },
+    {
+      "name": "Lean 4 v4.35.0 and con-ron",
+      "identity": {
+        "repository": "leanprover/lean4",
+        "version": "v4.35.0",
+        "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+        "con_ron_sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec",
+        "con_ron_size_bytes": "2945520"
+      }
+    },
+    {
+      "name": "google/zerocopy",
+      "identity": {
+        "repository": "google/zerocopy",
+        "revision": "491825bcdbd10e1357c10658819c148da26a9cdd",
+        "crate_version": "0.8.66"
+      }
+    },
+    {
+      "name": "Podman rootless container runtime",
+      "identity": {
+        "repository": "containers/podman",
+        "version": "5.8.6"
+      }
+    }
+  ],
+  "observed_at": "2026-12-12"
+}
