@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -63,6 +64,7 @@ def _verified_receipt(status: str = "selected_unit_verified") -> dict[str, Any]:
         "taint_reasons": [] if not status.startswith("tainted_") else ["x"],
         "elaboration_sandbox": "linux_bwrap",
         "deferred": [],
+        "spec_warnings": [],
     }
 
 
@@ -699,7 +701,11 @@ art = pathlib.Path(args[args.index("--artifacts") + 1])
 marker = (req.parent / "marker.txt").read_text().strip()
 override = (req.parent / "receipt.json")
 (art / "generated").mkdir(parents=True, exist_ok=True)
-(art / "generated/Expected.lean").write_text("module\\nprelude\\n", encoding="utf-8")
+exp_override = (req.parent / "expected_override.txt")
+(art / "generated/Expected.lean").write_text(
+    exp_override.read_text(encoding="utf-8") if exp_override.is_file() else "module\\nprelude\\n",
+    encoding="utf-8",
+)
 (art / "lean-lib").mkdir(parents=True, exist_ok=True)
 (art / "lean-lib/Trusted").mkdir(parents=True, exist_ok=True)
 for mod in ("Expected", "Captured", "Spec",
@@ -715,7 +721,8 @@ if override.exists():
 if marker == "good":
     (art / "lean-lib/Proof.olean").write_text("proof", encoding="utf-8")
     print(json.dumps({{"schema_version": 3, "status": {verified!r}, "taint_reasons": [],
-                      "elaboration_sandbox": "linux_bwrap", "deferred": []}}))
+                      "elaboration_sandbox": "linux_bwrap", "deferred": [],
+                      "spec_warnings": []}}))
     raise SystemExit(0)
 print({json.dumps(json.dumps(_failure_receipt(detail="Proof.verify mismatch")))})
 raise SystemExit(1)
@@ -735,6 +742,16 @@ if "--run" in sys.argv:
         assert req_tok in script_text, req_tok
     args = sys.argv[run_idx + 2:]
     lib, module, decl, nonce, mode = args[:5]
+    if mode == "spec_contracts":
+        assert module == "Expected", module
+        contracts_override = pathlib.Path({str(root)!r}) / "spec_contracts_override.json"
+        payload = (
+            json.loads(contracts_override.read_text(encoding="utf-8"))
+            if contracts_override.exists()
+            else {{"vacuous_reasons": [], "named_contracts": []}}
+        )
+        print(f"AUDIT_SPEC_CONTRACTS:{{nonce}}:{{json.dumps(payload)}}")
+        raise SystemExit(0)
     assert decl == "__auditSpecCheck", decl
     lib_dir = pathlib.Path(lib)
     if module == "PoleBVerify":
@@ -747,8 +764,9 @@ if "--run" in sys.argv:
     else:
         assert module == "NonVacuityVerify", module
         assert mode == "nv_claim", mode
-        assert args[5:] == ["AuditSpecNvClaim.claim@AuditSpecNvClaim",
-                            "Spec.specs@Spec", "Captured.program@Captured"], args
+        assert args[5:8] == ["AuditSpecNvClaim.claim@AuditSpecNvClaim",
+                             "Spec.specs@Spec", "Captured.program@Captured"], args
+        assert len(args) in (8, 9), args
         assert (lib_dir / "AuditSpecNvClaim.olean").is_file()
         nv_olean = (lib_dir / "NonVacuity.olean").read_text(encoding="utf-8")
         if "INSPECTOR_MALFORMED" in nv_olean:
@@ -881,6 +899,8 @@ out.write_text("olean:" + src.name + "\\n" + text, encoding="utf-8")
             _verified_receipt("tainted_selected_unit_verified"),
             _verified_receipt("crate_verified"),
             dict(_verified_receipt(), elaboration_sandbox=None),
+            dict(_verified_receipt(), spec_warnings=["unsupported item skipped"]),
+            {k: v for k, v in _verified_receipt().items() if k != "spec_warnings"},
             {k: v for k, v in _verified_receipt().items() if k != "taint_reasons"},
         ):
             with tempfile.TemporaryDirectory() as tmp:
@@ -1075,7 +1095,7 @@ for mod in ("Expected", "Captured", "Spec",
 if marker == "good":
     print(json.dumps({{"schema_version": 3, "status": "selected_unit_verified",
                       "taint_reasons": [], "elaboration_sandbox": "linux_bwrap",
-                      "deferred": []}}))
+                      "deferred": [], "spec_warnings": []}}))
     raise SystemExit(0)
 sys.stdout.buffer.write(b"\\xff\\xfe\\xfd")
 raise SystemExit(1)
@@ -1415,6 +1435,509 @@ raise SystemExit(1)
             )
             self.assertIsNone(nv_ax)
             self.assertIn("untrusted", nv_err)
+
+            # Non-pair non-vacuity witness passed to `_root_.And.left` fails
+            # semantically (`is_infrastructure=False`), not as `invalid field`.
+            write_and_compile(
+                "BadPairWitness",
+                "module\nprelude\npublic import Init.Core\npublic section\n"
+                "theorem BadPairWitness.witness : True := True.intro\nend\n",
+            )
+            bad_pair_src = src / "BadPairCheck.lean"
+            bad_pair_src.write_text(
+                "module\nprelude\npublic import Init.Core\n"
+                "public import BadPairWitness\npublic section\n"
+                "theorem t : True := _root_.And.left _root_.BadPairWitness.witness\nend\n",
+                encoding="utf-8",
+            )
+            bp_err, bp_infra = stage.compile_classified(
+                module="BadPairCheck", src=bad_pair_src, root=src, overwrite=True
+            )
+            self.assertIsNotNone(bp_err)
+            self.assertFalse(bp_infra, bp_err)
+
+    def test_audit_spec_field_index_and_arity_lockstep(self) -> None:
+        """Verify `AXIOM_INSPECTOR_SRC` constructor/field indices match `trusted/lean`."""
+        trusted_root = Path(__file__).resolve().parent.parent / "trusted" / "lean" / "Trusted"
+        if not trusted_root.is_dir():
+            self.skipTest("trusted/lean sources not present")
+
+        def parse_struct_fields(rel_path: str, struct_name: str) -> list[str]:
+            lines = (trusted_root / rel_path).read_text(encoding="utf-8").splitlines()
+            hdr = re.compile(rf"^structure\s+{re.escape(struct_name)}\b")
+            fields: list[str] = []
+            in_struct = False
+            for line in lines:
+                if not in_struct:
+                    if hdr.match(line):
+                        in_struct = True
+                    continue
+                if line and not line[0].isspace():
+                    break
+                m = re.match(r"^\s+([A-Za-z_][A-Za-z0-9_']*)\s*:", line)
+                if m:
+                    fields.append(m.group(1))
+            self.assertTrue(fields, (rel_path, struct_name))
+            return fields
+
+        prog = parse_struct_fields("MirAst/Body.lean", "Program")
+        body = parse_struct_fields("MirAst/Body.lean", "Body")
+        sem_fc = parse_struct_fields("MirSemantics/Contract.lean", "FnContract")
+        sc_v2 = parse_struct_fields("MirSemantics/Boundary.lean", "SafeContractV2")
+        ce = parse_struct_fields("MirSemantics/Contract.lean", "ContractEntry")
+
+        src = audit_spec.AXIOM_INSPECTOR_SRC
+        self.assertRegex(
+            src, rf"Trusted\.MirAst\.Program\.mk\s*&&\s*progArgs\.size\s*==\s*{len(prog)}"
+        )
+        self.assertEqual(prog[0], "bodies")
+        self.assertRegex(
+            src, rf"Trusted\.MirAst\.Body\.mk\s*&&\s*bArgs\.size\s*==\s*{len(body)}"
+        )
+        self.assertEqual(body[0], "argumentCount")
+        self.assertEqual(body[1], "locals")
+        self.assertEqual(body[3], "isUnsafe")
+        self.assertEqual(body[4], "identity")
+        self.assertEqual(body[5], "isExternal")
+        self.assertIn(f"Trusted.MirSemantics.FnContract.mk, {len(sem_fc)}", src)
+        self.assertEqual(sem_fc[0], "safetyPre")
+        self.assertEqual(sem_fc[1], "behaviorPre")
+        self.assertIn(f"Trusted.MirSemantics.SafeContractV2.mk, {len(sc_v2)}", src)
+        self.assertEqual(sc_v2[0], "behaviorPre")
+        self.assertEqual(ce[0], "identity")
+        self.assertEqual(ce[1], "contract")
+
+    def test_spec_contracts_and_nv_helpers_mock_e2e(self) -> None:
+        """Unit + mocked e2e coverage for helpers, envelope, and named pairs."""
+        self.assertEqual(audit_spec._detect_claim_kind("UnitTheorem"), "v1")
+        self.assertEqual(audit_spec._detect_claim_kind("-- UnitTheoremV2\nUnitTheorem"), "v1")
+        self.assertEqual(audit_spec._detect_claim_kind("/- MirEnvelopeTheorem -/\nMyCrateTheoremV2"), "v1")
+        self.assertFalse(audit_spec._is_envelope_claim("/- UnitMirEnvelopeTheorem -/\nCrateTheoremV2"))
+        self.assertTrue(audit_spec._is_envelope_claim("UnitMirEnvelopeTheorem c"))
+        self.assertEqual(audit_spec._detect_claim_kind("CrateTheoremV2"), "v2")
+        nv_v1 = audit_spec._render_nonvacuity_claim_module(
+            is_module_mode=True, spec_mod="Spec", spec_decl="Spec.specs",
+            spec_mods=("Spec", "SpecHelper"), claim_kind="v1",
+            named_contracts=[
+                {"const": "SpecHelper.c", "kind": "fn_contract", "def_id": 0, "identity": None},
+                {"const": "Spec.e", "kind": "contract_entry", "def_id": None, "identity": "crate::f"},
+                {"const": "Spec.es", "kind": "contract_entry_list", "def_id": None, "identity": None},
+            ],
+        )
+        self.assertIn("public import SpecHelper", nv_v1)
+        self.assertIn("CallerMemory.mk _root_.List.nil", nv_v1)
+        self.assertEqual(nv_v1.count("¬ (_root_.Trusted.MirSemantics.ValidEntryArgs body args)"), 2)
+        nv_v2 = audit_spec._render_nonvacuity_claim_module(
+            is_module_mode=False, spec_mod="Spec", spec_decl="Spec.specs", claim_kind="v2",
+            named_contracts=[{"const": "Spec.s2", "kind": "safe_contract_v2", "def_id": 1, "identity": None}],
+        )
+        self.assertIn("ValidEntryArgsV2 body q", nv_v2)
+        self.assertNotIn("CallerMemory.mk _root_.List.nil", nv_v2)
+        # In v2 claims, `FnContract`/`ContractEntry` use `ValidEntryArgs` +
+        # empty `CallerMemory`, while `SafeContractV2` uses `ValidEntryArgsV2`.
+        nv_v2_mixed = audit_spec._render_nonvacuity_claim_module(
+            is_module_mode=True, spec_mod="Spec", spec_decl="Spec.specs", claim_kind="v2",
+            named_contracts=[
+                {"const": "Spec.fc", "kind": "fn_contract", "def_id": 0, "identity": None},
+                {"const": "Spec.s2", "kind": "safe_contract_v2", "def_id": 1, "identity": None},
+            ],
+        )
+        self.assertIn("CallerMemory.mk _root_.List.nil", nv_v2_mixed)
+        self.assertIn("(_root_.Spec.s2).behaviorPre q", nv_v2_mixed)
+        with self.assertRaises(ValueError):
+            audit_spec._render_nonvacuity_claim_module(
+                is_module_mode=True, spec_mod="Spec", spec_decl="Spec.specs",
+                named_contracts=[{"const": "bad;name", "kind": "fn_contract", "def_id": None, "identity": None}],
+            )
+
+        self.assertIsNotNone(
+            audit_spec.parse_contract_inspector_output(
+                'AUDIT_SPEC_CONTRACTS:n1:{"vacuous_reasons":[],"named_contracts":['
+                '{"const":"Spec.c","kind":"fn_contract","def_id":0,"identity":null}]}\n',
+                "n1",
+            )
+        )
+        for bad_line in (
+            'AUDIT_SPEC_CONTRACTS:n1:{"vacuous_reasons":[],"named_contracts":[{"const":"X","kind":"fn_contract","def_id":true,"identity":null}]}\n',
+            'AUDIT_SPEC_CONTRACTS:n1:{"vacuous_reasons":[],"named_contracts":[{"const":"X;Y","kind":"fn_contract","def_id":null,"identity":null}]}\n',
+            'AUDIT_SPEC_CONTRACTS:n1:{"vacuous_reasons":[],"named_contracts":[{"const":"X","kind":"unknown","def_id":null,"identity":null}]}\n',
+            'AUDIT_SPEC_CONTRACTS:n1:{"vacuous_reasons":[],"named_contracts":[{"const":"X","kind":"fn_contract","def_id":-1,"identity":null}]}\n',
+            'AUDIT_SPEC_CONTRACTS:n1:{"vacuous_reasons":[],"named_contracts":[],"extra":1}\n',
+        ):
+            self.assertIsNone(audit_spec.parse_contract_inspector_output(bad_line, "n1"), bad_line)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            root, p, common = fx["root"], fx["paths"], fx["common"]
+            override_file = root / "spec_contracts_override.json"
+
+            override_file.write_text(
+                json.dumps({"vacuous_reasons": ["Spec.c trivially false"], "named_contracts": []}),
+                encoding="utf-8",
+            )
+            vac = audit_spec.audit_case(name="vac_pre", pole_b_path=p["poleb_good"], **common)
+            self.assertEqual(vac.classification, "pre_vacuous", vac.detail)
+            self.assertTrue(audit_spec.matches_expectation(vac, False))
+
+            # Named contracts pair `SpecsPreInhabited` via `And.intro`.
+            override_file.write_text(
+                json.dumps({
+                    "vacuous_reasons": [],
+                    "named_contracts": [{"const": "Spec.c", "kind": "fn_contract", "def_id": 0, "identity": None}],
+                }),
+                encoding="utf-8",
+            )
+            paired = audit_spec.audit_case(name="named_pair", pole_b_path=p["poleb_good"], **common)
+            self.assertEqual(paired.classification, "adequate", paired.detail)
+            compiled_cmds = [" ".join(c["cmd"]) for c in fx["sandbox"].calls]
+            self.assertTrue(any("NonVacuityVerify.lean" in c for c in compiled_cmds))
+            # Bad constant name in JSON fails cleanly as `nonvacuity_error`.
+            override_file.write_text(
+                json.dumps({
+                    "vacuous_reasons": [],
+                    "named_contracts": [{"const": "bad name", "kind": "fn_contract", "def_id": None, "identity": None}],
+                }),
+                encoding="utf-8",
+            )
+            bad_nm = audit_spec.audit_case(name="bad_nm", pole_b_path=p["poleb_good"], **common)
+            self.assertEqual(bad_nm.classification, "nonvacuity_error", bad_nm.detail)
+            override_file.unlink()
+
+    def test_real_lean_spec_contracts_and_nv(self) -> None:
+        """Real-Lean inspector checks (faithfully typed local `Trusted` stubs)."""
+        try:
+            sandbox = audit_spec.LeanSandbox.probe()
+        except audit_spec.SandboxUnavailable as exc:
+            self.skipTest(str(exc))
+        anneal_root = Path(__file__).resolve().parent.parent
+        tools = audit_spec.anneal_ci_lib.resolve_cli_tools(
+            anneal_root, mock.Mock(lean=None), names=("lean",)
+        )
+        lean_bin = tools.get("lean")
+        if lean_bin is None or not Path(lean_bin).is_file():
+            cand = Path.home() / ".elan/toolchains/leanprover--lean4---v4.34.1/bin/lean"
+            lean_bin = cand if cand.is_file() else None
+        if lean_bin is None:
+            self.skipTest("no real Lean binary found")
+        lean_bin = Path(lean_bin).resolve()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = audit_spec._LeanStage(
+                sandbox=sandbox,
+                lean_bin=lean_bin,
+                stage_dir=root / "stage",
+                lean_memory_mb=2048,
+                timeout=120.0,
+            )
+            stage.lib_dir.mkdir(parents=True)
+            src = root / "src"
+            src.mkdir()
+
+            def compile_mod(mod: str, text: str) -> None:
+                f = src / (mod.replace(".", "/") + ".lean")
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text, encoding="utf-8")
+                err = stage.compile(module=mod, src=f, root=src, overwrite=True)
+                self.assertIsNone(err, (mod, err))
+
+            compile_mod(
+                "Trusted.MirAst",
+                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Data.List.Basic\n@[expose] public section\n"
+                "namespace Trusted.MirAst\n"
+                "abbrev DefId := Nat\n"
+                "inductive MirTy where | u32 | never\n"
+                "structure Body where\n"
+                "  argumentCount : Nat\n"
+                "  locals : List MirTy\n"
+                "  basicBlocks : Nat\n"
+                "  isUnsafe : Bool := false\n"
+                "  identity : String := \"\"\n"
+                "  isExternal : Bool := false\n"
+                "  abi : Nat := 0\n"
+                "structure Program where\n"
+                "  bodies : List Body\n"
+                "  entryDefId : DefId := 0\n"
+                "  pointerWidthBits : Nat := 64\n"
+                "  mirProfileVersion : Nat := 1\n"
+                "  scope : Nat := 0\n"
+                "  overflowChecks : Bool := false\n"
+                "  panicStrategy : Nat := 0\n"
+                "  hasLocalPanicHandler : Bool := true\n"
+                "end Trusted.MirAst\nend\n",
+            )
+            compile_mod(
+                "Trusted.MirModel",
+                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Data.List.Basic\npublic import Trusted.MirAst\n@[expose] public section\n"
+                "namespace Trusted.MirSemantics\n"
+                "inductive Val where | u32 (n : Nat)\n"
+                "def Val.decEq : (a b : Val) → Decidable (a = b)\n"
+                "  | .u32 x, .u32 y => if h : x = y then .isTrue (h ▸ rfl) else .isFalse (fun e => by cases e; exact h rfl)\n"
+                "instance : DecidableEq Val := Val.decEq\n"
+                "structure Allocation where id : Nat := 1\n"
+                "structure CallerMemory where\n  allocations : List Allocation := []\n"
+                "structure Query where\n  args : List Val\n  callerMem : CallerMemory := ⟨[]⟩\n"
+                "inductive TerminalOut where | returned (v : Val) (m : CallerMemory)\n"
+                "end Trusted.MirSemantics\nend\n",
+            )
+            compile_mod(
+                "Trusted.MirSemantics.Boundary",
+                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Data.List.Basic\npublic import Trusted.MirAst\npublic import Trusted.MirModel\n@[expose] public section\n"
+                "namespace Trusted.MirSemantics\n"
+                "def getElem? {α : Type} : List α → Nat → Option α\n"
+                "  | [], _ => none\n  | x :: _, 0 => some x\n  | _ :: xs, n + 1 => getElem? xs n\n"
+                "def ValidEntryArgs (b : Trusted.MirAst.Body) (args : List Val) : Prop :=\n"
+                "  args.length = b.argumentCount ∧ match b.locals with | _ :: .never :: _ => False | _ => True\n"
+                "def ValidEntryArgsV2 (b : Trusted.MirAst.Body) (q : Query) : Prop := ValidEntryArgs b q.args\n"
+                "def WellFormed (_p : Trusted.MirAst.Program) (_q : Query) : Prop := True\n"
+                "def Behavior (_p : Trusted.MirAst.Program) (_q : Query) (_out : TerminalOut) : Prop := False\n"
+                "structure FnContract where\n"
+                "  safetyPre : Query → Prop := fun _ => True\n  behaviorPre : Query → Prop := fun _ => True\n"
+                "  postReturn : Query → Val → Prop := fun _ _ => True\n  postUnwind : Query → CallerMemory → Prop := fun _ _ => True\n  effects : Nat := 0\n"
+                "def FnContract.effectiveSafetyPre (c : FnContract) (u : Bool) (q : Query) : Prop := u = true → c.safetyPre q\n"
+                "def FnContract.effectiveBehaviorPre (c : FnContract) (u : Bool) (q : Query) : Prop := c.effectiveSafetyPre u q ∧ c.behaviorPre q\n"
+                "structure SafeContractV2 where\n"
+                "  behaviorPre : Query → Prop := fun _ => True\n  effects : Nat := 0\n"
+                "  postReturn : Query → Val → Prop := fun _ _ => True\n"
+                "  postAbort : Query → CallerMemory → Prop := fun _ _ => False\n  postUnwind : Query → CallerMemory → Prop := fun _ _ => False\n"
+                "structure ContractEntry where\n"
+                "  identity : String\n  contract : FnContract\n  signature : Option Nat := none\n  requireInhabited : Bool := true\n"
+                "structure Specs where\n  safety : String → List Val → Prop := fun _ _ => True\n  property : Trusted.MirAst.Program → Prop := fun _ => True\n"
+                "structure SpecsV2 where\n  safety : String → Query → Prop := fun _ _ => True\n  property : Trusted.MirAst.Program → Prop := fun _ => True\n"
+                "def BodyContractSatisfied (p : Trusted.MirAst.Program) (did : Nat) (b : Trusted.MirAst.Body) (c : FnContract) : Prop :=\n"
+                "  getElem? p.bodies did = some b ∧\n"
+                "  (∀ args, ValidEntryArgs b args → WellFormed p { args := args } ∧ (c.behaviorPre { args := args } → ∀ o, Behavior p { args := args } o → False))\n"
+                "def BodySatisfiesSafeContractV2 (p : Trusted.MirAst.Program) (did : Nat) (b : Trusted.MirAst.Body) (c : SafeContractV2) : Prop :=\n"
+                "  getElem? p.bodies did = some b ∧\n"
+                "  (∀ q, ValidEntryArgsV2 b q → WellFormed p q ∧ (c.behaviorPre q → ∀ o, Behavior p q o → False))\n"
+                "end Trusted.MirSemantics\nend\n",
+            )
+            compile_mod(
+                "Trusted.MirSemantics",
+                "module\nprelude\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics.Boundary\npublic section\nend\n",
+            )
+            compile_mod(
+                "Anneal.Diag.ConcreteRefute",
+                "module\nprelude\npublic import Init.Core\npublic import Trusted.MirAst\npublic import Trusted.MirSemantics\n@[expose] public section\n"
+                "namespace Anneal.Diag.ConcreteRefute\n"
+                "open Trusted.MirAst Trusted.MirSemantics\n"
+                "noncomputable def PreInhabited (safety : List Val → Prop) (body : Body) : Prop :=\n"
+                "  ∃ args : List Val, ValidEntryArgs body args ∧ (body.isUnsafe = true → safety args)\n"
+                "noncomputable def AllBodiesAt (P : Nat → Body → Prop) (bs : List Body) : Prop :=\n"
+                "  @List.rec Body (fun _ => (Nat → Body → Prop) → Prop) (fun _ => True)\n"
+                "    (fun b _ rest Q => Q 0 b ∧ rest (fun i x => Q (i + 1) x)) bs P\n"
+                "noncomputable def SpecsPreInhabited (specs : Specs) (p : Program) : Prop :=\n"
+                "  AllBodiesAt (fun _ body => PreInhabited (specs.safety body.identity) body) p.bodies\n"
+                "private theorem forall_getElem?_of_allBodiesAt :\n"
+                "    ∀ (bs : List Body) (P : Nat → Body → Prop) (idx : Nat) (body : Body),\n"
+                "      AllBodiesAt P bs → Trusted.MirSemantics.getElem? bs idx = some body → P idx body\n"
+                "  | [], _, _, _, _, h => by cases h\n"
+                "  | _ :: _, _, 0, _, ha, hg => by injection hg with he; subst he; exact ha.1\n"
+                "  | _ :: bs, P, idx + 1, body, ha, hg => forall_getElem?_of_allBodiesAt bs (fun i x => P (i + 1) x) idx body ha.2 hg\n"
+                "theorem specsPreInhabited_forall_getElem? {specs : Specs} {p : Program} (h : SpecsPreInhabited specs p) :\n"
+                "    ∀ defId body, Trusted.MirSemantics.getElem? p.bodies defId = some body → ∃ args, ValidEntryArgs body args ∧ (body.isUnsafe = true → specs.safety body.identity args) :=\n"
+                "  fun defId body hg => forall_getElem?_of_allBodiesAt p.bodies _ defId body h hg\n"
+                "end Anneal.Diag.ConcreteRefute\nend\n",
+            )
+            compile_mod(
+                "Captured",
+                "module\nprelude\npublic import Trusted.MirAst\n@[expose] public section\n"
+                "def Captured.program : Trusted.MirAst.Program :=\n"
+                "  { bodies := [.mk 1 [.u32, .u32] 1 false \"crate::f\" false 0, .mk 0 [.u32] 1 false \"crate::g\" false 0] }\nend\n",
+            )
+            compile_mod(
+                "CapturedNever",
+                "module\nprelude\npublic import Trusted.MirAst\n@[expose] public section\n"
+                "def CapturedNever.program : Trusted.MirAst.Program :=\n"
+                "  { bodies := [.mk 1 [.u32, .u32] 1 false \"crate::f\" false 0, .mk 1 [.u32, .never] 1 false \"crate::n\" false 0] }\nend\n",
+            )
+            compile_mod(
+                "SpecHelper",
+                "module\nprelude\npublic import Trusted.MirSemantics\n@[expose] public section\n"
+                "def SpecHelper.extContract : Trusted.MirSemantics.FnContract := { behaviorPre := fun q => q.args.length = 1 }\nend\n",
+            )
+            compile_mod(
+                "Spec",
+                "module\nprelude\npublic import Init.NotationExtra\npublic import Trusted.MirSemantics\npublic import Captured\npublic import SpecHelper\n@[expose] public section\n"
+                "open Trusted.MirAst Trusted.MirSemantics\n"
+                "def Spec.bF : Body := .mk 1 [.u32, .u32] 1 false \"crate::f\" false 0\n"
+                "def Spec.bG : Body := .mk 0 [.u32] 1 false \"crate::g\" false 0\n"
+                "def Spec.badContract : FnContract := { behaviorPre := fun q => q.args.length = 99 }\n"
+                "def Spec.badNotContract : FnContract := { behaviorPre := fun q => ¬ (q.args = q.args) }\n"
+                "def Spec.listNotEqContract : FnContract := { behaviorPre := fun q => ¬ (q.args = [.u32 0]) }\n"
+                "def Spec.badIteContract : FnContract := { behaviorPre := fun q => if q.args.isEmpty then False else False }\n"
+                "def Spec.badNonCompIteContract : FnContract := { behaviorPre := fun q => if q.args = [.u32 0] then False else False }\n"
+                "def Spec.badDiteContract : FnContract := { behaviorPre := fun q => if _h : q.args = [.u32 0] then False else False }\n"
+                "def Spec.goodIteContract : FnContract := { behaviorPre := fun q => if q.args = [.u32 0] then True else False }\n"
+                "opaque Spec.opLen : Nat := 99\n"
+                "def Spec.opaqueLenContract : FnContract := { behaviorPre := fun q => q.args.length = Spec.opLen }\n"
+                "def Spec.memContract : FnContract := { behaviorPre := fun q => q.callerMem.allocations.length = 1 }\n"
+                "def Spec.memSafeV2 : SafeContractV2 := { behaviorPre := fun q => q.callerMem.allocations.length = 1 }\n"
+                "def Spec.neverEntry : ContractEntry := { identity := \"crate::n\", contract := { behaviorPre := fun _ => False } }\n"
+                "def Spec.badEntry : ContractEntry := { identity := \"crate::f\", contract := { behaviorPre := fun _ => False } }\n"
+                "def Spec.goodContract : FnContract := { behaviorPre := fun q => q.args.length = 1 }\n"
+                "def Spec.sharedContract : FnContract := { behaviorPre := fun _ => True }\n"
+                "def Spec.goodEntry : ContractEntry := { identity := \"crate::f\", contract := Spec.goodContract }\n"
+                "def Spec.manyEntries : Nat → List ContractEntry\n  | 0 => [] | k + 1 => Spec.goodEntry :: Spec.manyEntries k\n"
+                "def Spec.entries260 : List ContractEntry := Spec.manyEntries 260\n"
+                "def Spec.specs260 : Specs := { property := fun _ => Spec.entries260.length = 260 }\n"
+                "def Spec.goodEntries : List ContractEntry := [Spec.goodEntry, { identity := \"crate::g\", contract := { behaviorPre := fun q => q.args.isEmpty } }]\n"
+                "def Spec.specs : Specs := {\n"
+                "  property := fun p => BodyContractSatisfied p 0 Spec.bF SpecHelper.extContract ∧\n"
+                "    BodyContractSatisfied p 0 Spec.bF Spec.badContract ∧\n"
+                "    Spec.badNotContract.behaviorPre { args := [] } ∧ Spec.badIteContract.behaviorPre { args := [] } ∧\n"
+                "    Spec.badNonCompIteContract.behaviorPre { args := [] } ∧ Spec.badDiteContract.behaviorPre { args := [] } }\n"
+                "def Spec.goodIteAndOpaqueSpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF Spec.goodIteContract ∧ BodyContractSatisfied p 0 Spec.bF Spec.opaqueLenContract }\n"
+                "def Spec.sharedSpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF Spec.sharedContract ∧ BodyContractSatisfied p 1 Spec.bG Spec.sharedContract }\n"
+                "def Spec.inlineSpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF { behaviorPre := fun _ => True } }\n"
+                "def Spec.boundVarSpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF { behaviorPre := fun q => q.args.length = p.bodies.length } }\n"
+                "def Spec.cleanSpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF SpecHelper.extContract ∧ Spec.goodEntries.length = 2 }\n"
+                "def Spec.neverOnlySpecs : Specs := { property := fun _ => Spec.neverEntry.contract.behaviorPre { args := [] } }\n"
+                "def Spec.u32EntrySpecs : Specs := { property := fun _ => Spec.badEntry.contract.behaviorPre { args := [] } }\n"
+                "def Spec.memOnlySpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF Spec.memContract }\n"
+                "def Spec.memV2Specs : SpecsV2 := { property := fun p => BodySatisfiesSafeContractV2 p 0 Spec.bF Spec.memSafeV2 }\n"
+                "def Spec.listNotEqSpecs : Specs := { property := fun _ => Spec.listNotEqContract.behaviorPre { args := [] } }\nend\n",
+            )
+            compile_mod(
+                "OpaqueProg",
+                "module\nprelude\npublic import Init.Core\npublic import Trusted.MirAst\n@[expose] public section\n"
+                "axiom OpaqueProg.bogus : List Trusted.MirAst.Body\naxiom OpaqueProg.isU : Bool\n"
+                "noncomputable def OpaqueProg.program : Trusted.MirAst.Program := { bodies := OpaqueProg.bogus }\n"
+                "noncomputable def OpaqueProg.unredBodyProg : Trusted.MirAst.Program :=\n"
+                "  { bodies := [.mk 1 [.u32, .u32] 1 OpaqueProg.isU \"crate::f\" false 0] }\nend\n",
+            )
+            compile_mod(
+                "Expected",
+                "module\nprelude\npublic import Captured\npublic import CapturedNever\npublic import OpaqueProg\npublic import Spec\n@[expose] public section\n"
+                "set_option linter.defProp false in\ndef Expected.claim : Prop := False\nend\n",
+            )
+
+            insp_dir = stage.stage_dir / "inspect"
+            insp_dir.mkdir(exist_ok=True)
+            insp = insp_dir / "inspect_real.lean"
+            insp.write_text(audit_spec.AXIOM_INSPECTOR_SRC, encoding="utf-8")
+
+            def run_spec_contracts(spec_decl: str, kind: str, spec_mods: str = "Spec", prog: str = "Captured.program@Captured") -> subprocess.CompletedProcess[str]:
+                return stage.run(
+                    ["--run", str(insp), str(stage.lib_dir), "Expected", "_", "n_real",
+                     "spec_contracts", spec_decl, prog, kind, spec_mods],
+                    cwd=insp_dir, ro=(stage.lib_dir, insp_dir), lean_path=None,
+                )
+
+            def ok_sc(decl: str, kind: str = "v1", mods: str = "Spec", prog: str = "Captured.program@Captured") -> dict[str, Any]:
+                proc = run_spec_contracts(decl, kind, mods, prog)
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                parsed = audit_spec.parse_contract_inspector_output(proc.stdout, "n_real")
+                self.assertIsNotNone(parsed)
+                return parsed
+
+            # 1) `spec_contracts` catches `badContract`, `Not`, computable &
+            #    non-computable `ite`/`dite`, holds on satisfiable `ite` &
+            #    `opaque` constants, tracks multi-`defId`, and rejects inline.
+            sc_data = ok_sc("Spec.specs@Spec", "v1", "Spec,SpecHelper")
+            reasons = " | ".join(sc_data["vacuous_reasons"])
+            for hit in ("Spec.badContract", "Spec.badNotContract", "Spec.badIteContract",
+                        "Spec.badNonCompIteContract", "Spec.badDiteContract"):
+                self.assertIn(hit, reasons, sc_data)
+            self.assertIn("SpecHelper.extContract", [e["const"] for e in sc_data["named_contracts"]])
+            self.assertEqual(ok_sc("Spec.goodIteAndOpaqueSpecs@Spec")["vacuous_reasons"], [])
+
+            sh_data = ok_sc("Spec.sharedSpecs@Spec")
+            self.assertEqual(sh_data["vacuous_reasons"], [], sh_data)
+            self.assertEqual([e["def_id"] for e in sh_data["named_contracts"] if e["const"] == "Spec.sharedContract"], [0, 1], sh_data)
+
+            for bad_spec, needle in (("Spec.inlineSpecs@Spec", "inline/applied contract"), ("Spec.boundVarSpecs@Spec", "bound-variable contract")):
+                p_bad = run_spec_contracts(bad_spec, "v1")
+                self.assertNotEqual(p_bad.returncode, 0)
+                self.assertIn(needle, p_bad.stderr + p_bad.stdout)
+
+            # 2) `!` (`never`) check: `neverEntry` skips, `badEntry` fails;
+            #    satisfiable `¬ (q.args = [.u32 0])` is not misclassified.
+            self.assertEqual(ok_sc("Spec.neverOnlySpecs@Spec", prog="CapturedNever.program@CapturedNever")["vacuous_reasons"], [])
+            self.assertEqual(ok_sc("Spec.listNotEqSpecs@Spec")["vacuous_reasons"], [])
+            u32_data = ok_sc("Spec.u32EntrySpecs@Spec", prog="CapturedNever.program@CapturedNever")
+            self.assertTrue(any("Spec.badEntry" in r for r in u32_data["vacuous_reasons"]), u32_data)
+
+            # 3) `BodyContractSatisfied` pins empty `callerMem` in `v1` & `v2`;
+            #    `SafeContractV2` admits free `callerMem` in `v2`.
+            for k in ("v1", "v2"):
+                mv = ok_sc("Spec.memOnlySpecs@Spec", k)
+                self.assertTrue(any("Spec.memContract" in r for r in mv["vacuous_reasons"]), (k, mv))
+            self.assertEqual(ok_sc("Spec.memV2Specs@Spec", "v2")["vacuous_reasons"], [])
+
+            # 4) Non-root `SpecHelper` + `ContractEntry` + `List ContractEntry`
+            #    compile in `_render_nonvacuity_claim_module` and pass via the
+            #    exact `And.intro` `specsPreInhabited_forall_getElem?` bridge.
+            clean_data = ok_sc("Spec.cleanSpecs@Spec", "v1", "Spec,SpecHelper")
+            self.assertEqual(clean_data["vacuous_reasons"], [], clean_data)
+            nv_src = audit_spec._render_nonvacuity_claim_module(
+                is_module_mode=True, spec_mod="Spec", spec_decl="Spec.cleanSpecs",
+                spec_mods=("Spec", "SpecHelper"), claim_kind="v1", named_contracts=clean_data["named_contracts"],
+            )
+            compile_mod("AuditSpecNvClaim", nv_src)
+            compile_mod(
+                "NonVacuity",
+                "module\nprelude\npublic import Init.Core\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\npublic import Anneal.Diag.ConcreteRefute\npublic import Captured\npublic import Spec\npublic import SpecHelper\npublic section\n"
+                "open Trusted.MirAst Trusted.MirSemantics Anneal.Diag.ConcreteRefute in\n"
+                "@[expose] def mkQ (args : List Val) : Query := Query.mk args (CallerMemory.mk [])\n"
+                "open Trusted.MirAst Trusted.MirSemantics Anneal.Diag.ConcreteRefute in\n"
+                "theorem NonVacuity.witness :\n"
+                "    SpecsPreInhabited Spec.cleanSpecs Captured.program ∧\n"
+                "    (∃ d b, Trusted.MirSemantics.getElem? Captured.program.bodies d = some b ∧ b.isExternal = false ∧\n"
+                "      ∃ a, ValidEntryArgs b a ∧ Spec.goodContract.effectiveBehaviorPre b.isUnsafe (mkQ a) ∧ Spec.goodContract.effectiveSafetyPre b.isUnsafe (mkQ a)) ∧\n"
+                "    (∀ e, List.Mem e Spec.goodEntries → ∃ d b, Trusted.MirSemantics.getElem? Captured.program.bodies d = some b ∧ b.isExternal = false ∧ b.identity = e.identity ∧\n"
+                "      ((∃ a, ValidEntryArgs b a ∧ e.contract.effectiveBehaviorPre b.isUnsafe (mkQ a) ∧ e.contract.effectiveSafetyPre b.isUnsafe (mkQ a)) ∨\n"
+                "       (∀ a, ¬ ValidEntryArgs b a))) ∧\n"
+                "    (∃ d b, Trusted.MirSemantics.getElem? Captured.program.bodies d = some b ∧ b.isExternal = false ∧ b.identity = Spec.goodEntry.identity ∧\n"
+                "      ((∃ a, ValidEntryArgs b a ∧ Spec.goodEntry.contract.effectiveBehaviorPre b.isUnsafe (mkQ a) ∧ Spec.goodEntry.contract.effectiveSafetyPre b.isUnsafe (mkQ a)) ∨\n"
+                "       (∀ a, ¬ ValidEntryArgs b a))) ∧\n"
+                "    (∃ d b, Trusted.MirSemantics.getElem? Captured.program.bodies d = some b ∧ b.isExternal = false ∧ d = 0 ∧\n"
+                "      ∃ a, ValidEntryArgs b a ∧ SpecHelper.extContract.effectiveBehaviorPre b.isUnsafe (mkQ a) ∧ SpecHelper.extContract.effectiveSafetyPre b.isUnsafe (mkQ a)) := by\n"
+                "  refine ⟨?_, ?_, ?_, ?_, ?_⟩\n"
+                "  · exact ⟨⟨[.u32 0], ⟨rfl, trivial⟩, fun _ => trivial⟩, ⟨[], ⟨rfl, trivial⟩, fun _ => trivial⟩, trivial⟩\n"
+                "  · exact ⟨0, _, rfl, rfl, ⟨[.u32 0], ⟨rfl, trivial⟩, ⟨fun hU => (by cases hU), rfl⟩, fun hU => (by cases hU)⟩⟩\n"
+                "  · intro e hMem; cases hMem with\n"
+                "    | head => exact ⟨0, _, rfl, rfl, rfl, Or.inl ⟨[.u32 0], ⟨rfl, trivial⟩, ⟨fun hU => (by cases hU), rfl⟩, fun hU => (by cases hU)⟩⟩\n"
+                "    | tail _ h2 => cases h2 with\n"
+                "      | head => exact ⟨1, _, rfl, rfl, rfl, Or.inl ⟨[], ⟨rfl, trivial⟩, ⟨fun hU => (by cases hU), rfl⟩, fun hU => (by cases hU)⟩⟩\n"
+                "      | tail _ h3 => cases h3\n"
+                "  · exact ⟨0, _, rfl, rfl, rfl, Or.inl ⟨[.u32 0], ⟨rfl, trivial⟩, ⟨fun hU => (by cases hU), rfl⟩, fun hU => (by cases hU)⟩⟩\n"
+                "  · exact ⟨0, _, rfl, rfl, rfl, ⟨[.u32 0], ⟨rfl, trivial⟩, ⟨fun hU => (by cases hU), rfl⟩, fun hU => (by cases hU)⟩⟩\nend\n",
+            )
+            compile_mod(
+                "NvPairVerify",
+                "module\nprelude\npublic import Init.Core\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\npublic import Anneal.Diag.ConcreteRefute\npublic import Captured\npublic import Spec\npublic import SpecHelper\npublic import AuditSpecNvClaim\npublic import NonVacuity\npublic section\n"
+                "theorem __auditSpecCheck : _root_.AuditSpecNvClaim.claim :=\n"
+                "  _root_.And.intro\n"
+                "    (_root_.Anneal.Diag.ConcreteRefute.specsPreInhabited_forall_getElem?\n"
+                "      (_root_.And.left _root_.NonVacuity.witness))\n"
+                "    (_root_.And.right _root_.NonVacuity.witness)\n"
+                "end\n",
+            )
+            nv_ok, nv_err = audit_spec._run_axiom_inspector(
+                stage=stage, module_name="NvPairVerify", decl="__auditSpecCheck",
+                inspector_spec=("nv_claim", "AuditSpecNvClaim.claim@AuditSpecNvClaim",
+                                "Spec.cleanSpecs@Spec", "Captured.program@Captured", "Spec,SpecHelper"),
+            )
+            self.assertEqual(nv_err, "")
+            self.assertIsNotNone(nv_ok)
+            self.assertTrue(set(nv_ok).issubset(audit_spec.ALLOWED_FOUNDATION_AXIOMS), nv_ok)
+
+            # 5) >256 element list passes (`100000` limit), while an
+            #    unreducible `Program` or body fails closed.
+            p_260 = run_spec_contracts("Spec.specs260@Spec", "v1", "Spec")
+            self.assertEqual(p_260.returncode, 0, p_260.stderr + p_260.stdout)
+            d_260 = audit_spec.parse_contract_inspector_output(p_260.stdout, "n_real")
+            self.assertEqual(d_260["vacuous_reasons"], [], d_260)
+
+            p_unred = run_spec_contracts("Spec.cleanSpecs@Spec", "v1", "Spec,SpecHelper", "OpaqueProg.program@OpaqueProg")
+            self.assertNotEqual(p_unred.returncode, 0)
+            self.assertIn("unreducible", p_unred.stderr + p_unred.stdout)
+
+            p_unred_b = run_spec_contracts("Spec.cleanSpecs@Spec", "v1", "Spec,SpecHelper", "OpaqueProg.unredBodyProg@OpaqueProg")
+            self.assertNotEqual(p_unred_b.returncode, 0)
+            self.assertIn("unreducible body", p_unred_b.stderr + p_unred_b.stdout)
+
 
 
 if __name__ == "__main__":

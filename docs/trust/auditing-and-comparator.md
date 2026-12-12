@@ -433,20 +433,55 @@ clause independence is not yet implemented.
 ### 1. `PreInhabited` (accidental-vacuity witness)
 
 `Anneal.Diag.ConcreteRefute.SpecsPreInhabited` (`SpecsPreInhabitedV2` for
-Profile v2) lets witnesses constructively supply, for every body of the
-captured program, an explicit inhabitant (which `ci/audit_spec.py` checks
-against a harness-emitted `Trusted.*`-only `AuditSpecNvClaim.claim` predicate so
-`theory/` stays outside the statement TCB):
+Profile v2) and contract-level `behaviorPre`/`safetyPre` vacuity inspection let
+witnesses constructively supply explicit inhabitants for every body and
+discovered contract (checked by `ci/audit_spec.py` against a harness-emitted
+`Trusted.*`-only `AuditSpecNvClaim.claim` predicate so `theory/` stays outside
+the statement TCB):
 
 ```lean
-∃ args, ValidEntryArgs body args ∧ (body.isUnsafe = true → specs.safety body.identity args)
+-- Profile v1/v2 `Specs`/`SpecsV2`: `specs.safety` plus any discovered named
+-- `FnContract` / `SafeContractV2` / `ContractEntry` contracts (`behaviorPre`).
+∃ args, ValidEntryArgs body args ∧
+  (body.isUnsafe = true → specs.safety body.identity args)
 ```
 
-For `unsafe` bodies this catches
-accidental contradictions in the safety precondition (such as
-`x < 5 ∧ x > 10`, or a typo that collapses it to `False`) under which any
-postcondition would hold vacuously. For safe bodies it only requires valid
-entry arguments; the behavioral precondition is not constrained.
+Before elaborating `NonVacuity.witness`, `ci/audit_spec.py` inspects the locked
+specification (`spec_contracts`) to fail closed when any named `FnContract` /
+`SafeContractV2` / `ContractEntry` definition discovered across the
+`specification` modules reduces its `behaviorPre` or `safetyPre` to a
+trivially unsatisfiable proposition on target non-external bodies (such as
+`False`, `false = true`, `if cond then False else False`, or
+`q.args.length = 99` on a 1-argument function, skipping bodies with `!` /
+`never` parameter domains), and rejects non-empty `spec_warnings` on baseline
+receipts (`spec_warnings == []`). Named `ContractEntry` and
+`List ContractEntry` definitions as well as bare named `FnContract` /
+`SafeContractV2` constants are required: inline structure literals, applied or
+binder-dependent contract expressions, and `private` declarations passed
+directly to `BodyContractSatisfied` / `BodySatisfiesSafeContractV2` /
+`SatisfiesSafeContractV2` fail closed as `nonvacuity_error`, ensuring every
+checked contract receives both static vacuity inspection and a kernel-checked
+conjunct in `AuditSpecNvClaim.claim`. (Specifications using `MirEnvelopeSpec`
+are not yet supported by `ci/audit_spec.py` and likewise fail closed as
+`nonvacuity_error`.)
+
+Notice the complementary roles: static `spec_contracts` catches
+literal/WHNF-reducible precondition contradictions early (even on
+`ContractEntry` declarations that set `requireInhabited := false`, which
+`ci/audit_spec.py` also requires to satisfy entry/domain non-vacuity in
+`AuditSpecNvClaim.claim`), whereas general semantic contradictions (such as
+impossible arithmetic inequalities like `x < 5 ∧ x > 10`) are caught by
+requiring constructive witnesses in `NonVacuity.witness`. In
+`AuditSpecNvClaim.claim`, the first conjunct is always `SpecsPreInhabited`
+(`SpecsPreInhabitedV2` for v2), followed by one existence conjunct per
+`(const, kind, def_id)` pair sorted lexicographically by `(const, kind)` and
+numerically by `def_id` (`null` before integer `defId`s). Each `SafeContractV2`
+conjunct quantifies over `ValidEntryArgsV2` with unrestricted `callerMem`, while
+`FnContract` and `ContractEntry` (`BodyContractSatisfied`) conjuncts always
+quantify over `ValidEntryArgs` with `{ args := args }` (empty `CallerMemory`).
+For `unsafe` and safe functions alike, this rejects contradictory behavioral
+preconditions under which functional postconditions would otherwise hold
+vacuously.
 
 *(Note: By contrast, `AssumedContractRealizable` on `#[anneal::trusted]` and
 `extern` contracts is a mandatory **soundness obligation** preventing callers
@@ -513,10 +548,14 @@ agree on everything except the Rust program: scope, semantic compilation
 flags, specification and theorem bindings, and the SHA-256 of every
 specification and shipped proof source), a `pole_b` Lean module proving
 `¬ Expected.claim` (declaration `pole_b_decl`, default
-`PoleBRefute.refute`), a `nonvacuity` Lean module proving `SpecsPreInhabited`
-(declaration `nonvacuity_decl`, default `NonVacuity.witness`), and
-`expect_adequate`. A case is `adequate` only if the baseline verifies cleanly,
-the non-vacuity witness checks, Pole A rejects cleanly, and Pole B checks. A
+`PoleBRefute.refute`), a `nonvacuity` Lean module proving non-vacuity
+(`NonVacuity.witness` against `AuditSpecNvClaim.claim`, paired with
+contract witnesses when named contracts are present), and
+`expect_adequate`. Baseline receipts must emit single-JSON output with
+`spec_warnings == []`, and JSON reports record `claim_kind` per case.
+A case is `adequate` only if the baseline verifies cleanly
+(`spec_warnings == []`), all preconditions and named contracts pass
+non-vacuity checks, Pole A rejects cleanly, and Pole B checks. A
 negative case (`expect_adequate: false`) only matches a semantic verdict
 (`vacuous_spec_false_kill`, `pre_vacuous`, or `mutant_verified`), never a
 setup, missing-module, unresolved-identifier, syntax, linter-warning, or
