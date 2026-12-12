@@ -25,7 +25,7 @@ open Anneal.MirCorrespondence.ConcRc11Sim
   (EntriesSat entriesSat_mono moViewGet_sat moViewSet_sat moViewJoin_sat)
 
 /-!
-# SC Pool and Top-Message Foundation for the Miri SC Simulation
+# Miri SC Simulation: Top-Message Steps, SC Runs, and Data Races
 (`Anneal.MirCorrespondence.ConcMiriScSim`)
 
 Pass-2 groundwork for relating the operational `ORC11` + `Op-SC2'` machine
@@ -35,9 +35,14 @@ Pass-2 groundwork for relating the operational `ORC11` + `Op-SC2'` machine
 memory, so the trusted machine is driven along its sequentially consistent
 runs: every access uses the message at the top of the pool.
 
-This is Step 1 of 2. It is single-step groundwork only.
+Sections 1-7 (Step 1) are single-step groundwork. Sections 8-13 (Step 2)
+add frontier preservation by loads, RMW and compare-exchange at the top
+message, an invariant preserved along finite SC runs of one atomic word,
+and a comparison of the non-atomic race guards with the vendored detector.
 
 ## What Is Proved (kernel-checked)
+
+### Step 1 (Sections 1-7)
 
 1. **`DenseTime` order facts** (`dt_*`): reflexivity, transitivity,
    totality, and `stepRight` freshness for the timestamp order.
@@ -71,29 +76,90 @@ This is Step 1 of 2. It is single-step groundwork only.
    that `hbJoin` of two embedded clocks is embedded in any Miri clock whose
    projection dominates both (`hbLeMiriVClock_join`).
 
+### Step 2 (Sections 8-13)
+
+7. **Message view bounds and loads** (`MsgViewsBounded`,
+   `sc_load_preserves_sc_bounds`): when the message that is read has a
+   timestamp and release views bounded by the frontier,
+   `applyLoadViewUpdate` keeps `ScFrontier` at every ordering.
+8. **Top-message RMW** (`sc_rmw_enabled_at_top`,
+   `sc_rmw_preserves_sc_bounds`, `commitAtomicRmwMsg_append`,
+   `sc_append_keeps_word_in_bounds`): at all five orderings, reading the
+   top message and extending it by a fresh top interval makes
+   `applyAtomicRmwOrc11` succeed. The commit goes through
+   `appendAtomicMsg`, so it updates the flat `Allocation.bytes`,
+   re-establishes `ScPoolInvariant`, and keeps `ScFrontier` under the
+   advanced frontier.
+9. **Top-message compare-exchange** (`sc_cas_enabled_at_top_succ`,
+   `sc_cas_enabled_at_top_fail`, `sc_cas_preserves_sc_bounds`): for every
+   success ordering and every failure ordering the machine admits
+   (`Relaxed`, `Acquire`, `SeqCst`), weak or strong, a matching exchange
+   commits the RMW message, and a mismatching or spuriously failing one
+   applies the load view update at the failure ordering. Both outcomes
+   keep `ScFrontier`.
+10. **SC runs of one atomic word** (`ScOpStep`, `ScRun`, `ScWordInv`,
+    `sc_step_preserves_inv`, `sc_run_preserves_inv`,
+    `sc_run_top_carries_flat_bytes`, `scWordInv_seed`): `ScOpStep` covers
+    top-message load, store, RMW, compare-exchange success and failure,
+    and fence, by any thread, with post-states given by the trusted view
+    updates and commits. `ScWordInv` bundles flat-memory agreement,
+    `ScPoolInvariant`, the bound on message views, and `ScFrontier` for
+    every thread. It holds for a freshly seeded pool and is preserved, by
+    induction, along every finite `ScRun`.
+11. **Non-atomic data races** (`miriVClock_le_of_times_le`,
+    `naReadGuard_of_ok`, `naWriteGuard_of_ok`,
+    `miri_na_write_ok_of_anneal_guard`,
+    `miri_na_read_no_race_of_anneal_guard`,
+    `race_miriSc_implies_race_annealConc_write`,
+    `race_miriSc_implies_race_annealConc_read`): the vendored `VClock.le`
+    holds whenever the decoded times are ordered by `hbLe`. If the trusted
+    thread clock embeds into the Miri clock (`HbLeMiriVClock`), the Miri
+    cell records no more than the trusted cell (`MiriCellBelow`), and the
+    trusted per-byte guard passes, then the vendored
+    `nonAtomicWriteDetect` returns `.ok` and `nonAtomicReadDetect` does not
+    return `.race`. Contrapositively, a race reported by the vendored
+    detector makes `applyNaWriteRange` / `applyNaReadRange` starting at
+    that byte fail.
+
 ## What Is NOT Proved Here
 
-- **The vendored `VClock.join` itself.** `hbLeMiriVClock_join` takes as
-  hypotheses that the target Miri clock dominates both operands. That
-  `VClock.join` produces such a clock is not proved: `VClock.join` is built
-  from definitions that are private to `Miri.Concurrency.VectorClock`, one
-  of them by well-founded recursion, and that module exports no lemma
-  about the result.
-- **Frontier preservation by loads.** A load joins the release views stored
-  in the message, which requires bounds on message views that
-  `ScPoolInvariant` does not yet carry.
-- **Layer checks.** Allocation lookup (`lookupLiveAllocRange`), the race
-  detector (`applyAtomicReadRange` / `applyAtomicWriteRange`), and pool
-  preparation (`prepareAtomicPool`) are explicit hypotheses.
+- **The vendored `VClock.join` and `VClock.index`.** `hbLeMiriVClock_join`
+  takes as hypotheses that the target Miri clock dominates both operands,
+  and the race theorems take the read-back property `MiriIndexDecodes` as
+  a hypothesis. Both vendored operations are built from definitions that
+  are private to `Miri.Concurrency.VectorClock` and use well-founded
+  recursion, and that module exports no lemma about them.
+- **Read tagging.** `nonAtomicReadDetect` compares against the clock
+  returned by `VClock.applyReadType`. The read theorems assume the
+  embedding for that tagged clock; that tagging preserves decoded times is
+  not proved, for the same reason.
+- **Maintenance of the cell and clock relations.** `MiriCellBelow` and
+  `HbLeMiriVClock` are hypotheses of the race theorems. That the two
+  detectors keep them related along a run is not proved.
+- **Whole ranges.** `naReadGuard_of_ok` and `naWriteGuard_of_ok` extract
+  the guard at the first byte of a nonempty range only.
+- **Lifting `ScOpStep` from the machine.** `ScOpStep` is stated over
+  `ScState`, an abstraction of one atomic word, and takes the trusted
+  commit functions as given. The `sc_*_enabled_at_top` theorems identify
+  those post-states with the outputs of `applyAtomic*Orc11`, but no
+  theorem yet derives an `ScOpStep` from a `ConcurrentState` transition:
+  that `prepareAtomicPool` returns the pool written by the previous step
+  (`pool.msgs = σ.msgs`, and `hpoolW` for the write side of a
+  compare-exchange) is an explicit hypothesis, and other atomic words and
+  non-atomic writes to the word are outside the relation.
+- **Layer checks.** Allocation lookup (`lookupLiveAllocRange`), the atomic
+  race detector (`applyAtomicReadRange` / `applyAtomicWriteRange`), and
+  pool preparation (`prepareAtomicPool`) are explicit hypotheses of the
+  enabledness theorems.
 - **No relation to a Miri run.** Nothing here relates a `ConcurrentState`
-  to a `Miri.Concurrency.GlobalState` beyond the clock embedding and the
-  configuration predicate `MiriScGlobal`.
+  to a `Miri.Concurrency.GlobalState` beyond the clock embedding, the
+  per-cell race comparison, and the configuration predicate
+  `MiriScGlobal`.
 
-## Deferred to Step 2
+## Queued after `T2`
 
-`applyAtomicRmwOrc11` and `applyAtomicCasOrc11` at the top message, the
-`DataRace` cell-clock monotonicity argument, multi-step run induction, and
-`FutexRuntime` once `T2` lands.
+The `FutexRuntime` wait/wake simulation, and lifting `ScOpStep` to full
+`ConcStepV2` MIR instruction steps.
 -/
 
 /-! ## 1. Boolean and `DenseTime` Order Helpers -/
@@ -928,5 +994,1276 @@ theorem hbLeMiriVClock_join {a b : HbClock}
     HbLeMiriVClock (hbJoin a b) vj :=
   hbLeMiriVClock_hbJoin (hbLeMiriVClock_mono ha hva)
     (hbLeMiriVClock_mono hb hvb)
+
+/-! ## 8. Message View Bounds and Frontier Preservation by Loads -/
+
+/-- Every message in the list publishes release views bounded by `front`. -/
+def MsgViewsBounded (front : AllocAddr → DenseTime) :
+    List AtomicMsgInterval → Prop
+  | [] => True
+  | m :: ms =>
+    (ViewBounded front m.relMoView ∧ ViewBounded front m.sRel) ∧
+      MsgViewsBounded front ms
+
+theorem msgViewsBounded_mono {front front' : AllocAddr → DenseTime}
+    (hmono : ∀ k, DenseTime.le (front k) (front' k) = true) :
+    ∀ ms : List AtomicMsgInterval,
+      MsgViewsBounded front ms → MsgViewsBounded front' ms
+  | [], _ => True.intro
+  | _ :: ms, h =>
+    And.intro
+      (And.intro (viewBounded_mono hmono (And.left (And.left h)))
+        (viewBounded_mono hmono (And.right (And.left h))))
+      (msgViewsBounded_mono hmono ms (And.right h))
+
+theorem msgViewsBounded_append {front : AllocAddr → DenseTime}
+    (n : AtomicMsgInterval)
+    (hn : ViewBounded front n.relMoView ∧ ViewBounded front n.sRel) :
+    ∀ ms : List AtomicMsgInterval,
+      MsgViewsBounded front ms → MsgViewsBounded front (ms ++ [n])
+  | [], _ => And.intro hn True.intro
+  | _ :: ms, h =>
+    And.intro (And.left h) (msgViewsBounded_append n hn ms (And.right h))
+
+theorem msgViewsBounded_get {front : AllocAddr → DenseTime} :
+    ∀ (ms : List AtomicMsgInterval) (idx : Nat) (m : AtomicMsgInterval),
+      MsgViewsBounded front ms → listGet? ms idx = some m →
+      ViewBounded front m.relMoView ∧ ViewBounded front m.sRel
+  | [], _, _, _, h => nomatch h
+  | _ :: _, 0, _, hb, h => by
+    injection h with h
+    subst h
+    exact And.left hb
+  | _ :: ms, idx + 1, m, hb, h =>
+    msgViewsBounded_get ms idx m (And.right hb) h
+
+private theorem viewBounded_ite {front : AllocAddr → DenseTime} {c : Bool}
+    {a b : MoView} (ha : ViewBounded front a) (hb : ViewBounded front b) :
+    ViewBounded front (if c then a else b) := by
+  cases c with
+  | true => exact ha
+  | false => exact hb
+
+/-- A load of a message whose timestamp and release views are bounded by
+the frontier keeps every view bounded by the frontier, at every ordering.
+This is the bound on message views that Step 1 left open. -/
+theorem sc_load_preserves_sc_bounds (ord : AtomicOrdering)
+    (addr : AllocAddr) (msg : AtomicMsgInterval)
+    {front : AllocAddr → DenseTime} {g : MoView} {th : ConcThreadState}
+    (hfr : ScFrontier front g th)
+    (hmo : ViewBounded front msg.relMoView)
+    (hs : ViewBounded front msg.sRel)
+    (hts : DenseTime.le msg.toTs (front addr) = true) :
+    ScFrontier front (applyLoadViewUpdate ord addr msg g th).2
+      (applyLoadViewUpdate ord addr msg g th).1 := by
+  have hcur : ViewBounded front (moViewSet th.moCur addr msg.toTs) :=
+    viewBounded_set hfr.moCur hts
+  have hacq : ViewBounded front (moViewJoin th.moAcq msg.relMoView) :=
+    viewBounded_join hfr.moAcq hmo
+  have hsacq : ViewBounded front (moViewJoin th.sHbAcq msg.sRel) :=
+    viewBounded_join hfr.sHbAcq hs
+  cases ord
+  case acquire =>
+    exact ⟨viewBounded_join hcur hmo, hacq, hfr.moRel, hfr.sGlobalSc,
+      viewBounded_join hfr.sHbCur hs, hsacq, hfr.sHbRel⟩
+  case seqCst =>
+    exact ⟨viewBounded_join hcur hmo, hacq, hfr.moRel,
+      viewBounded_set hfr.sGlobalSc hts,
+      viewBounded_set
+        (viewBounded_join (viewBounded_join hfr.sHbCur hs) hfr.sGlobalSc)
+        hts,
+      hsacq, hfr.sHbRel⟩
+  all_goals
+    exact ⟨hcur, hacq, hfr.moRel, hfr.sGlobalSc, hfr.sHbCur, hsacq,
+      hfr.sHbRel⟩
+
+/-! ## 9. Top-Message RMW -/
+
+/-- Whether an RMW at `ord` publishes the writer's current views. -/
+noncomputable def rmwWritesRel (ord : AtomicOrdering) : Bool :=
+  AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .acqRel ||
+    AtomicOrdering.beq ord .seqCst
+
+/-- The message appended by `commitAtomicRmwMsg`, in terms of the reading
+thread `th` and the post-state thread `th'`. -/
+noncomputable def rmwMsgOf (ord : AtomicOrdering) (toTs : DenseTime)
+    (msg : AtomicMsgInterval) (newBytes : List AllocByte)
+    (th th' : ConcThreadState) : AtomicMsgInterval :=
+  { fromTs := msg.toTs, toTs := toTs, bytes := newBytes
+    relMoView := moViewJoin msg.relMoView
+      (if rmwWritesRel ord then th'.moCur else th.moRel)
+    relHbClock := hbJoin msg.relHbClock
+      (if rmwWritesRel ord then th'.hbClocks.hbCur
+        else th.hbClocks.hbFenceRel)
+    sRel := moViewJoin msg.sRel
+      (if rmwWritesRel ord then th'.sHbCur else th.sHbRel) }
+
+/-- `commitAtomicRmwMsg` appends `rmwMsgOf` through `appendAtomicMsg`. -/
+theorem commitAtomicRmwMsg_append (ord : AtomicOrdering) (aid : AllocId)
+    (off sz : Nat) (toTs : DenseTime) (msg : AtomicMsgInterval)
+    (newBytes : List AllocByte) (mem : MemoryState) (ex : AllocConcExtra)
+    (pool : AtomicPoolEntry) (g : MoView) (th : ConcThreadState) :
+    (commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool g
+        th).1 =
+      (appendAtomicMsg aid off sz
+        (rmwMsgOf ord toTs msg newBytes th
+          (commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool
+            g th).2.2.1) mem ex pool).1 ∧
+    (commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool g
+        th).2.1 =
+      (appendAtomicMsg aid off sz
+        (rmwMsgOf ord toTs msg newBytes th
+          (commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool
+            g th).2.2.1) mem ex pool).2 := by
+  cases ord <;> exact ⟨rfl, rfl⟩
+
+/-- Reading the top message and extending it by a fresh top interval
+`(mTop.toTs, toTs]` is enabled under the SC frontier bounds at all five
+orderings: `applyAtomicRmwOrc11` succeeds and returns the top message
+bytes together with the `commitAtomicRmwMsg` post-state. -/
+theorem sc_rmw_enabled_at_top {tid aid off sz msgIdx : Nat}
+    (ord : AtomicOrdering) {front : AllocAddr → DenseTime}
+    {s : ConcurrentState} {th : ConcThreadState} {alloc : Allocation}
+    {ex1 ex2 : AllocConcExtra} {reframed : Bool} {pool : AtomicPoolEntry}
+    {mTop : AtomicMsgInterval} {toTs : DenseTime}
+    {newBytes : List AllocByte}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    (hfr : ScFrontier front s.sGlobalSc th)
+    (hfront : front (aid, off) = maxPoolToTs pool.msgs)
+    (halloc : lookupLiveAllocRange s.mem aid off sz = some alloc)
+    (hrace : applyAtomicWriteRange tid true th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed off sz = (ex2, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some mTop)
+    (htop : mTop.toTs = maxPoolToTs pool.msgs)
+    (hlt : DenseTime.lt mTop.toTs toTs = true)
+    (hnext : computeNext mTop.bytes = .ok newBytes)
+    (hlen : Nat.beq newBytes.length sz = true) :
+    applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext s th =
+      some (.ok (mTop.bytes,
+        (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes s.mem ex2
+            pool s.sGlobalSc th).1,
+        setExtra s.concExtras
+          (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes s.mem ex2
+            pool s.sGlobalSc th).2.1,
+        (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes s.mem ex2
+            pool s.sGlobalSc th).2.2.1,
+        (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes s.mem ex2
+            pool s.sGlobalSc th).2.2.2)) := by
+  have h1 : DenseTime.le (moViewGet th.moCur (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.moCur (aid, off)
+  have h2 : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.sGlobalSc (aid, off)
+  have h3 : DenseTime.le (moViewGet th.sHbCur (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.sHbCur (aid, off)
+  have h4 : DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs = true :=
+    dt_le_lt_trans h2 hlt
+  have hdisj : disjointFromPool mTop.toTs toTs pool.msgs = true :=
+    disjointFromPool_above_top pool.msgs mTop.toTs toTs
+      (by rw [htop]; exact dt_le_refl _)
+  cases ord
+  case seqCst =>
+    unfold Trusted.Concurrency.applyAtomicRmwOrc11
+    simp only [halloc, hrace, hprep, hmsg, h1, h2, h3, h4, hlt, hdisj,
+      hnext, hlen]
+    rfl
+  all_goals
+    unfold Trusted.Concurrency.applyAtomicRmwOrc11
+    simp only [halloc, hrace, hprep, hmsg, h1, hlt, hdisj, hnext, hlen]
+    rfl
+
+/-- A committed RMW keeps every view bounded by any frontier `front'` that
+dominates the old one and admits the new timestamp at the word, at all
+five orderings. The read message must publish views bounded by the old
+frontier. -/
+theorem sc_rmw_preserves_sc_bounds (ord : AtomicOrdering) (aid : AllocId)
+    (off sz : Nat) (toTs : DenseTime) (msg : AtomicMsgInterval)
+    (newBytes : List AllocByte) (mem : MemoryState) (ex : AllocConcExtra)
+    (pool : AtomicPoolEntry) {front front' : AllocAddr → DenseTime}
+    {g : MoView} {th : ConcThreadState}
+    (hfr : ScFrontier front g th)
+    (hmo : ViewBounded front msg.relMoView)
+    (hs : ViewBounded front msg.sRel)
+    (hmono : ∀ k, DenseTime.le (front k) (front' k) = true)
+    (hnew : DenseTime.le toTs (front' (aid, off)) = true) :
+    ScFrontier front'
+      (commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool g
+        th).2.2.2
+      (commitAtomicRmwMsg ord aid off sz toTs msg newBytes mem ex pool g
+        th).2.2.1 := by
+  have h : ScFrontier front' g th := scFrontier_mono hmono hfr
+  have hm : ViewBounded front' msg.relMoView := viewBounded_mono hmono hmo
+  have hs' : ViewBounded front' msg.sRel := viewBounded_mono hmono hs
+  have hacq : ViewBounded front' (moViewJoin th.moAcq msg.relMoView) :=
+    viewBounded_join h.moAcq hm
+  have hsacq : ViewBounded front' (moViewJoin th.sHbAcq msg.sRel) :=
+    viewBounded_join h.sHbAcq hs'
+  have hg : ViewBounded front' (moViewSet g (aid, off) toTs) :=
+    viewBounded_set h.sGlobalSc hnew
+  have hrd : ViewBounded front'
+      (moViewSet (moViewJoin th.moCur msg.relMoView) (aid, off) toTs) :=
+    viewBounded_set (viewBounded_join h.moCur hm) hnew
+  have hsrd : ViewBounded front' (moViewJoin th.sHbCur msg.sRel) :=
+    viewBounded_join h.sHbCur hs'
+  cases ord
+  case acquire =>
+    exact ⟨hrd, hacq, h.moRel, h.sGlobalSc, hsrd, hsacq, h.sHbRel⟩
+  case acqRel =>
+    exact ⟨hrd, hacq, h.moRel, h.sGlobalSc, hsrd, hsacq, h.sHbRel⟩
+  case seqCst =>
+    exact ⟨hrd, hacq, h.moRel, hg,
+      viewBounded_set (viewBounded_join hsrd hg) hnew, hsacq, h.sHbRel⟩
+  all_goals
+    exact ⟨viewBounded_set h.moCur hnew, hacq, h.moRel, h.sGlobalSc,
+      h.sHbCur, hsacq, h.sHbRel⟩
+
+private theorem le_length_take_append :
+    ∀ (orig : List AllocByte) (off : Nat) (tail : List AllocByte),
+      off ≤ orig.length → off ≤ (orig.take off ++ tail).length
+  | _, 0, _, _ => Nat.zero_le _
+  | [], _ + 1, _, h => absurd h (Nat.not_succ_le_zero _)
+  | _ :: orig, off + 1, tail, h =>
+    Nat.succ_le_succ
+      (le_length_take_append orig off tail (Nat.le_of_succ_le_succ h))
+
+private theorem le_length_spliceBytes (orig : List AllocByte) (off : Nat)
+    (rep : List AllocByte) (h : off ≤ orig.length) :
+    off ≤ (spliceBytes orig off rep).length := by
+  unfold spliceBytes
+  rw [List.append_assoc]
+  exact le_length_take_append orig off _ h
+
+/-- `sc_append_updates_top_and_flat_bytes`, additionally keeping the word
+offset inside the updated allocation so the append can be iterated. -/
+theorem sc_append_keeps_word_in_bounds {aid : AllocId} {off sz : Nat}
+    {mem : MemoryState} {ex : AllocConcExtra} {alloc : Allocation}
+    {pool : AtomicPoolEntry} {newMsg : AtomicMsgInterval}
+    (hinv : ScPoolInvariant alloc off sz pool.msgs)
+    (hfrom : DenseTime.le (maxPoolToTs pool.msgs) newMsg.fromTs = true)
+    (hlt : DenseTime.lt newMsg.fromTs newMsg.toTs = true)
+    (hfind : findAllocation aid mem.allocations = some alloc)
+    (hlen : newMsg.bytes.length = sz)
+    (hoff : off ≤ alloc.bytes.length) :
+    ∃ alloc',
+      findAllocation aid
+        (appendAtomicMsg aid off sz newMsg mem ex pool).1.allocations =
+          some alloc' ∧
+      off ≤ alloc'.bytes.length ∧
+      flatWord alloc' off sz = newMsg.bytes ∧
+      ScPoolInvariant alloc' off sz (pool.msgs ++ [newMsg]) := by
+  have htop : DenseTime.lt (maxPoolToTs pool.msgs) newMsg.toTs = true :=
+    dt_le_lt_trans hfrom hlt
+  have hfind' : findAllocation aid
+      (appendAtomicMsg aid off sz newMsg mem ex pool).1.allocations =
+      some { alloc with
+        bytes := spliceBytes alloc.bytes off newMsg.bytes } := by
+    rw [appendAtomicMsg_mem_top htop]
+    exact findAllocation_map_splice aid off newMsg.bytes mem.allocations
+      alloc hfind
+  cases (sc_append_updates_top_and_flat_bytes (ex := ex) hinv hfrom hlt
+    hfind hlen hoff).2.2 with
+  | intro alloc' h =>
+    have he : alloc' = { alloc with
+        bytes := spliceBytes alloc.bytes off newMsg.bytes } :=
+      Option.some.inj (h.1.symm.trans hfind')
+    refine ⟨alloc', h.1, ?_, h.2.1, h.2.2⟩
+    rw [he]
+    exact le_length_spliceBytes alloc.bytes off newMsg.bytes hoff
+
+/-! ## 10. Top-Message Compare-Exchange -/
+
+private theorem loadOrd_cases {P : AtomicOrdering → Prop}
+    {ord : AtomicOrdering}
+    (hord : ord = .relaxed ∨ ord = .acquire ∨ ord = .seqCst)
+    (h1 : P .relaxed) (h2 : P .acquire) (h3 : P .seqCst) : P ord := by
+  cases hord with
+  | inl h => subst h; exact h1
+  | inr h =>
+    cases h with
+    | inl h => subst h; exact h2
+    | inr h => subst h; exact h3
+
+/-- A successful compare-exchange at the top message is enabled under the
+SC frontier bounds for every success ordering and every failure ordering
+the machine admits (`Relaxed`, `Acquire`, `SeqCst`), weak or strong: with
+no spurious failure and matching bytes, `applyAtomicCasOrc11` commits the
+RMW message at `(mTop.toTs, toTs]`. The pool prepared for the write side
+must carry the same messages as the pool that was read (`hpoolW`). -/
+theorem sc_cas_enabled_at_top_succ {isWeak : Bool}
+    {tid aid off sz msgIdx : Nat} (succOrd : AtomicOrdering)
+    {failOrd : AtomicOrdering} {front : AllocAddr → DenseTime}
+    {s : ConcurrentState} {th : ConcThreadState} {alloc : Allocation}
+    {ex1r ex2r ex1w ex2w : AllocConcExtra} {reframedR reframedW : Bool}
+    {pool poolW : AtomicPoolEntry} {mTop : AtomicMsgInterval}
+    {toTs : DenseTime} {newBytes : List AllocByte}
+    {bytesMatch : List AllocByte → Except FaultKind Bool}
+    (hfail : failOrd = .relaxed ∨ failOrd = .acquire ∨ failOrd = .seqCst)
+    (hfr : ScFrontier front s.sGlobalSc th)
+    (hfront : front (aid, off) = maxPoolToTs pool.msgs)
+    (hlen : Nat.beq newBytes.length sz = true)
+    (halloc : lookupLiveAllocRange s.mem aid off sz = some alloc)
+    (hraceR : applyAtomicReadRange tid th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok (ex1r, reframedR))
+    (hprepR : prepareAtomicPool alloc ex1r reframedR off sz = (ex2r, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some mTop)
+    (htop : mTop.toTs = maxPoolToTs pool.msgs)
+    (hmatch : bytesMatch mTop.bytes = .ok true)
+    (hraceW : applyAtomicWriteRange tid true th.hbClocks.hbCur off sz
+      ex2r = .ok (ex1w, reframedW))
+    (hprepW : prepareAtomicPool alloc ex1w reframedW off sz =
+      (ex2w, poolW))
+    (hpoolW : poolW.msgs = pool.msgs)
+    (hlt : DenseTime.lt mTop.toTs toTs = true) :
+    applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs
+        false bytesMatch newBytes s th =
+      some (.ok (true, mTop.bytes,
+        (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes s.mem
+            ex2w poolW s.sGlobalSc th).1,
+        setExtra s.concExtras
+          (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes s.mem
+            ex2w poolW s.sGlobalSc th).2.1,
+        (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes s.mem
+            ex2w poolW s.sGlobalSc th).2.2.1,
+        (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes s.mem
+            ex2w poolW s.sGlobalSc th).2.2.2)) := by
+  have h1 : DenseTime.le (moViewGet th.moCur (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.moCur (aid, off)
+  have h2 : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.sGlobalSc (aid, off)
+  have h3 : DenseTime.le (moViewGet th.sHbCur (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.sHbCur (aid, off)
+  have h4 : DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs = true :=
+    dt_le_lt_trans h2 hlt
+  have hdisj : disjointFromPool mTop.toTs toTs poolW.msgs = true :=
+    disjointFromPool_above_top poolW.msgs mTop.toTs toTs
+      (by rw [hpoolW, htop]; exact dt_le_refl _)
+  apply loadOrd_cases hfail <;> cases isWeak <;> cases succOrd <;>
+    (unfold Trusted.Concurrency.applyAtomicCasOrc11
+     simp only [hlen, halloc, hraceR, hprepR, hmsg, h1, h2, h3, h4,
+       hmatch, hraceW, hprepW, hlt, hdisj]
+     rfl)
+
+/-- A failed compare-exchange at the top message is enabled under the SC
+frontier bounds for every failure ordering the machine admits (`Relaxed`,
+`Acquire`, `SeqCst`), whether the bytes mismatch or a weak exchange fails
+spuriously: `applyAtomicCasOrc11` leaves memory unchanged and applies the
+load view update at the failure ordering. -/
+theorem sc_cas_enabled_at_top_fail {isWeak : Bool}
+    {tid aid off sz msgIdx : Nat} (succOrd : AtomicOrdering)
+    {failOrd : AtomicOrdering} {front : AllocAddr → DenseTime}
+    {s : ConcurrentState} {th : ConcThreadState} {alloc : Allocation}
+    {ex1 ex2 : AllocConcExtra} {reframed : Bool} {pool : AtomicPoolEntry}
+    {mTop : AtomicMsgInterval} (toTs : DenseTime)
+    {spuriousFail matched : Bool} {newBytes : List AllocByte}
+    {bytesMatch : List AllocByte → Except FaultKind Bool}
+    (hfail : failOrd = .relaxed ∨ failOrd = .acquire ∨ failOrd = .seqCst)
+    (hfr : ScFrontier front s.sGlobalSc th)
+    (hfront : front (aid, off) = maxPoolToTs pool.msgs)
+    (hlen : Nat.beq newBytes.length sz = true)
+    (hweak : (!isWeak && spuriousFail) = false)
+    (halloc : lookupLiveAllocRange s.mem aid off sz = some alloc)
+    (hrace : applyAtomicReadRange tid th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok (ex1, reframed))
+    (hprep : prepareAtomicPool alloc ex1 reframed off sz = (ex2, pool))
+    (hmsg : listGet? pool.msgs msgIdx = some mTop)
+    (htop : mTop.toTs = maxPoolToTs pool.msgs)
+    (hmatch : bytesMatch mTop.bytes = .ok matched)
+    (hfailed : (matched && !spuriousFail) = false) :
+    applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs
+        spuriousFail bytesMatch newBytes s th =
+      some (.ok (false, mTop.bytes, s.mem,
+        setExtra s.concExtras (bumpHighWaterRange ex2 off sz mTop.toTs),
+        (applyLoadViewUpdate failOrd (aid, off) mTop s.sGlobalSc th).1,
+        (applyLoadViewUpdate failOrd (aid, off) mTop s.sGlobalSc
+          th).2)) := by
+  have h1 : DenseTime.le (moViewGet th.moCur (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.moCur (aid, off)
+  have h2 : DenseTime.le (moViewGet s.sGlobalSc (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.sGlobalSc (aid, off)
+  have h3 : DenseTime.le (moViewGet th.sHbCur (aid, off)) mTop.toTs
+      = true := by
+    rw [htop, ← hfront]; exact viewBounded_get hfr.sHbCur (aid, off)
+  apply loadOrd_cases hfail <;>
+    (unfold Trusted.Concurrency.applyAtomicCasOrc11
+     simp only [hlen, hweak, halloc, hrace, hprep, hmsg, h1, h2, h3,
+       hmatch, hfailed]
+     rfl)
+
+/-- Both outcomes of a compare-exchange at a top message keep every view
+bounded, for every pair of orderings including `SeqCst`. Success commits
+the RMW message at `succOrd` and is bounded by any frontier `front'` that
+dominates the old one and admits the new timestamp. Failure, spurious or
+not, applies the load view update at `failOrd` and stays bounded by the
+unchanged frontier. -/
+theorem sc_cas_preserves_sc_bounds (succOrd failOrd : AtomicOrdering)
+    (aid : AllocId) (off sz : Nat) (toTs : DenseTime)
+    (msg : AtomicMsgInterval) (newBytes : List AllocByte)
+    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
+    {front front' : AllocAddr → DenseTime} {g : MoView}
+    {th : ConcThreadState}
+    (hfr : ScFrontier front g th)
+    (hmo : ViewBounded front msg.relMoView)
+    (hs : ViewBounded front msg.sRel)
+    (hts : DenseTime.le msg.toTs (front (aid, off)) = true)
+    (hmono : ∀ k, DenseTime.le (front k) (front' k) = true)
+    (hnew : DenseTime.le toTs (front' (aid, off)) = true) :
+    ScFrontier front'
+      (commitAtomicRmwMsg succOrd aid off sz toTs msg newBytes mem ex pool
+        g th).2.2.2
+      (commitAtomicRmwMsg succOrd aid off sz toTs msg newBytes mem ex pool
+        g th).2.2.1 ∧
+    ScFrontier front
+      (applyLoadViewUpdate failOrd (aid, off) msg g th).2
+      (applyLoadViewUpdate failOrd (aid, off) msg g th).1 :=
+  ⟨sc_rmw_preserves_sc_bounds succOrd aid off sz toTs msg newBytes mem ex
+      pool hfr hmo hs hmono hnew,
+    sc_load_preserves_sc_bounds failOrd (aid, off) msg hfr hmo hs hts⟩
+
+/-! ## 11. Stores as Appended Messages -/
+
+/-- Whether a store at `ord` publishes the writer's current views. -/
+noncomputable def storeWritesRel (ord : AtomicOrdering) : Bool :=
+  AtomicOrdering.beq ord .release || AtomicOrdering.beq ord .seqCst
+
+/-- The message appended by `commitAtomicStoreMsg`, in terms of the
+writing thread `th` and the post-state thread `th'`. -/
+noncomputable def storeMsgOf (ord : AtomicOrdering)
+    (fromTs toTs : DenseTime) (newBytes : List AllocByte)
+    (th th' : ConcThreadState) : AtomicMsgInterval :=
+  { fromTs := fromTs, toTs := toTs, bytes := newBytes
+    relMoView := if storeWritesRel ord then th'.moCur else th.moRel
+    relHbClock :=
+      if storeWritesRel ord then th.hbClocks.hbCur
+      else th.hbClocks.hbFenceRel
+    sRel := if storeWritesRel ord then th'.sHbCur else th.sHbRel }
+
+/-- `commitAtomicStoreMsg` appends `storeMsgOf` through
+`appendAtomicMsg`, at every ordering. -/
+theorem commitAtomicStoreMsg_append (ord : AtomicOrdering) (aid : AllocId)
+    (off sz : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
+    (mem : MemoryState) (ex : AllocConcExtra) (pool : AtomicPoolEntry)
+    (g : MoView) (th : ConcThreadState) :
+    (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool
+        g th).1 =
+      (appendAtomicMsg aid off sz
+        (storeMsgOf ord fromTs toTs newBytes th
+          (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex
+            pool g th).2.2.1) mem ex pool).1 ∧
+    (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex pool
+        g th).2.1 =
+      (appendAtomicMsg aid off sz
+        (storeMsgOf ord fromTs toTs newBytes th
+          (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem ex
+            pool g th).2.2.1) mem ex pool).2 := by
+  cases ord <;> exact ⟨rfl, rfl⟩
+
+/-! ## 12. Multi-Step SC Runs of One Atomic Word -/
+
+/-- Raise the frontier of `addr` to `t`, leaving other words unchanged. -/
+noncomputable def bumpFront (front : AllocAddr → DenseTime)
+    (addr : AllocAddr) (t : DenseTime) (k : AllocAddr) : DenseTime :=
+  if allocAddrBeq k addr then t else front k
+
+private theorem nat_beq_self : ∀ n : Nat, Nat.beq n n = true
+  | 0 => rfl
+  | n + 1 => nat_beq_self n
+
+private theorem allocAddr_eq_of_beq {a b : AllocAddr}
+    (h : allocAddrBeq a b = true) : a = b := by
+  cases a with
+  | mk a1 a2 =>
+    cases b with
+    | mk b1 b2 =>
+      have h1 : a1 = b1 := Nat.eq_of_beq_eq_true (band_left h)
+      have h2 : a2 = b2 := Nat.eq_of_beq_eq_true (band_right h)
+      subst h1; subst h2; rfl
+
+theorem bumpFront_self (front : AllocAddr → DenseTime) (addr : AllocAddr)
+    (t : DenseTime) : bumpFront front addr t addr = t := by
+  have h : allocAddrBeq addr addr = true :=
+    band_intro (nat_beq_self addr.1) (nat_beq_self addr.2)
+  unfold bumpFront
+  rw [h]
+  rfl
+
+theorem bumpFront_mono {front : AllocAddr → DenseTime} {addr : AllocAddr}
+    {t : DenseTime} (ht : DenseTime.le (front addr) t = true)
+    (k : AllocAddr) :
+    DenseTime.le (front k) (bumpFront front addr t k) = true := by
+  unfold bumpFront
+  cases h : allocAddrBeq k addr with
+  | true =>
+    have hk : k = addr := allocAddr_eq_of_beq h
+    subst hk
+    exact ht
+  | false => exact dt_le_refl _
+
+private theorem listGet?_listSet {α : Type} (v : α) :
+    ∀ (xs : List α) (i j : Nat) (x : α),
+      listGet? (listSet xs i v) j = some x →
+      x = v ∨ listGet? xs j = some x
+  | [], _, _, _, h => nomatch h
+  | _ :: _, 0, 0, _, h => by
+    injection h with h
+    exact Or.inl h.symm
+  | _ :: _, 0, _ + 1, _, h => Or.inr h
+  | _ :: _, _ + 1, 0, _, h => Or.inr h
+  | _ :: ys, i + 1, j + 1, x, h => listGet?_listSet v ys i j x h
+
+/-- A thread that did not step stays bounded once the frontier grows and
+the new global `SeqCst` view is bounded. -/
+theorem scFrontier_other {front front' : AllocAddr → DenseTime}
+    (hmono : ∀ k, DenseTime.le (front k) (front' k) = true)
+    {g g' : MoView} {th : ConcThreadState} (h : ScFrontier front g th)
+    (hg : ViewBounded front' g') : ScFrontier front' g' th :=
+  ⟨viewBounded_mono hmono h.moCur, viewBounded_mono hmono h.moAcq,
+    viewBounded_mono hmono h.moRel, hg, viewBounded_mono hmono h.sHbCur,
+    viewBounded_mono hmono h.sHbAcq, viewBounded_mono hmono h.sHbRel⟩
+
+private theorem threads_frontier_update
+    {front front' : AllocAddr → DenseTime} {g g' : MoView}
+    {threads : List ConcThreadState} {i : Nat} {th' : ConcThreadState}
+    (hall : ∀ j th, listGet? threads j = some th → ScFrontier front g th)
+    (hmono : ∀ k, DenseTime.le (front k) (front' k) = true)
+    (hnew : ScFrontier front' g' th') :
+    ∀ j th, listGet? (listSet threads i th') j = some th →
+      ScFrontier front' g' th := by
+  intro j th h
+  cases listGet?_listSet th' threads i j th h with
+  | inl hh => rw [hh]; exact hnew
+  | inr hh => exact scFrontier_other hmono (hall j th hh) hnew.sGlobalSc
+
+/-- SC view of one atomic word: flat memory, the message pool of the word,
+the global `SeqCst` view, and the per-thread states. -/
+structure ScState where
+  mem : MemoryState
+  msgs : List AtomicMsgInterval
+  g : MoView
+  threads : List ConcThreadState
+
+/-- Invariant of SC runs of the word `[off .. off + sz)` of allocation
+`aid` under the frontier `front`: flat memory agrees with a top message
+(`ScPoolInvariant`), the frontier of the word is the pool frontier, every
+message publishes views bounded by the frontier, and every thread and the
+global `SeqCst` view satisfy the frontier bounds (`ScFrontier`). -/
+structure ScWordInv (aid : AllocId) (off sz : Nat)
+    (front : AllocAddr → DenseTime) (σ : ScState) : Prop where
+  flat : ∃ alloc, findAllocation aid σ.mem.allocations = some alloc ∧
+    off ≤ alloc.bytes.length ∧ ScPoolInvariant alloc off sz σ.msgs
+  frontEq : front (aid, off) = maxPoolToTs σ.msgs
+  msgViews : MsgViewsBounded front σ.msgs
+  threads : ∀ i th, listGet? σ.threads i = some th →
+    ScFrontier front σ.g th
+  global : ViewBounded front σ.g
+
+/-- One SC step of the word `[off .. off + sz)` of allocation `aid`:
+thread `i` reads the top message or appends a fresh top interval, with
+post-states given by the trusted view updates and commits. The source
+state is a parameter; the constructors are the successful outcomes
+characterized by `sc_load_enabled_at_top`, `sc_store_enabled_at_top`,
+`sc_rmw_enabled_at_top`, `sc_cas_enabled_at_top_succ`,
+`sc_cas_enabled_at_top_fail`, and `sc_fence_enabled`. -/
+inductive ScOpStep (aid : AllocId) (off sz : Nat) (σ : ScState) :
+    ScState → Prop where
+  | load (ord : AtomicOrdering) (i idx : Nat) (th : ConcThreadState)
+      (mTop : AtomicMsgInterval)
+      (hord : ord = .relaxed ∨ ord = .acquire ∨ ord = .seqCst)
+      (hth : listGet? σ.threads i = some th)
+      (hmsg : listGet? σ.msgs idx = some mTop)
+      (htop : mTop.toTs = maxPoolToTs σ.msgs) :
+      ScOpStep aid off sz σ
+        { σ with
+          g := (applyLoadViewUpdate ord (aid, off) mTop σ.g th).2
+          threads := listSet σ.threads i
+            (applyLoadViewUpdate ord (aid, off) mTop σ.g th).1 }
+  | store (ord : AtomicOrdering) (i : Nat) (th : ConcThreadState)
+      (fromTs toTs : DenseTime) (newBytes : List AllocByte)
+      (ex : AllocConcExtra) (pool : AtomicPoolEntry)
+      (hord : ord = .relaxed ∨ ord = .release ∨ ord = .seqCst)
+      (hth : listGet? σ.threads i = some th)
+      (hpool : pool.msgs = σ.msgs)
+      (hlen : newBytes.length = sz)
+      (hfrom : DenseTime.le (maxPoolToTs σ.msgs) fromTs = true)
+      (hlt : DenseTime.lt fromTs toTs = true) :
+      ScOpStep aid off sz σ
+        { mem := (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes
+            σ.mem ex pool σ.g th).1
+          msgs := σ.msgs ++ [storeMsgOf ord fromTs toTs newBytes th
+            (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes
+              σ.mem ex pool σ.g th).2.2.1]
+          g := (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes
+            σ.mem ex pool σ.g th).2.2.2
+          threads := listSet σ.threads i
+            (commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes
+              σ.mem ex pool σ.g th).2.2.1 }
+  | rmw (ord : AtomicOrdering) (i idx : Nat) (th : ConcThreadState)
+      (mTop : AtomicMsgInterval) (toTs : DenseTime)
+      (newBytes : List AllocByte) (ex : AllocConcExtra)
+      (pool : AtomicPoolEntry)
+      (hth : listGet? σ.threads i = some th)
+      (hpool : pool.msgs = σ.msgs)
+      (hmsg : listGet? σ.msgs idx = some mTop)
+      (htop : mTop.toTs = maxPoolToTs σ.msgs)
+      (hlen : newBytes.length = sz)
+      (hlt : DenseTime.lt mTop.toTs toTs = true) :
+      ScOpStep aid off sz σ
+        { mem := (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes
+            σ.mem ex pool σ.g th).1
+          msgs := σ.msgs ++ [rmwMsgOf ord toTs mTop newBytes th
+            (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes σ.mem
+              ex pool σ.g th).2.2.1]
+          g := (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes
+            σ.mem ex pool σ.g th).2.2.2
+          threads := listSet σ.threads i
+            (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes σ.mem
+              ex pool σ.g th).2.2.1 }
+  | casSucc (succOrd : AtomicOrdering) (i idx : Nat)
+      (th : ConcThreadState) (mTop : AtomicMsgInterval) (toTs : DenseTime)
+      (newBytes : List AllocByte) (ex : AllocConcExtra)
+      (poolW : AtomicPoolEntry)
+      (hth : listGet? σ.threads i = some th)
+      (hpool : poolW.msgs = σ.msgs)
+      (hmsg : listGet? σ.msgs idx = some mTop)
+      (htop : mTop.toTs = maxPoolToTs σ.msgs)
+      (hlen : newBytes.length = sz)
+      (hlt : DenseTime.lt mTop.toTs toTs = true) :
+      ScOpStep aid off sz σ
+        { mem := (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes
+            σ.mem ex poolW σ.g th).1
+          msgs := σ.msgs ++ [rmwMsgOf succOrd toTs mTop newBytes th
+            (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes
+              σ.mem ex poolW σ.g th).2.2.1]
+          g := (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes
+            σ.mem ex poolW σ.g th).2.2.2
+          threads := listSet σ.threads i
+            (commitAtomicRmwMsg succOrd aid off sz toTs mTop newBytes
+              σ.mem ex poolW σ.g th).2.2.1 }
+  | casFail (failOrd : AtomicOrdering) (i idx : Nat)
+      (th : ConcThreadState) (mTop : AtomicMsgInterval)
+      (hord : failOrd = .relaxed ∨ failOrd = .acquire ∨
+        failOrd = .seqCst)
+      (hth : listGet? σ.threads i = some th)
+      (hmsg : listGet? σ.msgs idx = some mTop)
+      (htop : mTop.toTs = maxPoolToTs σ.msgs) :
+      ScOpStep aid off sz σ
+        { σ with
+          g := (applyLoadViewUpdate failOrd (aid, off) mTop σ.g th).2
+          threads := listSet σ.threads i
+            (applyLoadViewUpdate failOrd (aid, off) mTop σ.g th).1 }
+  | fence (ord : AtomicOrdering) (i : Nat) (th th' : ConcThreadState)
+      (g' : MoView)
+      (hth : listGet? σ.threads i = some th)
+      (hstep : applyFenceOrc11 ord σ.g th = .ok (th', g')) :
+      ScOpStep aid off sz σ
+        { σ with g := g', threads := listSet σ.threads i th' }
+
+/-- Finite runs of `ScOpStep`. -/
+inductive ScRun (aid : AllocId) (off sz : Nat) : ScState → ScState → Prop
+    where
+  | refl (σ : ScState) : ScRun aid off sz σ σ
+  | step {σ₁ σ₂ σ₃ : ScState} (h : ScOpStep aid off sz σ₁ σ₂)
+      (rest : ScRun aid off sz σ₂ σ₃) : ScRun aid off sz σ₁ σ₃
+
+private theorem scWordInv_load {aid : AllocId} {off sz : Nat}
+    {front : AllocAddr → DenseTime} {σ : ScState} (ord : AtomicOrdering)
+    {i idx : Nat} {th : ConcThreadState} {mTop : AtomicMsgInterval}
+    (hinv : ScWordInv aid off sz front σ)
+    (hth : listGet? σ.threads i = some th)
+    (hmsg : listGet? σ.msgs idx = some mTop)
+    (htop : mTop.toTs = maxPoolToTs σ.msgs) :
+    ScWordInv aid off sz front
+      { σ with
+        g := (applyLoadViewUpdate ord (aid, off) mTop σ.g th).2
+        threads := listSet σ.threads i
+          (applyLoadViewUpdate ord (aid, off) mTop σ.g th).1 } := by
+  have hv := msgViewsBounded_get σ.msgs idx mTop hinv.msgViews hmsg
+  have hts : DenseTime.le mTop.toTs (front (aid, off)) = true := by
+    rw [htop, hinv.frontEq]; exact dt_le_refl _
+  have hfr' := sc_load_preserves_sc_bounds ord (aid, off) mTop
+    (hinv.threads i th hth) hv.1 hv.2 hts
+  exact ⟨hinv.flat, hinv.frontEq, hinv.msgViews,
+    threads_frontier_update hinv.threads (fun _ => dt_le_refl _) hfr',
+    hfr'.sGlobalSc⟩
+
+private theorem scWordInv_append {aid : AllocId} {off sz : Nat}
+    {front : AllocAddr → DenseTime} {σ : ScState} {i : Nat}
+    {th' : ConcThreadState} {g' : MoView} {mem' : MemoryState}
+    {ex : AllocConcExtra} {pool : AtomicPoolEntry}
+    {n : AtomicMsgInterval}
+    (hinv : ScWordInv aid off sz front σ)
+    (hpool : pool.msgs = σ.msgs)
+    (hmem : mem' = (appendAtomicMsg aid off sz n σ.mem ex pool).1)
+    (hlen : n.bytes.length = sz)
+    (hfrom : DenseTime.le (maxPoolToTs σ.msgs) n.fromTs = true)
+    (hlt : DenseTime.lt n.fromTs n.toTs = true)
+    (hfr' : ScFrontier (bumpFront front (aid, off) n.toTs) g' th')
+    (hviews :
+      ViewBounded (bumpFront front (aid, off) n.toTs) n.relMoView ∧
+        ViewBounded (bumpFront front (aid, off) n.toTs) n.sRel) :
+    ScWordInv aid off sz (bumpFront front (aid, off) n.toTs)
+      { mem := mem', msgs := σ.msgs ++ [n], g := g'
+        threads := listSet σ.threads i th' } := by
+  subst hmem
+  have htop : DenseTime.lt (maxPoolToTs σ.msgs) n.toTs = true :=
+    dt_le_lt_trans hfrom hlt
+  have hmax : maxPoolToTs (σ.msgs ++ [n]) = n.toTs :=
+    maxPoolToTs_append_top σ.msgs n htop
+  have hle : DenseTime.le (front (aid, off)) n.toTs = true := by
+    rw [hinv.frontEq]; exact dt_le_of_lt htop
+  have hmono : ∀ k, DenseTime.le (front k)
+      (bumpFront front (aid, off) n.toTs k) = true :=
+    bumpFront_mono hle
+  cases hinv.flat with
+  | intro alloc ha =>
+    have hpinv : ScPoolInvariant alloc off sz pool.msgs := by
+      rw [hpool]; exact ha.2.2
+    have hfrom' : DenseTime.le (maxPoolToTs pool.msgs) n.fromTs
+        = true := by
+      rw [hpool]; exact hfrom
+    cases sc_append_keeps_word_in_bounds (ex := ex) hpinv hfrom' hlt ha.1
+      hlen ha.2.1 with
+    | intro alloc' h' =>
+      have hp' : ScPoolInvariant alloc' off sz (σ.msgs ++ [n]) := by
+        rw [← hpool]; exact h'.2.2.2
+      exact ⟨⟨alloc', h'.1, h'.2.1, hp'⟩,
+        (bumpFront_self front (aid, off) n.toTs).trans hmax.symm,
+        msgViewsBounded_append n hviews σ.msgs
+          (msgViewsBounded_mono hmono σ.msgs hinv.msgViews),
+        threads_frontier_update hinv.threads hmono hfr',
+        hfr'.sGlobalSc⟩
+
+private theorem scWordInv_rmw {aid : AllocId} {off sz : Nat}
+    {front : AllocAddr → DenseTime} {σ : ScState} (ord : AtomicOrdering)
+    {i idx : Nat} {th : ConcThreadState} {mTop : AtomicMsgInterval}
+    {toTs : DenseTime} {newBytes : List AllocByte} (ex : AllocConcExtra)
+    {pool : AtomicPoolEntry}
+    (hinv : ScWordInv aid off sz front σ)
+    (hth : listGet? σ.threads i = some th)
+    (hpool : pool.msgs = σ.msgs)
+    (hmsg : listGet? σ.msgs idx = some mTop)
+    (htop : mTop.toTs = maxPoolToTs σ.msgs)
+    (hlen : newBytes.length = sz)
+    (hlt : DenseTime.lt mTop.toTs toTs = true) :
+    ScWordInv aid off sz (bumpFront front (aid, off) toTs)
+      { mem := (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes
+          σ.mem ex pool σ.g th).1
+        msgs := σ.msgs ++ [rmwMsgOf ord toTs mTop newBytes th
+          (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes σ.mem ex
+            pool σ.g th).2.2.1]
+        g := (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes σ.mem
+          ex pool σ.g th).2.2.2
+        threads := listSet σ.threads i
+          (commitAtomicRmwMsg ord aid off sz toTs mTop newBytes σ.mem ex
+            pool σ.g th).2.2.1 } := by
+  have hv := msgViewsBounded_get σ.msgs idx mTop hinv.msgViews hmsg
+  have hfrom : DenseTime.le (maxPoolToTs σ.msgs) mTop.toTs = true := by
+    rw [htop]; exact dt_le_refl _
+  have hle : DenseTime.le (front (aid, off)) toTs = true := by
+    rw [hinv.frontEq, ← htop]; exact dt_le_of_lt hlt
+  have hmono : ∀ k, DenseTime.le (front k)
+      (bumpFront front (aid, off) toTs k) = true :=
+    bumpFront_mono hle
+  have hnew : DenseTime.le toTs
+      (bumpFront front (aid, off) toTs (aid, off)) = true := by
+    rw [bumpFront_self]; exact dt_le_refl _
+  have hfr := hinv.threads i th hth
+  have hfr' := sc_rmw_preserves_sc_bounds ord aid off sz toTs mTop
+    newBytes σ.mem ex pool hfr hv.1 hv.2 hmono hnew
+  have h0 := scFrontier_mono hmono hfr
+  exact scWordInv_append hinv hpool
+    (commitAtomicRmwMsg_append ord aid off sz toTs mTop newBytes σ.mem ex
+      pool σ.g th).1 hlen hfrom hlt hfr'
+    ⟨viewBounded_join (viewBounded_mono hmono hv.1)
+        (viewBounded_ite hfr'.moCur h0.moRel),
+      viewBounded_join (viewBounded_mono hmono hv.2)
+        (viewBounded_ite hfr'.sHbCur h0.sHbRel)⟩
+
+/-- Every `ScOpStep` re-establishes `ScWordInv` under a frontier that
+dominates the old one. -/
+theorem sc_step_preserves_inv {aid : AllocId} {off sz : Nat}
+    {front : AllocAddr → DenseTime} {σ σ' : ScState}
+    (hinv : ScWordInv aid off sz front σ)
+    (hstep : ScOpStep aid off sz σ σ') :
+    ∃ front', (∀ k, DenseTime.le (front k) (front' k) = true) ∧
+      ScWordInv aid off sz front' σ' := by
+  cases hstep with
+  | load ord i idx th mTop _ hth hmsg htop =>
+    exact ⟨front, fun _ => dt_le_refl _,
+      scWordInv_load ord hinv hth hmsg htop⟩
+  | casFail failOrd i idx th mTop _ hth hmsg htop =>
+    exact ⟨front, fun _ => dt_le_refl _,
+      scWordInv_load failOrd hinv hth hmsg htop⟩
+  | rmw ord i idx th mTop toTs newBytes ex pool hth hpool hmsg htop hlen
+      hlt =>
+    have hle : DenseTime.le (front (aid, off)) toTs = true := by
+      rw [hinv.frontEq, ← htop]; exact dt_le_of_lt hlt
+    exact ⟨bumpFront front (aid, off) toTs, bumpFront_mono hle,
+      scWordInv_rmw ord ex hinv hth hpool hmsg htop hlen hlt⟩
+  | casSucc succOrd i idx th mTop toTs newBytes ex poolW hth hpool hmsg
+      htop hlen hlt =>
+    have hle : DenseTime.le (front (aid, off)) toTs = true := by
+      rw [hinv.frontEq, ← htop]; exact dt_le_of_lt hlt
+    exact ⟨bumpFront front (aid, off) toTs, bumpFront_mono hle,
+      scWordInv_rmw succOrd ex hinv hth hpool hmsg htop hlen hlt⟩
+  | store ord i th fromTs toTs newBytes ex pool _ hth hpool hlen hfrom
+      hlt =>
+    have hle : DenseTime.le (front (aid, off)) toTs = true := by
+      rw [hinv.frontEq]; exact dt_le_of_lt (dt_le_lt_trans hfrom hlt)
+    have hmono : ∀ k, DenseTime.le (front k)
+        (bumpFront front (aid, off) toTs k) = true :=
+      bumpFront_mono hle
+    have hnew : DenseTime.le toTs
+        (bumpFront front (aid, off) toTs (aid, off)) = true := by
+      rw [bumpFront_self]; exact dt_le_refl _
+    have hfr := hinv.threads i th hth
+    have hfr' := sc_store_preserves_sc_bounds ord aid off sz fromTs toTs
+      newBytes σ.mem ex pool hfr hmono hnew
+    have h0 := scFrontier_mono hmono hfr
+    exact ⟨bumpFront front (aid, off) toTs, hmono,
+      scWordInv_append hinv hpool
+        (commitAtomicStoreMsg_append ord aid off sz fromTs toTs newBytes
+          σ.mem ex pool σ.g th).1 hlen hfrom hlt hfr'
+        ⟨viewBounded_ite hfr'.moCur h0.moRel,
+          viewBounded_ite hfr'.sHbCur h0.sHbRel⟩⟩
+  | fence ord i th th' g' hth hstep =>
+    have hfr' := sc_fence_preserves_sc_bounds (hinv.threads i th hth)
+      hstep
+    exact ⟨front, fun _ => dt_le_refl _, hinv.flat, hinv.frontEq,
+      hinv.msgViews,
+      threads_frontier_update hinv.threads (fun _ => dt_le_refl _) hfr',
+      hfr'.sGlobalSc⟩
+
+/-- Multi-step SC run induction: `ScWordInv` (flat-memory agreement,
+`ScPoolInvariant`, and `ScFrontier` for every thread) is preserved along
+every finite `ScRun`, under a frontier that dominates the initial one. -/
+theorem sc_run_preserves_inv {aid : AllocId} {off sz : Nat}
+    {σ σ' : ScState} (hrun : ScRun aid off sz σ σ') :
+    ∀ front, ScWordInv aid off sz front σ →
+      ∃ front', (∀ k, DenseTime.le (front k) (front' k) = true) ∧
+        ScWordInv aid off sz front' σ' := by
+  induction hrun with
+  | refl σ => exact fun front h => ⟨front, fun _ => dt_le_refl _, h⟩
+  | step hstep _ ih =>
+    intro front hinv
+    cases sc_step_preserves_inv hinv hstep with
+    | intro f1 h1 =>
+      cases ih f1 h1.2 with
+      | intro f2 h2 =>
+        exact ⟨f2, fun k => dt_le_trans (h1.1 k) (h2.1 k), h2.2⟩
+
+/-- Flat-memory agreement along SC runs: after any finite `ScRun` from a
+state satisfying `ScWordInv`, some message at the pool frontier carries
+the flat-memory bytes of the word. -/
+theorem sc_run_top_carries_flat_bytes {aid : AllocId} {off sz : Nat}
+    {front : AllocAddr → DenseTime} {σ σ' : ScState}
+    (hinv : ScWordInv aid off sz front σ)
+    (hrun : ScRun aid off sz σ σ') :
+    ∃ alloc idx mTop,
+      findAllocation aid σ'.mem.allocations = some alloc ∧
+      listGet? σ'.msgs idx = some mTop ∧
+      mTop.toTs = maxPoolToTs σ'.msgs ∧
+      mTop.bytes = flatWord alloc off sz := by
+  cases sc_run_preserves_inv hrun front hinv with
+  | intro front' h =>
+    cases h.2.flat with
+    | intro alloc ha =>
+      cases ha.2.2.top with
+      | intro idx ht =>
+        cases ht with
+        | intro mTop hm =>
+          exact ⟨alloc, idx, mTop, ha.1, hm.1, hm.2.1, hm.2.2⟩
+
+/-- The message with which `ensureSeededPool` seeds a pool at high-water
+mark `hw`. -/
+noncomputable def seedMsg (alloc : Allocation) (off sz : Nat)
+    (hw : DenseTime) : AtomicMsgInterval :=
+  { fromTs := hw, toTs := DenseTime.stepRight hw
+    bytes := flatWord alloc off sz
+    relMoView := [], relHbClock := [], sRel := [] }
+
+/-- `ScWordInv` holds for a freshly seeded pool when no thread has
+observed any atomic word yet, so the invariant is satisfiable. -/
+theorem scWordInv_seed {aid : AllocId} {off sz : Nat} {mem : MemoryState}
+    {alloc : Allocation} (hw : DenseTime)
+    {threads : List ConcThreadState}
+    (hfind : findAllocation aid mem.allocations = some alloc)
+    (hoff : off ≤ alloc.bytes.length)
+    (hths : ∀ i th, listGet? threads i = some th →
+      ScFrontier (fun _ => DenseTime.bot) [] th) :
+    ScWordInv aid off sz
+      (bumpFront (fun _ => DenseTime.bot) (aid, off)
+        (DenseTime.stepRight hw))
+      { mem := mem, msgs := [seedMsg alloc off sz hw], g := []
+        threads := threads } := by
+  have hmax : maxPoolToTs [seedMsg alloc off sz hw] =
+      DenseTime.stepRight hw :=
+    dt_max_bot_right _
+  have hb : MsgsBoundedBy (maxPoolToTs [seedMsg alloc off sz hw])
+      [seedMsg alloc off sz hw] := by
+    rw [hmax]
+    exact ⟨⟨dt_lt_stepRight hw, dt_le_refl _⟩, True.intro⟩
+  exact ⟨⟨alloc, hfind, hoff, hb, 0, seedMsg alloc off sz hw, rfl,
+      hmax.symm, rfl⟩,
+    (bumpFront_self _ _ _).trans hmax.symm,
+    ⟨⟨True.intro, True.intro⟩, True.intro⟩,
+    fun j th h =>
+      scFrontier_other (fun _ => dt_bot_le _) (hths j th h) True.intro,
+    True.intro⟩
+
+/-! ## 13. Non-Atomic Data Races against the Vendored Detector -/
+
+open Miri.Concurrency
+  (VClock VTimestamp VectorIdx NaReadType NaWriteType)
+
+private theorem hbLeAux_get :
+    ∀ (a b : HbClock) (i : Nat), hbLeAux a b = true →
+      hbGet a i ≤ hbGet b i
+  | [], _, _, _ => Nat.zero_le _
+  | _ :: _, [], 0, h =>
+    Nat.le_of_eq (Nat.eq_of_beq_eq_true (band_left h))
+  | _ :: xs, [], i + 1, h => hbLeAux_get xs [] i (band_right h)
+  | _ :: _, _ :: _, 0, h => Nat.le_of_ble_eq_true (band_left h)
+  | _ :: xs, _ :: ys, i + 1, h => hbLeAux_get xs ys i (band_right h)
+
+/-- Pointwise reading of the clock embedding: every entry of the trusted
+clock is at or below the decoded Miri time of the same thread. -/
+theorem hbLeMiriVClock_get {hb : HbClock} {vc : VClock}
+    (h : HbLeMiriVClock hb vc) (i : Nat) :
+    hbGet hb i ≤ hbGet (miriClockTimes vc) i :=
+  hbLeAux_get hb (miriClockTimes vc) i h
+
+private theorem allLE_of_times_le
+    (f : List VTimestamp → List VTimestamp → Bool)
+    (h1 : ∀ r, f [] r = true) (h2 : ∀ l ls, f (l :: ls) [] = true)
+    (h3 : ∀ l ls r rs, f (l :: ls) (r :: rs) =
+      (decide (l.time ≤ r.time) && f ls rs)) :
+    ∀ ls rs : List VTimestamp,
+      hbLeAux (ls.map (fun t => t.time)) (rs.map (fun t => t.time))
+        = true → f ls rs = true
+  | [], rs, _ => h1 rs
+  | l :: ls, [], _ => h2 l ls
+  | l :: ls, r :: rs, h => by
+    rw [h3]
+    exact band_intro
+      (decide_eq_true (Nat.le_of_ble_eq_true (band_left h)))
+      (allLE_of_times_le f h1 h2 h3 ls rs (band_right h))
+
+private theorem lt_length_of_hbLeAux_snoc :
+    ∀ (e : List Nat) (x : Nat) (ys : List Nat), x ≠ 0 →
+      hbLeAux (e ++ [x]) ys = true → e.length < ys.length
+  | [], _, [], hx, h =>
+    absurd (Nat.eq_of_beq_eq_true (band_left h)) hx
+  | [], _, _ :: _, _, _ => Nat.succ_le_succ (Nat.zero_le _)
+  | _ :: e, x, [], hx, h =>
+    absurd (lt_length_of_hbLeAux_snoc e x [] hx (band_right h))
+      (Nat.not_succ_le_zero _)
+  | _ :: e, x, _ :: ys, hx, h =>
+    Nat.succ_le_succ (lt_length_of_hbLeAux_snoc e x ys hx (band_right h))
+
+private theorem miriVClock_length_le {l r : VClock}
+    (h : hbLe (miriClockTimes l) (miriClockTimes r) = true) :
+    l.length ≤ r.length := by
+  cases l with
+  | zero => exact Nat.zero_le _
+  | nonzero earlier last hne =>
+    have e : List.map (fun t : VTimestamp => t.time) (earlier ++ [last]) =
+        List.map (fun t : VTimestamp => t.time) earlier ++ [last.time] :=
+      List.map_append
+    have h' : hbLeAux
+        (List.map (fun t : VTimestamp => t.time) (earlier ++ [last]))
+        (List.map (fun t : VTimestamp => t.time) r.asList) = true := h
+    rw [e] at h'
+    have hlt := lt_length_of_hbLeAux_snoc _ _ _ hne h'
+    rw [List.length_map, List.length_map] at hlt
+    have hlen : (earlier ++ [last]).length ≤ r.asList.length := by
+      rw [List.length_append]
+      exact hlt
+    exact hlen
+
+/-- The vendored `VClock.le` holds whenever the decoded times are ordered
+by the trusted `hbLe`. The canonical trailing-nonzero shape of `VClock`
+supplies the length comparison. -/
+theorem miriVClock_le_of_times_le {l r : VClock}
+    (h : hbLe (miriClockTimes l) (miriClockTimes r) = true) :
+    l.le r = true := by
+  unfold Miri.Concurrency.VClock.le
+  apply band_intro
+  · exact decide_eq_true (miriVClock_length_le h)
+  · apply allLE_of_times_le
+    · intro _; rfl
+    · intro _ _; rfl
+    · intro _ _ _ _; rfl
+    · exact h
+
+/-- Read-back hypothesis for the vendored `VClock.index`: the decoded time
+at `i` is the `i`-th entry of the decoded time list. It is a hypothesis
+of the race theorems below, not a proved fact: `VClock.index` is defined
+through a lookup that is private to `Miri.Concurrency.VectorClock` and
+uses well-founded recursion, and that module exports no lemma about it. -/
+def MiriIndexDecodes (vc : VClock) (i : VectorIdx) : Prop :=
+  (vc.index i).time = hbGet (miriClockTimes vc) i.toNat
+
+/-- The vendored Miri cell `m` records no more than the trusted cell
+`cell`: the same last non-atomic writer at an epoch that is not later,
+and read and atomic clocks pointwise at or below the trusted ones. Both
+detectors stamp a cell with the accessing thread's own clock entry, so
+the relation holds with equality when the two sides agree on each
+thread's own entry. That agreement is not established here. -/
+structure MiriCellBelow (m : Miri.Concurrency.MemoryCellClocks)
+    (cell : MemoryCellClocks) : Prop where
+  writeIdx : m.write.1.toNat = cell.naWrite.1
+  writeTime : m.write.2.time ≤ cell.naWrite.2
+  read : hbLe (miriClockTimes m.read) cell.naRead = true
+  atomic : ∀ ma, m.atomicOps = some ma → ∃ ao, cell.atomicOps = some ao ∧
+    hbLe (miriClockTimes ma.writeVector) ao.writeVec = true ∧
+    hbLe (miriClockTimes ma.readVector) ao.readVec = true
+
+/-- The per-byte race guard of `applyNaReadRange`. -/
+structure NaReadGuard (cell : MemoryCellClocks) (hbCur : HbClock) :
+    Prop where
+  naWrite : hbPairLe cell.naWrite hbCur = true
+  atomicWrite : ∀ ao, cell.atomicOps = some ao →
+    hbLe ao.writeVec hbCur = true
+
+/-- The per-byte race guard of `applyNaWriteRange`. -/
+structure NaWriteGuard (cell : MemoryCellClocks) (hbCur : HbClock) :
+    Prop where
+  naWrite : hbPairLe cell.naWrite hbCur = true
+  naRead : hbLe cell.naRead hbCur = true
+  atomicWrite : ∀ ao, cell.atomicOps = some ao →
+    hbLe ao.writeVec hbCur = true
+  atomicRead : ∀ ao, cell.atomicOps = some ao →
+    hbLe ao.readVec hbCur = true
+
+private theorem natLoop_succ_ok {α : Type}
+    {f : Nat → α → Except FaultKind α} {off n : Nat} {st st' : α}
+    (h : natLoop f off (n + 1) st = .ok st') :
+    ∃ st1, f off st = .ok st1 := by
+  cases hf : f off st with
+  | ok st1 => exact ⟨st1, rfl⟩
+  | error k =>
+    unfold Trusted.Concurrency.natLoop at h
+    rw [hf] at h
+    exact nomatch h
+
+private theorem guard2_of_ite {α : Type} {a b : Bool} {x y : α}
+    (h : (if (!a || !b) = true then
+        (Except.error FaultKind.undefined : Except FaultKind α)
+      else Except.ok x) = Except.ok y) :
+    a = true ∧ b = true := by
+  cases a with
+  | false => exact nomatch h
+  | true =>
+    cases b with
+    | false => exact nomatch h
+    | true => exact ⟨rfl, rfl⟩
+
+private theorem guard3_of_ite {α : Type} {a b c : Bool} {x y : α}
+    (h : (if (!a || !b || !c) = true then
+        (Except.error FaultKind.undefined : Except FaultKind α)
+      else Except.ok x) = Except.ok y) :
+    a = true ∧ b = true ∧ c = true := by
+  cases a with
+  | false => exact nomatch h
+  | true =>
+    cases b with
+    | false => exact nomatch h
+    | true =>
+      cases c with
+      | false => exact nomatch h
+      | true => exact ⟨rfl, rfl, rfl⟩
+
+/-- A successful `applyNaReadRange` over a nonempty range passed the race
+guard at the first byte of the range. -/
+theorem naReadGuard_of_ok {tid : ThreadId} {hbCur : HbClock}
+    {off n : Nat} {extra extra' : AllocConcExtra}
+    (h : applyNaReadRange tid hbCur off (n + 1) extra = .ok extra') :
+    NaReadGuard (getCellClock extra off) hbCur := by
+  unfold Trusted.Concurrency.applyNaReadRange at h
+  cases natLoop_succ_ok h with
+  | intro st1 hf =>
+    have hg := guard2_of_ite hf
+    refine ⟨hg.1, ?_⟩
+    intro ao hao
+    have hc := hg.2
+    rw [hao] at hc
+    exact hc
+
+/-- A successful `applyNaWriteRange` over a nonempty range passed the
+race guard at the first byte of the range. -/
+theorem naWriteGuard_of_ok {tid : ThreadId} {hbCur : HbClock}
+    {off n : Nat} {extra extra' : AllocConcExtra}
+    (h : applyNaWriteRange tid hbCur off (n + 1) extra = .ok extra') :
+    NaWriteGuard (getCellClock extra off) hbCur := by
+  unfold Trusted.Concurrency.applyNaWriteRange at h
+  split at h
+  next => exact nomatch h
+  next _ hl =>
+    cases natLoop_succ_ok hl with
+    | intro st1 hf =>
+      have hg := guard3_of_ite hf
+      refine ⟨hg.1, hg.2.1, ?_, ?_⟩
+      · intro ao hao
+        have hc := hg.2.2
+        rw [hao] at hc
+        exact band_left hc
+      · intro ao hao
+        have hc := hg.2.2
+        rw [hao] at hc
+        exact band_right hc
+
+private theorem miri_writeWasBefore
+    {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
+    {vc : VClock} {hbCur : HbClock}
+    (hrel : MiriCellBelow m cell) (hclk : HbLeMiriVClock hbCur vc)
+    (hidx : MiriIndexDecodes vc m.write.1)
+    (hw : hbPairLe cell.naWrite hbCur = true) :
+    m.writeWasBefore vc = true := by
+  unfold Miri.Concurrency.MemoryCellClocks.writeWasBefore
+  apply decide_eq_true
+  have hi : (vc.index m.write.1).time =
+      hbGet (miriClockTimes vc) m.write.1.toNat := hidx
+  rw [hi, hrel.writeIdx]
+  exact Nat.le_trans hrel.writeTime
+    (Nat.le_trans (Nat.le_of_ble_eq_true hw)
+      (hbLeMiriVClock_get hclk cell.naWrite.1))
+
+private theorem miriVClock_le_of_below {a : VClock} {b hbCur : HbClock}
+    {vc : VClock} (hab : hbLe (miriClockTimes a) b = true)
+    (hb : hbLe b hbCur = true) (hclk : HbLeMiriVClock hbCur vc) :
+    a.le vc = true :=
+  miriVClock_le_of_times_le
+    (hbLeAux_trans _ _ _ hab (hbLeAux_trans _ _ _ hb hclk))
+
+/-- Non-atomic read, check level: if the trusted read guard passes and
+the trusted thread clock embeds into the Miri clock `tagged` that the
+vendored detector compares against, both race checks of
+`nonAtomicReadDetect` pass. -/
+theorem miri_na_read_checks_of_anneal_guard
+    {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
+    {tagged : VClock} {hbCur : HbClock}
+    (hrel : MiriCellBelow m cell) (hclk : HbLeMiriVClock hbCur tagged)
+    (hidx : MiriIndexDecodes tagged m.write.1)
+    (hguard : NaReadGuard cell hbCur) :
+    m.writeWasBefore tagged = true ∧
+    m.atomicOps.all (fun atomic => atomic.writeVector.le tagged)
+      = true := by
+  refine ⟨miri_writeWasBefore hrel hclk hidx hguard.naWrite, ?_⟩
+  cases hm : m.atomicOps with
+  | none => rfl
+  | some ma =>
+    cases hrel.atomic ma hm with
+    | intro ao hao =>
+      exact miriVClock_le_of_below hao.2.1 (hguard.atomicWrite ao hao.1)
+        hclk
+
+/-- Non-atomic write, transition level: if the trusted write guard passes
+and the trusted thread clock embeds into the Miri thread clock, the
+vendored `nonAtomicWriteDetect` reports no race. -/
+theorem miri_na_write_ok_of_anneal_guard
+    {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
+    {thread : Miri.Concurrency.ThreadClockSet} {hbCur : HbClock}
+    (index : VectorIdx) (writeType : NaWriteType)
+    (hrel : MiriCellBelow m cell)
+    (hclk : HbLeMiriVClock hbCur thread.clock)
+    (hidx : MiriIndexDecodes thread.clock m.write.1)
+    (hguard : NaWriteGuard cell hbCur) :
+    (m.nonAtomicWriteDetect thread index writeType).result = .ok := by
+  have h1 : m.writeWasBefore thread.clock = true :=
+    miri_writeWasBefore hrel hclk hidx hguard.naWrite
+  have h2 : m.read.le thread.clock = true :=
+    miriVClock_le_of_below hrel.read hguard.naRead hclk
+  have h3 : m.atomicOps.all (fun atomic =>
+      atomic.writeVector.le thread.clock &&
+        atomic.readVector.le thread.clock) = true := by
+    cases hm : m.atomicOps with
+    | none => rfl
+    | some ma =>
+      cases hrel.atomic ma hm with
+      | intro ao hao =>
+        exact band_intro
+          (miriVClock_le_of_below hao.2.1 (hguard.atomicWrite ao hao.1)
+            hclk)
+          (miriVClock_le_of_below hao.2.2 (hguard.atomicRead ao hao.1)
+            hclk)
+  unfold Miri.Concurrency.MemoryCellClocks.nonAtomicWriteDetect
+  simp only [h1, h2, h3]
+  rfl
+
+/-- Non-atomic read, transition level: if the trusted read guard passes
+and the trusted thread clock embeds into the read-tagged Miri clock, the
+vendored `nonAtomicReadDetect` does not report a race. -/
+theorem miri_na_read_no_race_of_anneal_guard
+    {m : Miri.Concurrency.MemoryCellClocks} {cell : MemoryCellClocks}
+    {thread : Miri.Concurrency.ThreadClockSet} {tagged : VClock}
+    {hbCur : HbClock} (index : VectorIdx) (readType : NaReadType)
+    (htag : thread.clock.applyReadType index readType = .ok tagged)
+    (hrel : MiriCellBelow m cell) (hclk : HbLeMiriVClock hbCur tagged)
+    (hidx : MiriIndexDecodes tagged m.write.1)
+    (hguard : NaReadGuard cell hbCur) :
+    (m.nonAtomicReadDetect thread index readType).result ≠ .race := by
+  have hchk := miri_na_read_checks_of_anneal_guard hrel hclk hidx hguard
+  have h1 := hchk.1
+  have h3 := hchk.2
+  unfold Miri.Concurrency.MemoryCellClocks.nonAtomicReadDetect
+  cases hs : m.read.setAtIndex tagged index with
+  | error e =>
+    simp only [htag, h1, h3, hs]
+    exact fun hc => nomatch hc
+  | ok rc =>
+    simp only [htag, h1, h3, hs]
+    exact fun hc => nomatch hc
+
+/-- `Race_MiriSC ⇒ Race_AnnealConc` for non-atomic writes: if the vendored
+detector reports a race on a byte whose Miri cell is below the trusted
+cell, and the trusted thread clock embeds into the Miri thread clock, then
+the trusted `applyNaWriteRange` starting at that byte does not succeed. -/
+theorem race_miriSc_implies_race_annealConc_write {tid : ThreadId}
+    {hbCur : HbClock} {off n : Nat} {extra : AllocConcExtra}
+    {m : Miri.Concurrency.MemoryCellClocks}
+    {thread : Miri.Concurrency.ThreadClockSet}
+    (index : VectorIdx) (writeType : NaWriteType)
+    (hrel : MiriCellBelow m (getCellClock extra off))
+    (hclk : HbLeMiriVClock hbCur thread.clock)
+    (hidx : MiriIndexDecodes thread.clock m.write.1)
+    (hrace : (m.nonAtomicWriteDetect thread index writeType).result
+      = .race) :
+    ∀ extra', applyNaWriteRange tid hbCur off (n + 1) extra ≠
+      .ok extra' := by
+  intro extra' hok
+  have hres := miri_na_write_ok_of_anneal_guard index writeType hrel hclk
+    hidx (naWriteGuard_of_ok hok)
+  rw [hres] at hrace
+  exact nomatch hrace
+
+/-- `Race_MiriSC ⇒ Race_AnnealConc` for non-atomic reads: if the vendored
+detector reports a race on a byte whose Miri cell is below the trusted
+cell, and the trusted thread clock embeds into the read-tagged Miri clock,
+then the trusted `applyNaReadRange` starting at that byte does not
+succeed. -/
+theorem race_miriSc_implies_race_annealConc_read {tid : ThreadId}
+    {hbCur : HbClock} {off n : Nat} {extra : AllocConcExtra}
+    {m : Miri.Concurrency.MemoryCellClocks}
+    {thread : Miri.Concurrency.ThreadClockSet} {tagged : VClock}
+    (index : VectorIdx) (readType : NaReadType)
+    (htag : thread.clock.applyReadType index readType = .ok tagged)
+    (hrel : MiriCellBelow m (getCellClock extra off))
+    (hclk : HbLeMiriVClock hbCur tagged)
+    (hidx : MiriIndexDecodes tagged m.write.1)
+    (hrace : (m.nonAtomicReadDetect thread index readType).result
+      = .race) :
+    ∀ extra', applyNaReadRange tid hbCur off (n + 1) extra ≠
+      .ok extra' := by
+  intro extra' hok
+  exact miri_na_read_no_race_of_anneal_guard index readType htag hrel hclk
+    hidx (naReadGuard_of_ok hok) hrace
 
 end Anneal.MirCorrespondence.ConcMiriScSim
