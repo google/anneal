@@ -1,0 +1,34 @@
+{
+  "topics": [
+    "rustc",
+    "rustc/linking",
+    "cargo/build-scripts",
+    "systems/elf",
+    "systems/glibc",
+    "security/isolation"
+  ],
+  "subjects": [
+    {
+      "name": "rustc (1.102.0-nightly)",
+      "identity": {
+        "version": "1.102.0-nightly (3ef0c22cd 2026-11-11)",
+        "sha256": "b7035409007bf7a45b30f2c791068df7745af3b0347665251c422507bed9a280"
+      }
+    },
+    {
+      "name": "gcc (Debian 15.2.0-17)",
+      "identity": {
+        "version": "15.2.0",
+        "sha256": "c73d97d63029566dbfbb91b719649459297b2b9600c149c910ceb73e8551e341"
+      }
+    },
+    {
+      "name": "GNU Binutils ld",
+      "identity": {
+        "version": "2.47",
+        "sha256": "180e84c579d65c8481da525e411ef6cc238bdb0388c85d7e693bc46f1e5348bc"
+      }
+    }
+  ],
+  "observed_at": "2026-12-11"
+}
