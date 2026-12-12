@@ -247,3 +247,98 @@ pub(super) fn check_provenance_and_manifest(
     fs::remove_file(&extra_trusted).unwrap();
     verify_bundled_resources(root).unwrap();
 }
+
+// Covers packaged destinations, `embedded_theory_bundle`, and remaining edges.
+#[test]
+fn verifies_packaged_destinations_embedded_theory_and_provenance_edges() {
+    use anneal_audit::bundle::*;
+    use serde_json::{Value, json};
+
+    let checkout = repo_root();
+    let (man_sha, man) = load_theory_bundle_manifest(&checkout).unwrap();
+    let embedded = embedded_theory_bundle().unwrap();
+    assert_eq!((embedded.schema_version, embedded.manifest_sha256), (1, man_sha));
+    assert_eq!(embedded.modules.len(), man.modules.len());
+    for (e, m) in embedded.modules.iter().zip(&man.modules) {
+        assert_eq!((&e.path, &e.sha256), (&m.path, &m.sha256));
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    let manifest = copy_canonical_bundle_tree(&checkout, &root);
+    let pkg_root = tmp.path().join("pkg-repo");
+    fs::create_dir_all(pkg_root.join("trusted/cargo-anneal")).unwrap();
+    let (th_dst, th_perms) = prepare_packaged_theory_destination(&pkg_root).unwrap();
+    fs::remove_dir(pkg_root.join("trusted/cargo-anneal/packaged")).unwrap();
+    let (rs_dst, rs_perms) = prepare_packaged_bundle_destination(&pkg_root).unwrap();
+    assert!(th_perms.is_none() && rs_perms.is_none());
+    fs::write(&th_dst, b"{}").unwrap();
+    fs::write(&rs_dst, b"{}").unwrap();
+    assert!(prepare_packaged_theory_destination(&pkg_root).unwrap().1.is_some());
+    assert!(prepare_packaged_bundle_destination(&pkg_root).unwrap().1.is_some());
+    for dst in [&th_dst, &rs_dst] {
+        fs::remove_file(dst).unwrap();
+        fs::create_dir(dst).unwrap();
+    }
+    let check_err = |res: Result<(PathBuf, Option<fs::Permissions>), BundleError>, needle: &str| {
+        assert!(res.unwrap_err().to_string().contains(needle), "expected {needle:?}");
+    };
+    let (dst_err, par_err) = ("bundle destination must be", "bundle parent must be");
+    check_err(prepare_packaged_theory_destination(&pkg_root), dst_err);
+    check_err(prepare_packaged_bundle_destination(&pkg_root), dst_err);
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&rs_dst).unwrap();
+        symlink(root.join(THEORY_BUNDLE_MANIFEST), &rs_dst).unwrap();
+        check_err(prepare_packaged_bundle_destination(&pkg_root), dst_err);
+        fs::remove_dir_all(pkg_root.join("trusted/cargo-anneal/packaged")).unwrap();
+        symlink(tmp.path(), pkg_root.join("trusted/cargo-anneal/packaged")).unwrap();
+        check_err(prepare_packaged_bundle_destination(&pkg_root), par_err);
+        fs::remove_dir_all(pkg_root.join("trusted/cargo-anneal")).unwrap();
+        symlink(tmp.path(), pkg_root.join("trusted/cargo-anneal")).unwrap();
+        check_err(prepare_packaged_theory_destination(&pkg_root), par_err);
+        check_err(prepare_packaged_bundle_destination(&pkg_root), par_err);
+        assert!(!tmp.path().join("packaged").exists());
+    }
+    fs::write(root.join("correspondence/README.md"), b"doc\n").unwrap();
+    verify_bundled_resources(&root).unwrap();
+    #[cfg(unix)]
+    {
+        let sock = root.join("correspondence/sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let err = verify_bundled_resources(&root).unwrap_err();
+        assert!(err.code == 1 && err.message.contains("non-regular file"), "{err}");
+        fs::remove_file(&sock).unwrap();
+    }
+    let mr_path = root.join(MINIRUST_UPSTREAM_PIN_PATH);
+    let orig_mr: Value = serde_json::from_slice(&fs::read(&mr_path).unwrap()).unwrap();
+    let rec = "invalid files provenance record";
+    type Mut = fn(&mut Value);
+    let cases: &[(&str, Mut)] = &[
+        ("empty provenance metadata", |v| v["upstream_repo"] = json!("")),
+        ("empty provenance metadata", |v| v["commit"] = json!("")),
+        ("invalid SHA-256 metadata", |v| v["tarball_sha256"] = json!("bad")),
+        ("invalid SHA-256 metadata", |v| v["manifest_sha256"] = json!("bad")),
+        ("invalid file_count", |v| (v["file_count"], v["files"]) = (json!(0), json!({}))),
+        ("invalid file_count", |v| v["file_count"] = json!(999)),
+        (rec, |v| (v["file_count"], v["files"]) = (json!(1), json!({"": "0".repeat(64)}))),
+        (rec, |v| (v["file_count"], v["files"]) = (json!(1), json!({"a.rs": "bad"}))),
+    ];
+    for (needle, mutate) in cases {
+        let mut pin = orig_mr.clone();
+        mutate(&mut pin);
+        fs::write(&mr_path, serde_json::to_vec(&pin).unwrap()).unwrap();
+        let err = verify_bundled_resources(&root).unwrap_err();
+        assert!(err.code == 1 && err.message.contains(needle), "expected {needle:?}: {err}");
+    }
+    for (path, sha, needle) in [
+        ("theory/Other/MirWp.lean", &manifest.modules[0].sha256, "must name a module"),
+        (&manifest.modules[0].path, &"0".repeat(63), "lowercase SHA-256"),
+    ] {
+        let mut m = manifest.clone();
+        (m.modules[0].path, m.modules[0].sha256) = (path.to_owned(), sha.to_owned());
+        fs::write(root.join(THEORY_BUNDLE_MANIFEST), serde_json::to_vec(&m).unwrap()).unwrap();
+        let err = load_theory_bundle_manifest(&root).unwrap_err();
+        assert!(err.to_string().contains(needle), "expected {needle:?}: {err}");
+    }
+}
