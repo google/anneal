@@ -284,3 +284,6 @@ fn markdown_escaping_unknown_fields_policies_and_json_depth_limit() {
     let dp = format!("{}1{}", "{\"a\":".repeat(66), "}".repeat(66));
     chk2(&["-"], Some(dp.as_bytes()), "JSON nesting depth exceeds 64");
 }
+
+#[path = "cli_errors_and_rendering/render_sections_and_formats.rs"]
+mod render_sections_and_formats;
