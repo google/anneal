@@ -70285,6 +70285,44 @@
         "verification/tcb"
       ]
     },
+    "lean4-v435-olean-replay-quot-mismatch-and-collect-axioms-audit": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "host": "x86_64-unknown-linux-gnu",
+            "repository": "leanprover/lean4",
+            "revision": "eb6cafb7290e8bd5f2937522d8d804f58f02bafc",
+            "version": "v4.35.0"
+          },
+          "name": "Lean 4 v4.35.0 kernel, Replay.lean, CollectAxioms.lean, leanchecker, and leanchecker-paranoid"
+        },
+        {
+          "identity": {
+            "artifact": "con-ron",
+            "sha256": "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec",
+            "toolchain_version": "leanprover/lean4:v4.35.0"
+          },
+          "name": "con-ron external Lean 4 checker (bundled in Lean v4.35.0)"
+        },
+        {
+          "identity": {
+            "artifact": "nanoda_bin",
+            "sha256": "cbf13950fc4a48f635a0beceeb5ed32dd82568b870cfd081b6391c1f2cf02ba5",
+            "version": "0.4.19"
+          },
+          "name": "nanoda_bin 0.4.19 external Lean 4 checker (bundled in Lean v4.35.0)"
+        }
+      ],
+      "topics": [
+        "lean/kernel",
+        "lean/olean",
+        "lean/export-format",
+        "verification/external-checkers",
+        "verification/soundness",
+        "security/tcb-bypass"
+      ]
+    },
     "lean4-v435-real-spec-ast-census-anti-vacuity-and-base-kernel-prims": {
       "observed_at": "2026-12-11",
       "subjects": [
@@ -106992,6 +107030,28 @@
         "anneal/spec-binding",
         "zerocopy/verification",
         "security/build-integrity"
+      ]
+    },
+    "rustc-1102-cross-crate-lto-flag-drift-and-embed-bitcode-isolation": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "host": "x86_64-unknown-linux-gnu",
+            "llvm_version": "23.1.5",
+            "release": "rustc 1.102.0-nightly (3ef0c22cd 2026-11-11)",
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1"
+          },
+          "name": "rustc 1.102.0-nightly toolchain (LLVM 23.1.5)"
+        }
+      ],
+      "topics": [
+        "rustc/lto",
+        "rustc/codegen",
+        "rustc/multicrate",
+        "verification/compositional-certificates",
+        "security/tcb-bypass"
       ]
     },
     "rustc-1102-exhaustive-non-mir-pre-main-and-link-time-hook-census": {

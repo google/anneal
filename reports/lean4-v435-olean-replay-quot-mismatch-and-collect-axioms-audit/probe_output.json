@@ -1,0 +1,74 @@
+{
+  "lean_version": "Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)",
+  "replay_and_collect_axioms_probe": {
+    "rc": 0,
+    "stdout": "REPLAY_ACCEPTED_FORGED_QUOT (kernel_stored_type_is_False=false)\nREPLAY_ACCEPTED_MISMATCH: hasSecret=true hasBenign=false\nNC_REJECTED_BAD_THM: while replaying declaration 'BadThm':\n(kernel) declaration type mismatch, 'BadThm' has type\n  True\nbut it is expected to have type\n  False\n'usesHiddenOpaque' depends on axioms: [sneakyAx]",
+    "stderr": ""
+  },
+  "leanchecker_fresh_ModForgedQuot": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_inc_ModForgedQuot": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_paranoid_fresh_ModForgedQuot": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_paranoid_inc_ModForgedQuot": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_fresh_ModForgedName": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_inc_ModForgedName": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_paranoid_fresh_ModForgedName": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "leanchecker_paranoid_inc_ModForgedName": {
+    "rc": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "mod_export": {
+    "compile_rc": 0,
+    "export_rc": 0,
+    "lines": 22,
+    "stderr": ""
+  },
+  "leanchecker_from_export_ax": {
+    "rc": 0,
+    "stdout": "Lean default kernel accepts the solution",
+    "stderr": ""
+  },
+  "leanchecker_paranoid_from_export_ax": {
+    "rc": 0,
+    "stdout": "Lean default kernel accepts the solution",
+    "stderr": ""
+  },
+  "con_ron_verified_ax": {
+    "rc": 2,
+    "stdout": "",
+    "stderr": "con-ron: declined: non-standard axiom [at axiom customAx, fold position 11] (--verified) t=0.036s"
+  },
+  "nanoda_bin_ax": {
+    "rc": 1,
+    "stdout": "",
+    "stderr": "Error: export file declares unpermitted axiom \"customAx\"\n\nrun with `-h` or `--help` for help"
+  }
+}
