@@ -174,3 +174,87 @@ fn verifies_upstream_pin_and_rejects_tampering() {
 mod source_lock;
 #[path = "pass2_miri_pin/vendor_namespaces.rs"]
 mod vendor_namespaces;
+
+// Proves `expected_source_digests`, `ensure_miri_cache_outside_checkout` edges,
+// `verify_upstream_pin` socket/perm guards, and uncovered `source-lock` edges.
+#[test]
+fn verifies_digests_cache_containment_and_remaining_pin_edges() {
+    use anneal_audit::*;
+    use serde_json::{Value, json};
+
+    let vendor_src = repo_root().join("vendor/lean-miri");
+    let pin = verify_upstream_pin(&vendor_src).unwrap();
+    let digests = pin.expected_source_digests();
+    assert_eq!(digests.len(), pin.vendor_tree.file_count);
+    let pf = pin.patched_files.iter().find(|p| p.path == "Miri/Interpreter/Call.lean").unwrap();
+    assert_ne!(pf.patched_sha256, pf.upstream_sha256);
+    assert_eq!(digests.get(&pf.path), Some(&pf.patched_sha256));
+    let unpatched = pin.vendor_tree.files.iter().find(|f| f.patched_sha256.is_none()).unwrap();
+    assert_eq!(digests.get(&unpatched.path), Some(&unpatched.sha256));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let out = fs::canonicalize(tmp.path()).unwrap();
+    let e = ensure_miri_cache_outside_checkout(&out.join("missing"), &out).unwrap_err();
+    assert!(e.code == 2 && e.message.contains("cannot canonicalize checkout"), "{e}");
+
+    let repo = out.join("repo");
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    fs::write(repo.join("reg"), b"x").unwrap();
+    ensure_miri_cache_outside_checkout(&repo, Path::new("rel-outside-cache")).unwrap();
+    for bad in [repo.join("no-such/sub"), repo.join("reg/sub")] {
+        let e = ensure_miri_cache_outside_checkout(&repo, &bad).unwrap_err();
+        assert!(e.code == 1 && e.message.contains("must reside outside"), "{}: {e}", bad.display());
+    }
+    let empty_vendor = out.join("ev/vendor");
+    fs::create_dir_all(&empty_vendor).unwrap();
+    let e = verify_upstream_pin(&empty_vendor.join("lean-miri")).unwrap_err();
+    assert!(e.code == 1 && e.message.contains("expected regular vendor/lean-miri"), "{e}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::{
+            fs::{PermissionsExt as _, symlink},
+            net::UnixListener,
+        };
+        let repo_link = out.join("repo-link");
+        symlink(&repo, &repo_link).unwrap();
+        for (co, cd) in [(&repo_link, repo.join("in")), (&repo, repo_link.join("sub"))] {
+            let e = ensure_miri_cache_outside_checkout(co, &cd).unwrap_err();
+            assert!(e.code == 1 && e.message.contains("must reside outside"), "{e}");
+        }
+        symlink(&empty_vendor, repo.join("in-link")).unwrap();
+        symlink(repo.join("in-link"), out.join("esc")).unwrap();
+        let e = ensure_miri_cache_outside_checkout(&repo, &out.join("esc/sub")).unwrap_err();
+        assert!(e.code == 1 && e.message.contains("must not traverse a symlink inside"), "{e}");
+        let (sib_repo, sib_nest) = (out.join("sib/repo"), out.join("sib/nested"));
+        fs::create_dir_all(sib_repo.join("inner")).unwrap();
+        fs::create_dir_all(&sib_nest).unwrap();
+        symlink("../repo/inner", sib_nest.join("rel-in")).unwrap();
+        let e =
+            ensure_miri_cache_outside_checkout(&sib_repo, &sib_nest.join("rel-in")).unwrap_err();
+        assert!(e.code == 1 && e.message.contains("must reside outside"), "{e}");
+
+        let vc = out.join("vendor/lean-miri");
+        copy_dir_all(&vendor_src, &vc).unwrap();
+        let _listener = UnixListener::bind(vc.join("sock.lean")).unwrap();
+        let e = verify_upstream_pin(&vc).unwrap_err();
+        assert!(e.code == 1 && e.message.contains("non-regular file in vendor/lean-miri"), "{e}");
+        fs::remove_file(vc.join("sock.lean")).unwrap();
+        let pp = vc.join("UPSTREAM_PIN.json");
+        let mode = fs::metadata(&pp).unwrap().permissions();
+        fs::set_permissions(&pp, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&pp).is_err() {
+            let e = verify_upstream_pin(&vc).unwrap_err();
+            assert!(e.code == 2 && e.message.contains("cannot read UPSTREAM_PIN.json"), "{e}");
+        }
+        fs::set_permissions(&pp, mode).unwrap();
+    }
+
+    let sl = fs::read(vendor_src.join("upstream/source-lock.json")).unwrap();
+    let mut lock: Value = serde_json::from_slice(&sl).unwrap();
+    lock["files"][0]["component"] = json!("rustc_1");
+    verify_source_lock_bytes(&serde_json::to_vec(&lock).unwrap()).unwrap();
+    lock["files"][0]["path"] = json!("upstream/a ");
+    let e = verify_source_lock_bytes(&serde_json::to_vec(&lock).unwrap()).unwrap_err();
+    assert!(e.code == 1 && e.message.contains("invalid `files` path"), "{e}");
+}
