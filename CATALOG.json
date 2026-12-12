@@ -118055,6 +118055,61 @@
         "verification"
       ]
     },
+    "rustc-spec-relocation-link-search-rpath-seccomp-sched-and-archive-traps": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1",
+            "version": "1.102.0-nightly"
+          },
+          "name": "rustc 1.102.0-nightly"
+        },
+        {
+          "identity": {
+            "repository": "torvalds/linux",
+            "version": "7.1.6"
+          },
+          "name": "Linux x86_64 kernel (seccomp-bpf and Landlock)"
+        },
+        {
+          "identity": {
+            "project": "glibc",
+            "version": "2.43"
+          },
+          "name": "GNU C Library dynamic linker (ld.so)"
+        },
+        {
+          "identity": {
+            "project": "gnu-tar",
+            "version": "1.35"
+          },
+          "name": "GNU tar"
+        },
+        {
+          "identity": {
+            "repository": "git/git",
+            "version": "2.56.1"
+          },
+          "name": "Git"
+        }
+      ],
+      "topics": [
+        "rustc",
+        "rustc/proc-macros",
+        "rustc/linking",
+        "rustc/mir",
+        "cargo/build-scripts",
+        "systems/linux-sandboxing",
+        "systems/elf",
+        "systems/seccomp",
+        "build/reproducibility",
+        "vcs/git",
+        "security/isolation",
+        "security/diff-deception"
+      ]
+    },
     "rustc-ssa-local-analyzer-seh-funclets-and-coverage-bcb-flow-soundness": {
       "observed_at": "2026-11-22",
       "subjects": [
