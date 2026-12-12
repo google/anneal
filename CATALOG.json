@@ -107311,6 +107311,36 @@
         "zerocopy"
       ]
     },
+    "rustc-1102-mir-preserve-ub-force-inline-and-procmacro-decls-audit": {
+      "observed_at": "2026-12-12",
+      "subjects": [
+        {
+          "identity": {
+            "host": "x86_64-unknown-linux-gnu",
+            "llvm_version": "23.1.5",
+            "release": "rustc 1.102.0-nightly (3ef0c22cd 2026-11-11)",
+            "repository": "rust-lang/rust",
+            "revision": "3ef0c22cdb86ac42dc6b8f0f1ec36857daa6f2a1"
+          },
+          "name": "rustc 1.102.0-nightly toolchain (LLVM 23.1.5)"
+        },
+        {
+          "identity": {
+            "repository": "google/zerocopy",
+            "revision": "491825bcdbd10e1357c10658819c148da26a9cdd"
+          },
+          "name": "google/zerocopy"
+        }
+      ],
+      "topics": [
+        "rustc/mir",
+        "rustc/proc-macro",
+        "rustc/codegen",
+        "security/tcb-bypass",
+        "verification/mir-semantics",
+        "zerocopy/mir-extraction"
+      ]
+    },
     "rustc-1102-multicrate-compositional-certificate-binding-and-framework-anti-degeneracy": {
       "observed_at": "2026-12-12",
       "subjects": [
