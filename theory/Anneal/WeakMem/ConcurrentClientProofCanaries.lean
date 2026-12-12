@@ -24,7 +24,7 @@ public import Anneal.WeakMem.ConcurrentClientCanaries
 
 public section
 
-namespace Anneal.WeakMem.ConcurrentClientProofs
+namespace Anneal.WeakMem.ConcurrentClientProofCanaries
 
 open Trusted.MirAst Trusted.MirSemantics Trusted.Concurrency
 open Trusted.Framework
@@ -33,7 +33,7 @@ open Anneal.WeakMem.ConcurrentClientCanaries
 
 /-!
 # Positive `ConcurrentClientClaim` Proofs
-(`Anneal.WeakMem.ConcurrentClientProofs`)
+(`Anneal.WeakMem.ConcurrentClientProofCanaries`)
 
 A symbolic step bridge from `tryConcStepV2` to `ConcurrentClientClaim`, and
 full positive claims for the three primitive models of
@@ -10423,6 +10423,6 @@ theorem arcClient_arcFenceTerm_claim :
     (arcEntries arcFenceTerm) (arcS0 arcFenceTerm)
     (arc_valid_entry arcFenceTerm) rfl rfl rfl arc_wellFormed
 
-end Anneal.WeakMem.ConcurrentClientProofs
+end Anneal.WeakMem.ConcurrentClientProofCanaries
 
 end
