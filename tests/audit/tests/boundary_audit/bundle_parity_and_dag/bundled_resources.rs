@@ -274,3 +274,6 @@ fn render_and_parse_bundled_theory_enforce_determinism_schema_and_digests() {
     v["modules"][0]["content"] = json!("-- tampered content\n");
     chk_th(&v, "SHA-256 mismatch");
 }
+
+#[path = "bundled_resources/cargo_boundary_and_resource_edges.rs"]
+mod cargo_boundary_and_resource_edges;
