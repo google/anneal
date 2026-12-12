@@ -624,9 +624,13 @@ replaying `verify --request <artifacts>/request.json` reproduces the same
 envelope claim.
 
 `verify rustc` dereferences symlinks when staging regular source files so
-symlinked runfiles trees work directly, while still rejecting special files and
-concurrent source edits. Additional flags support build-system and custom
-toolchain integration:
+symlinked runfiles trees work for Rust and Lean source inputs, while still
+rejecting special files and concurrent source edits. (`--allow-unpinned-lean`
+also promotes safe `<prefix>/lib` symlink forests, whereas pinned `--lean`
+foundation checks and `--prebuilt-dir` require non-symlink directories and
+regular files, so symlinked runfiles must unpack `--prebuilt-dir` to a regular
+directory.) Additional flags support build-system and custom toolchain
+integration:
 
 - `--export-lean-lib` (requires `--artifacts <directory>`): atomically stages
   Door-1-verified target `.olean` files inside the private work directory and
@@ -663,9 +667,12 @@ container or job memory budget. An invalid or non-positive
 When building `cargo-anneal` itself with Cargo's `--no-default-features` flag
 (for example, `cargo install --locked --no-default-features cargo-anneal`), the
 default `setup` feature and remote archive download support (`exocrate`) are
-omitted, so pass explicit `--capture`, `--sysroot`, and `--lean` paths to
-`verify`. On `cargo anneal verify --manifest-path`, `--no-default-features`
-instead disables default features of the target crate being verified.
+omitted. Pass explicit `--capture`, `--sysroot`, and `--lean` paths to `verify`,
+and pass `--prebuilt-dir` to reuse a prebuilt `.olean` bundle (explicit
+`--lean` disables installed omnibus bundle prebuilt auto-discovery and never
+probes parent directories). On `cargo anneal verify --manifest-path`,
+`--no-default-features` instead disables default features of the target crate
+being verified.
 
 Each `--allow-*` relaxation flag follows Receipt Schema v3's Uniform
 Flag-Driven Taint Law: passing the flag prints a `TAINTED` warning banner on

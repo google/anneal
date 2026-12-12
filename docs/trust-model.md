@@ -219,6 +219,10 @@ shared-primary-group hosts should keep `g-w`), foreign-owned subdirectories
 under sticky shared directories, broad/temporary host roots (`/tmp`,
 `/var/tmp`), and symlinks (any symlinked ancestor for `--prebuilt-dir`, or any
 symlink inside the Anneal cache subtree for an installed bundle) are rejected.
+Accordingly, split-package installations outside an installed omnibus bundle
+and build systems with symlinked runfiles forests (such as Bazel) must stage
+`--prebuilt-dir` as a materialized non-symlink directory tree (for example,
+unpacked from an archive).
 Checkout-overlap refusal applies to both `--prebuilt-dir` (without the per-user
 cache-base exception) and the installed bundle's prebuilt directory; an explicit
 `--prebuilt-dir` must also already hold a manifest for this cache format, and a
