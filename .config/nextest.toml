@@ -85,6 +85,17 @@ filter = 'binary(kernel_physics)'
 threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 4 }
 
+# `verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_bound`
+# runs multiple full Profile v2 `Vec`/`Box` verification passes and has hit
+# the 360s `profile_v2_e2e` limit on contended 4-vCPU CI runners (observed at
+# 349s-360s on `main`). Listed ahead of `binary(profile_v2_e2e)` below so
+# first-match precedence applies a 600s budget (matching `batch_verify`) while
+# keeping `threads-required = 2`.
+[[profile.default.overrides]]
+filter = 'binary(profile_v2_e2e) & test(/verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_bound/)'
+threads-required = 2
+slow-timeout = { period = "150s", terminate-after = 4 }
+
 # `profile_v2_e2e` runs many real `cargo anneal verify` passes (verbatim
 # `zerocopy` captures, pointer cases, and fail-closed negatives) and has
 # exceeded 240s in the merge queue on contended runners, so it shares the
