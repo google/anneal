@@ -182,13 +182,14 @@ const QUOT_PRIMITIVES: [(&str, QuotKind); 4] = [
 /// constructor of the crate value it applies the root to (mirroring
 /// `TrustedBoundary.lean`'s `"target-audit"` canonical root check). Any other
 /// root fails closed.
-const CANONICAL_ROOTS: [(&str, &str); 6] = [
+const CANONICAL_ROOTS: [(&str, &str); 7] = [
     ("Trusted.MirSemantics.CrateTheorem", "Trusted.MirSemantics.Crate.mk"),
     ("Trusted.MirSemantics.UnitTheorem", "Trusted.MirSemantics.Crate.mk"),
     ("Trusted.MirSemantics.CrateTheoremV2", "Trusted.MirSemantics.CrateV2.mk"),
     ("Trusted.MirSemantics.UnitTheoremV2", "Trusted.MirSemantics.CrateV2.mk"),
     ("Trusted.Framework.CrateMirEnvelopeTheorem", "Trusted.Framework.MirEnvelope.mk"),
     ("Trusted.Framework.UnitMirEnvelopeTheorem", "Trusted.Framework.MirEnvelope.mk"),
+    ("Trusted.Concurrency.ConcurrentClientClaim", "Trusted.Concurrency.ConcurrentClient.mk"),
 ];
 
 /// Return the crate constructor `canonical_root` applies, or `None` when
@@ -3127,9 +3128,10 @@ fn check_inductive_block(
 /// 5. Verify `expected_declaration` is a closed `Prop` definition from the
 ///    `Expected` module whose body is `canonical_root (ctor subject
 ///    specification)`, where `canonical_root` is a `CANONICAL_ROOTS` entry
-///    and `ctor` is its crate constructor (`Crate.mk`, or `CrateV2.mk` for
-///    Profile v2 roots), with each canonical input declared by its required
-///    role.
+///    and `ctor` is its subject constructor (`Crate.mk`, `CrateV2.mk` for
+///    Profile v2 roots, `MirEnvelope.mk` for envelope roots, or
+///    `ConcurrentClient.mk` for the concurrent client root), with each
+///    canonical input declared by its required role.
 /// 6. Apply the direct and transitive specification bans to every
 ///    `Specification` constant (each, except paired compiler auxiliaries
 ///    `partial` `p._unsafe_rec` or verified `unsafe` `T.ctorIdx._impl`, must
@@ -6220,6 +6222,89 @@ mod tests {
                 .unwrap_err();
         assert_eq!(err.code, 1, "{err}");
         assert!(err.message.contains("Trusted.Framework.MirEnvelope.mk"), "{err}");
+    }
+
+    #[test]
+    fn admits_concurrent_client_claim_only_as_monomorphic_root_over_its_client() {
+        let (init_s, expected_s, proof_s) = synthetic_ndjson_fixture();
+        let sysroot = default_sysroot_map();
+        let conc = || origin("Trusted.Concurrency", TargetOriginRole::Model);
+
+        // The concurrent client root applies
+        // `Trusted.Concurrency.ConcurrentClient.mk`.
+        let to_conc = |s: &str| {
+            s.replace(r#""str":"MirSemantics"}"#, r#""str":"Concurrency"}"#)
+                .replace(r#""str":"UnitTheorem"}"#, r#""str":"ConcurrentClientClaim"}"#)
+                .replace(r#""str":"Crate"}"#, r#""str":"ConcurrentClient"}"#)
+        };
+        let (expected_conc, proof_conc) = (to_conc(&expected_s), to_conc(&proof_s));
+        let mut origins_conc = default_origins();
+        origins_conc.remove("Trusted.MirSemantics.UnitTheorem");
+        origins_conc.remove("Trusted.MirSemantics.Crate.mk");
+        origins_conc.insert("Trusted.Concurrency.ConcurrentClientClaim".to_owned(), conc());
+        origins_conc.insert("Trusted.Concurrency.ConcurrentClient.mk".to_owned(), conc());
+        let mut req = default_req(false, &sysroot, &origins_conc);
+        req.canonical_root = "Trusted.Concurrency.ConcurrentClientClaim";
+        run_compare_with(&init_s, &expected_conc, &proof_conc, &req).unwrap();
+
+        // A universe-polymorphic concurrent root fails closed: the root must
+        // be universe-monomorphic like every other canonical input.
+        let expected_poly = expected_conc.replace(
+            r#"{"def":{"all":[12],"hints":"abbrev","levelParams":[],"name":12,"#,
+            r#"{"def":{"all":[12],"hints":"abbrev","levelParams":[19],"name":12,"#,
+        );
+        let proof_poly = proof_conc.replace(
+            r#"{"def":{"all":[102],"hints":"abbrev","levelParams":[],"name":102,"#,
+            r#"{"def":{"all":[102],"hints":"abbrev","levelParams":[109],"name":102,"#,
+        );
+        assert_ne!(expected_poly, expected_conc);
+        assert_ne!(proof_poly, proof_conc);
+        let err = run_compare_with(&init_s, &expected_poly, &proof_poly, &req).unwrap_err();
+        assert_eq!(err.code, 1, "{err}");
+        assert!(
+            err.message.contains("Trusted.Concurrency.ConcurrentClientClaim")
+                && err.message.contains("has universe parameters"),
+            "{err}"
+        );
+
+        // The concurrent root applied to another constructor fails closed.
+        let to_conc_bad = |s: &str| {
+            s.replace(r#""str":"MirSemantics"}"#, r#""str":"Concurrency"}"#)
+                .replace(r#""str":"UnitTheorem"}"#, r#""str":"ConcurrentClientClaim"}"#)
+        };
+        let mut origins_conc_bad = default_origins();
+        origins_conc_bad.remove("Trusted.MirSemantics.UnitTheorem");
+        origins_conc_bad.remove("Trusted.MirSemantics.Crate.mk");
+        origins_conc_bad.insert("Trusted.Concurrency.ConcurrentClientClaim".to_owned(), conc());
+        origins_conc_bad.insert("Trusted.Concurrency.Crate.mk".to_owned(), conc());
+        let mut req = default_req(false, &sysroot, &origins_conc_bad);
+        req.canonical_root = "Trusted.Concurrency.ConcurrentClientClaim";
+        let err =
+            run_compare_with(&init_s, &to_conc_bad(&expected_s), &to_conc_bad(&proof_s), &req)
+                .unwrap_err();
+        assert_eq!(err.code, 1, "{err}");
+        assert!(err.message.contains("Trusted.Concurrency.ConcurrentClient.mk"), "{err}");
+
+        // Another `Trusted.Concurrency` declaration is not a canonical root,
+        // even when the Model module defines it and `Expected.claim` applies
+        // it to `ConcurrentClient.mk`.
+        let to_wrong_root = |s: &str| {
+            s.replace(r#""str":"MirSemantics"}"#, r#""str":"Concurrency"}"#)
+                .replace(r#""str":"UnitTheorem"}"#, r#""str":"ConcurrentHarnessVerified"}"#)
+                .replace(r#""str":"Crate"}"#, r#""str":"ConcurrentClient"}"#)
+        };
+        let mut origins_wrong = default_origins();
+        origins_wrong.remove("Trusted.MirSemantics.UnitTheorem");
+        origins_wrong.remove("Trusted.MirSemantics.Crate.mk");
+        origins_wrong.insert("Trusted.Concurrency.ConcurrentHarnessVerified".to_owned(), conc());
+        origins_wrong.insert("Trusted.Concurrency.ConcurrentClient.mk".to_owned(), conc());
+        let mut req = default_req(false, &sysroot, &origins_wrong);
+        req.canonical_root = "Trusted.Concurrency.ConcurrentHarnessVerified";
+        let err =
+            run_compare_with(&init_s, &to_wrong_root(&expected_s), &to_wrong_root(&proof_s), &req)
+                .unwrap_err();
+        assert_eq!(err.code, 1, "{err}");
+        assert!(err.message.contains("unexpected canonical root"), "{err}");
     }
 
     #[test]

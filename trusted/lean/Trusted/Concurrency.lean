@@ -15,6 +15,7 @@ public import Init.SimpLemmas
 public import Init.Data.Nat.Basic
 public import Init.Data.List.Basic
 public import Init.Control.Except
+public import Trusted.Framework
 public import Trusted.MirAst
 public import Trusted.MirModel
 public import Trusted.MirSemantics
@@ -30,7 +31,7 @@ open Trusted.MirSemantics
 # Core Weak-Memory Concurrency Machine (`Trusted.Concurrency`)
 
 Standalone Ring-0 operational weak-memory foundation (Wave 1, Layer 1
-`T1a`–`T1c`):
+`T1a`–`T1d`):
 - `ORC11` + `Op-SC2'` orderings (`Relaxed`/`Acquire`/`Release`/`AcqRel`/`SeqCst`
   and fences, C++20 `P0668R5` + `P0982R1` `MoView`-valued `S`-bounds).
 - Quotient-free dense timestamps (`PosDyadic`/`DenseTime`), coherence views
@@ -46,6 +47,11 @@ Standalone Ring-0 operational weak-memory foundation (Wave 1, Layer 1
   mixed with other orderings, a rejection that may stem from tying the
   `SeqCst` order to execution order faults (`.unsupported`) instead of
   silently dropping an RC11-consistent execution.
+- Closed concurrent client claim root (`ConcurrentClientClaim`) over a
+  thread-count-indexed harness family, with cross-thread entry validity
+  (`ValidConcurrentEntryArgsV2`), constructive anti-vacuity
+  (`NonVacuousConcurrentEntry`), and an unbridged reference-oracle grade
+  (`concurrentMirV2OracleGrade`).
 
 Pure tactic-free kernel definitions: zero `by`, zero `termination_by`, zero
 `partial`, zero `sorry`, zero `._unsafe_rec`, and zero `Anneal.*`/`Miri.*`
@@ -2004,6 +2010,302 @@ def ConcStepV2 (p : Program) (s : ConcurrentState)
 /-- Reflexive-transitive closure of `ConcStepV2`. -/
 def ConcReachesV2 (p : Program) (s₁ s₂ : ConcurrentState) : Prop :=
   ConcReachesCore (ConcStepV2 p) s₁ s₂
+
+/-! ## 8. Closed Concurrent Client Claim Root (`ConcurrentClientClaim`) -/
+
+/-- Reference-oracle grade of the concurrent Profile v2 machine (`ConcStepV2`):
+unbridged, because no Pass-2 correspondence proof relates this machine to a
+reference weak-memory semantics. By `Trusted.Framework.OracleGrade.licenses`
+it licenses only `forallSafety` and `termination` claims inside this model,
+and `ConcurrentClientClaim` requires the specification to disclose
+`.unbridgedSemantics "concurrent_mir_v2"`. -/
+@[reducible] def concurrentMirV2OracleGrade : Trusted.Framework.OracleGrade :=
+  .unbridged "concurrent_mir_v2"
+
+/-- Specification of one closed concurrent harness instance with exactly `n`
+threads. Thread `tid < n` enters the body `threadEntry tid` of the captured
+program, and `pre` is the client precondition over the shared initial caller
+memory and the per-thread entry argument lists (in thread order). A harness
+for one fixed thread count `N` states `n = N` inside `pre`. -/
+structure ConcurrentHarnessSpec (n : Nat) where
+  threadEntry : ThreadId → DefId
+  pre : CallerMemory → List (List Val) → Prop
+
+/-- Resolved entry of one harness thread: its entry `DefId`, the body that
+`DefId` names in `Program.bodies`, and the thread's entry argument values. -/
+structure ConcThreadEntry where
+  defId : DefId
+  body : Body
+  args : List Val
+
+/-- Resolve the entries of threads `tid`, `tid + 1`, and so on, for the
+per-thread argument lists `argss` against `p.bodies` (`none` when any
+`threadEntry` index is out of bounds). -/
+noncomputable def resolveConcEntries (p : Program)
+    (threadEntry : ThreadId → DefId) :
+    ThreadId → List (List Val) → Option (List ConcThreadEntry)
+  | _, [] => some []
+  | tid, args :: rest =>
+    match Trusted.MirSemantics.getElem? p.bodies (threadEntry tid) with
+    | none => none
+    | some body =>
+      match resolveConcEntries p threadEntry (tid + 1) rest with
+      | none => none
+      | some tl =>
+        let entry : ConcThreadEntry :=
+          { defId := threadEntry tid, body := body, args := args }
+        some (entry :: tl)
+
+/-- Parameter types (`locals[1 ..= argumentCount]`) of all thread entries,
+concatenated in thread order. -/
+noncomputable def concEntriesParamTys : List ConcThreadEntry → List MirTy
+  | [] => []
+  | e :: rest =>
+    (e.body.locals.drop 1).take e.body.argumentCount ++ concEntriesParamTys rest
+
+/-- Entry argument values of all thread entries, concatenated in thread
+order. -/
+noncomputable def concEntriesArgs : List ConcThreadEntry → List Val
+  | [] => []
+  | e :: rest => e.args ++ concEntriesArgs rest
+
+/-- Check that every thread's argument list matches its entry body's parameter
+types (`checkArgsMatchV2`), so the concatenations `concEntriesParamTys` and
+`concEntriesArgs` stay aligned thread by thread. -/
+noncomputable def concEntriesArgsMatchV2 : List ConcThreadEntry → Bool
+  | [] => true
+  | e :: rest =>
+    checkArgsMatchV2 e.args
+        ((e.body.locals.drop 1).take e.body.argumentCount) &&
+      concEntriesArgsMatchV2 rest
+
+/-- Static admission of a thread entry body for the concurrent machine: the
+checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of
+bodies mixing reference and raw-pointer locals replaced by the confinement of
+raw pointers to `UnsafeCell`/atomic interiors that
+`bodyCallConcurrentAdmittedV2` also requires of every callee. -/
+noncomputable def concEntryBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    Nat.beq p.mirProfileVersion 2 &&
+    !stringIsEmpty body.identity &&
+    !body.isExternal &&
+    bodyCallConcurrentAdmittedV2 body &&
+    bodyFakeAddressOfValidV2 body &&
+    programRecTysAndVTablesAdmittedV2 p body
+
+/-- Elementwise `concEntryBodyAdmittedV2` over all thread entries. -/
+noncomputable def concEntriesAdmittedV2 (p : Program) :
+    List ConcThreadEntry → Bool
+  | [] => true
+  | e :: rest =>
+    concEntryBodyAdmittedV2 p e.body && concEntriesAdmittedV2 p rest
+
+/-- Entry frame stacks of all threads: one fresh frame per thread at block
+`0`, statement `0`, with `initLocalsLoop` locals (as in `initStateV2`). -/
+noncomputable def concEntryFrames :
+    List ConcThreadEntry → List (List FrameState)
+  | [] => []
+  | e :: rest =>
+    let frame : FrameState :=
+      { defId := e.defId, blockIdx := 0, stmtIdx := 0
+        locals := initLocalsLoop e.body e.args 0 e.body.locals }
+    [frame] :: concEntryFrames rest
+
+/-- Initial `ConcurrentState` of the resolved thread entries `entries` over
+the shared caller memory `initMem` (`initConcStateCore`). -/
+noncomputable def initConcStateV2 (initMem : CallerMemory)
+    (entries : List ConcThreadEntry) : Except FaultKind ConcurrentState :=
+  initConcStateCore initMem (concEntryFrames entries)
+
+/-- Cross-thread entry validity of the per-thread argument lists `argss` over
+the shared initial caller memory `initMem`, for an `n`-thread harness `h`.
+
+`argss` supplies exactly `n` argument lists, every `h.threadEntry` index
+resolves in `p.bodies`, and each list matches its entry body's parameter
+types. The remaining conditions are those of
+`Trusted.MirSemantics.ValidEntryArgsV2`, applied to the argument lists of all
+threads concatenated in thread order as if they were one argument list:
+
+- every reference and owned heap handle is valid in `initMem`
+  (`refsValidInMemList`, which keeps `UnsafeCell` and atomic interiors opaque
+  at each of its validation sites);
+- access spans are pairwise disjoint across all threads
+  (`spansPairwiseDisjoint`), which forbids a `&mut` argument of one thread
+  from aliasing any reference argument of another thread, while shared
+  references (such as `&Atomic*` or `&UnsafeCell<T>`) may alias freely;
+- owned heap buffers form a forest across all threads (`ownedTreeOkV2`).
+
+Trait-object and raw-pointer parameter types are refused (`tyListHasDynV2`,
+`tyListHasRawPtrV2`): `ValidEntryArgsV2` leaves raw-pointer arguments
+unconstrained, which would let one thread's raw pointer alias another
+thread's `&mut` argument, and `initConcStateCore` does not reserve the
+provenance ids that raw-pointer arguments carry.
+
+Like `ValidEntryArgsV2`, this predicate is a hypothesis of the claim rather
+than a runtime check, so everything it requires narrows the quantified
+inputs. -/
+def ValidConcurrentEntryArgsV2 (p : Program) {n : Nat}
+    (h : ConcurrentHarnessSpec n) (initMem : CallerMemory)
+    (argss : List (List Val)) : Prop :=
+  argss.length = n ∧
+  match resolveConcEntries p h.threadEntry 0 argss with
+  | none => False
+  | some entries =>
+    let tys := concEntriesParamTys entries
+    let vals := concEntriesArgs entries
+    let entryMem := entryMemoryWithCaller initMem
+    validCallerMemory initMem = true ∧
+    concEntriesArgsMatchV2 entries = true ∧
+    tyListHasDynV2 tys = false ∧
+    tyListHasRawPtrV2 tys = false ∧
+    refsValidInMemList entryMem tys vals = true ∧
+    spansPairwiseDisjoint (valueAccessSpansList entryMem tys vals) = true ∧
+    ownedTreeOkV2 entryMem tys vals = true
+
+/-- All-prefix safety of the concurrent Profile v2 machine from `s₀`: no state
+reachable under `ConcStepV2` has a faulting step. `ValidConcChoice` admits the
+`.stepNormal` choice of an `.active` thread that has no enabled action, and
+`evalConcChoiceCore` evaluates that choice to `.fault .unsupported`, so this
+predicate also rules out stuck runnable threads instead of pruning them. -/
+def ConcWellFormedFromV2 (p : Program) (s₀ : ConcurrentState) : Prop :=
+  ∀ s : ConcurrentState, ConcReachesV2 p s₀ s →
+    ∀ k : FaultKind, ¬ ConcStepV2 p s (.fault k)
+
+/-- A choice that `tryStep` does not accept evaluates to `.fault .unsupported`
+under `evalConcChoiceCore`. -/
+theorem evalConcChoiceCore_of_not_isSome
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (c : ConcChoice) (s : ConcurrentState) :
+    ∀ o : Option (StepResult ConcurrentState TerminalOut),
+      tryStep s c = o → ¬ o.isSome = true →
+      evalConcChoiceCore tryStep c s = .fault .unsupported
+  | none, ho, _ =>
+    congrArg
+      (fun o : Option (StepResult ConcurrentState TerminalOut) =>
+        match o with
+        | some res => res
+        | none => StepResult.fault FaultKind.unsupported)
+      ho
+  | some _, _, hno => absurd rfl hno
+
+/-- Fail-closed stuck-thread rule of `ConcStepCore`: an `.active` thread with
+no enabled action has a `.fault .unsupported` step, so the scheduler never
+silently prunes a runnable thread that cannot move. -/
+theorem concStepCore_stuck_thread_faults
+    (tryStep : ConcurrentState → ConcChoice →
+      Option (StepResult ConcurrentState TerminalOut))
+    (s : ConcurrentState) (tid : ThreadId) (th : ConcThreadState)
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hstuck : ¬ HasEnabledConcAction tryStep s tid) :
+    ConcStepCore tryStep s (.fault .unsupported) :=
+  ⟨⟨tid, .stepNormal⟩, Or.inr ⟨th, hth, hact, hstuck, rfl⟩,
+    evalConcChoiceCore_of_not_isSome tryStep ⟨tid, .stepNormal⟩ s
+      (tryStep s ⟨tid, .stepNormal⟩) rfl
+      (fun hsome => hstuck ⟨.stepNormal, hsome⟩)⟩
+
+/-- `ConcWellFormedFromV2` rules out stuck runnable threads: in every state
+reachable from `s₀`, no `.active` thread lacks an enabled action (stated as a
+double negation to stay constructive). -/
+theorem concWellFormedFromV2_no_stuck_thread (p : Program)
+    (s₀ s : ConcurrentState) (hwf : ConcWellFormedFromV2 p s₀)
+    (hreach : ConcReachesV2 p s₀ s) (tid : ThreadId) (th : ConcThreadState)
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active) :
+    ¬ ¬ HasEnabledConcAction (tryConcStepV2 p) s tid :=
+  fun hstuck =>
+    hwf s hreach .unsupported
+      (concStepCore_stuck_thread_faults (tryConcStepV2 p) s tid th hth hact
+        hstuck)
+
+/-- Verification obligation of one `n`-thread harness instance `h` over the
+closed program `p`. For every shared initial caller memory and `n` per-thread
+argument lists that satisfy the client precondition `h.pre`:
+
+- every thread entry resolves to a statically admitted body
+  (`concEntriesAdmittedV2`), whether or not the entry arguments are valid, so
+  a harness instance whose precondition is satisfiable cannot name an
+  unadmitted body; and
+- if the entry arguments are valid (`ValidConcurrentEntryArgsV2`), the initial
+  state exists and every interleaving and weak-memory behavior from it is
+  fault-free (`ConcWellFormedFromV2`), covering data races, modeled undefined
+  behavior, and unsupported constructs.
+
+The judgment is closed-world: it covers only the `n` threads of the harness,
+and says nothing about threads outside the harness touching `initMem`. -/
+def ConcurrentHarnessVerified (p : Program) {n : Nat}
+    (h : ConcurrentHarnessSpec n) : Prop :=
+  ∀ (initMem : CallerMemory) (argss : List (List Val)),
+    argss.length = n →
+    h.pre initMem argss →
+    ∃ entries : List ConcThreadEntry,
+      resolveConcEntries p h.threadEntry 0 argss = some entries ∧
+      concEntriesAdmittedV2 p entries = true ∧
+      (ValidConcurrentEntryArgsV2 p h initMem argss →
+        ∃ s₀ : ConcurrentState,
+          initConcStateV2 initMem entries = .ok s₀ ∧
+          ConcWellFormedFromV2 p s₀)
+
+/-- Constructive anti-vacuity of an `n`-thread harness instance `h`: some
+shared initial caller memory and per-thread argument lists are valid entries
+(`ValidConcurrentEntryArgsV2`) and satisfy the client precondition `h.pre`.
+Rejects contradictory preconditions without `Classical.choice`. -/
+def NonVacuousConcurrentEntry (p : Program) {n : Nat}
+    (h : ConcurrentHarnessSpec n) : Prop :=
+  ∃ (initMem : CallerMemory) (argss : List (List Val)),
+    ValidConcurrentEntryArgsV2 p h initMem argss ∧ h.pre initMem argss
+
+/-- Specification of a closed concurrent client: a harness family indexed by
+thread count, defined for every `n` with `minThreads ≤ n`, and the disclosed
+gap ledger `gaps`. An unbounded harness (such as every `N ≥ 2`) gives a
+satisfiable `pre` at every admitted `n`; a harness for one fixed `N` gives a
+`pre` that requires `n = N`. -/
+structure ConcurrentClientSpec where
+  minThreads : Nat
+  harness : ∀ (n : Nat), minThreads ≤ n → ConcurrentHarnessSpec n
+  gaps : List Trusted.Framework.DisclosedGap
+
+/-- Canonical 2-field concurrent verification subject
+(`ConcurrentClient.mk Captured.program Spec.specs`). -/
+structure ConcurrentClient where
+  program : Program
+  spec : ConcurrentClientSpec
+
+/-- Top-level one-argument verification obligation for a closed concurrent
+client over the concurrent Profile v2 machine:
+
+1. the specification discloses the unbridged reference-oracle grade
+   `concurrentMirV2OracleGrade` (`.unbridgedSemantics "concurrent_mir_v2"` in
+   `c.spec.gaps`), and that grade licenses the `forallSafety` claim shape;
+2. every harness instance with `c.spec.minThreads ≤ n` threads is verified
+   (`ConcurrentHarnessVerified`); and
+3. at least one admitted thread count has a valid entry that satisfies its
+   precondition (`NonVacuousConcurrentEntry`). Non-vacuity is existential
+   over `n` because a fixed-`N` harness has no valid entry at other thread
+   counts; reviewers must read each `pre` to see which thread counts the
+   claim covers. -/
+def ConcurrentClientClaim (c : ConcurrentClient) : Prop :=
+  Trusted.Framework.EnvelopeGradeDisclosed "concurrent_mir_v2"
+    concurrentMirV2OracleGrade c.spec.gaps ∧
+  Trusted.Framework.OracleGrade.licenses concurrentMirV2OracleGrade
+    Trusted.Framework.ClaimShape.forallSafety = true ∧
+  (∀ (n : Nat) (hn : c.spec.minThreads ≤ n),
+    ConcurrentHarnessVerified c.program (c.spec.harness n hn)) ∧
+  (∃ (n : Nat) (hn : c.spec.minThreads ≤ n),
+    NonVacuousConcurrentEntry c.program (c.spec.harness n hn))
+
+/-- Anti-vacuity of `ConcurrentClientClaim`: a specification whose
+precondition is unsatisfiable at every admitted thread count refutes the
+claim, so a contradictory precondition can never discharge it. -/
+theorem concurrentClientClaim_rejects_vacuous_pre (c : ConcurrentClient)
+    (hvac : ∀ (n : Nat) (hn : c.spec.minThreads ≤ n) (initMem : CallerMemory)
+      (argss : List (List Val)), ¬ (c.spec.harness n hn).pre initMem argss) :
+    ¬ ConcurrentClientClaim c :=
+  fun hclaim =>
+    Exists.elim (And.right (And.right (And.right hclaim))) fun n hex =>
+      Exists.elim hex fun hn hnv =>
+        Exists.elim hnv fun initMem hargs =>
+          Exists.elim hargs fun argss hboth =>
+            hvac n hn initMem argss (And.right hboth)
 
 end Trusted.Concurrency
 

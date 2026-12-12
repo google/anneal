@@ -54,6 +54,7 @@
       "stability": "candidate:mir_semantics",
       "parents": [
         "Trusted",
+        "Trusted.Framework",
         "Trusted.MirAst",
         "Trusted.MirModel",
         "Trusted.MirSemantics"

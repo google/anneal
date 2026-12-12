@@ -2568,6 +2568,8 @@ def canonicalRootInfo? : Name → Option (Name × Bool)
     some (`Trusted.Framework.MirEnvelope.mk, true)
   | `Trusted.Framework.UnitMirEnvelopeTheorem =>
     some (`Trusted.Framework.MirEnvelope.mk, true)
+  | `Trusted.Concurrency.ConcurrentClientClaim =>
+    some (`Trusted.Concurrency.ConcurrentClient.mk, false)
   | _ => none
 
 /-- Return `true` when peeling leading `.forallE` binders (instantiating each
