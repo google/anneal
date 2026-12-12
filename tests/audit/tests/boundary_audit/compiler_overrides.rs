@@ -74,3 +74,6 @@ mod repo_passes;
 mod target_module_parts;
 #[path = "compiler_overrides/target_splices.rs"]
 mod target_splices;
+
+#[path = "compiler_overrides/audit_cli_and_exit_code_edges.rs"]
+mod audit_cli_and_exit_code_edges;
