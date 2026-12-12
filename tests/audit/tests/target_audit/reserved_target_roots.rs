@@ -507,3 +507,90 @@ fn rejects_init_util_ptr_primitives_in_spec_while_preserving_deriving_repr() {
     assert_eq!(report["replay"], true);
     assert_eq!(report["exactType"], true);
 }
+
+#[test]
+fn rejects_captured_expected_trusted_kernel_roots_and_export_aliases() {
+    // Reserved `Captured`, `Expected`, `Trusted`, `SpecPreflight`, and
+    // `TrustedBoundary` declarations are refused outside their owning roles.
+    let mut f_cap_in_model = Fixture::new(PROOF);
+    f_cap_in_model.set(
+        "Model",
+        TargetRole::Model,
+        "prelude\nimport Init.Data.BitVec.Basic\ndef Captured.spoof : Nat := 0\n\
+         namespace Trusted.MirSemantics\nstructure Crate where\n  program : BitVec 8\n  \
+         specs : BitVec 8 → Prop\ndef UnitTheorem (c : Crate) : Prop := c.program.toNat = 7 ∧ \
+         c.specs c.program\nend Trusted.MirSemantics\n",
+    );
+    f_cap_in_model.reject_audit("in reserved kernel namespace Captured");
+
+    let cap_tail = "def Captured.program : BitVec 8 := BitVec.ofNat 8 7\n";
+    for (root, needle) in [
+        ("Expected", "in reserved kernel namespace Expected"),
+        ("Trusted", "in Trusted namespace"),
+        ("SpecPreflight", "in reserved kernel namespace SpecPreflight"),
+        ("TrustedBoundary", "in reserved kernel namespace TrustedBoundary"),
+    ] {
+        let mut f = Fixture::new(PROOF);
+        f.set(
+            "Captured",
+            TargetRole::Capture,
+            &format!("prelude\nimport Model\ndef {root}.spoof : Nat := 0\n{cap_tail}"),
+        );
+        f.reject_audit(needle);
+    }
+
+    Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\ndef Trusted.spoof : Prop := True\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    )
+    .reject_audit("in Trusted namespace");
+
+    // Re-export aliases into reserved namespaces fail without any constant def.
+    for (ns, needle) in [
+        ("Trusted", "cannot export alias Trusted.Crate in Trusted namespace"),
+        ("Expected", "in reserved kernel namespace Expected"),
+    ] {
+        let mut f = Fixture::new(PROOF);
+        f.set("Captured", TargetRole::Capture, &format!("prelude\nimport Model\nnamespace {ns}\nexport Trusted.MirSemantics (Crate)\nend {ns}\n{cap_tail}"));
+        f.reject_audit(needle);
+    }
+    let mut f_exp = Fixture::new(PROOF);
+    f_exp.set(
+        "Expected",
+        TargetRole::Expected,
+        "prelude\nimport Captured\nimport Spec\nnamespace Captured\nexport Trusted.MirSemantics (Crate)\nend Captured\n\
+         def Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
+    );
+    f_exp.reject_audit("in reserved kernel namespace Captured");
+
+    // Preflight rejects reserved namespaces in `Specification`.
+    for ns in ["Captured", "Expected", "Trusted", "Anneal"] {
+        let mut f = Fixture::new(PROOF);
+        f.set(
+            "Spec",
+            TargetRole::Specification,
+            &format!("prelude\nimport Model\nnamespace {ns}\ndef spoof : Nat := 0\nend {ns}\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n"),
+        );
+        let err = f.run().unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "spec-preflight"), "{ns}: {err}");
+        assert!(err.message.contains("cannot enter reserved namespace"), "{ns}: {err}");
+    }
+}
+
+#[test]
+fn rejects_remaining_ptr_unsafe_exclusivity_debug_and_include_str_in_spec() {
+    // Remaining `Init.Util` pointer/exclusivity, debug, and `includeStr` ids.
+    let ids = "ptrAddrUnsafe withPtrAddrUnsafe withPtrEqUnsafe ptrEq ptrEqList \
+               isExclusiveUnsafe lean_is_exclusive_obj dbgTrace includeStr";
+    for ident in ids.split(' ') {
+        let mut f = Fixture::new(PROOF);
+        f.set(
+            "Spec",
+            TargetRole::Specification,
+            &format!("prelude\nimport Model\ndef Spec.specs (p : BitVec 8) : Prop := let {ident} := 0; {ident} = 0 ∧ p = p\n"),
+        );
+        let err = f.run().unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "spec-preflight"), "{ident}: {err}");
+        assert!(err.message.contains("disallowed identifier"), "{ident}: {err}");
+    }
+}
