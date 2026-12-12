@@ -6,7 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-# Paths that need a code owner's approval to merge, enforced by `ci-core` and
+# Paths that need a code owner's approval to merge, enforced by `anneal-ci` and
 # GitHub branch rulesets. The "Human review boundary" section of
 # `docs/review-policy-design.md` explains which paths are deliberately left
 # out and how a path moves in here.
@@ -23,7 +23,6 @@
 /ci/*.sh @joshlf @jswrenn @mdittmer
 /ci/*.json @joshlf @jswrenn @mdittmer
 /ci/checks.toml @joshlf @jswrenn @mdittmer
-/ci/checks.v2.toml @joshlf @jswrenn @mdittmer
 /ci/checks/** @joshlf @jswrenn @mdittmer
 /ci/engine/** @joshlf @jswrenn @mdittmer
 /ci/fast_checks.toml @joshlf @jswrenn @mdittmer

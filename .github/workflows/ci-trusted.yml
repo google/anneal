@@ -6,7 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-name: Anneal CI v2 (Trusted Shadow)
+name: CI (Trusted)
 
 on:
   merge_group: {}
@@ -27,3 +27,5 @@ jobs:
       id-token: write # Mint Fulcio OIDC certificates inside checkout-free publisher jobs
       packages: write # Publish signed OCI environments, caches, and check receipts to GHCR
     uses: google/anneal/.github/workflows/_ci-trusted-impl.yml@6bfa75bb3564418d48fbc2607e4241d93eb2488a
+    with:
+      manifest_path: ci/checks.toml
