@@ -7,8 +7,10 @@
 // those terms.
 
 //! Pass 1 target-root squatting (`Proof`, `IncorrectnessCheck`,
-//! `IncorrectnessExpected`, `Spec`, `Specs`) and `Init.Util` pointer / runtime
-//! panic primitive gates across `"preflight"` and compiled `.olean` `"audit"`.
+//! `IncorrectnessExpected`, `Spec`, `Specs`, `LakeMain`, `LeanChecker`,
+//! `Leanc`, `LeanIR`, `LeanExport`) and `Init.Util` pointer / runtime panic
+//! primitive gates across `"headers"`, `"preflight"`, and compiled `.olean`
+//! `"audit"`.
 
 #[path = "pass1_root_and_util_guards/forged_audit.rs"]
 mod forged_audit;
@@ -97,6 +99,98 @@ fn rejects_target_root_squatting_and_init_util_primitives_in_pass1() {
                 "{role_mod} {reserved_root} export: {err_exp}"
             );
         }
+    }
+
+    // Surface `"headers"` and `"preflight"` reject direct imports, namespace
+    // entry, and dotted declarations under reserved Lean toolchain
+    // driver/IR/export roots (`forbiddenPureRootNamespaces`,
+    // `isForbiddenPureImport`, `reservedRepoTargetDeclRoots`).
+    for reserved_imp in ["LakeMain", "LeanChecker", "Leanc", "LeanIR", "LeanExport"] {
+        let p_hdr = pf_src.join(format!("imp_{reserved_imp}.lean"));
+        fs::write(&p_hdr, format!("prelude\nimport {reserved_imp}\ndef Anneal.ok : Prop := True\n"))
+            .unwrap();
+        let err_hdr = checker
+            .inspect(InspectorRequest::Headers {
+                sources: vec![("Anneal".to_string(), p_hdr.clone())],
+            })
+            .expect_err(&format!("headers must reject import {reserved_imp}"));
+        assert_eq!(
+            (err_hdr.code, err_hdr.phase.as_str()),
+            (1, "headers"),
+            "{reserved_imp} headers: {err_hdr}"
+        );
+        assert!(
+            err_hdr.message.contains("disallowed sysroot import"),
+            "{reserved_imp} headers: {err_hdr}"
+        );
+        let err_pf_imp = checker
+            .inspect(InspectorRequest::Preflight {
+                sources: vec![("Anneal".to_string(), p_hdr)],
+                base_trusted_sources: Vec::new(),
+                allow_local_semireducible: true,
+            })
+            .expect_err(&format!("preflight must reject import {reserved_imp}"));
+        assert_eq!(
+            (err_pf_imp.code, err_pf_imp.phase.as_str()),
+            (1, "preflight"),
+            "{reserved_imp} preflight import: {err_pf_imp}"
+        );
+        assert!(
+            err_pf_imp.message.contains("disallowed sysroot import"),
+            "{reserved_imp} preflight import: {err_pf_imp}"
+        );
+
+        let p_ns = pf_src.join(format!("ns_{reserved_imp}.lean"));
+        fs::write(
+            &p_ns,
+            format!(
+                "prelude\nimport Init.NotationExtra\n\
+                 namespace {reserved_imp}\ntheorem squatted : True := True.intro\nend {reserved_imp}\n"
+            ),
+        )
+        .unwrap();
+        let err_ns = checker
+            .inspect(InspectorRequest::Preflight {
+                sources: vec![("Anneal".to_string(), p_ns)],
+                base_trusted_sources: Vec::new(),
+                allow_local_semireducible: true,
+            })
+            .expect_err(&format!("preflight must reject namespace {reserved_imp}"));
+        assert_eq!(
+            (err_ns.code, err_ns.phase.as_str()),
+            (1, "preflight"),
+            "{reserved_imp} namespace: {err_ns}"
+        );
+        assert!(
+            err_ns.message.contains(&format!("cannot enter forbidden namespace {reserved_imp}")),
+            "{reserved_imp} namespace: {err_ns}"
+        );
+
+        let p_dot = pf_src.join(format!("dot_{reserved_imp}.lean"));
+        fs::write(
+            &p_dot,
+            format!("prelude\nimport Init.NotationExtra\ntheorem {reserved_imp}.squatted : True := True.intro\n"),
+        )
+        .unwrap();
+        let err_dot = checker
+            .inspect(InspectorRequest::Preflight {
+                sources: vec![("Anneal".to_string(), p_dot)],
+                base_trusted_sources: Vec::new(),
+                allow_local_semireducible: true,
+            })
+            .expect_err(&format!("preflight must reject dotted {reserved_imp}"));
+        assert_eq!(
+            (err_dot.code, err_dot.phase.as_str()),
+            (1, "preflight"),
+            "{reserved_imp} dotted: {err_dot}"
+        );
+        assert!(
+            err_dot.message.contains("disallowed reference")
+                || err_dot.message.contains(&format!(
+                    "cannot declare in reserved kernel namespace {reserved_imp}"
+                )),
+            "{reserved_imp} dotted: {err_dot}"
+        );
     }
 
     // 2. Surface `"preflight"` rejects `Init.Util` pointer-identity primitives

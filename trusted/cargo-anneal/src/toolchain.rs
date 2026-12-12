@@ -831,11 +831,15 @@ pub(crate) fn validate_pinned_library_graph(
 }
 
 /// Return `true` when `module` exposes unsafe/system-level `Lean.*`, `Lake.*`,
+/// `LakeMain.*`, `LeanChecker.*`, `Leanc.*`, `LeanIR.*`, `LeanExport.*`,
 /// umbrella `Std`/`Std.Internal`, `Std.Internal.UV.*`, `Std.Async.*`,
 /// `Std.Http.*`, or `Std.Sync.*` libraries.
 pub(crate) fn is_forbidden_transitive_library(module: &str) -> bool {
     let root = module.split('.').next().unwrap_or("");
-    matches!(root, "Lean" | "Lake")
+    matches!(
+        root,
+        "Lean" | "Lake" | "LakeMain" | "LeanChecker" | "Leanc" | "LeanIR" | "LeanExport"
+    )
         || module == "Std"
         || module == "Std.Internal"
         || module == "Std.Internal.UV"
@@ -3388,10 +3392,21 @@ mod unpinned_sysroot_tests {
         assert!(err.message.contains("exceeded Init.*"), "{err}");
 
         // Forbidden transitive sysroot libraries (`Std`, `Std.Internal`,
-        // `Std.Internal.UV.*`, `Std.Async.*`, `Std.Http.*`, `Std.Sync.*`) are
-        // rejected in both direct graph nodes and transitive edges.
+        // `Std.Internal.UV.*`, `Std.Async.*`, `Std.Http.*`, `Std.Sync.*`,
+        // `LakeMain.*`, `LeanChecker.*`, `Leanc.*`, `LeanIR.*`, `LeanExport.*`)
+        // are rejected in both direct graph nodes and transitive edges.
         assert!(!is_forbidden_transitive_library("Std.Data.HashMap"));
         for forbidden_lib in [
+            "LakeMain",
+            "LakeMain.Main",
+            "LeanChecker",
+            "LeanChecker.Verify",
+            "Leanc",
+            "Leanc.Driver",
+            "LeanIR",
+            "LeanIR.Emit",
+            "LeanExport",
+            "LeanExport.Dump",
             "Std",
             "Std.Internal",
             "Std.Internal.UV",
@@ -3409,7 +3424,8 @@ mod unpinned_sysroot_tests {
             let err_unpinned = compute_unpinned_foundation_closure(&direct_graph).unwrap_err();
             assert_eq!(err_unpinned.code, 1, "unpinned {forbidden_lib}: {err_unpinned}");
             assert!(
-                err_unpinned.message.contains("disallowed sysroot import"),
+                err_unpinned.message.contains("disallowed sysroot import")
+                    || err_unpinned.message.contains("only Init and Std"),
                 "unpinned {forbidden_lib}: {err_unpinned}"
             );
             let err_pinned = validate_pinned_library_graph(&direct_graph).unwrap_err();

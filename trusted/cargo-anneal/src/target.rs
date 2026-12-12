@@ -62,11 +62,22 @@ pub type KernelVerdicts = Vec<(&'static str, Result<(), Failure>)>;
 /// pinned and unpinned modes.
 ///
 /// Reserving these roots prevents authored target modules from claiming names
-/// such as `Init.System.IO`, `Lean.Elab`, `TrustedBoundary`, or `SpecPreflight`
-/// that would shadow sysroot or inspector modules in exported `LEAN_PATH`
-/// directories.
-const RESERVED_TOOLCHAIN_MODULE_ROOTS: &[&str] =
-    &["Init", "Std", "Lean", "Lake", "TrustedBoundary", "SpecPreflight"];
+/// such as `Init.System.IO`, `Lean.Elab`, `LakeMain`, `LeanChecker`, `Leanc`,
+/// `LeanIR`, `LeanExport`, `TrustedBoundary`, or `SpecPreflight` that would
+/// shadow sysroot or inspector modules in exported `LEAN_PATH` directories.
+const RESERVED_TOOLCHAIN_MODULE_ROOTS: &[&str] = &[
+    "Init",
+    "Std",
+    "Lean",
+    "Lake",
+    "LakeMain",
+    "LeanChecker",
+    "Leanc",
+    "LeanIR",
+    "LeanExport",
+    "TrustedBoundary",
+    "SpecPreflight",
+];
 
 /// Return whether `module` belongs to a reserved toolchain or inspector root.
 fn is_reserved_toolchain_module(module: &str) -> bool {
@@ -4099,6 +4110,16 @@ exit 4
             "Lean.Elab",
             "Lake",
             "Lake.DSL",
+            "LakeMain",
+            "LakeMain.Extra",
+            "LeanChecker",
+            "LeanChecker.Extra",
+            "Leanc",
+            "Leanc.Extra",
+            "LeanIR",
+            "LeanIR.Extra",
+            "LeanExport",
+            "LeanExport.Extra",
             "TrustedBoundary",
             "TrustedBoundary.Extra",
             "SpecPreflight",
@@ -4467,7 +4488,23 @@ exit 4
         assert!(control.message.starts_with("Lean exited with status 3"), "{control}");
         assert!(marker.is_file());
 
-        for colliding in ["Init.Shadow", "Std.Shadow", "Lean.Shadow", "Lake", "Lake.Shadow"] {
+        for colliding in [
+            "Init.Shadow",
+            "Std.Shadow",
+            "Lean.Shadow",
+            "Lake",
+            "Lake.Shadow",
+            "LakeMain",
+            "LakeMain.Shadow",
+            "LeanChecker",
+            "LeanChecker.Shadow",
+            "Leanc",
+            "Leanc.Shadow",
+            "LeanIR",
+            "LeanIR.Shadow",
+            "LeanExport",
+            "LeanExport.Shadow",
+        ] {
             let mut bad = req.clone();
             bad.modules.push(TargetModule {
                 module: colliding.to_owned(),

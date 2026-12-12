@@ -206,7 +206,8 @@ const RESERVED_KERNEL_ROOTS: &[&str] = &[
     "Nat", "String", "Char", "Bool", "Int", "Int8", "Int16", "Int32", "Int64", "ISize", "UInt8",
     "UInt16", "UInt32", "UInt64", "USize", "BitVec", "Float", "Float32", "ByteArray", "Subarray",
     "Array", "List", "Option", "Sum", "Prod", "Fin", "Subtype", "Eq", "HEq", "Quot", "Classical",
-    "Lean", "Init", "Std", "Lake", "LeanExport", "LeanIR", "System", "IO", "Task", "Thunk",
+    "Lean", "Init", "Std", "Lake", "LeanExport", "LeanIR", "LakeMain", "LeanChecker", "Leanc",
+    "System", "IO", "Task", "Thunk",
     "Unit", "PUnit", "Empty", "PEmpty", "True", "False", "And", "Or", "Not", "Iff", "Exists",
     "Sigma", "PSigma", "Decidable", "Nonempty", "Ordering", "Rat", "Except", "EStateM", "StateM",
     "Expected", "Captured", "Proof", "IncorrectnessCheck", "IncorrectnessExpected",
@@ -5462,11 +5463,18 @@ mod tests {
         }
 
         // 6b. Reserved `IncorrectnessCheck`, `IncorrectnessExpected`,
-        // `SpecPreflight`, and `TrustedBoundary` roots in target exports fail
-        // closed under `RESERVED_KERNEL_ROOTS`.
-        for reserved_root in
-            ["IncorrectnessCheck", "IncorrectnessExpected", "SpecPreflight", "TrustedBoundary"]
-        {
+        // `SpecPreflight`, `TrustedBoundary`, `LakeMain`, `LeanChecker`, and
+        // `Leanc` roots in target exports fail closed under
+        // `RESERVED_KERNEL_ROOTS`.
+        for reserved_root in [
+            "IncorrectnessCheck",
+            "IncorrectnessExpected",
+            "SpecPreflight",
+            "TrustedBoundary",
+            "LakeMain",
+            "LeanChecker",
+            "Leanc",
+        ] {
             let bad_exp = format!(
                 "{expected_s}{{\"in\":43,\"str\":{{\"pre\":0,\"str\":\"{reserved_root}\"}}}}\n\
                  {{\"in\":44,\"str\":{{\"pre\":43,\"str\":\"x\"}}}}\n\

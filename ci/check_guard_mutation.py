@@ -711,6 +711,7 @@ VALID_SPEC_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "spec_uv_export",
         "spec_reserved_expected_ns",
         "spec_reserved_tb_ns",
+        "spec_reserved_toolchain_ns",
         "spec_transitive_std_async",
         "spec_export_reserved_alias",
         "spec_open_renaming_reserved_alias",
@@ -733,6 +734,7 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_reserved_anneal_in_proof",
         "target_anneal_helper_unknown_parent",
         "target_reserved_tb_in_spec",
+        "target_reserved_toolchain_in_spec",
         "target_spec_alias_opaque",
         "target_spec_alias_extern",
         "target_spec_alias_impl_by",
@@ -1315,6 +1317,11 @@ def _build_boundary_fixtures(
         "spec_reserved_tb_ns": (
             "prelude\nimport Model\n"
             "namespace TrustedBoundary\ndef bad : Nat := 0\nend TrustedBoundary\n"
+            "def Spec.specs (p : Nat) : Prop := p = p\n"
+        ),
+        "spec_reserved_toolchain_ns": (
+            "prelude\nimport Model\n"
+            "namespace LakeMain\ndef bad : Nat := 0\nend LakeMain\n"
             "def Spec.specs (p : Nat) : Prop := p = p\n"
         ),
         "spec_export_reserved_alias": (
@@ -2089,6 +2096,27 @@ def _build_boundary_fixtures(
             "Model": model_olean,
             "Captured": cap_olean,
             "Spec": spec_tb_o,
+            "Expected": exp_olean,
+        },
+        proof_o=proof_ok_olean,
+    )
+
+    # Case: target_reserved_toolchain_in_spec (`Spec` declares
+    # `LakeMain.badDecl`).
+    spec_toolchain_o, _ = compile_target_mod(
+        "Spec",
+        "prelude\nimport Model\n"
+        "def LakeMain.badDecl : Nat := 0\n"
+        "def Spec.specs (p : Nat) : Prop := p = 7\n",
+        "reserved_toolchain_in_spec",
+        deps_olean_dirs=[base_odir],
+    )
+    target_reqs["target_reserved_toolchain_in_spec"] = make_ta_case(
+        "reserved_toolchain_in_spec",
+        mod_oleans={
+            "Model": model_olean,
+            "Captured": cap_olean,
+            "Spec": spec_toolchain_o,
             "Expected": exp_olean,
         },
         proof_o=proof_ok_olean,

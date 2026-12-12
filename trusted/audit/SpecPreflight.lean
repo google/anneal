@@ -347,10 +347,12 @@ def forbiddenPureIdentifiers : List Name := [
   `includeStr]
 
 /-- Root namespaces forbidden in pure source preflight and specifications (`IO`,
-`BaseIO`, `EIO`, `EST`, `ST`, `Task`, `System`, `Lake`, plus `Lean` in
+`BaseIO`, `EIO`, `EST`, `ST`, `Task`, `System`, `Lake`, `LakeMain`,
+`LeanChecker`, `Leanc`, `LeanIR`, `LeanExport`, plus `Lean` in
 specifications). -/
 def forbiddenPureRootNamespaces : List Name := [
-  `Lake, `IO, `BaseIO, `EIO, `EST, `ST, `Task, `System]
+  `Lake, `LakeMain, `LeanChecker, `Leanc, `LeanIR, `LeanExport,
+  `IO, `BaseIO, `EIO, `EST, `ST, `Task, `System]
 
 /-- Sub-namespaces exposing filesystem, system, UV event-loop, dynamic
 library loading, or metaprogramming/syntax construction primitives beneath
@@ -434,11 +436,14 @@ def isForbiddenPureNamespace (n : Name) (banLeanRoot : Bool := false) : Bool :=
     forbiddenSysUvPrefixes.any fun pre => u == pre || pre.isPrefixOf u
 
 /-- Return `true` when imported module `m` belongs to `Lean.*`, `Lake.*`,
+`LakeMain.*`, `LeanChecker.*`, `Leanc.*`, `LeanIR.*`, `LeanExport.*`,
 `Init.System.*`, `Init.Meta.*`, `Std`, `Std.Internal`, `Std.Async.*`,
 `Std.Http.*`, `Std.Sync.*`, or `Std.Internal.UV.*`. -/
 def isForbiddenPureImport (m : Name) : Bool :=
   let r := m.getRoot
   r == `Lean || r == `Lake ||
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||
     m == `Init.System || (`Init.System).isPrefixOf m ||
     m == `Std.Internal.UV || (`Std.Internal.UV).isPrefixOf m ||
     m == `Init.Meta || (`Init.Meta).isPrefixOf m ||
@@ -448,11 +453,11 @@ def isForbiddenPureImport (m : Name) : Bool :=
     m == `Std.Sync || (`Std.Sync).isPrefixOf m
 
 /-- Return `true` when a transitive sysroot library module `m` exposes `Lean.*`,
-`Lake.*`, `Std` umbrella, `Std.Internal` umbrella, `Std.Internal.UV.*`,
-`Std.Async.*`, `Std.Http.*`, or `Std.Sync.*`. (`Init.System.*` and `Init.Meta.*`
-are excluded from this transitive check because `Init.Data.*` and `Std.Data.*`
-reach them via pure helpers, whereas `isForbiddenPureImport` blocks direct
-imports.) -/
+`Lake.*`, `LakeMain.*`, `LeanChecker.*`, `Leanc.*`, `LeanIR.*`, `LeanExport.*`,
+`Std` umbrella, `Std.Internal` umbrella, `Std.Internal.UV.*`, `Std.Async.*`,
+`Std.Http.*`, or `Std.Sync.*`. (`Init.System.*` and `Init.Meta.*` are excluded
+from this transitive check because `Init.Data.*` and `Std.Data.*` reach them
+via pure helpers, whereas `isForbiddenPureImport` blocks direct imports.) -/
 def isForbiddenTransitiveLibrary (m : Name) : Bool :=
   !(m == `Init.System || (`Init.System).isPrefixOf m ||
     m == `Init.Meta || (`Init.Meta).isPrefixOf m) &&
@@ -1772,7 +1777,8 @@ def reservedKernelRoots : List Name :=
    `UInt8, `UInt16, `UInt32, `UInt64, `USize, `BitVec, `Float, `Float32,
    `ByteArray, `Subarray, `Array, `List, `Option, `Sum, `Prod, `Fin, `Subtype,
    `Eq, `HEq, `Quot, `Classical, `Lean, `Init, `Std, `Lake, `LeanExport,
-   `LeanIR, `System, `IO, `Task, `Thunk, `Unit, `PUnit, `Empty, `PEmpty, `True,
+   `LeanIR, `LakeMain, `LeanChecker, `Leanc,
+   `System, `IO, `Task, `Thunk, `Unit, `PUnit, `Empty, `PEmpty, `True,
    `False, `And, `Or, `Not, `Iff, `Exists, `Sigma, `PSigma, `Decidable,
    `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,
    `Expected, `Captured, `Proof, `IncorrectnessCheck, `IncorrectnessExpected,

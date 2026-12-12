@@ -141,3 +141,143 @@ replacement = "    false ||"
 negative_source = """
 import Init.Meta.Defs
 """
+
+[[guards]]
+guard_id = "audit_header_reject_lake_main_import"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+description = "isForbiddenPureImport rejects `import LakeMain` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    false || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+negative_source = """
+import LakeMain
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_lean_checker_import"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+description = "isForbiddenPureImport rejects `import LeanChecker` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || false || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+negative_source = """
+import LeanChecker
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_leanc_import"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+description = "isForbiddenPureImport rejects `import Leanc` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || r == `LeanChecker || false ||
+    r == `LeanIR || r == `LeanExport ||"""
+negative_source = """
+import Leanc
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_lean_ir_import"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+description = "isForbiddenPureImport rejects `import LeanIR` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    false || r == `LeanExport ||"""
+negative_source = """
+import LeanIR
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_lean_export_import"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+description = "isForbiddenPureImport rejects `import LeanExport` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || false ||"""
+negative_source = """
+import LeanExport
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_lake_main_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import LakeMain` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    false || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+negative_source = """
+import LakeMain
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_lean_checker_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import LeanChecker` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || false || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+negative_source = """
+import LeanChecker
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_leanc_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Leanc` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || r == `LeanChecker || false ||
+    r == `LeanIR || r == `LeanExport ||"""
+negative_source = """
+import Leanc
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_lean_ir_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import LeanIR` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    false || r == `LeanExport ||"""
+negative_source = """
+import LeanIR
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_lean_export_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import LeanExport` in target headers"
+anchor = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || r == `LeanExport ||"""
+replacement = """
+    r == `LakeMain || r == `LeanChecker || r == `Leanc ||
+    r == `LeanIR || false ||"""
+negative_source = """
+import LeanExport
+"""
