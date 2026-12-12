@@ -32,12 +32,13 @@ open Trusted Trusted.MirAst Trusted.MirSemantics Trusted.Correspondence
 open Anneal.MirWp
 
 /-!
-# Profile v2 Canary Definitions and Negative Locksteps (`V2_C4a`–`V2_C6`)
+# Profile v2 Canary Definitions and Negative Locksteps
 (`Anneal.MirCorrespondence.ProfileV2Canaries`)
 
-Defines all seven Profile v2 canary programs, queries, and domain predicates
-(`V2_C1`–`V2_C6`, counting `V2_C4a`/`V2_C4b`), proves the negative locksteps
-(`V2_C4a`, `V2_C4b`, `V2_C5`, `V2_C6`) plus Anneal-side lemmas (`c2_m_anneal`,
+Defines eight Profile v2 canary programs, queries, and domain predicates
+(`V2_C1`–`V2_C6`, counting `V2_C4a`/`V2_C4b`, plus `V2_copyHazardOverlap`),
+proves the negative locksteps (`V2_C4a`, `V2_C4b`, `V2_C5`, `V2_C6`,
+`V2_copyHazardOverlap`) plus Anneal-side lemmas (`c2_m_anneal`,
 `c3_m_anneal`), and exports shared validity helpers. Positive locksteps
 (`V2_C2`, `V2_C1`, `V2_C3`) and `ProfileV2CanaryDomain` /
 `ProfileV2ExtendedDomain` bundles live in `ProfileV2PosCanaries`,
@@ -46,8 +47,9 @@ Defines all seven Profile v2 canary programs, queries, and domain predicates
 Query-boundary reference checks (`V2_C4a`) and return confinement/validity
 checks (`V2_C6`) run in `initRefStateV2` and `refReadReturnValV2` alongside
 `CallMachine.cleanup` stack deallocation, whereas in-body deref alignment
-(`V2_C4b`), read-only stores (`V2_C5`), borrows (`V2_C6`), and positive
-canaries (`V2_C1`–`V2_C3`) execute via `Miri.Interpreter.ExecutionMachine.step`.
+(`V2_C4b`), read-only stores (`V2_C5`), borrows (`V2_C6`), overlapping
+assignment copies (`V2_copyHazardOverlap`), and positive canaries
+(`V2_C1`–`V2_C3`) execute via `Miri.Interpreter.ExecutionMachine.step`.
 -/
 
 /-! ## Section 1: Profile v2 Canary Programs, Queries, and Domains -/
@@ -3104,5 +3106,598 @@ theorem V2_C6_danglingLocalRef_lockstep :
       refCoreExecV2_returned_ub h_step2 rfl h_rv]
     exact True.intro)
   exact ⟨h_ref.1, h_ref.2.2.1, h_ref.2.1⟩
+
+/-! ### `V2_copyHazardOverlap` Negative Lockstep Canary -/
+
+/-- Caller memory for `V2_copyHazardOverlap`: mutable 4-byte allocation at
+`allocId = 2`. -/
+noncomputable def callerMemV2_copyHazard : CallerMemory :=
+  ⟨[{ allocId := 2
+      bytes := [.init 1, .init 2, .init 3, .init 4]
+      alignLog2 := 0
+      mutability := .mut
+      live := true }]⟩
+
+/-- Canary program triggering overlapping-copy UB: `*_2 = copy (*_1)` on
+`[u8; 3]` pointers at overlapping byte offsets `0` (`_1`) and `1` (`_2`) of
+the same 4-byte mutable allocation. -/
+noncomputable def progV2_copyHazardOverlap : Program :=
+  mkV2Prog {
+    identity := "v2_copy_hazard_overlap"
+    argumentCount := 2
+    locals := [.unit, .rawPtr .mut (.array (.int .i8 false) 3),
+      .rawPtr .mut (.array (.int .i8 false) 3)]
+    basicBlocks := [{
+      statements := [
+        .assign ⟨2, [.deref]⟩ (.use (.copy ⟨1, [.deref]⟩))
+      ]
+      terminator := .return_
+    }]
+  }
+
+/-- Entry query passing raw pointers at offsets `0` and `1` of `alloc2`. -/
+noncomputable def queryV2_copyHazardOverlap : Query := {
+  args := [.ptr ⟨some 2, 0, .isize⟩, .ptr ⟨some 2, 1, .isize⟩]
+  callerMem := callerMemV2_copyHazard
+}
+
+private def copyHazardOkGet {ε α : Type} : ∀ (r : Except ε α),
+    (match r with | .ok _ => true | .error _ => false) = true → α
+  | .ok a, _ => a
+  | .error _, h => nomatch h
+
+private theorem copyHazardOkGet_eq {ε α : Type} (r : Except ε α)
+    (h : (match r with | .ok _ => true | .error _ => false) = true) :
+    r = .ok (copyHazardOkGet r h) := by
+  cases r with
+  | ok a => rfl
+  | error e => exact nomatch h
+
+private noncomputable def copyHazardA2 :
+    Miri.Memory.Allocation Miri.Memory.Provenance Unit :=
+  copyHazardOkGet
+    (Miri.Memory.Allocation.fromBytes (Prov := Miri.Memory.Provenance)
+      (Array.mk [1, 2, 3, 4]) ⟨0⟩ .Mut) rfl
+
+private theorem copyHazardA2_eq :
+    Miri.Memory.Allocation.fromBytes (Prov := Miri.Memory.Provenance)
+      (Array.mk [1, 2, 3, 4]) ⟨0⟩ .Mut = .ok copyHazardA2 :=
+  copyHazardOkGet_eq _ rfl
+
+private noncomputable def copyHazardA2W : RefMiriAlloc :=
+  copyHazardA2.withExtra
+    (Miri.TreeBorrows.BorrowTree.new Miri.Memory.BorTag.one
+      (Miri.ABI.Size.ofBytes 4))
+
+private noncomputable def copyHazardSnapChecks {K U : Type}
+    (config : Miri.Interpreter.PlaceMachine.AccessConfig K U)
+    (source : Miri.Memory.Allocation Miri.Memory.Provenance Miri.TreeBorrows.BorrowTree)
+    (range : Miri.Memory.AllocRange) (pointerSize : Miri.ABI.Size) :
+    Miri.Interpreter.MachineHooks.M K U Unit :=
+  let __do_jp := fun bytes =>
+    let __do_jp2 := fun (_ : Unit) =>
+      match source.initializationMask.prepareCopy range with
+      | .ok _ => EStateM.pure ()
+      | .error error =>
+        EStateM.throw (config.memoryError (.allocation (.memory error)))
+    match source.provenanceMap.prepareCopy range bytes pointerSize with
+    | .ok _ => __do_jp2 ()
+    | .error error =>
+      EStateM.bind
+        (EStateM.throw (config.memoryError (.allocation (.provenance error))))
+        __do_jp2
+  match source.getBytesUnchecked (Miri.Memory.allocRange Miri.ABI.Size.ZERO source.byteSize) with
+  | .ok bytes => EStateM.bind (EStateM.pure bytes) __do_jp
+  | .error error =>
+    EStateM.bind (EStateM.throw (config.memoryError (.allocation error)))
+      __do_jp
+
+private theorem refCoreExecV2_step_ub {rp : RefProg} {rt : MirTy}
+    {rpl : Miri.Interpreter.MPlaceTy Miri.Memory.Provenance}
+    {onRet : TerminalOut → Prop} {onUb onBlk : Prop} {n : Nat}
+    {m m' : RefMiriState} {reason : String}
+    (h_step : Miri.Interpreter.ExecutionMachine.step (refExecutionConfigV2 rp)
+      refLimitsV2 0 m = (m', .error (.undefinedBehavior reason))) :
+    refCoreExecV2 rp rt rpl onRet onUb onBlk (n + 1) m = onUb := by
+  change (match evalRefCoreV2 rp rt rpl m with
+    | .running m' => refCoreExecV2 rp rt rpl onRet onUb onBlk n m'
+    | .returned out => onRet out | .ub => onUb | .blocked => onBlk) = _
+  dsimp only [evalRefCoreV2]
+  rw [h_step]
+
+private noncomputable def chRp : RefProg :=
+  encodeProg progV2_copyHazardOverlap
+
+private theorem chRp_eq : chRp = encodeProg progV2_copyHazardOverlap := rfl
+
+private noncomputable def chMkMem0Init
+    (rawRet : Miri.Memory.Allocation Miri.Memory.Provenance Unit) : RefMiriMem :=
+  ({ (Miri.Memory.MemoryState.empty : RefMiriMem) with
+      nextAllocId := 3
+      live := Array.mk [(alloc2IdV2, ⟨.machine (), copyHazardA2W⟩),
+                (retAllocIdV2, ⟨.stack, rawRet.withExtra
+                  (Miri.TreeBorrows.BorrowTree.new Miri.Memory.BorTag.one
+                    (Miri.ABI.Size.ZERO))⟩)] }).setIssuedIds
+    (Array.mk [alloc2IdV2, retAllocIdV2])
+
+private noncomputable def chMkMem0
+    (rawRet : Miri.Memory.Allocation Miri.Memory.Provenance Unit) : RefMiriMem :=
+  ({ (Miri.Memory.MemoryState.empty : RefMiriMem) with
+      nextAllocId := 3
+      live := Array.mk [(retAllocIdV2, ⟨.stack, rawRet.withExtra
+                  (Miri.TreeBorrows.BorrowTree.new Miri.Memory.BorTag.one
+                    (Miri.ABI.Size.ZERO))⟩),
+                (alloc2IdV2, ⟨.machine (), copyHazardA2W⟩)] }).setIssuedIds
+    (Array.mk [alloc2IdV2, retAllocIdV2])
+
+private noncomputable def chMkM0Init
+    (rawRet : Miri.Memory.Allocation Miri.Memory.Provenance Unit) : RefMiriState :=
+  let rbody := @GetElem.getElem _ Nat _ _ _ chRp.bodies 0 (by decide)
+  let unitLay := refLocalLayoutForTyV2 chRp.types .unit
+  let arr3Ty := MirTy.array (.int .i8 false) 3
+  let ptrLay := refLocalLayoutForTyV2 chRp.types (.rawPtr .mut arr3Ty)
+  let ptr0Imm : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
+    .scalar (.fromPointer refRuntimeLayoutV2.base
+      ⟨Miri.ABI.Size.ZERO, .concrete alloc2IdV2 Miri.Memory.BorTag.one⟩)
+  let ptr1Imm : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
+    .scalar (.fromPointer refRuntimeLayoutV2.base
+      ⟨Miri.ABI.Size.ofBytes 1, .concrete alloc2IdV2 Miri.Memory.BorTag.one⟩)
+  mkRefMiriState (mkRefMiriFrameV2 chRp.types 0 rbody 0 0
+    [⟨.live (.immediate .uninit), some unitLay⟩,
+     ⟨.live (.immediate ptr0Imm), some ptrLay⟩,
+     ⟨.live (.immediate ptr1Imm), some ptrLay⟩]
+    ⟨retMemPlaceV2, unitLay⟩) (chMkMem0Init rawRet) refInitControl
+    callerMemV2_copyHazard
+
+private theorem copyHazardOverlap_step_ub
+    (rawRet : Miri.Memory.Allocation Miri.Memory.Provenance Unit) :
+    ∃ st' msg, Miri.Interpreter.ExecutionMachine.step
+      (refExecutionConfigV2 chRp) refLimitsV2 0 (chMkM0Init rawRet) =
+      (st', .error (.undefinedBehavior msg)) := by
+  let rp := chRp
+  let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
+  let unitLay := refLocalLayoutForTyV2 rp.types .unit
+  let arr3Ty := MirTy.array (.int .i8 false) 3
+  let ptrLay := refLocalLayoutForTyV2 rp.types (.rawPtr .mut arr3Ty)
+  let ptr0Imm : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
+    .scalar (.fromPointer refRuntimeLayoutV2.base
+      ⟨Miri.ABI.Size.ZERO, .concrete alloc2IdV2 Miri.Memory.BorTag.one⟩)
+  let ptr1Imm : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
+    .scalar (.fromPointer refRuntimeLayoutV2.base
+      ⟨Miri.ABI.Size.ofBytes 1, .concrete alloc2IdV2 Miri.Memory.BorTag.one⟩)
+  let mkM0 (rr : Miri.Memory.Allocation Miri.Memory.Provenance Unit) :
+      RefMiriState :=
+    mkRefMiriState (mkRefMiriFrameV2 rp.types 0 rbody 0 0
+      [⟨.live (.immediate .uninit), some unitLay⟩,
+       ⟨.live (.immediate ptr0Imm), some ptrLay⟩,
+       ⟨.live (.immediate ptr1Imm), some ptrLay⟩]
+      ⟨retMemPlaceV2, unitLay⟩) (chMkMem0 rr) refInitControl
+      callerMemV2_copyHazard
+  let ptr0 : Miri.Memory.Pointer (Option Miri.Memory.Provenance) :=
+    ⟨Miri.ABI.Size.ZERO, some (.concrete alloc2IdV2 Miri.Memory.BorTag.one)⟩
+  let ptr1 : Miri.Memory.Pointer (Option Miri.Memory.Provenance) :=
+    ⟨Miri.ABI.Size.ofBytes 1, some (.concrete alloc2IdV2 Miri.Memory.BorTag.one)⟩
+  let a2Mp0 : Miri.Interpreter.MemPlace Miri.Memory.Provenance :=
+    ⟨ptr0, .none, none⟩
+  let a2Mp1 : Miri.Interpreter.MemPlace Miri.Memory.Provenance :=
+    ⟨ptr1, .none, none⟩
+  let arr3Lay := refLocalLayoutForTyV2 rp.types arr3Ty
+  let cfg := refExecCfgV2 rp
+  let acc := { (refAccessConfigV2 rp.types) with deinitMovedPlace := true }
+  let a2w := copyHazardA2W
+  have h_prep_im : a2w.initializationMask.prepareCopy
+      (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3)) =
+      .ok ⟨true, Array.mk [3]⟩ := by
+    have h_mask : a2w.initializationMask =
+        ⟨.Lazy true, Miri.ABI.Size.ofBytes 4⟩ := rfl
+    rw [h_mask]
+    exact Miri.Memory.InitMask.WriteProof.prepareCopy_of_uniform
+      ⟨.Lazy true, Miri.ABI.Size.ofBytes 4⟩
+      (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3))
+      (Miri.ABI.Size.ofBytes 3) true trivial rfl (by decide) (by decide)
+      ((Miri.Memory.InitMask.WriteProof.isRangeInitialized_nonempty_iff
+        ⟨.Lazy true, Miri.ABI.Size.ofBytes 4⟩
+        (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3))
+        (Miri.ABI.Size.ofBytes 3) trivial rfl (by decide) (by decide)).1.mp rfl)
+  have h_copyRep : Miri.Memory.Allocation.copyRepeatedly a2w
+      (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3))
+      (Miri.ABI.Size.ofBytes 1) 1 (Miri.ABI.Size.ofBytes 8) true true a2w =
+      .error .copyRangesOverlap a2w := by
+    have h_s1 : a2w.getBytesUnchecked
+        (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3)) =
+        .ok (Array.mk [1, 2, 3]) := rfl
+    have h_s2 : a2w.getBytesUnchecked
+        (Miri.Memory.allocRange (Miri.ABI.Size.ofBytes 1) (Miri.ABI.Size.ofBytes 3)) =
+        .ok (Array.mk [2, 3, 4]) := rfl
+    have h_pm : a2w.provenanceMap.prepareCopy
+        (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3))
+        (Array.mk [1, 2, 3, 4]) (Miri.ABI.Size.ofBytes 8) =
+        .ok ⟨Array.empty, Array.empty⟩ := rfl
+    unfold Miri.Memory.Allocation.copyRepeatedly
+    dsimp only [bind, Bind.bind, pure, Pure.pure, Except.bind, Except.pure,
+      Id.run]
+    change (match a2w.getBytesUnchecked
+        (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3)) with
+      | .error reason => EStateM.Result.error reason a2w
+      | .ok _ => _) = _
+    rw [h_s1]
+    dsimp only
+    change (match a2w.initializationMask.prepareCopy
+        (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3)) with
+      | Except.ok _ => _
+      | Except.error reason =>
+        EStateM.Result.error (Miri.Memory.AllocError.memory reason) a2w) = _
+    rw [h_prep_im]
+    dsimp only
+    rfl
+  have h_acc : ∀ (w : Bool) (id : Miri.Memory.AllocId) (off sz : Miri.ABI.Size)
+      (tr : Miri.TreeBorrows.BorrowTree)
+      (m : Miri.Interpreter.MachineHooks.MachineState Unit RefUser),
+      m.borrowTracker = none → m.dataRace = none →
+      Miri.Interpreter.PlaceMachine.memoryAccess acc w ⟨m, none⟩
+        tr id (.concrete Miri.Memory.BorTag.one)
+        (Miri.Memory.allocRange off sz) =
+      ⟨⟨m, none⟩, tr, .ok ()⟩ := by
+    intro w id off sz tr m hbt hdr
+    cases m; dsimp only at hbt hdr; subst hbt hdr; cases w <;> rfl
+  let m0Init := chMkM0Init rawRet
+  let m0 := mkM0 rawRet
+  let gh := Miri.Interpreter.MemoryCopyMachine.genericHooks acc cfg.addresses
+    cfg.arithmetic
+  have h_gc_exact : Miri.Interpreter.GlobalMemoryCopyMachine.genericCopy
+      acc cfg.addresses cfg.arithmetic ptr0 ptr1
+      (Miri.ABI.Size.ofBytes 3) 1 true m0Init =
+      .error (.undefinedBehavior
+        ("overlapping copy_nonoverlapping: " ++
+          reprStr Miri.Memory.AllocError.copyRangesOverlap)) m0 := by
+    dsimp only [Miri.Interpreter.GlobalMemoryCopyMachine.genericCopy,
+      bind, Bind.bind, pure, Pure.pure, get, getThe, MonadStateOf.get,
+      EStateM.get, set, MonadStateOf.set, EStateM.set]
+    refine eStateM_apply_bind _ _
+      (some (alloc2IdV2, Miri.ABI.Size.ZERO,
+        Miri.Memory.ProvenanceExtra.concrete Miri.Memory.BorTag.one))
+      m0Init m0Init ?_ ?_
+    · rfl
+    rw [show Miri.ABI.Size.mul (Miri.ABI.Size.ofBytes 3) 1 =
+        .ok (Miri.ABI.Size.ofBytes 3) from rfl]
+    dsimp only
+    rw [eStateM_bind_pure]
+    refine eStateM_apply_bind _ _
+      (some (alloc2IdV2, Miri.ABI.Size.ofBytes 1,
+        Miri.Memory.ProvenanceExtra.concrete Miri.Memory.BorTag.one))
+      m0Init m0Init ?_ ?_
+    · rfl
+    rw [eStateM_bind_ok (show (EStateM.get :
+        Miri.Interpreter.MachineHooks.M Unit RefUser RefMiriState) m0Init =
+        .ok m0Init m0Init from rfl)]
+    dsimp only
+    rw [show gh.tryGetAllocId m0Init.machine.memory ⟨m0Init.machine, none⟩ ptr0
+        (Miri.ABI.Size.ofBytes 3).bytes = none from rfl]
+    dsimp only
+    refine eStateM_apply_bind _ _ a2w m0Init m0Init ?_ ?_
+    · rfl
+    rw [show acc.ghostMode = false from rfl, ite_false_eq]
+    refine eStateM_apply_bind _ _ a2w m0Init m0 ?_ ?_
+    · change (if ((Miri.Interpreter.PlaceMachine.memoryAccess acc false
+          ⟨m0Init.machine, none⟩ a2w.extra alloc2IdV2
+          (Miri.Memory.ProvenanceExtra.concrete Miri.Memory.BorTag.one)
+          (Miri.Memory.allocRange Miri.ABI.Size.ZERO
+            (Miri.ABI.Size.ofBytes 3))).state.machine.memory.live.any
+          fun entry => entry.1 == alloc2IdV2) = true
+        then (_ : Miri.Interpreter.MachineHooks.M Unit RefUser _) else _) m0Init =
+        .ok a2w m0
+      rw [h_acc false alloc2IdV2 _ (Miri.ABI.Size.ofBytes 3) _ _ rfl rfl]
+      dsimp only
+      rw [show (m0Init.machine.memory.live.any fun entry =>
+          entry.1 == alloc2IdV2) = true from by rw [← Array.any_toList]; rfl]
+      simp only [ite_true]
+      rw [show a2w.setExtra a2w.extra = a2w from rfl]
+      rw [Miri.Memory.MemoryState.setLiveAllocation_of_find m0Init.machine.memory
+        alloc2IdV2 ⟨.machine (), a2w⟩ a2w rfl]
+      dsimp only [EStateM.pure, EStateM.bind, pure, Pure.pure, bind, Bind.bind,
+        EStateM.set, set, MonadStateOf.set]
+      rfl
+    refine eStateM_apply_bind _ _ () m0 m0 ?_ ?_
+    · have hget : a2w.getBytesUnchecked
+          (Miri.Memory.allocRange Miri.ABI.Size.ZERO a2w.byteSize) =
+          .ok (Array.mk [1, 2, 3, 4]) := rfl
+      have hpm : a2w.provenanceMap.prepareCopy
+          (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3))
+          (Array.mk [1, 2, 3, 4]) (Miri.ABI.Size.ofBytes 8) =
+          .ok ⟨Array.empty, Array.empty⟩ := rfl
+      change copyHazardSnapChecks acc a2w
+        (Miri.Memory.allocRange Miri.ABI.Size.ZERO (Miri.ABI.Size.ofBytes 3))
+        cfg.arithmetic.pointerSize m0 = .ok () m0
+      dsimp only [copyHazardSnapChecks]
+      rw [hget]
+      dsimp only [EStateM.pure, EStateM.bind]
+      rw [show cfg.arithmetic.pointerSize = Miri.ABI.Size.ofBytes 8 from rfl, hpm]
+      dsimp only
+      rw [h_prep_im]
+      rfl
+    refine eStateM_apply_bind _ _ a2w m0 m0 ?_ ?_
+    · rfl
+    refine eStateM_apply_bind _ _ () m0 m0 ?_ ?_
+    · rfl
+    refine eStateM_apply_bind _ _ a2w m0 m0 ?_ ?_
+    · change (if ((Miri.Interpreter.PlaceMachine.memoryAccess acc true
+          ⟨m0.machine, none⟩ a2w.extra alloc2IdV2
+          (Miri.Memory.ProvenanceExtra.concrete Miri.Memory.BorTag.one)
+          (Miri.Memory.allocRange (Miri.ABI.Size.ofBytes 1)
+            (Miri.ABI.Size.ofBytes 3))).state.machine.memory.live.any
+          fun entry => entry.1 == alloc2IdV2) = true
+        then (_ : Miri.Interpreter.MachineHooks.M Unit RefUser _) else _) m0 =
+        .ok a2w m0
+      rw [h_acc true alloc2IdV2 _ (Miri.ABI.Size.ofBytes 3) _ _ rfl rfl]
+      dsimp only
+      rw [show (m0.machine.memory.live.any fun entry =>
+          entry.1 == alloc2IdV2) = true from by rw [← Array.any_toList]; rfl]
+      simp only [ite_true]
+      rw [show a2w.setExtra a2w.extra = a2w from rfl,
+        show m0.machine.memory.setLiveAllocation alloc2IdV2 a2w =
+          .ok m0.machine.memory from rfl]
+      rfl
+    rw [show (alloc2IdV2 == alloc2IdV2) = true from rfl,
+      show cfg.arithmetic.pointerSize = Miri.ABI.Size.ofBytes 8 from rfl,
+      h_copyRep]
+    dsimp only
+    rw [eStateM_bind_ok (show (EStateM.get :
+        Miri.Interpreter.MachineHooks.M Unit RefUser RefMiriState) m0 =
+        .ok m0 m0 from rfl)]
+    rw [show m0.machine.memory.setLiveAllocation alloc2IdV2 a2w =
+        .ok m0.machine.memory from rfl]
+    have h_me : acc.memoryError (.allocation .copyRangesOverlap) =
+        .undefinedBehavior ("overlapping copy_nonoverlapping: " ++
+          reprStr Miri.Memory.AllocError.copyRangesOverlap) := rfl
+    rw [h_me]
+    dsimp only [EStateM.pure, EStateM.bind, pure, Pure.pure, bind, Bind.bind,
+      EStateM.set, set, MonadStateOf.set, throw, throwThe,
+      MonadExceptOf.throw, EStateM.throw]
+  let st' := m0
+  let msg := "overlapping copy_nonoverlapping: " ++
+    reprStr Miri.Memory.AllocError.copyRangesOverlap
+  have h_gc : Miri.Interpreter.GlobalMemoryCopyMachine.genericCopy
+      acc cfg.addresses cfg.arithmetic ptr0 ptr1
+      (Miri.ABI.Size.ofBytes 3) 1 true m0Init =
+      .error (.undefinedBehavior msg) st' := h_gc_exact
+  let frame0 := mkRefMiriFrameV2 rp.types 0 rbody 0 0
+    [⟨.live (.immediate .uninit), some unitLay⟩,
+     ⟨.live (.immediate ptr0Imm), some ptrLay⟩,
+     ⟨.live (.immediate ptr1Imm), some ptrLay⟩]
+    ⟨retMemPlaceV2, unitLay⟩
+  have h_ev :
+      (Miri.Interpreter.ExecutionMachine.rvalueHooks cfg refLimitsV2).evalPlace
+        0 (toMiriPlaceV2 rp.types ⟨2, [.deref]⟩) true m0Init =
+      .ok ⟨.memory a2Mp1, arr3Lay⟩ m0Init := by
+    dsimp only [Miri.Interpreter.ExecutionMachine.rvalueHooks,
+      toMiriPlaceV2, toMiriProjElemV2, List.map]
+    rw [refStepCfgV2_eq]
+    dsimp only [Miri.Interpreter.ExecutionMachine.projectionHooks,
+      Miri.Interpreter.PlaceDynamic.evalPlace,
+      Miri.Interpreter.PlaceMachine.placeHooks,
+      bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure,
+      Miri.Interpreter.localToPlace,
+      Miri.Interpreter.PlaceDynamic.project,
+      Miri.Interpreter.PointerPlaceMachine.dereference,
+      refBasePlaceProjectionHooksV2, refBaseCompilerHooksV2,
+      refDereferenceOpV2, refFromImmediatePtrV2]
+    rfl
+  have h_op :
+      (Miri.Interpreter.ExecutionMachine.rvalueHooks cfg refLimitsV2).evalOperandAt
+        0 (Miri.Interpreter.OperandPath.rvalue "operand")
+        (toMiriOperandV2 rp.types (.copy ⟨1, [.deref]⟩))
+        (some arr3Lay) m0Init =
+      .ok ⟨.indirect a2Mp0, arr3Lay⟩ m0Init := by
+    dsimp only [Miri.Interpreter.ExecutionMachine.rvalueHooks,
+      Miri.Interpreter.OperandMachine.evalOperandAt,
+      Miri.Interpreter.OperandMachine.evalOperand,
+      Miri.Interpreter.OperandMachine.evalPlaceToOp,
+      toMiriOperandV2, toMiriPlaceV2, toMiriProjElemV2, List.map,
+      bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure,
+      modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet]
+    rw [refStepCfgV2_eq, opHooks_deinitMovedPlace_v2]
+    simp only [ite_true]
+    dsimp only [EStateM.bind, EStateM.modifyGet]
+    rw [show { stack := m0Init.stack, machine := { m0Init.machine with
+        pendingMoveDeinit := false } } = m0Init from rfl]
+    rfl
+  have h_cpnv_err :
+      Miri.Interpreter.copyRuntimePlaceNoValidate
+          (Miri.Interpreter.ExecutionMachine.projectionHooks cfg).place
+          cfg.copy 0 ⟨.indirect a2Mp0, arr3Lay⟩
+          ⟨.memory a2Mp1, arr3Lay⟩ false m0Init =
+        .error (.undefinedBehavior msg) st' := by
+    dsimp only [Miri.Interpreter.copyRuntimePlaceNoValidate,
+      bind, Bind.bind, pure, Pure.pure]
+    have h_compat : cfg.copy.compatible arr3Lay arr3Lay = .ok true := by
+      dsimp only [cfg, refExecCfgV2,
+        Miri.Interpreter.ExecutionMachine.withValidation,
+        Miri.Interpreter.TypedMachineBindings.bindValidation,
+        refExecutionConfigV2, refPlaceCopyHooksV2]
+      rw [beq_self_eq_true]
+    have h_pad : cfg.copy.hasPadding arr3Lay = .ok true := by
+      dsimp only [cfg, refExecCfgV2,
+        Miri.Interpreter.ExecutionMachine.withValidation,
+        Miri.Interpreter.TypedMachineBindings.bindValidation,
+        refExecutionConfigV2, refPlaceCopyHooksV2, refHasPaddingV2, arr3Lay]
+      rfl
+    have h_tpd :
+        (Miri.Interpreter.ExecutionMachine.projectionHooks cfg).place.takePendingMoveDeinit
+          m0Init = .ok false m0Init := rfl
+    have h_fa :
+        Miri.Interpreter.forceAllocation
+          (Miri.Interpreter.ExecutionMachine.projectionHooks cfg).place 0
+          ⟨.memory a2Mp1, arr3Lay⟩ m0Init = .ok ⟨a2Mp1, arr3Lay⟩ m0Init := rfl
+    have h_mc :
+        cfg.copy.memoryCopy 0 ⟨a2Mp0, arr3Lay⟩ ⟨a2Mp1, arr3Lay⟩ m0Init =
+          .error (.undefinedBehavior msg) st' := by
+      have h_dbg : cfg.compiler.debugAssertions = false := rfl
+      have h_da : Miri.Interpreter.DynamicLayout.sizeAndAlignFromMeta
+          cfg.projection.dynamic 0 cfg.projection.dynamicFuel
+          a2Mp1.metadata arr3Lay m0Init =
+          .ok (some (Miri.ABI.Size.ofBytes 3, ⟨0⟩)) m0Init := rfl
+      rw [show cfg.copy.memoryCopy = Miri.Interpreter.GlobalMemoryCopyMachine.typedCopy
+          acc cfg.addresses cfg.arithmetic cfg.projection.dynamic
+          cfg.projection.dynamicFuel cfg.compiler.debugAssertions from rfl]
+      dsimp only [Miri.Interpreter.GlobalMemoryCopyMachine.typedCopy,
+        bind, Bind.bind, EStateM.bind, pure, Pure.pure, EStateM.pure]
+      rw [h_da]
+      dsimp only
+      rw [h_dbg]
+      simp only [Bool.false_eq_true, ite_false]
+      rw [show (arr3Lay.layout.size != arr3Lay.layout.size) = false from rfl]
+      simp only [Bool.false_eq_true, ite_false]
+      exact eStateM_bind_err h_gc
+    rw [h_compat, Miri.Interpreter.placeLift_ok]
+    dsimp only [pure, Pure.pure, EStateM.pure, EStateM.bind]
+    simp only [Bool.not_true, Bool.false_and, Bool.false_eq_true, ite_false]
+    rw [h_pad, Miri.Interpreter.placeLift_ok]
+    dsimp only [pure, Pure.pure, EStateM.pure, EStateM.bind]
+    rw [h_tpd]
+    dsimp only
+    simp only [ite_true]
+    dsimp only [EStateM.pure, EStateM.bind]
+    rw [h_fa]
+    dsimp only
+    rw [h_mc]
+  have h_cp_err :
+      Miri.Interpreter.copyRuntimePlace
+          (Miri.Interpreter.ExecutionMachine.projectionHooks cfg).place
+          cfg.copy 0 ⟨.indirect a2Mp0, arr3Lay⟩
+          ⟨.memory a2Mp1, arr3Lay⟩ false m0Init =
+        .error (.undefinedBehavior msg) st' := by
+    dsimp only [Miri.Interpreter.copyRuntimePlace, bind, Bind.bind]
+    exact eStateM_bind_err h_cpnv_err
+  have h_ass_err :
+      (Miri.Interpreter.ExecutionMachine.stepHooks
+          (refExecutionConfigV2 rp) refLimitsV2).assign 0
+          (toMiriPlaceV2 rp.types ⟨2, [.deref]⟩)
+          (toMiriRvalueV2 rp.types (.use (.copy ⟨1, [.deref]⟩))) m0Init =
+        (st', .error (.undefinedBehavior msg)) := by
+    dsimp only [Miri.Interpreter.ExecutionMachine.stepHooks,
+      Miri.Interpreter.MachineHooks.run, Miri.Interpreter.Call.run,
+      Miri.Interpreter.evalRvalueIntoPlace,
+      toMiriRvalueV2, List.map, bind, Bind.bind, EStateM.bind, pure, Pure.pure,
+      EStateM.pure]
+    rw [show Miri.Interpreter.ExecutionMachine.withValidation
+        (refExecutionConfigV2 rp) refLimitsV2 = cfg from rfl]
+    rw [h_ev]
+    dsimp only
+    rw [show (Miri.Interpreter.ExecutionMachine.rvalueHooks cfg refLimitsV2).placeLayout
+        ⟨.memory a2Mp1, arr3Lay⟩ = arr3Lay from rfl]
+    rw [h_op]
+    dsimp only [Miri.Interpreter.ExecutionMachine.rvalueHooks,
+      Miri.Interpreter.MachineHooks.withRetagMode]
+    rw [show Miri.Interpreter.ExecutionMachine.withValidation
+        cfg refLimitsV2 = cfg from rfl,
+      show (Miri.MIR.WithRetag.No == Miri.MIR.WithRetag.Yes) = false from rfl]
+    simp only [Bool.false_eq_true, ite_false]
+    rw [h_cp_err, show m0Init.machine.borrowTracker = none from rfl]
+  have h_s := execStep_assign_err rp m0Init st' frame0 0 0
+    (toMiriBasicBlockV2 rp.types
+      (@GetElem.getElem _ Nat _ _ _ rbody.basicBlocks 0 (by decide)))
+    (toMiriStatementV2 rp.types
+      (@GetElem.getElem _ Nat _ _ _
+        (@GetElem.getElem _ Nat _ _ _ rbody.basicBlocks 0 (by decide)).statements
+        0 (by decide)))
+    (toMiriPlaceV2 rp.types ⟨2, [.deref]⟩)
+    (toMiriRvalueV2 rp.types (.use (.copy ⟨1, [.deref]⟩)))
+    (.undefinedBehavior msg) rfl rfl rfl rfl rfl rfl h_ass_err
+  exact ⟨st', msg, h_s⟩
+
+private theorem copyHazardOverlap_init
+    (rawRet : Miri.Memory.Allocation Miri.Memory.Provenance Unit)
+    (h_raw : Miri.Memory.Allocation.tryNew (Prov := Miri.Memory.Provenance)
+      Miri.ABI.Size.ZERO Miri.ABI.Align.ONE .Uninit
+      (fun n _ => some (Array.replicate n.bytes.toNat 0)) = .ok rawRet)
+    (ms : Nat) :
+    initRefStateV2 chRp queryV2_copyHazardOverlap ms =
+      .ok { miri := chMkM0Init rawRet, retTy := .unit,
+            retPlace := ⟨retMemPlaceV2, refLocalLayoutForTyV2 chRp.types .unit⟩,
+            stepsExecuted := 0, maxSteps := ms } := by
+  let rp := chRp
+  let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
+  let unitLay := refLocalLayoutForTyV2 rp.types .unit
+  let arr3Ty := MirTy.array (.int .i8 false) 3
+  let ptrLay := refLocalLayoutForTyV2 rp.types (.rawPtr .mut arr3Ty)
+  let ptr0Imm : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
+    .scalar (.fromPointer refRuntimeLayoutV2.base
+      ⟨Miri.ABI.Size.ZERO, .concrete alloc2IdV2 Miri.Memory.BorTag.one⟩)
+  let ptr1Imm : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
+    .scalar (.fromPointer refRuntimeLayoutV2.base
+      ⟨Miri.ABI.Size.ofBytes 1, .concrete alloc2IdV2 Miri.Memory.BorTag.one⟩)
+  let alloc2 :=
+    @GetElem.getElem _ Nat _ _ _ callerMemV2_copyHazard.allocations 0 (by decide)
+  have h_icm : refInitCallerMemoryV2 rp.types callerMemV2_copyHazard .unit =
+      .ok (chMkMem0Init rawRet, ⟨retMemPlaceV2, unitLay⟩) := by
+    dsimp only [refInitCallerMemoryV2, refOwnLayoutFitsU64V2]
+    simp only [Bool.not_true, Bool.false_eq_true, ite_false]
+    rw [show unitLay.layout.size = Miri.ABI.Size.ZERO from rfl,
+      show unitLay.layout.align.abi = Miri.ABI.Align.ONE from rfl, h_raw]
+    dsimp only
+    rw [show callerMemV2_copyHazard.allocations = [alloc2] from rfl]
+    dsimp only [refInsertCallerAllocsV2, refAllocToMiriV2]
+    rw [show refExactAllocIdV2 alloc2.allocId = some alloc2IdV2 from rfl,
+      show refPlainInitBytesV2? alloc2.bytes = some [1, 2, 3, 4] from rfl]
+    dsimp only
+    rw [show toMiriMutV2 alloc2.mutability = Miri.Memory.Mutability.Mut from rfl,
+      show ({ pow2 := alloc2.alignLog2 } : Miri.ABI.Align) = ⟨0⟩ from rfl,
+      show alloc2.bytes.length = 4 from rfl,
+      show alloc2.live = true from rfl, copyHazardA2_eq]
+    simp only [ite_true]
+    dsimp only [alloc2]
+    rfl
+  exact initRefStateV2_ok_v2 rp queryV2_copyHazardOverlap ms rbody
+    [.unit, .rawPtr .mut arr3Ty, .rawPtr .mut arr3Ty] .unit
+    (chMkMem0Init rawRet) (chMkMem0Init rawRet) ⟨retMemPlaceV2, unitLay⟩
+    [⟨.live (.immediate .uninit), some unitLay⟩,
+     ⟨.live (.immediate ptr0Imm), some ptrLay⟩,
+     ⟨.live (.immediate ptr1Imm), some ptrLay⟩]
+    rfl rfl rfl rfl rfl rfl rfl rfl h_icm rfl rfl rfl
+
+private theorem copyHazardOverlap_anneal :
+    ReachesResultV2 progV2_copyHazardOverlap queryV2_copyHazardOverlap
+        (.fault .undefined) ∧
+    ¬ ReachesResultV2 progV2_copyHazardOverlap queryV2_copyHazardOverlap
+        (.fault .unsupported) ∧
+    ¬ WellFormedV2 progV2_copyHazardOverlap queryV2_copyHazardOverlap := by
+  have ⟨h_f, h_excl, _, _, h_nwf⟩ :=
+    fault_and_exclusive_of_execFaultV2 (p := progV2_copyHazardOverlap)
+      (q := queryV2_copyHazardOverlap) (fuel := 2) (expected := .undefined) rfl
+  exact ⟨h_f, h_excl .unsupported (fun h => FaultKind.noConfusion h), h_nwf⟩
+
+private theorem copyHazardOverlap_ref :
+    (∃ ms, RefReachesOutcomeV2 chRp queryV2_copyHazardOverlap ms .ub) ∧
+    (∀ ms, ¬ RefReachesOutcomeV2 chRp queryV2_copyHazardOverlap ms .blocked) ∧
+    ¬ RefWellFormedV2 chRp queryV2_copyHazardOverlap := by
+  let ⟨rawRet, h_raw, _, _, _, _, _, _, _, _, _, _⟩ :=
+    refTryNew_spec_v2 Miri.ABI.Size.ZERO Miri.ABI.Align.ONE 1 rfl rfl
+  let ⟨st', msg, h_s⟩ := copyHazardOverlap_step_ub rawRet
+  have h_ref :=
+    ref_ub_of_coreExec (rp := chRp) (q := queryV2_copyHazardOverlap) (rt := .unit)
+      (rpl := ⟨retMemPlaceV2, refLocalLayoutForTyV2 chRp.types .unit⟩)
+      (m₀ := chMkM0Init rawRet) (fuel := 1)
+      (copyHazardOverlap_init rawRet h_raw)
+      (by rw [refCoreExecV2_step_ub h_s]; exact True.intro)
+  exact ⟨h_ref.1, h_ref.2.2.1, h_ref.2.1⟩
+
+/-- Overlapping `[u8; 3]` assignment copy faults `.undefined` in `evalStepV2`
+and reaches `.ub` in `ProfileV2RefMachine`. -/
+theorem V2_copyHazardOverlap_lockstep :
+    ReachesResultV2 progV2_copyHazardOverlap queryV2_copyHazardOverlap
+        (.fault .undefined) ∧
+    ¬ ReachesResultV2 progV2_copyHazardOverlap queryV2_copyHazardOverlap
+        (.fault .unsupported) ∧
+    ¬ WellFormedV2 progV2_copyHazardOverlap queryV2_copyHazardOverlap ∧
+    (∃ ms, RefReachesOutcomeV2 (encodeProg progV2_copyHazardOverlap)
+        queryV2_copyHazardOverlap ms .ub) ∧
+    (∀ ms, ¬ RefReachesOutcomeV2 (encodeProg progV2_copyHazardOverlap)
+        queryV2_copyHazardOverlap ms .blocked) ∧
+    ¬ RefWellFormedV2 (encodeProg progV2_copyHazardOverlap)
+        queryV2_copyHazardOverlap := by
+  have h_ref := copyHazardOverlap_ref
+  rw [chRp_eq] at h_ref
+  exact ⟨copyHazardOverlap_anneal.1, copyHazardOverlap_anneal.2.1,
+    copyHazardOverlap_anneal.2.2, h_ref.1, h_ref.2.1, h_ref.2.2⟩
 
 end Anneal.MirCorrespondence
