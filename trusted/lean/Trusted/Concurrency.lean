@@ -4992,6 +4992,402 @@ inductive ConcLifecycleReachesV3Tb (p : Program) (progMeta : TbProgramMeta) :
       ConcLifecycleStepV3Tb p progMeta sc₂ (.step sc₃) →
       ConcLifecycleReachesV3Tb p progMeta sc₁ sc₃
 
+/-! ## 12. Per-Thread TLS and `std::thread::panicking()` Unwind (`T3c`)
+
+Purely additive Ring-0 operational semantics for per-thread Thread-Local
+Storage (`LocalKey` slot lifecycle, per-thread allocation map, and
+thread-exit destruction) and per-thread `std::thread::panicking()` unwind
+depth (supporting `-Cpanic=unwind` guard poisoning via `Ordering::Release`
+atomic stores and fail-closed double-panic abort).
+
+- Each `(tid, kid)` slot progresses strictly through `.uninitialized` ->
+  `.initializing` -> `.initialized aid` -> `.destroyed`. Re-entrant
+  initialization cycles, duplicate initialization, and post-destruction
+  accesses fail closed with `.error .undefined`.
+- `tlsDestroyThread` transitions every slot belonging to `tid` to
+  `.destroyed` while leaving all other threads' slots untouched.
+- Each thread tracks `panicDepth` and `caughtCount` in `ThreadUnwindState`:
+  entering panic unwind from `panicDepth = 0` sets `panicDepth := 1`; a
+  second panic while `panicDepth > 0` models double-panic abort and fails
+  closed with `.error .unsupported` (distinct from UB `.undefined`);
+  `evalCatchUnwind` requires `panicDepth = 1`, resets `panicDepth := 0`, and
+  increments `caughtCount`.
+- `evalPoisonOnDropV2` and `evalPoisonOnDropV3Tb` model `MutexGuard::drop`
+  and `RwLockWriteGuard::drop`: when `threadIsPanicking tls tid` is `true`,
+  they commit an `Ordering::Release` atomic store of byte `1` via
+  `applyAtomicStoreGated`; otherwise they leave the poison flag untouched. -/
+
+/-- Identifier of a static `LocalKey` TLS slot. -/
+abbrev LocalKeyId := Nat
+
+/-- Lifecycle state of one per-thread `LocalKey` slot. -/
+inductive LocalKeySlotState where
+  | uninitialized
+  | initializing
+  | initialized (aid : AllocId)
+  | destroyed
+
+/-- Destructor execution order policy on thread exit. -/
+inductive TlsDestructorOrder where
+  | lifo
+  | unspecified
+
+/-- Per-thread unwind state tracking `std::thread::panicking()` depth
+(`0` = normal, `1` = unwinding, `>= 2` = double-panic abort) and caught
+unwinds. -/
+structure ThreadUnwindState where
+  panicDepth : Nat
+  caughtCount : Nat
+
+/-- Per-thread TLS slot map and unwind-depth runtime state. -/
+structure TlsRuntimeState where
+  slots : List (ThreadId × LocalKeyId × LocalKeySlotState)
+  unwind : List (ThreadId × ThreadUnwindState)
+
+/-- Initial empty `TlsRuntimeState` (all slots `.uninitialized`, all threads
+at `panicDepth = 0`). -/
+noncomputable def emptyTlsRuntimeState : TlsRuntimeState :=
+  { slots := [], unwind := [] }
+
+/-- Look up `(tid, kid)` in `slots`, defaulting to `.uninitialized`. -/
+noncomputable def lookupLocalKeySlot (tid : ThreadId) (kid : LocalKeyId) :
+    List (ThreadId × LocalKeyId × LocalKeySlotState) →
+    LocalKeySlotState
+  | [] => .uninitialized
+  | (t, k, st) :: rest =>
+    if Nat.beq t tid && Nat.beq k kid then st
+    else lookupLocalKeySlot tid kid rest
+
+/-- Set `(tid, kid)` to `st` in `slots` (inserting if absent). -/
+noncomputable def setLocalKeySlot (tid : ThreadId) (kid : LocalKeyId)
+    (st : LocalKeySlotState) :
+    List (ThreadId × LocalKeyId × LocalKeySlotState) →
+    List (ThreadId × LocalKeyId × LocalKeySlotState)
+  | [] => [(tid, kid, st)]
+  | (t, k, old) :: rest =>
+    if Nat.beq t tid && Nat.beq k kid then (tid, kid, st) :: rest
+    else (t, k, old) :: setLocalKeySlot tid kid st rest
+
+/-- Look up `tid`'s unwind state, defaulting to `{ 0, 0 }`. -/
+noncomputable def lookupThreadUnwind (tid : ThreadId) :
+    List (ThreadId × ThreadUnwindState) → ThreadUnwindState
+  | [] => { panicDepth := 0, caughtCount := 0 }
+  | (t, u) :: rest =>
+    if Nat.beq t tid then u else lookupThreadUnwind tid rest
+
+/-- Set `tid`'s unwind state to `u` (inserting if absent). -/
+noncomputable def setThreadUnwind (tid : ThreadId) (u : ThreadUnwindState) :
+    List (ThreadId × ThreadUnwindState) →
+    List (ThreadId × ThreadUnwindState)
+  | [] => [(tid, u)]
+  | (t, old) :: rest =>
+    if Nat.beq t tid then (tid, u) :: rest
+    else (t, old) :: setThreadUnwind tid u rest
+
+/-- Whether thread `tid` is currently unwinding (`std::thread::panicking()`).
+-/
+noncomputable def threadIsPanicking (tls : TlsRuntimeState)
+    (tid : ThreadId) : Bool :=
+  Nat.blt 0 (lookupThreadUnwind tid tls.unwind).panicDepth
+
+/-- Begin lazy initialization of `(tid, kid)`: requires `.uninitialized` and
+transitions to `.initializing`; fails closed with `.error .undefined` on
+re-entrant initialization, duplicate initialization, or post-destruction
+access. -/
+noncomputable def tlsBeginInit (tls : TlsRuntimeState) (tid : ThreadId)
+    (kid : LocalKeyId) : Except FaultKind TlsRuntimeState :=
+  match lookupLocalKeySlot tid kid tls.slots with
+  | .uninitialized =>
+    .ok { tls with
+      slots := setLocalKeySlot tid kid .initializing tls.slots }
+  | .initializing | .initialized _ | .destroyed => .error .undefined
+
+/-- Finish initialization of `(tid, kid)` with allocation `aid`: requires
+`.initializing` and transitions to `.initialized aid`; fails closed with
+`.error .undefined` otherwise. -/
+noncomputable def tlsFinishInit (tls : TlsRuntimeState) (tid : ThreadId)
+    (kid : LocalKeyId) (aid : AllocId) : Except FaultKind TlsRuntimeState :=
+  match lookupLocalKeySlot tid kid tls.slots with
+  | .initializing =>
+    .ok { tls with
+      slots := setLocalKeySlot tid kid (.initialized aid) tls.slots }
+  | .uninitialized | .initialized _ | .destroyed => .error .undefined
+
+/-- Read the allocation backing `(tid, kid)`: returns `.ok none` if
+`.uninitialized`, `.ok (some aid)` if `.initialized aid`, and fails closed
+with `.error .undefined` if `.initializing` or `.destroyed`. -/
+noncomputable def tlsGetAlloc (tls : TlsRuntimeState) (tid : ThreadId)
+    (kid : LocalKeyId) : Except FaultKind (Option AllocId) :=
+  match lookupLocalKeySlot tid kid tls.slots with
+  | .uninitialized => .ok none
+  | .initialized aid => .ok (some aid)
+  | .initializing | .destroyed => .error .undefined
+
+/-- Transition every slot of `tid` to `.destroyed`, leaving all other
+threads' slots untouched. -/
+noncomputable def tlsDestroyThreadSlots (tid : ThreadId) :
+    List (ThreadId × LocalKeyId × LocalKeySlotState) →
+    List (ThreadId × LocalKeyId × LocalKeySlotState)
+  | [] => []
+  | (t, kid, st) :: rest =>
+    let st' := if Nat.beq t tid then .destroyed else st
+    (t, kid, st') :: tlsDestroyThreadSlots tid rest
+
+/-- Run thread-exit TLS destruction for `tid`: transitions every slot
+`(t, kid, st)` with `Nat.beq t tid` to `(t, kid, .destroyed)` while
+preserving all other threads' slots and all unwind states. -/
+noncomputable def tlsDestroyThread (tls : TlsRuntimeState) (tid : ThreadId) :
+    TlsRuntimeState :=
+  { tls with slots := tlsDestroyThreadSlots tid tls.slots }
+
+/-- Enter panic unwind on thread `tid`: transitions `panicDepth` from `0` to
+`1`, and fails closed with `.error .unsupported` on double-panic during an
+active unwind (`panicDepth > 0`, modeling process abort rather than UB). -/
+noncomputable def evalEnterPanicUnwind (tls : TlsRuntimeState)
+    (tid : ThreadId) : Except FaultKind TlsRuntimeState :=
+  let u := lookupThreadUnwind tid tls.unwind
+  if Nat.beq u.panicDepth 0 then
+    let u' : ThreadUnwindState := { u with panicDepth := 1 }
+    .ok { tls with unwind := setThreadUnwind tid u' tls.unwind }
+  else
+    .error .unsupported
+
+/-- Catch an active unwind on thread `tid` (`std::panic::catch_unwind`):
+requires `panicDepth = 1`, resets `panicDepth := 0`, and increments
+`caughtCount`. Fails closed with `.error .undefined` otherwise. -/
+noncomputable def evalCatchUnwind (tls : TlsRuntimeState) (tid : ThreadId) :
+    Except FaultKind TlsRuntimeState :=
+  let u := lookupThreadUnwind tid tls.unwind
+  if Nat.beq u.panicDepth 1 then
+    let u' : ThreadUnwindState :=
+      { panicDepth := 0, caughtCount := u.caughtCount + 1 }
+    .ok { tls with unwind := setThreadUnwind tid u' tls.unwind }
+  else
+    .error .undefined
+
+/-- Evaluate `std::thread::panicking()` on thread `tid`. -/
+noncomputable def evalReadPanicking (tls : TlsRuntimeState) (tid : ThreadId) :
+    Bool :=
+  threadIsPanicking tls tid
+
+/-- Concurrent TLS and unwind action payload for `evalTlsActionV2` and
+`evalTlsActionV3Tb`. -/
+inductive TlsUnwindAction where
+  | tlsBeginInit (kid : LocalKeyId)
+  | tlsFinishInit (kid : LocalKeyId) (aid : AllocId)
+  | tlsReadSlot (kid : LocalKeyId)
+  | enterPanicUnwind
+  | catchUnwind
+  | readPanicking
+  | finishThreadWithTlsDestructors (out : TerminalOut)
+
+/-- Finish active thread `tid` in `ConcurrentState` with terminal outcome
+`out`, marking all TLS slots of `tid` `.destroyed` and ticking `tid`'s
+happens-before clock. -/
+noncomputable def evalFinishThreadWithTlsV2 (s : ConcurrentState)
+    (tls : TlsRuntimeState) (tid : ThreadId) (out : TerminalOut) :
+    Option (StepResult (ConcurrentState × TlsRuntimeState) TerminalOut) :=
+  match listGet? s.threads tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .active =>
+      let thDone := tickThreadHb
+        { th with frames := [], status := .finished out
+                  waitEpisodeDepth := none }
+      let s' : ConcurrentState :=
+        { s with threads := listSet s.threads tid thDone }
+      some (.step (s', tlsDestroyThread tls tid))
+    | .waiting _ | .finished _ => none
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalFinishThreadWithTlsV2`,
+releasing active protector frames on `.returned`/`.unwound` outcomes. -/
+noncomputable def evalFinishThreadWithTlsV3Tb (s : ConcurrentStateTb)
+    (tls : TlsRuntimeState) (tid : ThreadId) (out : TerminalOut) :
+    Option (StepResult (ConcurrentStateTb × TlsRuntimeState) TerminalOut) :=
+  match listGet? s.threads tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .active =>
+      let tbDone :=
+        match out with
+        | .returned _ | .unwound _ =>
+          tbReleaseFramesOnDone s.mem s.tbState th.frames
+        | .aborted _ => s.tbState
+      let thDone := tickThreadHbTb (settleWaitEpisodeTb
+        { th with frames := [], status := .finished out })
+      let s' : ConcurrentStateTb :=
+        { s with tbState := tbDone, threads := listSet s.threads tid thDone }
+      some (.step (s', tlsDestroyThread tls tid))
+    | .waiting _ | .finished _ => none
+
+/-- Execute one TLS or `std::thread::panicking()` unwind action for active
+thread `tid` in `ConcurrentState`. Ticks `tid`'s happens-before clock, fails
+closed to `some (.fault k)` on `.error k`, and returns
+`(s', tls', optAlloc, isPanicking)`. -/
+noncomputable def evalTlsActionV2 (s : ConcurrentState)
+    (tls : TlsRuntimeState) (tid : ThreadId) (act : TlsUnwindAction) :
+    Option (StepResult
+      (ConcurrentState × TlsRuntimeState × Option AllocId × Bool)
+      TerminalOut) :=
+  match listGet? s.threads tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .waiting _ | .finished _ => none
+    | .active =>
+      let sTick : ConcurrentState :=
+        { s with threads := listSet s.threads tid (tickThreadHb th) }
+      match act with
+      | .tlsBeginInit kid =>
+        match tlsBeginInit tls tid kid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', none, threadIsPanicking tls' tid))
+      | .tlsFinishInit kid aid =>
+        match tlsFinishInit tls tid kid aid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', some aid, threadIsPanicking tls' tid))
+      | .tlsReadSlot kid =>
+        match tlsGetAlloc tls tid kid with
+        | .error k => some (.fault k)
+        | .ok optAid =>
+          some (.step (sTick, tls, optAid, threadIsPanicking tls tid))
+      | .enterPanicUnwind =>
+        match evalEnterPanicUnwind tls tid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', none, threadIsPanicking tls' tid))
+      | .catchUnwind =>
+        match evalCatchUnwind tls tid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', none, threadIsPanicking tls' tid))
+      | .readPanicking =>
+        some (.step (sTick, tls, none, evalReadPanicking tls tid))
+      | .finishThreadWithTlsDestructors out =>
+        match evalFinishThreadWithTlsV2 s tls tid out with
+        | none => none
+        | some (.fault k) => some (.fault k)
+        | some (.done o) => some (.done o)
+        | some (.step (s', tls')) =>
+          some (.step (s', tls', none, threadIsPanicking tls' tid))
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalTlsActionV2`. -/
+noncomputable def evalTlsActionV3Tb (s : ConcurrentStateTb)
+    (tls : TlsRuntimeState) (tid : ThreadId) (act : TlsUnwindAction) :
+    Option (StepResult
+      (ConcurrentStateTb × TlsRuntimeState × Option AllocId × Bool)
+      TerminalOut) :=
+  match listGet? s.threads tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .waiting _ | .finished _ => none
+    | .active =>
+      let sTick : ConcurrentStateTb :=
+        { s with threads := listSet s.threads tid (tickThreadHbTb th) }
+      match act with
+      | .tlsBeginInit kid =>
+        match tlsBeginInit tls tid kid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', none, threadIsPanicking tls' tid))
+      | .tlsFinishInit kid aid =>
+        match tlsFinishInit tls tid kid aid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', some aid, threadIsPanicking tls' tid))
+      | .tlsReadSlot kid =>
+        match tlsGetAlloc tls tid kid with
+        | .error k => some (.fault k)
+        | .ok optAid =>
+          some (.step (sTick, tls, optAid, threadIsPanicking tls tid))
+      | .enterPanicUnwind =>
+        match evalEnterPanicUnwind tls tid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', none, threadIsPanicking tls' tid))
+      | .catchUnwind =>
+        match evalCatchUnwind tls tid with
+        | .error k => some (.fault k)
+        | .ok tls' =>
+          some (.step (sTick, tls', none, threadIsPanicking tls' tid))
+      | .readPanicking =>
+        some (.step (sTick, tls, none, evalReadPanicking tls tid))
+      | .finishThreadWithTlsDestructors out =>
+        match evalFinishThreadWithTlsV3Tb s tls tid out with
+        | none => none
+        | some (.fault k) => some (.fault k)
+        | some (.done o) => some (.done o)
+        | some (.step (s', tls')) =>
+          some (.step (s', tls', none, threadIsPanicking tls' tid))
+
+/-- Model `MutexGuard::drop` / `RwLockWriteGuard::drop` unwind poisoning on
+`ConcurrentState`: reads `threadIsPanicking tls tid`; when `true`, performs
+an `Ordering::Release` atomic store of `poisonByte = 1` at
+`(poisonAid, poisonOff)` via `applyAtomicStoreGated` and returns
+`(s', tls, true)`; when `false`, leaves the poison flag untouched and returns
+`(s, tls, false)`. -/
+noncomputable def evalPoisonOnDropV2 (s : ConcurrentState)
+    (tls : TlsRuntimeState) (tid : ThreadId) (poisonAid : AllocId)
+    (poisonOff : Nat) (fromTs toTs : DenseTime) :
+    Option (StepResult (ConcurrentState × TlsRuntimeState × Bool)
+      TerminalOut) :=
+  match listGet? s.threads tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .waiting _ | .finished _ => none
+    | .active =>
+      if threadIsPanicking tls tid then
+        match applyAtomicStoreGated tid .release poisonAid poisonOff 1
+            fromTs toTs [.init 1 none] s th with
+        | none => none
+        | some (.error k) => some (.fault k)
+        | some (.ok (mem', ex', th', sGlobalSc')) =>
+          let thFinal := tickThreadHb th'
+          let s' : ConcurrentState :=
+            { s with
+              mem := mem'
+              concExtras := syncExtrasWithMem mem' ex'
+              threads := listSet s.threads tid thFinal
+              sGlobalSc := sGlobalSc' }
+          some (.step (s', tls, true))
+      else
+        some (.step (s, tls, false))
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalPoisonOnDropV2`. -/
+noncomputable def evalPoisonOnDropV3Tb (s : ConcurrentStateTb)
+    (tls : TlsRuntimeState) (tid : ThreadId) (poisonAid : AllocId)
+    (poisonOff : Nat) (fromTs toTs : DenseTime) :
+    Option (StepResult (ConcurrentStateTb × TlsRuntimeState × Bool)
+      TerminalOut) :=
+  match listGet? s.threads tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .waiting _ | .finished _ => none
+    | .active =>
+      if threadIsPanicking tls tid then
+        match applyAtomicStoreGated tid .release poisonAid poisonOff 1
+            fromTs toTs [.init 1 none] s.toV2 th.toV2 with
+        | none => none
+        | some (.error k) => some (.fault k)
+        | some (.ok (mem', ex', thV2', sGlobalSc')) =>
+          let thFinal := tickThreadHbTb (th.withV2Views thV2' th.frames)
+          let s' : ConcurrentStateTb :=
+            { s with
+              mem := mem'
+              concExtras := syncExtrasWithMem mem' ex'
+              threads := listSet s.threads tid thFinal
+              sGlobalSc := sGlobalSc' }
+          some (.step (s', tls, true))
+      else
+        some (.step (s, tls, false))
+
 end Trusted.Concurrency
 
 end
