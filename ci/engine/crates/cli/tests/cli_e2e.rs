@@ -473,6 +473,8 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
         trust_root: None,
         env_cache_dir: None,
         blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: None,
     })
     .unwrap();
     assert_eq!(ws_manifest.artifacts.len(), 3);
@@ -1530,6 +1532,8 @@ fn checkout_free_plan_reads_manifest_from_bare_tree_and_writes_manifest_out() {
         trust_root: None,
         env_cache_dir: None,
         blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: None,
     })
     .unwrap();
     assert_eq!(ws_fallback.artifacts.len(), 3);
@@ -1555,6 +1559,8 @@ fn checkout_free_plan_reads_manifest_from_bare_tree_and_writes_manifest_out() {
         trust_root: None,
         env_cache_dir: None,
         blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: None,
     })
     .unwrap_err();
     assert!(matches!(err, CliError::GitBare(_)));
@@ -1640,6 +1646,8 @@ fn prepare_env_and_build_workspace_auto_open_checkout_dot_git_and_local_handles_
         trust_root: None,
         env_cache_dir: None,
         blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: None,
     })
     .unwrap();
     assert_eq!(ws.artifacts.len(), 3);
@@ -1678,5 +1686,631 @@ fn prepare_env_and_build_workspace_auto_open_checkout_dot_git_and_local_handles_
         out.status.success(),
         "local failed under read-only HOME: {}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn build_workspace_tier2_and_tier3_cache_roundtrip_pruning_and_security_guards() {
+    use std::collections::BTreeMap;
+    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::net::TcpListener;
+    use std::sync::{Arc, RwLock};
+
+    use anneal_ci::{
+        PublishCommonArgs, Tier3CacheDescriptor, run_publish_receipts, run_publish_ws_caches,
+    };
+    use anneal_ci_cas_ghcr::{
+        CasTag, OCI_MANIFEST_MEDIA_TYPE, OciClient, RegistryConfig, sha256_digest_prefixed,
+    };
+    use anneal_ci_model::{CacheTier, ManifestV2};
+
+    // Minimal synchronous OCI Distribution v1.1 fake registry for cache tests.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let reg_addr = listener.local_addr().unwrap();
+    let reg_url = format!("http://{reg_addr}");
+    let blobs: Arc<RwLock<BTreeMap<String, Vec<u8>>>> = Arc::new(RwLock::new(BTreeMap::new()));
+    let manifests: Arc<RwLock<BTreeMap<String, Vec<u8>>>> = Arc::new(RwLock::new(BTreeMap::new()));
+    {
+        let b = Arc::clone(&blobs);
+        let m = Arc::clone(&manifests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let b = Arc::clone(&b);
+                let m = Arc::clone(&m);
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let parts: Vec<&str> = req_line.split_whitespace().collect();
+                    if parts.len() < 2 {
+                        return;
+                    }
+                    let (method, target) = (parts[0], parts[1]);
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    if method == "POST" && path.ends_with("/blobs/uploads/") {
+                        let loc = path.trim_end_matches('/').to_string() + "/u1";
+                        let r = format!(
+                            "HTTP/1.1 202 Accepted\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(r.as_bytes());
+                        return;
+                    }
+                    if method == "PUT" && path.contains("/blobs/uploads/") {
+                        let dig = query
+                            .split('&')
+                            .find_map(|p| p.strip_prefix("digest="))
+                            .unwrap_or("")
+                            .to_string();
+                        b.write().unwrap().insert(dig.clone(), body);
+                        let r = format!(
+                            "HTTP/1.1 201 Created\r\nDocker-Content-Digest: {dig}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(r.as_bytes());
+                        return;
+                    }
+                    if let Some(idx) = path.find("/blobs/") {
+                        let dig = &path[idx + "/blobs/".len()..];
+                        if let Some(data) = b.read().unwrap().get(dig) {
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nDocker-Content-Digest: {dig}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            if method != "HEAD" {
+                                let _ = stream.write_all(data);
+                            }
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                        return;
+                    }
+                    if let Some(idx) = path.find("/manifests/") {
+                        let reference = &path[idx + "/manifests/".len()..];
+                        if method == "PUT" {
+                            let dig = sha256_digest_prefixed(&body);
+                            let mut map = m.write().unwrap();
+                            map.insert(reference.to_string(), body.clone());
+                            map.insert(dig.clone(), body);
+                            let r = format!(
+                                "HTTP/1.1 201 Created\r\nDocker-Content-Digest: {dig}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(r.as_bytes());
+                            return;
+                        }
+                        if let Some(data) = m.read().unwrap().get(reference) {
+                            let dig = sha256_digest_prefixed(data);
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {OCI_MANIFEST_MEDIA_TYPE}\r\nContent-Length: {}\r\nDocker-Content-Digest: {dig}\r\nConnection: close\r\n\r\n",
+                                data.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            if method != "HEAD" {
+                                let _ = stream.write_all(data);
+                            }
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bare_dir = tmp.path().join("repo.git");
+    let _repo = BareRepo::init_bare(&bare_dir).unwrap();
+
+    let manifest_toml = format!(
+        r#"
+schema_version = 2
+cas_epoch = 3
+
+[repo]
+slug = "google/anneal"
+id = "1470611610"
+owner = "google"
+owner_id = "1342004"
+default_branch = "main"
+trusted_workflow_path = ".github/workflows/_ci-trusted-impl.yml"
+trusted_engine_shas = ["{TEST_ENGINE_SHA}"]
+
+[tcb]
+owner_user_ids = [1001]
+allow_owner_self_approval = true
+
+[envs.anneal-verify]
+dockerfile = "envs/anneal-verify.Dockerfile"
+
+[data_blobs.vendor-crates]
+mount_path = "/opt/anneal-cargo-vendor"
+input_paths = ["Cargo.lock", "Cargo.toml"]
+
+[stage1.ws_bundle]
+id = "ws-bundle"
+env = "anneal-verify"
+data_blobs = ["vendor-crates"]
+max_total_bytes = 4294967296
+
+[[stage1.ws_bundle.sub_sandboxes]]
+id = "anneal-ws-nextest-archive-v1"
+key_inputs = ["trusted/**"]
+read_inputs = ["trusted/**"]
+base_cache_slot = "anneal-ws-rust-target-base-v1"
+max_artifact_bytes = 2147483648
+disable_lean_elab = true
+command = [
+  "/bin/sh", "-c",
+  "T=/scratch/ws-nextest-extracted/target; mkdir -p $T/debug/deps $T/debug/incremental/inc1 $T/debug/build/zstd; if [ -f $T/debug/deps/libcached.rlib ]; then echo HIT > $ANNEAL_SUB_SANDBOX_OUT/tier3-status.txt; else echo COLD > $ANNEAL_SUB_SANDBOX_OUT/tier3-status.txt; fi; echo rlib > $T/debug/deps/libcached.rlib; echo so > $T/debug/deps/libproc.so; echo inc > $T/debug/incremental/inc1/a.bin; echo lock > $T/debug/.cargo-lock; printf '#!/bin/sh\\n' > $T/debug/deps/huge_test_bin && chmod 0755 $T/debug/deps/huge_test_bin; printf '#!/bin/sh\\n' > $T/debug/anneal-diff && chmod 0755 $T/debug/anneal-diff; echo out > $ANNEAL_SUB_SANDBOX_OUT/archive.bin"
+]
+
+[[checks]]
+id = "audit-pass1"
+env = "anneal-verify"
+matrix = ["1/2", "2/2"]
+post_audit_caches = ["anneal-bundled-oleans-base-v1"]
+input_paths = ["trusted/**"]
+command = ["/bin/true"]
+"#
+    );
+    let manifest_path = tmp.path().join("checks.toml");
+    fs::write(&manifest_path, &manifest_toml).unwrap();
+
+    let sha1 = create_bare_commit(
+        &bare_dir,
+        &[],
+        &[
+            ("Cargo.toml", b"[workspace]\n"),
+            ("Cargo.lock", b"version = 4\n"),
+            ("envs/anneal-verify.Dockerfile", b"FROM scratch\n"),
+            ("trusted/lib.rs", b"pub fn v() -> u32 { 1 }\n"),
+        ],
+        "commit 1",
+    );
+    let sha2 = create_bare_commit(
+        &bare_dir,
+        &[&sha1],
+        &[
+            ("Cargo.toml", b"[workspace]\n"),
+            ("Cargo.lock", b"version = 4\n"),
+            ("envs/anneal-verify.Dockerfile", b"FROM scratch\n"),
+            ("trusted/lib.rs", b"pub fn v() -> u32 { 2 }\n"),
+        ],
+        "commit 2 (source edit only, same Cargo.lock)",
+    );
+
+    let src1 = tmp.path().join("src1");
+    fs::create_dir_all(src1.join("trusted")).unwrap();
+    fs::write(src1.join("Cargo.toml"), b"[workspace]\n").unwrap();
+    fs::write(src1.join("Cargo.lock"), b"version = 4\n").unwrap();
+    fs::write(src1.join("trusted/lib.rs"), b"pub fn v() -> u32 { 1 }\n").unwrap();
+
+    let now = 1_750_000_500i64;
+    let (ca_pem, leaf_key, leaf_der) = mint_test_ca_and_leaf(&sha1, 1_750_000_000, 1_750_003_600);
+    let ca_path = tmp.path().join("ca.pem");
+    fs::write(&ca_path, &ca_pem).unwrap();
+
+    // 1. Cold build on commit 1 with `--base-cache-out` produces Tier-2 +
+    // pruned Tier-3.
+    let out1 = tmp.path().join("ws-out1");
+    let base_out1 = tmp.path().join("base-out1");
+    let ws1 = run_build_workspace(&BuildWorkspaceArgs {
+        manifest: manifest_path.clone(),
+        plan: None,
+        repo: Some(bare_dir.clone()),
+        commit: sha1.clone(),
+        source_dir: src1.clone(),
+        scratch_dir: Some(tmp.path().join("scratch1")),
+        out_dir: out1.clone(),
+        slot: None,
+        backend: "nix".to_string(),
+        rootfs_dir: None,
+        bwrap: None,
+        registry: Some(reg_url.clone()),
+        token: None,
+        trust_root: Some(ca_path.clone()),
+        env_cache_dir: None,
+        blob_dirs: vec![],
+        base_cache_out: Some(base_out1.clone()),
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert_eq!(ws1.artifacts.len(), 1);
+    assert!(!ws1.artifacts[0].from_cache);
+    let tier3_desc_path = base_out1.join("tier3-cache-anneal-ws-rust-target-base-v1.json");
+    assert!(tier3_desc_path.is_file());
+    let tier3_desc: Tier3CacheDescriptor =
+        serde_json::from_str(&fs::read_to_string(&tier3_desc_path).unwrap()).unwrap();
+    assert_eq!(tier3_desc.slot_id, "anneal-ws-rust-target-base-v1");
+    assert!(tier3_desc.governing_check_id.is_empty());
+
+    // Verify cold run saw COLD and pruned archive kept .rlib/.so while removing
+    // incremental/, .cargo-lock, and extensionless debug executables!
+    let check_t3_dir = tmp.path().join("check-t3");
+    anneal_ci_sandbox::unpack_verified_artifact(
+        &base_out1.join(&tier3_desc.archive_path),
+        tier3_desc.sha256.as_deref().unwrap(),
+        anneal_ci_cas_ghcr::ArchiveCompression::Zstd,
+        &check_t3_dir,
+    )
+    .unwrap();
+    assert!(check_t3_dir.join("debug/deps/libcached.rlib").is_file());
+    assert!(check_t3_dir.join("debug/deps/libproc.so").is_file());
+    assert!(!check_t3_dir.join("debug/incremental").exists());
+    assert!(!check_t3_dir.join("debug/.cargo-lock").exists());
+    assert!(!check_t3_dir.join("debug/deps/huge_test_bin").exists());
+    assert!(!check_t3_dir.join("debug/anneal-diff").exists());
+
+    // 2. Upload signed Tier-2 (commit 1) and Tier-3 caches to fake registry.
+    let oci = OciClient::new(RegistryConfig::with_base_url(
+        &reg_url,
+        "google/anneal/ci-cas",
+        None,
+    ));
+    let t2_art = &ws1.artifacts[0];
+    let t2_anchor = CasTag::anchor_for_cache(&t2_art.cache_key_digest);
+    let t2_mdig = oci
+        .put_tar_zstd_artifact_file(&t2_anchor, &out1.join(&t2_art.archive_path), Some(&t2_art.sha256))
+        .unwrap();
+    let t2_claim = Claim {
+        schema_version: 2,
+        cas_epoch: 3,
+        job_workflow_sha: TEST_ENGINE_SHA.to_string(),
+        commit_sha: sha1.clone(),
+        created_at_unix: now,
+        source_ref: Some("refs/heads/main".to_string()),
+        event_name: Some("push".to_string()),
+        payload: ClaimPayload::Cache {
+            slot_id: t2_art.slot_id.clone(),
+            cache_key_digest: t2_art.cache_key_digest.clone(),
+            oci_manifest_digest: t2_mdig,
+            tier: CacheTier::Tier2Exact,
+            read_inputs_eq_key_inputs: true,
+        },
+    };
+    let t2_bundle =
+        sign_claim_with_ephemeral_key(&t2_claim, &leaf_key, &leaf_der, &[], None).unwrap();
+    oci.put_sigstore_claim(
+        &CasTag::from(&t2_art.cache_key_digest),
+        &serde_json::to_vec(&t2_bundle).unwrap(),
+    )
+    .unwrap();
+
+    let t3_anchor = CasTag::anchor_for_cache(&tier3_desc.cache_key_digest);
+    let t3_mdig = oci
+        .put_tar_zstd_artifact_file(
+            &t3_anchor,
+            &base_out1.join(&tier3_desc.archive_path),
+            tier3_desc.sha256.as_deref(),
+        )
+        .unwrap();
+    let t3_claim = Claim {
+        schema_version: 2,
+        cas_epoch: 3,
+        job_workflow_sha: TEST_ENGINE_SHA.to_string(),
+        commit_sha: sha1.clone(),
+        created_at_unix: now,
+        source_ref: Some("refs/heads/main".to_string()),
+        event_name: Some("push".to_string()),
+        payload: ClaimPayload::Cache {
+            slot_id: tier3_desc.slot_id.clone(),
+            cache_key_digest: tier3_desc.cache_key_digest.clone(),
+            oci_manifest_digest: t3_mdig,
+            tier: CacheTier::Tier3Base,
+            read_inputs_eq_key_inputs: false,
+        },
+    };
+    let t3_bundle =
+        sign_claim_with_ephemeral_key(&t3_claim, &leaf_key, &leaf_der, &[], None).unwrap();
+    oci.put_sigstore_claim(
+        &CasTag::from(&tier3_desc.cache_key_digest),
+        &serde_json::to_vec(&t3_bundle).unwrap(),
+    )
+    .unwrap();
+
+    // 3. Re-run commit 1 -> verified Tier-2 EXACT-KEY cache hit skips build!
+    let out1_hit = tmp.path().join("ws-out1-hit");
+    let ws1_hit = run_build_workspace(&BuildWorkspaceArgs {
+        manifest: manifest_path.clone(),
+        plan: None,
+        repo: Some(bare_dir.clone()),
+        commit: sha1.clone(),
+        source_dir: src1.clone(),
+        scratch_dir: Some(tmp.path().join("scratch1-hit")),
+        out_dir: out1_hit.clone(),
+        slot: None,
+        backend: "nix".to_string(),
+        rootfs_dir: None,
+        bwrap: None,
+        registry: Some(reg_url.clone()),
+        token: None,
+        trust_root: Some(ca_path.clone()),
+        env_cache_dir: None,
+        blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert!(ws1_hit.artifacts[0].from_cache);
+    assert_eq!(ws1_hit.artifacts[0].sha256, ws1.artifacts[0].sha256);
+
+    // 4. Commit 2 (source edit -> Tier-2 MISS, same Cargo.lock -> Tier-3 HIT).
+    let src2 = tmp.path().join("src2");
+    fs::create_dir_all(src2.join("trusted")).unwrap();
+    fs::write(src2.join("Cargo.toml"), b"[workspace]\n").unwrap();
+    fs::write(src2.join("Cargo.lock"), b"version = 4\n").unwrap();
+    fs::write(src2.join("trusted/lib.rs"), b"pub fn v() -> u32 { 2 }\n").unwrap();
+
+    let out2 = tmp.path().join("ws-out2");
+    let ws2 = run_build_workspace(&BuildWorkspaceArgs {
+        manifest: manifest_path.clone(),
+        plan: None,
+        repo: Some(bare_dir.clone()),
+        commit: sha2.clone(),
+        source_dir: src2.clone(),
+        scratch_dir: Some(tmp.path().join("scratch2")),
+        out_dir: out2.clone(),
+        slot: None,
+        backend: "nix".to_string(),
+        rootfs_dir: None,
+        bwrap: None,
+        registry: Some(reg_url.clone()),
+        token: None,
+        trust_root: Some(ca_path.clone()),
+        env_cache_dir: None,
+        blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert!(!ws2.artifacts[0].from_cache);
+    let unpack2 = tmp.path().join("unpack2");
+    anneal_ci_sandbox::unpack_verified_artifact(
+        &out2.join(&ws2.artifacts[0].archive_path),
+        &ws2.artifacts[0].sha256,
+        anneal_ci_cas_ghcr::ArchiveCompression::Zstd,
+        &unpack2,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(unpack2.join("tier3-status.txt")).unwrap().trim(),
+        "HIT",
+        "expected commit 2 sub-sandbox to see hydrated Tier-3 libcached.rlib"
+    );
+
+    // 5. Untrusted / tampered Tier-3 signature (wrong trust root -> Public Good
+    // CA does NOT sign our test CA!) MUST fail open to COLD build!
+    let out2_rogue = tmp.path().join("ws-out2-rogue");
+    let ws2_rogue = run_build_workspace(&BuildWorkspaceArgs {
+        manifest: manifest_path.clone(),
+        plan: None,
+        repo: Some(bare_dir.clone()),
+        commit: sha2.clone(),
+        source_dir: src2,
+        scratch_dir: Some(tmp.path().join("scratch2-rogue")),
+        out_dir: out2_rogue.clone(),
+        slot: None,
+        backend: "nix".to_string(),
+        rootfs_dir: None,
+        bwrap: None,
+        registry: Some(reg_url.clone()),
+        token: None,
+        trust_root: None,
+        env_cache_dir: None,
+        blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: Some(now),
+    })
+    .unwrap();
+    let unpack2_rogue = tmp.path().join("unpack2-rogue");
+    anneal_ci_sandbox::unpack_verified_artifact(
+        &out2_rogue.join(&ws2_rogue.artifacts[0].archive_path),
+        &ws2_rogue.artifacts[0].sha256,
+        anneal_ci_cas_ghcr::ArchiveCompression::Zstd,
+        &unpack2_rogue,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(unpack2_rogue.join("tier3-status.txt")).unwrap().trim(),
+        "COLD",
+        "untrusted Tier-3 signature must be rejected fail-open"
+    );
+
+    // 5b. Tier-2 claim with untrusted CA MUST fail open and execute build!
+    let out1_untrusted = tmp.path().join("ws-out1-untrusted");
+    let ws1_untrusted = run_build_workspace(&BuildWorkspaceArgs {
+        manifest: manifest_path.clone(),
+        plan: None,
+        repo: Some(bare_dir.clone()),
+        commit: sha1.clone(),
+        source_dir: src1,
+        scratch_dir: Some(tmp.path().join("scratch1-untrusted")),
+        out_dir: out1_untrusted,
+        slot: None,
+        backend: "nix".to_string(),
+        rootfs_dir: None,
+        bwrap: None,
+        registry: Some(reg_url.clone()),
+        token: None,
+        trust_root: None,
+        env_cache_dir: None,
+        blob_dirs: vec![],
+        base_cache_out: None,
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert!(!ws1_untrusted.artifacts[0].from_cache);
+
+    // 6. Security barriers on `publish-ws-caches` and sharded
+    // `publish-receipts`.
+    let plan_path = tmp.path().join("push-plan.json");
+    let push_plan = run_plan(&PlanArgs {
+        manifest: manifest_path.clone(),
+        repo: Some(bare_dir),
+        remote_url: None,
+        refspec: vec![],
+        commit: sha1.clone(),
+        base: sha1,
+        event: "push".to_string(),
+        graphql_file: None,
+        github_graphql_url: String::new(),
+        registry: None,
+        token: None,
+        trust_root: None,
+        cached_claims_out_dir: None,
+        offline: true,
+        ttl_secs: 3600,
+        out: plan_path.clone(),
+        manifest_out: None,
+        summary_out: None,
+        now_unix: Some(now),
+    })
+    .unwrap();
+
+    // 6a. When all Tier-2 artifacts are `from_cache == true` and no Tier-3
+    // dir is passed, `publish-ws-caches` returns cleanly without OIDC.
+    let skip_rep = run_publish_ws_caches(&PublishCommonArgs {
+        manifest: manifest_path.clone(),
+        plan: plan_path.clone(),
+        meta_dir: out1_hit,
+        tier3_dir: None,
+        registry: Some(reg_url.clone()),
+        registry_token: None,
+        oidc_url: Some("http://127.0.0.1:1/unused-oidc".to_string()),
+        oidc_token: Some("tok".to_string()),
+        fulcio_url: Some("http://127.0.0.1:1".to_string()),
+        job_workflow_sha: Some(TEST_ENGINE_SHA.to_string()),
+        event_name: "push".to_string(),
+        source_ref: Some("refs/heads/main".to_string()),
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert!(skip_rep.published_tags.is_empty());
+    assert_eq!(skip_rep.skipped_items.len(), 1);
+
+    // 6b. Passing a post-audit Tier-3 cache (`anneal-bundled-oleans-base-v1`)
+    // to `publish-ws-caches` MUST fail closed.
+    let post_audit_t3_dir = tmp.path().join("post-audit-t3");
+    fs::create_dir_all(&post_audit_t3_dir).unwrap();
+    let bogus_desc = Tier3CacheDescriptor {
+        slot_id: "anneal-bundled-oleans-base-v1".to_string(),
+        governing_check_id: String::new(),
+        cache_key_digest: tier3_desc.cache_key_digest.clone(),
+        archive_path: std::path::PathBuf::from("dummy.tar.zst"),
+        sha256: None,
+    };
+    fs::write(
+        post_audit_t3_dir.join("tier3-cache-oleans.json"),
+        serde_json::to_string_pretty(&bogus_desc).unwrap(),
+    )
+    .unwrap();
+    let pa_err = run_publish_ws_caches(&PublishCommonArgs {
+        manifest: manifest_path.clone(),
+        plan: plan_path.clone(),
+        meta_dir: out1,
+        tier3_dir: Some(post_audit_t3_dir.clone()),
+        registry: Some(reg_url.clone()),
+        registry_token: None,
+        oidc_url: Some("http://127.0.0.1:1/unused-oidc".to_string()),
+        oidc_token: Some("tok".to_string()),
+        fulcio_url: Some("http://127.0.0.1:1".to_string()),
+        job_workflow_sha: Some(TEST_ENGINE_SHA.to_string()),
+        event_name: "push".to_string(),
+        source_ref: Some("refs/heads/main".to_string()),
+        now_unix: Some(now),
+    })
+    .unwrap_err();
+    assert!(pa_err.to_string().contains("post-audit"));
+
+    // 6c. Sharded governing check (`audit-pass1 (1/2)` passed, `2/2` missing):
+    // `publish-receipts` MUST NOT publish the post-audit Tier-3 cache!
+    let (_, _) = ManifestV2::parse_and_validate(&manifest_toml).unwrap();
+    let shard1 = push_plan
+        .required_checks
+        .iter()
+        .find(|c| c.check_id == "audit-pass1 (1/2)")
+        .unwrap();
+    let metas_partial = tmp.path().join("metas-partial");
+    fs::create_dir_all(&metas_partial).unwrap();
+    let shard1_meta = CheckMetaDocument {
+        check_id: shard1.check_id.clone(),
+        base_check_id: "audit-pass1".to_string(),
+        shard: Some("1/2".to_string()),
+        action_digest: shard1.action_digest.clone(),
+        arch: TargetArch::X86_64,
+        outcome: CheckOutcome::Failed,
+        exit_code: 1,
+        timed_out: false,
+        tainted: false,
+        backend: anneal_ci_sandbox::BackendKind::NixBwrap,
+        duration_ms: 10,
+        post_audit_caches: vec!["anneal-bundled-oleans-base-v1".to_string()],
+    };
+    fs::write(
+        metas_partial.join("check-meta-audit1.json"),
+        serde_json::to_string_pretty(&shard1_meta).unwrap(),
+    )
+    .unwrap();
+    let gov_desc = Tier3CacheDescriptor {
+        slot_id: "anneal-bundled-oleans-base-v1".to_string(),
+        governing_check_id: "audit-pass1".to_string(),
+        cache_key_digest: tier3_desc.cache_key_digest,
+        archive_path: std::path::PathBuf::from("dummy.tar.zst"),
+        sha256: None,
+    };
+    fs::write(
+        post_audit_t3_dir.join("tier3-cache-oleans.json"),
+        serde_json::to_string_pretty(&gov_desc).unwrap(),
+    )
+    .unwrap();
+    let pr_rep = run_publish_receipts(&PublishCommonArgs {
+        manifest: manifest_path,
+        plan: plan_path,
+        meta_dir: metas_partial,
+        tier3_dir: Some(post_audit_t3_dir),
+        registry: Some(reg_url),
+        registry_token: None,
+        oidc_url: Some("http://127.0.0.1:1/unused-oidc".to_string()),
+        oidc_token: Some("tok".to_string()),
+        fulcio_url: Some("http://127.0.0.1:1".to_string()),
+        job_workflow_sha: Some(TEST_ENGINE_SHA.to_string()),
+        event_name: "push".to_string(),
+        source_ref: Some("refs/heads/main".to_string()),
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert!(pr_rep.published_tags.is_empty());
+    assert!(
+        pr_rep
+            .skipped_items
+            .iter()
+            .any(|s| s.contains("tier3:anneal-bundled-oleans-base-v1")),
+        "expected partial-shard post-audit Tier-3 cache to be skipped, got: {:?}",
+        pr_rep.skipped_items
     );
 }

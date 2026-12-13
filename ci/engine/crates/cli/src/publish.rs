@@ -109,14 +109,28 @@ pub struct PublishCommonArgs {
     pub now_unix: Option<i64>,
 }
 
-/// Tier-3 cross-tree base cache descriptor audited post-check
-/// (`publish-receipts`).
+/// Tier-3 cross-tree base cache descriptor (`publish-ws-caches` for
+/// non-post-audit Rust build caches; `publish-receipts` for post-audit caches
+/// such as Lean `.olean`s and Miri).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tier3CacheDescriptor {
     pub slot_id: String,
+    #[serde(default)]
     pub governing_check_id: String,
     pub cache_key_digest: CacheKeyDigest,
     pub archive_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// Returns true iff `slot_id` is governed by any check's `post_audit_caches`
+/// declaration and therefore must ONLY be published post-audit via
+/// `publish-receipts`.
+pub(crate) fn is_post_audit_cache_slot(manifest: &ManifestV2, slot_id: &str) -> bool {
+    manifest
+        .checks
+        .iter()
+        .any(|c| c.post_audit_caches.iter().any(|p| p == slot_id))
 }
 
 /// Summary returned by each publisher command.
@@ -307,34 +321,60 @@ pub fn run_publish_envs(args: &PublishCommonArgs) -> Result<PublishReport, CliEr
 }
 
 pub fn run_publish_ws_caches(args: &PublishCommonArgs) -> Result<PublishReport, CliError> {
-    let (_manifest, plan, client, signer_cfg, now_unix) = validate_publish_preconditions(args)?;
+    let (manifest, plan, client, signer_cfg, now_unix) = validate_publish_preconditions(args)?;
     let ws_manifest_path = args.meta_dir.join("ws-bundle-manifest.json");
     let ws: WsBundleManifest = read_json(&ws_manifest_path)?;
-    if ws.artifacts.is_empty() {
-        return Ok(PublishReport {
-            published_tags: Vec::new(),
-            skipped_items: Vec::new(),
-        });
-    }
-    let session = OidcSigningSession::acquire(&signer_cfg)?;
 
-    let mut to_upload = Vec::new();
-    let mut published_tags = Vec::new();
+    let mut skipped_items = Vec::new();
+    let mut tier2_to_publish = Vec::new();
     for art in &ws.artifacts {
+        if art.from_cache {
+            skipped_items.push(format!("tier2:{} (reused from cache)", art.slot_id));
+            continue;
+        }
         if !art.read_inputs_eq_key_inputs {
             return Err(CliError::Validation(format!(
                 "refusing to publish Tier-2 cache `{}`: read_inputs_eq_key_inputs is false",
                 art.slot_id
             )));
         }
+        tier2_to_publish.push(art);
+    }
+
+    let mut tier3_to_publish: Vec<(Tier3CacheDescriptor, PathBuf)> = Vec::new();
+    if let Some(tier3_dir) = &args.tier3_dir
+        && tier3_dir.exists()
+    {
+        for path in list_json_files(tier3_dir, "tier3-cache-")? {
+            let desc: Tier3CacheDescriptor = read_json(&path)?;
+            if !desc.governing_check_id.is_empty()
+                || is_post_audit_cache_slot(&manifest, &desc.slot_id)
+            {
+                return Err(CliError::Validation(format!(
+                    "refusing to publish post-audit Tier-3 cache `{}` in `publish-ws-caches` (must publish via `publish-receipts` after governing audit check passes)",
+                    desc.slot_id
+                )));
+            }
+            let archive_path = resolve_artifact_path(tier3_dir, &desc.archive_path);
+            tier3_to_publish.push((desc, archive_path));
+        }
+    }
+
+    if tier2_to_publish.is_empty() && tier3_to_publish.is_empty() {
+        return Ok(PublishReport {
+            published_tags: Vec::new(),
+            skipped_items,
+        });
+    }
+    let session = OidcSigningSession::acquire(&signer_cfg)?;
+
+    let mut to_upload = Vec::new();
+    let mut published_tags = Vec::new();
+    for art in tier2_to_publish {
         let archive_path = resolve_artifact_path(&args.meta_dir, &art.archive_path);
-        let bytes = fs::read(&archive_path).map_err(|source| CliError::Io {
-            path: Some(archive_path),
-            source,
-        })?;
-        anneal_ci_cas_ghcr::verify_sha256_bytes(&bytes, &art.sha256)?;
         let anchor = CasTag::anchor_for_cache(&art.cache_key_digest);
-        let manifest_digest = client.put_tar_zstd_artifact(&anchor, &bytes)?;
+        let manifest_digest =
+            client.put_tar_zstd_artifact_file(&anchor, &archive_path, Some(&art.sha256))?;
         published_tags.push(anchor.as_str().to_string());
 
         let claim = Claim {
@@ -357,13 +397,42 @@ pub fn run_publish_ws_caches(args: &PublishCommonArgs) -> Result<PublishReport, 
         to_upload.push((CasTag::from(&art.cache_key_digest), serde_json::to_vec(&bundle)?));
     }
 
+    for (desc, archive_path) in tier3_to_publish {
+        let anchor = CasTag::anchor_for_cache(&desc.cache_key_digest);
+        let manifest_digest = client.put_tar_zstd_artifact_file(
+            &anchor,
+            &archive_path,
+            desc.sha256.as_deref(),
+        )?;
+        published_tags.push(anchor.as_str().to_string());
+
+        let claim = Claim {
+            schema_version: 2,
+            cas_epoch: plan.cas_epoch,
+            job_workflow_sha: args.job_workflow_sha.clone().unwrap_or_default(),
+            commit_sha: plan.commit_sha.clone(),
+            created_at_unix: now_unix,
+            source_ref: args.source_ref.clone(),
+            event_name: Some(args.event_name.clone()),
+            payload: ClaimPayload::Cache {
+                slot_id: desc.slot_id,
+                cache_key_digest: desc.cache_key_digest.clone(),
+                oci_manifest_digest: manifest_digest,
+                tier: CacheTier::Tier3Base,
+                read_inputs_eq_key_inputs: false,
+            },
+        };
+        let bundle = session.sign_claim(&claim)?;
+        to_upload.push((CasTag::from(&desc.cache_key_digest), serde_json::to_vec(&bundle)?));
+    }
+
     for (tag, res) in client.batch_put_claims(&to_upload, MAX_CONCURRENCY) {
         res?;
         published_tags.push(tag.as_str().to_string());
     }
     Ok(PublishReport {
         published_tags,
-        skipped_items: Vec::new(),
+        skipped_items,
     })
 }
 
@@ -371,7 +440,7 @@ pub fn run_publish_receipts(args: &PublishCommonArgs) -> Result<PublishReport, C
     let (_manifest, plan, client, signer_cfg, now_unix) = validate_publish_preconditions(args)?;
     let meta_files = list_json_files(&args.meta_dir, "check-meta-")?;
 
-    let mut passed_checks: BTreeMap<String, CheckMetaDocument> = BTreeMap::new();
+    let mut passed_instances: BTreeMap<String, CheckMetaDocument> = BTreeMap::new();
     let mut skipped_items = Vec::new();
     let mut claim_inputs: Vec<(CasTag, Claim)> = Vec::new();
 
@@ -386,7 +455,7 @@ pub fn run_publish_receipts(args: &PublishCommonArgs) -> Result<PublishReport, C
             ));
             continue;
         }
-        passed_checks.insert(meta.base_check_id.clone(), meta.clone());
+        passed_instances.insert(meta.check_id.clone(), meta.clone());
         let claim = Claim {
             schema_version: 2,
             cas_epoch: plan.cas_epoch,
@@ -406,16 +475,19 @@ pub fn run_publish_receipts(args: &PublishCommonArgs) -> Result<PublishReport, C
         claim_inputs.push((CasTag::from(&meta.action_digest), claim));
     }
 
-    // Tier-3 cross-tree base caches publish strictly post-audit when their
-    // governing check passed!
+    // Tier-3 cross-tree base caches publish strictly post-audit when ALL
+    // required instances (including matrix shards) of their governing check
+    // passed (or were verified cached hits in Stage-0 plan)!
     if let Some(tier3_dir) = &args.tier3_dir
         && tier3_dir.exists()
     {
         for path in list_json_files(tier3_dir, "tier3-cache-")? {
             let desc: Tier3CacheDescriptor = read_json(&path)?;
-            let audit_passed = passed_checks
-                .get(&desc.governing_check_id)
-                .is_some_and(|m| m.outcome == CheckOutcome::Passed && !m.tainted);
+            let audit_passed = governing_check_all_instances_passed(
+                &plan,
+                &passed_instances,
+                &desc.governing_check_id,
+            );
             if !audit_passed {
                 skipped_items.push(format!(
                     "tier3:{} (governing check `{}` did not pass)",
@@ -424,12 +496,12 @@ pub fn run_publish_receipts(args: &PublishCommonArgs) -> Result<PublishReport, C
                 continue;
             }
             let archive_path = resolve_artifact_path(tier3_dir, &desc.archive_path);
-            let bytes = fs::read(&archive_path).map_err(|source| CliError::Io {
-                path: Some(archive_path),
-                source,
-            })?;
             let anchor = CasTag::anchor_for_cache(&desc.cache_key_digest);
-            let manifest_digest = client.put_tar_zstd_artifact(&anchor, &bytes)?;
+            let manifest_digest = client.put_tar_zstd_artifact_file(
+                &anchor,
+                &archive_path,
+                desc.sha256.as_deref(),
+            )?;
             let claim = Claim {
                 schema_version: 2,
                 cas_epoch: plan.cas_epoch,
@@ -541,4 +613,121 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, 
         source,
     })?;
     Ok(serde_json::from_str(&raw)?)
+}
+
+fn governing_check_all_instances_passed(
+    plan: &PlanDocument,
+    passed_instances: &BTreeMap<String, CheckMetaDocument>,
+    governing_check_id: &str,
+) -> bool {
+    if governing_check_id.is_empty() {
+        return false;
+    }
+    let gov_prefix = format!("{governing_check_id} (");
+    let planned_gov: Vec<_> = plan
+        .required_checks
+        .iter()
+        .filter(|c| c.check_id == governing_check_id || c.check_id.starts_with(&gov_prefix))
+        .collect();
+    !planned_gov.is_empty()
+        && planned_gov.iter().all(|c| {
+            c.cached_hit
+                || passed_instances.get(&c.check_id).is_some_and(|m| {
+                    m.outcome == CheckOutcome::Passed
+                        && !m.tainted
+                        && m.action_digest == c.action_digest
+                })
+        })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use anneal_ci_model::{ActionDigest, EnvDigest, PlannedCheck, TargetArch};
+    use anneal_ci_sandbox::BackendKind;
+
+    fn mk_planned(id: &str, dig_ch: char, cached_hit: bool) -> PlannedCheck {
+        PlannedCheck {
+            check_id: id.to_string(),
+            env_id: "anneal-verify".to_string(),
+            env_digest: EnvDigest::parse(format!("isha256-{}", "1".repeat(64))).unwrap(),
+            data_blobs: BTreeMap::new(),
+            action_digest: ActionDigest::parse(format!("asha256-{}", dig_ch.to_string().repeat(64)))
+                .unwrap(),
+            cached_hit,
+            needs_ws_bundle: false,
+        }
+    }
+
+    fn mk_meta(id: &str, dig: &ActionDigest, outcome: CheckOutcome) -> CheckMetaDocument {
+        CheckMetaDocument {
+            check_id: id.to_string(),
+            base_check_id: "audit-pass1".to_string(),
+            shard: None,
+            action_digest: dig.clone(),
+            arch: TargetArch::X86_64,
+            outcome,
+            exit_code: 0,
+            timed_out: false,
+            tainted: false,
+            backend: BackendKind::RootfsBwrap,
+            duration_ms: 10,
+            post_audit_caches: vec![],
+        }
+    }
+
+    #[test]
+    fn sharded_governing_check_requires_all_shards_passed_or_cached() {
+        let s1 = mk_planned("audit-pass1 (1/2)", 'a', false);
+        let s2 = mk_planned("audit-pass1 (2/2)", 'b', false);
+        let mut plan = PlanDocument {
+            schema_version: 2,
+            cas_epoch: 1,
+            plan_id: "p1".to_string(),
+            created_at_unix: 100,
+            expires_at_unix: 200,
+            commit_sha: "0".repeat(40),
+            base_sha: "0".repeat(40),
+            tcb_approved: true,
+            needs_envs: false,
+            missing_envs: vec![],
+            missing_blobs: vec![],
+            needs_ws_bundle: false,
+            stage1_sub_sandbox_digests: BTreeMap::new(),
+            required_checks: vec![s1.clone(), s2.clone()],
+        };
+
+        // Shard 1/2 passed, shard 2/2 missing -> MUST be false!
+        let mut passed = BTreeMap::new();
+        passed.insert(
+            s1.check_id.clone(),
+            mk_meta(&s1.check_id, &s1.action_digest, CheckOutcome::Passed),
+        );
+        assert!(!governing_check_all_instances_passed(
+            &plan,
+            &passed,
+            "audit-pass1"
+        ));
+
+        // Shard 1/2 passed AND shard 2/2 passed -> true!
+        passed.insert(
+            s2.check_id.clone(),
+            mk_meta(&s2.check_id, &s2.action_digest, CheckOutcome::Passed),
+        );
+        assert!(governing_check_all_instances_passed(
+            &plan,
+            &passed,
+            "audit-pass1"
+        ));
+
+        // Shard 1/2 passed AND shard 2/2 verified cached_hit -> true!
+        passed.remove(&s2.check_id);
+        plan.required_checks[1].cached_hit = true;
+        assert!(governing_check_all_instances_passed(
+            &plan,
+            &passed,
+            "audit-pass1"
+        ));
+    }
 }

@@ -305,6 +305,68 @@ fn compute_sub_sandbox_digest(
     Ok(CacheKeyDigest::compute(&input)?)
 }
 
+/// Compute a cross-tree Tier-3 base cache key (`CacheKeyDigest`) for a
+/// workspace sub-sandbox slot. Intentionally excludes individual source file
+/// Merkle hashes (`sub.key_inputs`) so commits sharing the same toolchain
+/// environment (`env:<ws.env>`) and data blobs (such as `vendor-crates`, which
+/// hashes `Cargo.lock` and `Cargo.toml`) reuse the warm build cache.
+pub fn compute_tier3_base_cache_key(
+    manifest: &ManifestV2,
+    ws: &anneal_ci_model::WsBundleNode,
+    sub: &SubSandboxNode,
+    base_slot_id: &str,
+    env_digests: &BTreeMap<String, EnvDigest>,
+    blob_digests: &BTreeMap<String, DataBlobDigest>,
+) -> Result<CacheKeyDigest, CliError> {
+    let arch = manifest
+        .envs
+        .get(&ws.env)
+        .map(|e| e.arch)
+        .unwrap_or(TargetArch::X86_64);
+    let mut upstream_digests = BTreeMap::new();
+    if let Some(ed) = env_digests.get(&ws.env) {
+        upstream_digests.insert(format!("env:{}", ws.env), ed.as_str().to_string());
+    }
+    for blob_id in &ws.data_blobs {
+        if let Some(bd) = blob_digests.get(blob_id) {
+            upstream_digests.insert(format!("blob:{blob_id}"), bd.as_str().to_string());
+        }
+    }
+    let mut mount_paths = BTreeMap::from([
+        ("work".to_string(), manifest.sandbox.work_mount.clone()),
+        ("scratch".to_string(), manifest.sandbox.scratch_mount.clone()),
+        (
+            "nextest_target".to_string(),
+            manifest.sandbox.nextest_target_dir.clone(),
+        ),
+    ]);
+    for blob_id in &ws.data_blobs {
+        if let Some(b) = manifest.data_blobs.get(blob_id) {
+            mount_paths.insert(format!("blob:{blob_id}"), b.mount_path.clone());
+        }
+    }
+    let mut env_vars = sub.env_vars.clone();
+    env_vars.insert("ANNEAL_TIER3_CACHE_FORMAT".to_string(), "v1".to_string());
+    if sub.omit_root_cargo_toml {
+        env_vars.insert("ANNEAL_OMIT_ROOT_CARGO_TOML".to_string(), "1".to_string());
+    }
+    if sub.disable_lean_elab {
+        env_vars.insert("ANNEAL_DISABLE_LEAN_ELAB".to_string(), "1".to_string());
+    }
+    let input = DigestInput {
+        schema_version: manifest.schema_version,
+        cas_epoch: manifest.cas_epoch,
+        node_id: format!("tier3:{base_slot_id}"),
+        file_merkle_hashes: BTreeMap::new(),
+        upstream_digests,
+        mount_paths,
+        argv: sub.command.clone(),
+        env_vars,
+        target_arch: arch,
+    };
+    Ok(CacheKeyDigest::compute(&input)?)
+}
+
 fn merkle_map_for_selectors(entries: &[TreeEntry], selectors: &[String]) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if selectors.is_empty() {
@@ -411,5 +473,117 @@ command = ["/bin/true"]
         // `all-slots` has `needs_ws_bundle = true` with empty
         // `needs_sub_sandboxes`, so changing `slot-b` DOES invalidate it!
         assert_ne!(d1.check_digests["all-slots"], d2.check_digests["all-slots"]);
+    }
+
+    #[test]
+    fn tier3_base_cache_key_is_stable_across_source_edits_but_tracks_env_and_blobs() {
+        let toml = r#"
+schema_version = 2
+cas_epoch = 1
+
+[repo]
+slug = "google/anneal"
+id = "1470611610"
+
+[tcb]
+owner_user_ids = [1001]
+
+[envs.anneal-verify]
+dockerfile = "envs/anneal-verify.Dockerfile"
+
+[data_blobs.vendor-crates]
+mount_path = "/opt/anneal-cargo-vendor"
+input_paths = ["Cargo.lock", "Cargo.toml"]
+
+[stage1.ws_bundle]
+id = "ws-bundle"
+env = "anneal-verify"
+data_blobs = ["vendor-crates"]
+max_total_bytes = 4294967296
+
+[[stage1.ws_bundle.sub_sandboxes]]
+id = "anneal-ws-nextest-archive-v1"
+key_inputs = ["trusted/**"]
+read_inputs = ["trusted/**"]
+base_cache_slot = "anneal-ws-rust-target-base-v1"
+max_artifact_bytes = 2147483648
+disable_lean_elab = true
+command = ["python3", "-I", "-B", "/work/ci/checks/ws_build.py", "--sub-sandbox", "anneal-ws-nextest-archive-v1"]
+
+[[checks]]
+id = "ws-test"
+env = "anneal-verify"
+needs_ws_bundle = true
+input_paths = ["trusted/**"]
+command = ["/bin/true"]
+"#;
+        let (manifest, dag) = ManifestV2::parse_and_validate(toml).unwrap();
+        let ws = manifest.stage1.ws_bundle.as_ref().unwrap();
+        let sub = &ws.sub_sandboxes[0];
+        let mk_entry = |path: &str, oid_char: char| TreeEntry {
+            mode: "100644".to_string(),
+            obj_type: "blob".to_string(),
+            oid: oid_char.to_string().repeat(40),
+            path: path.to_string(),
+        };
+        let base_entries = vec![
+            mk_entry("envs/anneal-verify.Dockerfile", '1'),
+            mk_entry("Cargo.toml", '2'),
+            mk_entry("Cargo.lock", '3'),
+            mk_entry("trusted/lib.rs", 'a'),
+        ];
+        let src_edited_entries = vec![
+            mk_entry("envs/anneal-verify.Dockerfile", '1'),
+            mk_entry("Cargo.toml", '2'),
+            mk_entry("Cargo.lock", '3'),
+            mk_entry("trusted/lib.rs", 'b'),
+        ];
+        let lock_edited_entries = vec![
+            mk_entry("envs/anneal-verify.Dockerfile", '1'),
+            mk_entry("Cargo.toml", '2'),
+            mk_entry("Cargo.lock", '9'),
+            mk_entry("trusted/lib.rs", 'b'),
+        ];
+
+        let d_base = compute_dag_digests(&manifest, &dag, &base_entries).unwrap();
+        let d_src = compute_dag_digests(&manifest, &dag, &src_edited_entries).unwrap();
+        let d_lock = compute_dag_digests(&manifest, &dag, &lock_edited_entries).unwrap();
+
+        let k_base = compute_tier3_base_cache_key(
+            &manifest,
+            ws,
+            sub,
+            "anneal-ws-rust-target-base-v1",
+            &d_base.env_digests,
+            &d_base.blob_digests,
+        )
+        .unwrap();
+        let k_src = compute_tier3_base_cache_key(
+            &manifest,
+            ws,
+            sub,
+            "anneal-ws-rust-target-base-v1",
+            &d_src.env_digests,
+            &d_src.blob_digests,
+        )
+        .unwrap();
+        let k_lock = compute_tier3_base_cache_key(
+            &manifest,
+            ws,
+            sub,
+            "anneal-ws-rust-target-base-v1",
+            &d_lock.env_digests,
+            &d_lock.blob_digests,
+        )
+        .unwrap();
+
+        // Tier-2 exact key changes on source edit; Tier-3 key stays stable.
+        assert_ne!(
+            d_base.sub_sandbox_digests["anneal-ws-nextest-archive-v1"],
+            d_src.sub_sandbox_digests["anneal-ws-nextest-archive-v1"]
+        );
+        assert_eq!(k_base, k_src);
+        // Changing Cargo.lock invalidates vendor-crates and therefore Tier-3.
+        assert_ne!(k_src, k_lock);
     }
 }

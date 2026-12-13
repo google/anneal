@@ -25,7 +25,8 @@
 //!   layers).
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
+use std::fs::{self, File};
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -33,11 +34,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use ureq::{Agent, AgentBuilder, Response};
 
 use crate::extract::{
-    ArchiveCompression, ExtractReport, extract_verified_archive_stream, normalize_sha256_digest,
-    parse_oci_config_env, sha256_digest_prefixed, verify_sha256_bytes, write_oci_env_for_rootfs,
+    ArchiveCompression, ExtractReport, HashingReader, extract_verified_archive_stream,
+    normalize_sha256_digest, open_regular_nofollow, parse_oci_config_env, sha256_digest_prefixed,
+    verify_sha256_bytes, write_oci_env_for_rootfs,
 };
 use crate::tags::CasTag;
 use crate::{CasError, RetryPolicy, parallel_map_bounded, scaled_timeout};
@@ -239,6 +242,20 @@ impl OciClient {
     where
         F: FnMut(&Agent, Option<&str>) -> Result<Response, Box<ureq::Error>>,
     {
+        self.execute_with_retry_fallible(op_desc, expected_size_bytes, |agent, auth| {
+            Ok(send_once(agent, auth))
+        })
+    }
+
+    fn execute_with_retry_fallible<F>(
+        &self,
+        op_desc: &str,
+        expected_size_bytes: u64,
+        mut send_once: F,
+    ) -> Result<Response, CasError>
+    where
+        F: FnMut(&Agent, Option<&str>) -> Result<Result<Response, Box<ureq::Error>>, CasError>,
+    {
         let timeout = scaled_timeout(expected_size_bytes);
         let agent = self.build_agent(timeout);
         let max_attempts = self.config.retry_policy.max_attempts.max(1);
@@ -247,7 +264,7 @@ impl OciClient {
 
         while attempt <= max_attempts {
             let auth = self.current_auth_header();
-            match send_once(&agent, auth.as_deref()) {
+            match send_once(&agent, auth.as_deref())? {
                 Ok(resp) => return Ok(resp),
                 Err(boxed_err) => match *boxed_err {
                     ureq::Error::Status(401 | 403, resp)
@@ -572,6 +589,78 @@ impl OciClient {
         Ok(digest)
     }
 
+    /// Stream a regular file on disk (`O_NOFOLLOW`, `S_ISREG`) to the OCI
+    /// registry via `POST /blobs/uploads/` and `PUT ?digest=...` without
+    /// buffering the entire file in memory. Skips upload if
+    /// `HEAD /blobs/<digest>` already returns 200.
+    pub fn put_blob_file(
+        &self,
+        path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<(String, u64), CasError> {
+        let hash_file = open_regular_nofollow(path)?;
+        let (digest, size_bytes) = HashingReader::new(hash_file)
+            .finish_and_drain()
+            .map_err(|source| CasError::Io {
+                path: Some(path.to_path_buf()),
+                source,
+            })?;
+        if let Some(exp) = expected_sha256 {
+            let norm = normalize_sha256_digest(exp)?;
+            if digest != norm {
+                return Err(CasError::DigestMismatch {
+                    expected: norm,
+                    actual: digest,
+                });
+            }
+        }
+        if self.blob_exists(&digest)? {
+            return Ok((digest, size_bytes));
+        }
+
+        let init_url = self.blob_uploads_url();
+        let init_resp = self.execute_with_retry(
+            &format!("POST blob upload init {digest}"),
+            0,
+            |agent, auth| {
+                let mut req = agent.post(&init_url);
+                if let Some(a) = auth {
+                    req = req.set("Authorization", a);
+                }
+                req.call().map_err(Box::new)
+            },
+        )?;
+
+        let location = init_resp
+            .header("location")
+            .ok_or_else(|| {
+                CasError::Protocol(
+                    "blob upload init response missing `Location` header".to_string(),
+                )
+            })?
+            .to_string();
+
+        let upload_url = resolve_upload_location(&self.config.base_url, &location, &digest);
+        let size_hdr = size_bytes.to_string();
+        let _put_resp = self.execute_with_retry_fallible(
+            &format!("PUT blob file {digest}"),
+            size_bytes,
+            |agent, auth| {
+                let file = open_regular_nofollow(path)?;
+                let mut req = agent
+                    .put(&upload_url)
+                    .set("Content-Type", "application/octet-stream")
+                    .set("Content-Length", &size_hdr);
+                if let Some(a) = auth {
+                    req = req.set("Authorization", a);
+                }
+                Ok(req.send(file).map_err(Box::new))
+            },
+        )?;
+
+        Ok((digest, size_bytes))
+    }
+
     /// Upload a signed Sigstore `Bundle0_3` JSON claim manifest at a validated
     /// 72-char `CasTag`.
     pub fn put_sigstore_claim(&self, tag: &CasTag, bundle_json: &[u8]) -> Result<String, CasError> {
@@ -650,6 +739,163 @@ impl OciClient {
         };
 
         self.put_manifest(tag.as_str(), &manifest)
+    }
+
+    /// Stream a `tar+zstd` archive file on disk to GHCR as an OCI artifact
+    /// manifest at `tag` without loading the archive into RAM.
+    pub fn put_tar_zstd_artifact_file(
+        &self,
+        tag: &CasTag,
+        path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<String, CasError> {
+        let empty_cfg = b"{}";
+        let cfg_digest = self.put_blob_bytes(empty_cfg)?;
+        let (layer_digest, size_bytes) = self.put_blob_file(path, expected_sha256)?;
+
+        let manifest = OciManifest {
+            schema_version: 2,
+            media_type: OCI_MANIFEST_MEDIA_TYPE.to_string(),
+            artifact_type: None,
+            config: OciDescriptor {
+                media_type: OCI_EMPTY_CONFIG_MEDIA_TYPE.to_string(),
+                digest: cfg_digest,
+                size: empty_cfg.len() as u64,
+                annotations: BTreeMap::new(),
+            },
+            layers: vec![OciDescriptor {
+                media_type: OCI_LAYER_TAR_ZSTD_MEDIA_TYPE.to_string(),
+                digest: layer_digest,
+                size: size_bytes,
+                annotations: BTreeMap::new(),
+            }],
+            annotations: BTreeMap::new(),
+        };
+
+        self.put_manifest(tag.as_str(), &manifest)
+    }
+
+    /// Stream a single-layer `tar+zstd` OCI artifact manifest directly to
+    /// `dest_path`, verifying exact byte-for-byte SHA-256 and enforcing
+    /// `max_bytes` before atomically committing `dest_path`.
+    pub fn download_single_tar_zstd_layer_to_file(
+        &self,
+        reference: &str,
+        dest_path: &Path,
+        max_bytes: u64,
+    ) -> Result<(u64, String), CasError> {
+        let Some((manifest, _digest)) = self.get_manifest(reference)? else {
+            return Err(CasError::NotFound(reference.to_string()));
+        };
+        if manifest.layers.len() != 1 {
+            return Err(CasError::Protocol(format!(
+                "OCI artifact manifest `{reference}` expected 1 layer, found {}",
+                manifest.layers.len()
+            )));
+        }
+        let layer = &manifest.layers[0];
+        if layer.media_type != OCI_LAYER_TAR_ZSTD_MEDIA_TYPE && !layer.media_type.ends_with("+zstd")
+        {
+            return Err(CasError::Protocol(format!(
+                "unsupported artifact layer mediaType `{}` (expected tar+zstd)",
+                layer.media_type
+            )));
+        }
+        if layer.size > max_bytes {
+            return Err(CasError::Protocol(format!(
+                "OCI artifact `{reference}` size ({} bytes) exceeds cap ({max_bytes} bytes)",
+                layer.size
+            )));
+        }
+        let norm_digest = normalize_sha256_digest(&layer.digest)?;
+        let url = self.blob_url(&norm_digest);
+        let resp = self.execute_with_retry(
+            &format!("GET artifact layer {norm_digest}"),
+            layer.size,
+            |agent, auth| {
+                let mut req = agent.get(&url);
+                if let Some(a) = auth {
+                    req = req.set("Authorization", a);
+                }
+                req.call().map_err(Box::new)
+            },
+        )?;
+
+        if let Some(parent) = dest_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|source| CasError::Io {
+                path: Some(parent.to_path_buf()),
+                source,
+            })?;
+        }
+        let mut part_name = dest_path
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("artifact"))
+            .to_os_string();
+        part_name.push(".part");
+        let part_path = dest_path.with_file_name(part_name);
+        if part_path.exists() {
+            let _ = fs::remove_file(&part_path);
+        }
+
+        let stream_res = (|| -> Result<(u64, String), CasError> {
+            let mut out = File::create(&part_path).map_err(|source| CasError::Io {
+                path: Some(part_path.clone()),
+                source,
+            })?;
+            let mut reader = resp.into_reader();
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            let mut total: u64 = 0;
+            loop {
+                let n = reader.read(&mut buf).map_err(|source| CasError::Io {
+                    path: Some(part_path.clone()),
+                    source,
+                })?;
+                if n == 0 {
+                    break;
+                }
+                total = total.saturating_add(n as u64);
+                if total > max_bytes {
+                    return Err(CasError::Protocol(format!(
+                        "OCI artifact `{reference}` stream exceeded cap ({max_bytes} bytes)"
+                    )));
+                }
+                hasher.update(&buf[..n]);
+                out.write_all(&buf[..n]).map_err(|source| CasError::Io {
+                    path: Some(part_path.clone()),
+                    source,
+                })?;
+            }
+            out.flush().map_err(|source| CasError::Io {
+                path: Some(part_path.clone()),
+                source,
+            })?;
+            let actual_digest =
+                format!("sha256:{}", anneal_ci_model::hex_encode(&hasher.finalize()));
+            if actual_digest != norm_digest {
+                return Err(CasError::DigestMismatch {
+                    expected: norm_digest,
+                    actual: actual_digest,
+                });
+            }
+            Ok((total, actual_digest))
+        })();
+
+        match stream_res {
+            Ok(pair) => {
+                fs::rename(&part_path, dest_path).map_err(|source| CasError::Io {
+                    path: Some(dest_path.to_path_buf()),
+                    source,
+                })?;
+                Ok(pair)
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&part_path);
+                Err(err)
+            }
+        }
     }
 
     /// Upload an OCI image manifest with an explicit OCI `config` JSON blob
@@ -892,7 +1138,7 @@ fn parse_bearer_challenge(header: &str) -> BTreeMap<String, String> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::io::{BufRead as _, BufReader};
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1220,6 +1466,41 @@ mod tests {
         for (_, r) in head_results {
             assert!(r.unwrap().is_some());
         }
+    }
+
+    #[test]
+    fn streaming_put_and_download_tar_zstd_artifact_file_roundtrip() {
+        let reg = FakeRegistry::start(0);
+        let cfg = RegistryConfig::with_base_url(&reg.base_url, "google/anneal/ci-cas", None);
+        let client = OciClient::new(cfg);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src_path = tmp.path().join("slot.tar.zst");
+        let payload = vec![0x28u8, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4, 5, 6, 7, 8];
+        fs::write(&src_path, &payload).unwrap();
+        let expected_sha = sha256_digest_prefixed(&payload);
+
+        let tag = CasTag::parse(format!("msha256-{}", "e".repeat(64))).unwrap();
+        let manifest_digest = client
+            .put_tar_zstd_artifact_file(&tag, &src_path, Some(&expected_sha))
+            .unwrap();
+        assert!(manifest_digest.starts_with("sha256:"));
+
+        let dst_path = tmp.path().join("downloaded.tar.zst");
+        let (sz, actual_sha) = client
+            .download_single_tar_zstd_layer_to_file(&manifest_digest, &dst_path, 1024)
+            .unwrap();
+        assert_eq!(sz, payload.len() as u64);
+        assert_eq!(actual_sha, expected_sha);
+        assert_eq!(fs::read(&dst_path).unwrap(), payload);
+
+        // Cap enforcement must fail closed and leave no partial file behind.
+        let capped_path = tmp.path().join("too-big.tar.zst");
+        let err = client
+            .download_single_tar_zstd_layer_to_file(&manifest_digest, &capped_path, 4)
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeds cap"));
+        assert!(!capped_path.exists());
     }
 
     #[test]

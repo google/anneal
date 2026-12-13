@@ -97,9 +97,10 @@ def build_capture_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list
     offline = _common.cargo_offline_args(args.vendor_dir)
     binary = target_dir / "release/anneal-rustc-capture"
     sysroot = args.sysroot or _common.detect_rust_sysroot()
-    build_env = {"RUSTFLAGS": f"-Lnative={sysroot}/lib"}
+    build_env = {"RUSTFLAGS": f"-Lnative={sysroot}/lib", "CARGO_INCREMENTAL": "0"}
     build_cmd = [
-        "cargo", "build", "--release", "--manifest-path", str(manifest),
+        "cargo", "build", "--release", "-Z", "checksum-freshness",
+        "--manifest-path", str(manifest),
         "--target-dir", str(target_dir), *offline,
     ]
     patchelf_cmd = [
@@ -124,7 +125,7 @@ def build_nextest_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list
         "--config", "profile.dev.package.sha2.opt-level=3", "--config", "profile.dev.package.zstd-sys.opt-level=3",
     ]
     target_dir = _common.CANONICAL_TARGET_DIR
-    env = {"CARGO_TARGET_DIR": str(target_dir)}
+    env = {"CARGO_TARGET_DIR": str(target_dir), "CARGO_INCREMENTAL": "0"}
     archive = out_dir / "ws-nextest-archive.tar.zst"
     verify_mask = (
         "! command -v lean >/dev/null 2>&1 && ! command -v lake >/dev/null 2>&1 && "
@@ -139,8 +140,8 @@ def build_nextest_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list
     )
     return [
         ("verify-lean-disabled", ["bash", "-euo", "pipefail", "-c", verify_mask], args.work_dir, env),
-        ("build-nextest-archive", ["cargo", "nextest", "archive", "--workspace", "--locked", "--archive-file", str(archive), *opt, *offline], args.work_dir, env),
-        ("build-anneal-diff-and-cargo-anneal", ["cargo", "build", "--locked", "-p", "anneal-differential-tests", "--bin", "anneal-diff", "-p", "cargo-anneal", "--bin", "cargo-anneal", *opt, *offline], args.work_dir, env),
+        ("build-nextest-archive", ["cargo", "nextest", "archive", "--workspace", "--locked", "-Z", "checksum-freshness", "--archive-file", str(archive), *opt, *offline], args.work_dir, env),
+        ("build-anneal-diff-and-cargo-anneal", ["cargo", "build", "--locked", "-Z", "checksum-freshness", "-p", "anneal-differential-tests", "--bin", "anneal-diff", "-p", "cargo-anneal", "--bin", "cargo-anneal", *opt, *offline], args.work_dir, env),
         ("export-nextest-binaries", ["bash", "-euo", "pipefail", "-c", export_bins], args.work_dir, env),
     ]
 

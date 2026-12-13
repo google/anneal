@@ -20,7 +20,8 @@ use std::time::Duration;
 use anneal_ci_cas_ghcr::{ArchiveCompression, CasTag, OciClient, RegistryConfig};
 use anneal_ci_git_bare::{BareRepo, TreeEntry, scan_tree_entries};
 use anneal_ci_model::{
-    CacheKeyDigest, ClaimPayload, DataBlobDigest, EnvDigest, ManifestV2, PlanDocument, WsBundleNode,
+    CacheKeyDigest, CacheTier, ClaimPayload, DataBlobDigest, EnvDigest, ManifestV2, PlanDocument,
+    SubSandboxNode, WsBundleNode,
 };
 use anneal_ci_sandbox::{
     BackendKind, ReadOnlyMount, ReadWriteMount, SandboxSpec, build_backend, validate_subset_inputs,
@@ -30,12 +31,12 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 
 use crate::CliError;
-use crate::dag::compute_dag_digests;
+use crate::dag::{compute_dag_digests, compute_tier3_base_cache_key};
 use crate::plan::{
     current_unix_secs, resolve_bare_repo, resolve_github_token, resolve_registry_url,
 };
 use crate::prepare::pack_dir_to_tar_zst_file;
-use crate::publish::{read_json, resolve_artifact_path};
+use crate::publish::{Tier3CacheDescriptor, is_post_audit_cache_slot, read_json, resolve_artifact_path};
 
 /// Default hard single-file / bundle caps from `spec/SPEC.md` §3.3.
 pub const CAP_RUSTC_CAPTURE_BYTES: u64 = 512 * 1024 * 1024;
@@ -43,6 +44,9 @@ pub const CAP_WS_NEXTEST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const CAP_BUNDLED_OLEANS_BYTES: u64 = 1024 * 1024 * 1024;
 pub const CAP_ANNEAL_DIFF_BYTES: u64 = 256 * 1024 * 1024;
 pub const CAP_TOTAL_BUNDLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Hard cap on a single compressed Tier-3 cross-tree base cache archive
+/// (1.5 GiB).
+pub const CAP_TIER3_BASE_CACHE_BYTES: u64 = 1536 * 1024 * 1024;
 
 /// Single artifact produced by a Stage-1b isolated sub-sandbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +61,8 @@ pub struct WsBundleArtifact {
     pub read_inputs_eq_key_inputs: bool,
     pub omit_root_cargo_toml: bool,
     pub disable_lean_elab: bool,
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 /// Manifest written by `anneal-ci build-workspace` (`ws-bundle-manifest.json`).
@@ -137,6 +143,17 @@ pub struct BuildWorkspaceArgs {
     /// Data blob host mounts in `blob_id=/host/path` form.
     #[arg(long = "blob-dir")]
     pub blob_dirs: Vec<String>,
+
+    /// Optional output directory for Tier-3 cross-tree base cache archives and
+    /// descriptors (`tier3-cache-<slot>.json`). Passed only in trusted
+    /// workflows (`merge_group`/`push`).
+    #[arg(long)]
+    pub base_cache_out: Option<PathBuf>,
+
+    /// Optional Unix timestamp override for offline Sigstore cache-claim
+    /// verification (defaults to current wall-clock time).
+    #[arg(long)]
+    pub now_unix: Option<i64>,
 }
 
 pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest, CliError> {
@@ -198,14 +215,18 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
     let mut blob_map = parse_blob_dir_args(&args.blob_dirs)?;
     let mut effective_rootfs_dir = args.rootfs_dir.clone();
 
+    let pull_ctx = PullContext {
+        manifest: &manifest,
+        registry: args.registry.as_deref(),
+        token: args.token.as_deref(),
+        trust_root_path: args.trust_root.as_deref(),
+        env_cache_dir: args.env_cache_dir.as_deref(),
+    };
+    let cache_pull_enabled =
+        backend_kind == BackendKind::RootfsBwrap || args.registry.is_some();
+    let now_unix = args.now_unix.unwrap_or_else(current_unix_secs);
+
     if backend_kind == BackendKind::RootfsBwrap && effective_rootfs_dir.is_none() {
-        let pull_ctx = PullContext {
-            manifest: &manifest,
-            registry: args.registry.as_deref(),
-            token: args.token.as_deref(),
-            trust_root_path: args.trust_root.as_deref(),
-            env_cache_dir: args.env_cache_dir.as_deref(),
-        };
         let env_digest = env_digests.get(&ws_node.env).ok_or_else(|| {
             CliError::Validation(format!(
                 "missing EnvDigest for ws_bundle env `{}` (pass `--rootfs-dir` or `--repo`)",
@@ -228,6 +249,12 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         path: Some(args.out_dir.clone()),
         source,
     })?;
+    if let Some(base_out) = &args.base_cache_out {
+        fs::create_dir_all(base_out).map_err(|source| CliError::Io {
+            path: Some(base_out.clone()),
+            source,
+        })?;
+    }
 
     let mut artifacts = Vec::with_capacity(ws_node.sub_sandboxes.len());
     let mut total_bytes = 0u64;
@@ -243,6 +270,61 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
             .ok_or_else(|| {
                 CliError::Validation(format!("missing CacheKeyDigest for sub-sandbox `{}`", sub.id))
             })?;
+        let effective_cap = effective_slot_cap(&sub.id, sub.max_artifact_bytes);
+        let rel_archive = PathBuf::from(format!("{}.tar.zst", sub.id));
+        let full_archive_path = args.out_dir.join(&rel_archive);
+
+        // 1. Attempt verified Tier-2 exact-key cache hit (skips sub-sandbox
+        // execution completely while still enforcing size ceilings and Sigstore
+        // offline verification).
+        if cache_pull_enabled {
+            match try_pull_verified_tier2_cache(
+                &pull_ctx,
+                &sub.id,
+                &cache_key_digest,
+                &full_archive_path,
+                effective_cap,
+                now_unix,
+            ) {
+                Ok(Some((size_bytes, sha256))) => {
+                    let next_total = total_bytes.saturating_add(size_bytes);
+                    if next_total <= max_total {
+                        total_bytes = next_total;
+                        eprintln!(
+                            "[build-workspace] tier2 cache hit for `{}` ({size_bytes} bytes, skipped build)",
+                            sub.id
+                        );
+                        artifacts.push(WsBundleArtifact {
+                            slot_id: sub.id.clone(),
+                            cache_key_digest,
+                            archive_path: rel_archive,
+                            sha256,
+                            size_bytes,
+                            max_artifact_bytes: effective_cap,
+                            compression: "zstd".to_string(),
+                            read_inputs_eq_key_inputs: true,
+                            omit_root_cargo_toml: sub.omit_root_cargo_toml,
+                            disable_lean_elab: sub.disable_lean_elab,
+                            from_cache: true,
+                        });
+                        continue;
+                    }
+                    let _ = fs::remove_file(&full_archive_path);
+                    eprintln!(
+                        "[build-workspace] tier2 cache for `{}` would exceed max_total_bytes ({next_total} > {max_total}); rebuilding",
+                        sub.id
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = fs::remove_file(&full_archive_path);
+                    eprintln!(
+                        "[build-workspace] tier2 cache rejected/unavailable for `{}` (falling back to build): {err}",
+                        sub.id
+                    );
+                }
+            }
+        }
 
         // Private non-overlapping scratch and output directories per
         // sub-sandbox!
@@ -263,11 +345,70 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
             .output_dir
             .clone()
             .unwrap_or_else(|| format!("/scratch/out-{}", sub.id));
-        let cmd = if sub.command.is_empty() {
+        let mut cmd = if sub.command.is_empty() {
             vec!["/bin/true".to_string()]
         } else {
             sub.command.clone()
         };
+
+        // 2. Attempt verified Tier-3 cross-tree base cache hydration (fail-open
+        // to cold build on miss, verification rejection, or extraction error).
+        let tier3_key_opt = if let Some(base_slot_id) = &sub.base_cache_slot {
+            Some((
+                base_slot_id.clone(),
+                compute_tier3_base_cache_key(
+                    &manifest,
+                    ws_node,
+                    sub,
+                    base_slot_id,
+                    &env_digests,
+                    &blob_digests,
+                )?,
+            ))
+        } else {
+            None
+        };
+        let mut extra_ro_mounts: Vec<ReadOnlyMount> = Vec::new();
+        if cache_pull_enabled
+            && let Some((ref base_slot_id, ref tier3_key)) = tier3_key_opt
+            && let Some(target_kind) =
+                resolve_tier3_target_layout(&manifest, sub, &sub_scratch, scratch_root)
+        {
+            let restore_dir = target_kind.restore_host_dir();
+            match try_pull_verified_tier3_base_cache(
+                &pull_ctx,
+                base_slot_id,
+                tier3_key,
+                restore_dir,
+                now_unix,
+            ) {
+                Ok(Some(files_extracted)) => {
+                    eprintln!(
+                        "[build-workspace] tier3 base cache hit for `{}` (slot `{}`, {files_extracted} files)",
+                        sub.id, base_slot_id
+                    );
+                    if let Tier3TargetLayout::OleanReadOnly(ref ro_dir) = target_kind {
+                        let sandbox_ro = "/scratch/base-cache-ro".to_string();
+                        extra_ro_mounts.push(ReadOnlyMount {
+                            host_path: ro_dir.clone(),
+                            sandbox_path: sandbox_ro.clone(),
+                        });
+                        if !cmd.iter().any(|a| a == "--base-cache-dir") {
+                            cmd.push("--base-cache-dir".to_string());
+                            cmd.push(sandbox_ro);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let _ = fs::remove_dir_all(restore_dir);
+                    eprintln!(
+                        "[build-workspace] tier3 base cache rejected/unavailable for `{}` (slot `{}`): {err}",
+                        sub.id, base_slot_id
+                    );
+                }
+            }
+        }
 
         let mut spec = SandboxSpec::new(&args.source_dir, &sub_scratch, cmd);
         spec.work_mount = manifest.sandbox.work_mount.clone();
@@ -283,6 +424,7 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         spec.env_vars = sub.env_vars.clone();
         spec.env_vars
             .insert("ANNEAL_SUB_SANDBOX_OUT".to_string(), out_mount.clone());
+        spec.extra_ro_mounts.extend(extra_ro_mounts);
         spec.extra_rw_mounts.push(ReadWriteMount {
             host_path: sub_out_host.clone(),
             sandbox_path: out_mount,
@@ -312,14 +454,11 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         // archive
         // (avoids multi-GiB in-memory buffering and stdin/stdout pipe
         // deadlocks) and enforce caps.
-        let rel_archive = PathBuf::from(format!("{}.tar.zst", sub.id));
-        let full_archive_path = args.out_dir.join(&rel_archive);
         let (size_bytes, sha256) = pack_dir_to_tar_zst_file(&sub_out_host, &full_archive_path)?;
         eprintln!(
             "[build-workspace] finished sub-sandbox `{}` ({size_bytes} bytes, {}ms)",
             sub.id, res.duration_ms
         );
-        let effective_cap = effective_slot_cap(&sub.id, sub.max_artifact_bytes);
         if size_bytes > effective_cap {
             let _ = fs::remove_file(&full_archive_path);
             return Err(CliError::Validation(format!(
@@ -336,6 +475,27 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
             )));
         }
 
+        // 3. Export pruned Tier-3 cross-tree Rust build base cache when
+        // requested in trusted workflows (`--base-cache-out`), strictly
+        // skipping post-audit slots (e.g. `anneal-bundled-oleans-base-v1`).
+        if let Some(base_out) = &args.base_cache_out
+            && let Some((ref base_slot_id, ref tier3_key)) = tier3_key_opt
+            && !is_post_audit_cache_slot(&manifest, base_slot_id)
+            && let Some(Tier3TargetLayout::RustTarget {
+                target_dir,
+                prune_debug_executables,
+            }) = resolve_tier3_target_layout(&manifest, sub, &sub_scratch, scratch_root)
+            && target_dir.is_dir()
+        {
+            export_rust_tier3_base_cache(
+                base_out,
+                base_slot_id,
+                tier3_key,
+                &target_dir,
+                prune_debug_executables,
+            )?;
+        }
+
         artifacts.push(WsBundleArtifact {
             slot_id: sub.id.clone(),
             cache_key_digest,
@@ -347,6 +507,7 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
             read_inputs_eq_key_inputs: true,
             omit_root_cargo_toml: sub.omit_root_cargo_toml,
             disable_lean_elab: sub.disable_lean_elab,
+            from_cache: false,
         });
     }
 
@@ -380,6 +541,245 @@ fn effective_slot_cap(slot_id: &str, declared_max: u64) -> u64 {
         _ => declared_max,
     };
     declared_max.min(spec_cap)
+}
+
+enum Tier3TargetLayout {
+    RustTarget {
+        target_dir: PathBuf,
+        prune_debug_executables: bool,
+    },
+    OleanReadOnly(PathBuf),
+}
+
+impl Tier3TargetLayout {
+    fn restore_host_dir(&self) -> &Path {
+        match self {
+            Self::RustTarget { target_dir, .. } => target_dir.as_path(),
+            Self::OleanReadOnly(dir) => dir.as_path(),
+        }
+    }
+}
+
+fn resolve_tier3_target_layout(
+    manifest: &ManifestV2,
+    sub: &SubSandboxNode,
+    sub_scratch: &Path,
+    scratch_root: &Path,
+) -> Option<Tier3TargetLayout> {
+    match sub.id.as_str() {
+        "anneal-ws-nextest-archive-v1" => {
+            let scratch_prefix = manifest.sandbox.scratch_mount.trim_end_matches('/');
+            let rel = manifest
+                .sandbox
+                .nextest_target_dir
+                .strip_prefix(scratch_prefix)
+                .map(|s| s.trim_start_matches('/'))
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ws-nextest-extracted/target");
+            Some(Tier3TargetLayout::RustTarget {
+                target_dir: sub_scratch.join(rel),
+                prune_debug_executables: true,
+            })
+        }
+        "anneal-rustc-capture-v1" => Some(Tier3TargetLayout::RustTarget {
+            target_dir: sub_scratch.join("target-rustc-capture"),
+            prune_debug_executables: false,
+        }),
+        "anneal-bundled-oleans-v1" => Some(Tier3TargetLayout::OleanReadOnly(
+            scratch_root.join(format!("tier3-ro-{}", sub.id)),
+        )),
+        _ => None,
+    }
+}
+
+/// Pull and offline-verify a signed Tier-2 exact-key sub-sandbox cache
+/// (`ksha256-...`) from GHCR, streaming its single `tar+zstd` layer directly to
+/// `dest_archive` with byte-for-byte SHA-256 verification and size-cap
+/// enforcement.
+fn try_pull_verified_tier2_cache(
+    ctx: &PullContext<'_>,
+    slot_id: &str,
+    cache_key_digest: &CacheKeyDigest,
+    dest_archive: &Path,
+    max_bytes: u64,
+    now_unix: i64,
+) -> Result<Option<(u64, String)>, CliError> {
+    let (client, trust_root, policy) = build_pull_client_and_trust(ctx)?;
+    let tag = CasTag::from(cache_key_digest);
+    let Some(bundle_bytes) = client.get_sigstore_claim(&tag)? else {
+        return Ok(None);
+    };
+    let bundle_str = String::from_utf8_lossy(&bundle_bytes);
+    let verified = verify_bundle_json(&bundle_str, &trust_root, &policy, now_unix)?;
+    let oci_manifest_digest = match verified.claim.payload {
+        ClaimPayload::Cache {
+            slot_id: ref claimed_slot,
+            cache_key_digest: ref claimed_key,
+            ref oci_manifest_digest,
+            tier: CacheTier::Tier2Exact,
+            read_inputs_eq_key_inputs: true,
+        } if claimed_slot == slot_id && claimed_key == cache_key_digest => {
+            oci_manifest_digest.clone()
+        }
+        other => {
+            return Err(CliError::Validation(format!(
+                "verified GHCR claim `{tag}` does not match Tier2Exact `{slot_id}` ({cache_key_digest}): {other:?}"
+            )));
+        }
+    };
+    let (size_bytes, sha256) =
+        client.download_single_tar_zstd_layer_to_file(&oci_manifest_digest, dest_archive, max_bytes)?;
+    Ok(Some((size_bytes, sha256)))
+}
+
+/// Pull and offline-verify a signed Tier-3 cross-tree base cache
+/// (`ksha256-...`) from GHCR, safely streaming extraction directly into
+/// `dest_dir` via `OciClient::extract_rootfs_from_manifest`.
+fn try_pull_verified_tier3_base_cache(
+    ctx: &PullContext<'_>,
+    base_slot_id: &str,
+    cache_key_digest: &CacheKeyDigest,
+    dest_dir: &Path,
+    now_unix: i64,
+) -> Result<Option<usize>, CliError> {
+    let (client, trust_root, policy) = build_pull_client_and_trust(ctx)?;
+    let tag = CasTag::from(cache_key_digest);
+    let Some(bundle_bytes) = client.get_sigstore_claim(&tag)? else {
+        return Ok(None);
+    };
+    let bundle_str = String::from_utf8_lossy(&bundle_bytes);
+    let verified = verify_bundle_json(&bundle_str, &trust_root, &policy, now_unix)?;
+    let oci_manifest_digest = match verified.claim.payload {
+        ClaimPayload::Cache {
+            slot_id: ref claimed_slot,
+            cache_key_digest: ref claimed_key,
+            ref oci_manifest_digest,
+            tier: CacheTier::Tier3Base,
+            read_inputs_eq_key_inputs: false,
+        } if claimed_slot == base_slot_id && claimed_key == cache_key_digest => {
+            oci_manifest_digest.clone()
+        }
+        other => {
+            return Err(CliError::Validation(format!(
+                "verified GHCR claim `{tag}` does not match Tier3Base `{base_slot_id}` ({cache_key_digest}): {other:?}"
+            )));
+        }
+    };
+    if dest_dir.exists() {
+        fs::remove_dir_all(dest_dir).map_err(|source| CliError::Io {
+            path: Some(dest_dir.to_path_buf()),
+            source,
+        })?;
+    }
+    let report = client.extract_rootfs_from_manifest(&oci_manifest_digest, dest_dir)?;
+    Ok(Some(report.files_extracted))
+}
+
+/// Prune non-portable / oversized Cargo outputs from `target_dir` before
+/// packing a Tier-3 cross-tree base cache archive.
+///
+/// Always removes `incremental/` directories and Cargo lock files. When
+/// `prune_debug_executables` is true, also removes extensionless executable
+/// binaries under `debug/` and `debug/deps/` (test/bin ELF binaries carrying
+/// multi-GiB DWARF debuginfo) while preserving all `.rlib`, `.rmeta`, `.so`,
+/// `.o`, `.d`, `build/`, and `.fingerprint/` outputs so third-party and
+/// workspace library crates stay 100% warm.
+pub(crate) fn prune_rust_target_for_tier3_cache(
+    target_dir: &Path,
+    prune_debug_executables: bool,
+) -> Result<(), CliError> {
+    for lock_name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+        let p = target_dir.join(lock_name);
+        if p.exists() {
+            let _ = fs::remove_file(&p);
+        }
+    }
+    for profile in ["debug", "release"] {
+        let prof_dir = target_dir.join(profile);
+        if !prof_dir.is_dir() {
+            continue;
+        }
+        let inc = prof_dir.join("incremental");
+        if inc.exists() {
+            let _ = fs::remove_dir_all(&inc);
+        }
+        for lock_name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+            let p = prof_dir.join(lock_name);
+            if p.exists() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    if prune_debug_executables {
+        let debug_dir = target_dir.join("debug");
+        for scan_dir in [debug_dir.join("deps"), debug_dir] {
+            if !scan_dir.is_dir() {
+                continue;
+            }
+            let Ok(rd) = fs::read_dir(&scan_dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.extension().is_some() {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() {
+                    continue;
+                }
+                #[cfg(unix)]
+                let is_exec = {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    (meta.permissions().mode() & 0o111) != 0
+                };
+                #[cfg(not(unix))]
+                let is_exec = false;
+                if is_exec {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn export_rust_tier3_base_cache(
+    base_out: &Path,
+    base_slot_id: &str,
+    tier3_key: &CacheKeyDigest,
+    target_dir: &Path,
+    prune_debug_executables: bool,
+) -> Result<(), CliError> {
+    prune_rust_target_for_tier3_cache(target_dir, prune_debug_executables)?;
+    let rel_archive = PathBuf::from(format!("tier3-{base_slot_id}.tar.zst"));
+    let full_archive = base_out.join(&rel_archive);
+    let (size_bytes, sha256) = pack_dir_to_tar_zst_file(target_dir, &full_archive)?;
+    if size_bytes > CAP_TIER3_BASE_CACHE_BYTES {
+        let _ = fs::remove_file(&full_archive);
+        eprintln!(
+            "[build-workspace] skipping tier3 base cache `{base_slot_id}`: packed size ({size_bytes} bytes) exceeds cap ({CAP_TIER3_BASE_CACHE_BYTES} bytes)"
+        );
+        return Ok(());
+    }
+    let desc = Tier3CacheDescriptor {
+        slot_id: base_slot_id.to_string(),
+        governing_check_id: String::new(),
+        cache_key_digest: tier3_key.clone(),
+        archive_path: rel_archive,
+        sha256: Some(sha256),
+    };
+    let desc_path = base_out.join(format!("tier3-cache-{base_slot_id}.json"));
+    fs::write(&desc_path, serde_json::to_string_pretty(&desc)?).map_err(|source| CliError::Io {
+        path: Some(desc_path),
+        source,
+    })?;
+    eprintln!(
+        "[build-workspace] exported tier3 base cache `{base_slot_id}` ({size_bytes} bytes)"
+    );
+    Ok(())
 }
 
 pub(crate) fn parse_backend_kind(raw: &str) -> Result<BackendKind, CliError> {
