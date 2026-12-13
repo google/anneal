@@ -30511,6 +30511,24 @@ theorem concThreadObsShift_tick (th : ConcThreadState)
     ConcThreadObsShift th (tickThreadHb { th with frames := frames' }) :=
   ConcThreadObsShift.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
+theorem concThreadObsShift_tick_settle (th : ConcThreadState)
+    (frames' : List FrameState) :
+    ConcThreadObsShift th
+      (tickThreadHb (settleWaitEpisode { th with frames := frames' })) := by
+  unfold settleWaitEpisode
+  dsimp only
+  cases th.waitEpisodeDepth with
+  | none =>
+    dsimp only
+    exact ConcThreadObsShift.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  | some d =>
+    dsimp only
+    cases Nat.blt frames'.length d with
+    | false =>
+      exact ConcThreadObsShift.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    | true =>
+      exact ConcThreadObsShift.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
 /-- Monotone, support-preserving observable thread order at slot `t`: equates
 `mo*`, `sHb*`, fence clocks, and `scGate` flags while allowing `hbCur` to grow
 monotonically without introducing positive entries outside `{t}` union the
@@ -31187,7 +31205,8 @@ theorem tryConcStepV2_nonAtomic_step {p : Program}
         callerMem := seqNext.callerMem
         concExtras := ex1
         threads := listSet s.threads tid
-          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+          (tickThreadHb
+            (settleWaitEpisode { th with frames := seqNext.frames })) }) := by
   rw [tryConcStepV2_nonAtomic_stmt_eq (c := ConcChoice.mk tid .stepNormal)
     hth hact hfr hbody hbb hne rfl]
   unfold evalNonAtomicConcStepV2
@@ -31221,7 +31240,8 @@ theorem tryConcStepV2_nonAtomic_local_step {p : Program}
     tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
       some (.step { s with
         threads := listSet s.threads tid
-          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+          (tickThreadHb
+            (settleWaitEpisode { th with frames := seqNext.frames })) }) := by
   have hstep := tryConcStepV2_nonAtomic_step hth hact hfr hbody hbb hne haccs
     rfl heval (by rw [hmem]; exact hsync)
   rw [hmem, hcm] at hstep; exact hstep
@@ -31252,7 +31272,8 @@ theorem tryConcStepV2_nonAtomic_naRead_step {p : Program}
       some (.step { s with
         concExtras := setExtra s.concExtras ex'
         threads := listSet s.threads tid
-          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+          (tickThreadHb
+            (settleWaitEpisode { th with frames := seqNext.frames })) }) := by
   have happly : applyMemAccesses tid th.hbClocks.hbCur
       [{ kind := .read, allocId := aid, offset := off, size := sz }]
       s.concExtras = .ok (setExtra s.concExtras ex') := by
@@ -31289,7 +31310,8 @@ theorem tryConcStepV2_nonAtomic_naWrite_step {p : Program}
         mem := updateAllocBytes s.mem aid off newBytes
         concExtras := setExtra s.concExtras ex'
         threads := listSet s.threads tid
-          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+          (tickThreadHb
+            (settleWaitEpisode { th with frames := seqNext.frames })) }) := by
   have happly : applyMemAccesses tid th.hbClocks.hbCur
       [{ kind := .write, allocId := aid, offset := off, size := sz }]
       s.concExtras = .ok (setExtra s.concExtras ex') := by
@@ -31326,7 +31348,8 @@ theorem tryConcStepV2_nonAtomic_coreCall_step {p : Program}
         callerMem := seqNext.callerMem
         concExtras := ex1
         threads := listSet s.threads tid
-          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+          (tickThreadHb
+            (settleWaitEpisode { th with frames := seqNext.frames })) }) := by
   rw [tryConcStepV2_nonAtomic_coreCall_eq (c := ConcChoice.mk tid .stepNormal)
     hth hact hfr hbody hbb hidx hterm hnat rfl]
   unfold evalNonAtomicConcStepV2
@@ -31671,22 +31694,25 @@ private theorem singleTick_and_obsLe_na {s : ConcurrentState}
     let sModel' := { s with mem := mem2, concExtras := ex2 }
     let sMir' := { s with mem := mem2, concExtras := ex2,
                           threads := listSet s.threads t
-                            (tickThreadHb { th with frames := frames' }) }
+                            (tickThreadHb
+                              (settleWaitEpisode
+                                { th with frames := frames' })) }
     ConcSingleTickRel t sModel' sMir' ∧ ConcObsLe sModel' sMir' := by
   dsimp only
   refine And.intro ?_ ?_
   · refine ConcSingleTickRel.mk rfl rfl rfl ?_ ?_
     · intro t' hne; exact listGet?_listSet_other _ s.threads t t' hne
     · exact Exists.intro th
-        (Exists.intro (tickThreadHb { th with frames := frames' })
+        (Exists.intro
+          (tickThreadHb (settleWaitEpisode { th with frames := frames' }))
           (And.intro hth
             (And.intro (listGet?_listSet_same _ s.threads t th hth)
-              (concThreadObsShift_tick th frames'))))
+              (concThreadObsShift_tick_settle th frames'))))
   · refine ConcObsLe.mk rfl rfl rfl ?_
     exact threadsObsLeAt_listSet_right (k := 0) (i := t) hth
       (by rw [Nat.zero_add]
           exact concThreadObsLe_of_shift htid
-            (concThreadObsShift_tick th frames'))
+            (concThreadObsShift_tick_settle th frames'))
 
 /-- **Concrete `MirStepBridge` summary theorem:** every ready MIR atomic
 terminator (`.atomicFence`, `.atomicLoad`, `.atomicStore`, `.atomicSwap`,
@@ -33219,6 +33245,30 @@ theorem threadClockRel_tick_right {th1 th2 : ConcThreadState}
   ThreadClockRel.mk h.tid h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq h.sHbRel
     h.scMixed h.scFenced (hbClockLe_tick_right h.hbCur) h.hbAcq h.hbRel
 
+theorem threadClockRel_tick_settle_right {th1 th2 : ConcThreadState}
+    (h : ThreadClockRel th1 th2) (frames' : List FrameState) :
+    ThreadClockRel th1
+      (tickThreadHb (settleWaitEpisode { th2 with frames := frames' })) := by
+  unfold settleWaitEpisode
+  dsimp only
+  cases th2.waitEpisodeDepth with
+  | none =>
+    dsimp only
+    exact ThreadClockRel.mk h.tid h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq
+      h.sHbRel h.scMixed h.scFenced (hbClockLe_tick_right h.hbCur)
+      h.hbAcq h.hbRel
+  | some d =>
+    dsimp only
+    cases Nat.blt frames'.length d with
+    | false =>
+      exact ThreadClockRel.mk h.tid h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq
+        h.sHbRel h.scMixed h.scFenced (hbClockLe_tick_right h.hbCur)
+        h.hbAcq h.hbRel
+    | true =>
+      exact ThreadClockRel.mk h.tid h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq
+        h.sHbRel h.scMixed h.scFenced (hbClockLe_tick_right h.hbCur)
+        h.hbAcq h.hbRel
+
 /-- Pointwise `ThreadClockRel` across two thread tables. -/
 inductive ThreadsClockRel :
     List ConcThreadState → List ConcThreadState → Prop where
@@ -33335,6 +33385,21 @@ theorem concClockBridge_tick_thread {sModel sMir : ConcurrentState}
   ConcClockBridge.mk hbr.mem hbr.sGlobalSc hbr.extras
     (threadsClockRel_listSet_right hbr.threads hth
       (fun _ ha => threadClockRel_tick_right ha frames'))
+
+theorem concClockBridge_tick_settle_thread {sModel sMir : ConcurrentState}
+    {tid : OpTid} {th : ConcThreadState} {frames' : List FrameState}
+    {cm' : CallerMemory}
+    (hbr : ConcClockBridge sModel sMir)
+    (hth : listGet? sMir.threads tid = some th) :
+    ConcClockBridge sModel
+      { sMir with
+        callerMem := cm'
+        threads := listSet sMir.threads tid
+          (tickThreadHb
+            (settleWaitEpisode { th with frames := frames' })) } :=
+  ConcClockBridge.mk hbr.mem hbr.sGlobalSc hbr.extras
+    (threadsClockRel_listSet_right hbr.threads hth
+      (fun _ ha => threadClockRel_tick_settle_right ha frames'))
 
 /-- Transport `ScSimRel` across `ConcClockBridge`. -/
 theorem scSimRel_of_concClockBridge {g : ExecGraph} {emb : MoEmbedding g}
@@ -35556,7 +35621,8 @@ inductive MirLocalSetupStep (p : Program) (sMir : ConcurrentState) :
       MirLocalSetupStep p sMir
         { sMir with
           threads := listSet sMir.threads tid
-            (tickThreadHb { th with frames := seqNext.frames }) }
+            (tickThreadHb
+              (settleWaitEpisode { th with frames := seqNext.frames })) }
   | compilerFence {tid : OpTid} {th th' : ConcThreadState}
       {frame frame' : FrameState} {rest : List FrameState} {body : Body}
       {bb : BasicBlock} {args : List Operand} {dst : Place}
@@ -35604,7 +35670,8 @@ theorem mirLocalSetupStep_preserves {p : Program}
     have htry := tryConcStepV2_nonAtomic_local_step hsite.hth hsite.hact
       hsite.hfr hsite.hbody hsite.hbb hne haccs heval hmem hcm hsync
     exact And.intro (concStepV2_of_try_step htry)
-      (concClockBridge_tick_thread (cm' := sMir.callerMem) hbr hsite.hth)
+      (concClockBridge_tick_settle_thread (cm' := sMir.callerMem) hbr
+        hsite.hth)
   | compilerFence hsite htid hidx hterm hargs hdstTy hord hfence hargAccs
       hwrite hsync =>
     have heq := applyCompilerFenceOrc11_eq hfence
@@ -36238,7 +36305,7 @@ theorem mirFullReadyStep_bridge {p : Program} {plan : CasRealization}
           (ConcClockBridge.mk hbr.mem hbr.sGlobalSc
             (extrasClockRel_setExtra hbr.extras hna2.2)
             (threadsClockRel_listSet_right hbr.threads hsite.hth
-              (fun _ ha => threadClockRel_tick_right ha _))))))
+              (fun _ ha => threadClockRel_tick_settle_right ha _))))))
   | nonAtomicWrite hbr hth1 hsite _ hf hrc hne haccs _ hna heval hmem hcm
       hsync =>
     have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
@@ -36253,7 +36320,7 @@ theorem mirFullReadyStep_bridge {p : Program} {plan : CasRealization}
           (ConcClockBridge.mk (by rw [hbr.mem]) hbr.sGlobalSc
             (extrasClockRel_setExtra hbr.extras hna2.2)
             (threadsClockRel_listSet_right hbr.threads hsite.hth
-              (fun _ ha => threadClockRel_tick_right ha _))))))
+              (fun _ ha => threadClockRel_tick_settle_right ha _))))))
 
 /-- Concrete MIR program realization schedule: for every coupled step
 `sModel → sModel'` (with extra program-control invariant `P`), the MIR program
