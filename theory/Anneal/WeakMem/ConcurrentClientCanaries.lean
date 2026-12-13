@@ -297,7 +297,7 @@ take a `.step`. -/
 /-- A state with no memory and no threads (the `initOr` fallback). -/
 @[expose] noncomputable def emptyConcState : ConcurrentState :=
   { mem := entryMemoryWithCaller ⟨[]⟩, callerMem := ⟨[]⟩
-    concExtras := [], threads := [], sGlobalSc := [] }
+    concExtras := [], threads := [], sGlobalSc := [], futexTable := [] }
 
 /-- Refutation rule for `pinnedSpec` clients: a valid pinned entry with a
 replayed fault trace from its initial state refutes the claim. -/
@@ -322,7 +322,8 @@ theorem pinned_refuted (prog : Program) (entry : ThreadId → DefId)
   s.threads.all (fun th =>
     match th.status with
     | .finished _ => true
-    | .active => false)
+    | .active => false
+    | .waiting _ => false)
 
 /-- Whether replaying `tr` from `s` takes every step without a fault and
 ends with every thread `.finished`. -/
@@ -353,6 +354,7 @@ theorem traceCompletes_sound {p : Program} {tr : List ConcChoice}
   | some th =>
     (match th.status with
      | .active => true
+     | .waiting _ => false
      | .finished _ => false)
   | none => false
 

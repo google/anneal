@@ -2548,8 +2548,8 @@ so each hypothesis is checked by `rfl` in a time that does not depend on
 the symbolic timestamps of the state, on the other thread, or on the
 number of steps taken so far. -/
 
-/-- Program point `i` of `bb` is not an atomic access and not a direct
-call. -/
+/-- Program point `i` of `bb` is not an atomic access, not a direct call,
+and not an `osSync` terminator. -/
 @[expose] def NaPoint (bb : BasicBlock) (i : Nat) : Prop :=
   Nat.beq i bb.statements.length = false ∨
     ((∀ (op : CoreCallOp) (args : List Operand) (dst : Place)
@@ -2558,7 +2558,10 @@ call. -/
           isAtomicCoreOp op = false) ∧
       (∀ (callee : DefId) (args : List Operand) (dst : Place)
         (tgt : Option BasicBlockId) (uw : UnwindAction),
-        bb.terminator = .call callee args dst tgt uw → False))
+        bb.terminator = .call callee args dst tgt uw → False) ∧
+      (∀ (eff : FutexEff) (args : List Operand) (dst : Place)
+        (tgt : Option BasicBlockId) (uw : UnwindAction),
+        bb.terminator = .osSync eff args dst tgt uw → False))
 
 /-- At a non-atomic program point, `.stepNormal` is the non-atomic step
 and no `.atomicSelect` choice is enabled. -/
@@ -2595,6 +2598,8 @@ theorem try_na {p : Program} {s : ConcurrentState} {tid : ThreadId}
         dsimp only
         rw [h.1 op args dst tgt uw hT]
         exact ⟨rfl, fun _ _ _ _ => rfl⟩
+      | osSync eff args dst tgt uw =>
+        exact (h.2.2 eff args dst tgt uw hT).elim
       | _ => exact ⟨rfl, fun _ _ _ _ => rfl⟩
 
 /-- A non-atomic step whose sequential step is a `.step`. -/
@@ -2612,7 +2617,8 @@ theorem na_eval_step {p : Program} {tid : ThreadId} {s : ConcurrentState}
       .ok ex1)
     (hSeq : evalStepV2 p
       { frames := frame :: rest, callerMem := s.callerMem, mem := s.mem } =
-      .step seqNext) :
+      .step seqNext)
+    (hWe : th.waitEpisodeDepth = none) :
     evalNonAtomicConcStepV2 p tid s th =
       .step { s with
         mem := seqNext.mem
@@ -2629,18 +2635,24 @@ theorem na_eval_step {p : Program} {tid : ThreadId} {s : ConcurrentState}
   cases hPt with
   | inl h =>
     rw [h, hSeq]
+    dsimp only [settleWaitEpisode]
+    rw [hWe]
     rfl
   | inr h =>
     cases hI : Nat.beq frame.stmtIdx bb.statements.length with
     | false =>
       rw [hSeq]
+      dsimp only [settleWaitEpisode]
+      rw [hWe]
       rfl
     | true =>
       cases hT : bb.terminator with
       | call callee args dst tgt uw =>
-        exact (h.2 callee args dst tgt uw hT).elim
+        exact (h.2.1 callee args dst tgt uw hT).elim
       | _ =>
         rw [hSeq]
+        dsimp only [settleWaitEpisode]
+        rw [hWe]
         rfl
 
 /-- A non-atomic step whose sequential step is a `.done`: the thread
@@ -2659,7 +2671,8 @@ theorem na_eval_done {p : Program} {tid : ThreadId} {s : ConcurrentState}
       .ok ex1)
     (hSeq : evalStepV2 p
       { frames := frame :: rest, callerMem := s.callerMem, mem := s.mem } =
-      .done out) :
+      .done out)
+    (hWe : th.waitEpisodeDepth = none) :
     evalNonAtomicConcStepV2 p tid s th =
       .step { s with
         concExtras := syncExtrasWithMem s.mem ex1
@@ -2675,18 +2688,24 @@ theorem na_eval_done {p : Program} {tid : ThreadId} {s : ConcurrentState}
   cases hPt with
   | inl h =>
     rw [h, hSeq]
+    dsimp only [settleWaitEpisode]
+    rw [hWe]
     rfl
   | inr h =>
     cases hI : Nat.beq frame.stmtIdx bb.statements.length with
     | false =>
       rw [hSeq]
+      dsimp only [settleWaitEpisode]
+      rw [hWe]
       rfl
     | true =>
       cases hT : bb.terminator with
       | call callee args dst tgt uw =>
-        exact (h.2 callee args dst tgt uw hT).elim
+        exact (h.2.1 callee args dst tgt uw hT).elim
       | _ =>
         rw [hSeq]
+        dsimp only [settleWaitEpisode]
+        rw [hWe]
         rfl
 
 /-- Thread id of the thread at position `b` of a two-thread state. -/
@@ -2706,7 +2725,7 @@ theorem na_eval_done {p : Program} {tid : ThreadId} {s : ConcurrentState}
 @[expose] noncomputable def mkTh (tid : ThreadId) (fr : List FrameState)
     (mc ma : MoView) (hb hfa : HbClock) (st : ConcThreadStatus)
     (mx : Bool) : ConcThreadState :=
-  ⟨tid, fr, mc, ma, [], [], [], [], ⟨hb, hfa, []⟩, st, mx, false⟩
+  ⟨tid, fr, mc, ma, [], [], [], [], ⟨hb, hfa, []⟩, st, mx, false, none⟩
 
 /-- Non-atomic `.step` of the thread at position `b` of a two-thread
 state. The step reads the frame, the memory, the clock `hb`, and the
@@ -2729,26 +2748,29 @@ theorem na_step2 (b : Bool) {p : Program} {mem mem' : MemoryState}
     tryConcStepV2 p
         ⟨mem, cm, exs,
           pair b (mkTh (tidOf b) (frame :: rest) mc ma hb hfa .active mx) o,
-          []⟩ ⟨tidOf b, .stepNormal⟩ =
+          [], []⟩ ⟨tidOf b, .stepNormal⟩ =
       some (.step ⟨mem', cm', exs',
-        pair b (mkTh (tidOf b) frames' mc ma hb' hfa .active mx) o, []⟩) := by
+        pair b (mkTh (tidOf b) frames' mc ma hb' hfa .active mx) o,
+        [], []⟩) := by
   subst hSync
   subst hTick
   cases b with
   | false =>
     exact (try_na (s := ⟨mem, cm, exs,
-        [mkTh 0 (frame :: rest) mc ma hb hfa .active mx, o], []⟩) (tid := 0)
+        [mkTh 0 (frame :: rest) mc ma hb hfa .active mx, o], [], []⟩)
+        (tid := 0)
         (th := mkTh 0 (frame :: rest) mc ma hb hfa .active mx)
         rfl rfl rfl hBody hBB hPt).1.trans
       (congrArg some (na_eval_step (seqNext := ⟨frames', cm', mem'⟩) rfl
-        hBody hBB hPt hAcc hEx hSeq))
+        hBody hBB hPt hAcc hEx hSeq rfl))
   | true =>
     exact (try_na (s := ⟨mem, cm, exs,
-        [o, mkTh 1 (frame :: rest) mc ma hb hfa .active mx], []⟩) (tid := 1)
+        [o, mkTh 1 (frame :: rest) mc ma hb hfa .active mx], [], []⟩)
+        (tid := 1)
         (th := mkTh 1 (frame :: rest) mc ma hb hfa .active mx)
         rfl rfl rfl hBody hBB hPt).1.trans
       (congrArg some (na_eval_step (seqNext := ⟨frames', cm', mem'⟩) rfl
-        hBody hBB hPt hAcc hEx hSeq))
+        hBody hBB hPt hAcc hEx hSeq rfl))
 
 /-- Non-atomic `.done` of the thread at position `b`: the thread
 finishes with `out`. -/
@@ -2769,25 +2791,27 @@ theorem na_done2 (b : Bool) {p : Program} {mem : MemoryState}
     tryConcStepV2 p
         ⟨mem, cm, exs,
           pair b (mkTh (tidOf b) (frame :: rest) mc ma hb hfa .active mx) o,
-          []⟩ ⟨tidOf b, .stepNormal⟩ =
+          [], []⟩ ⟨tidOf b, .stepNormal⟩ =
       some (.step ⟨mem, cm, exs',
         pair b (mkTh (tidOf b) [] mc ma hb' hfa (.finished out) mx) o,
-        []⟩) := by
+        [], []⟩) := by
   subst hSync
   subst hTick
   cases b with
   | false =>
     exact (try_na (s := ⟨mem, cm, exs,
-        [mkTh 0 (frame :: rest) mc ma hb hfa .active mx, o], []⟩) (tid := 0)
+        [mkTh 0 (frame :: rest) mc ma hb hfa .active mx, o], [], []⟩)
+        (tid := 0)
         (th := mkTh 0 (frame :: rest) mc ma hb hfa .active mx)
         rfl rfl rfl hBody hBB hPt).1.trans
-      (congrArg some (na_eval_done rfl hBody hBB hPt hAcc hEx hSeq))
+      (congrArg some (na_eval_done rfl hBody hBB hPt hAcc hEx hSeq rfl))
   | true =>
     exact (try_na (s := ⟨mem, cm, exs,
-        [o, mkTh 1 (frame :: rest) mc ma hb hfa .active mx], []⟩) (tid := 1)
+        [o, mkTh 1 (frame :: rest) mc ma hb hfa .active mx], [], []⟩)
+        (tid := 1)
         (th := mkTh 1 (frame :: rest) mc ma hb hfa .active mx)
         rfl rfl rfl hBody hBB hPt).1.trans
-      (congrArg some (na_eval_done rfl hBody hBB hPt hAcc hEx hSeq))
+      (congrArg some (na_eval_done rfl hBody hBB hPt hAcc hEx hSeq rfl))
 
 /-- No `.atomicSelect` choice of the thread at position `b` is enabled at
 a non-atomic program point. -/
@@ -2803,16 +2827,18 @@ theorem na_sel2 (b : Bool) {p : Program} {mem : MemoryState}
     tryConcStepV2 p
         ⟨mem, cm, exs,
           pair b (mkTh (tidOf b) (frame :: rest) mc ma hb hfa .active mx) o,
-          []⟩ ⟨tidOf b, .atomicSelect m f t sp⟩ = none := by
+          [], []⟩ ⟨tidOf b, .atomicSelect m f t sp⟩ = none := by
   cases b with
   | false =>
     exact (try_na (s := ⟨mem, cm, exs,
-        [mkTh 0 (frame :: rest) mc ma hb hfa .active mx, o], []⟩) (tid := 0)
+        [mkTh 0 (frame :: rest) mc ma hb hfa .active mx, o], [], []⟩)
+        (tid := 0)
         (th := mkTh 0 (frame :: rest) mc ma hb hfa .active mx)
         rfl rfl rfl hBody hBB hPt).2 m f t sp
   | true =>
     exact (try_na (s := ⟨mem, cm, exs,
-        [o, mkTh 1 (frame :: rest) mc ma hb hfa .active mx], []⟩) (tid := 1)
+        [o, mkTh 1 (frame :: rest) mc ma hb hfa .active mx], [], []⟩)
+        (tid := 1)
         (th := mkTh 1 (frame :: rest) mc ma hb hfa .active mx)
         rfl rfl rfl hBody hBB hPt).2 m f t sp
 
@@ -2823,7 +2849,8 @@ theorem fin2 (b : Bool) {p : Program} {mem : MemoryState}
     {out : TerminalOut} {mx : Bool} {g : MoView} (a : ConcThreadAction) :
     tryConcStepV2 p
         ⟨mem, cm, exs,
-          pair b (mkTh (tidOf b) fr mc ma hb hfa (.finished out) mx) o, g⟩
+          pair b (mkTh (tidOf b) fr mc ma hb hfa (.finished out) mx) o,
+          g, []⟩
         ⟨tidOf b, a⟩ = none := by
   cases b <;> rfl
 
@@ -2833,7 +2860,8 @@ theorem fin2_inactive (b : Bool) {mem : MemoryState} {cm : CallerMemory}
     {out : TerminalOut} {mx : Bool} {g : MoView} :
     threadActiveB
         ⟨mem, cm, exs,
-          pair b (mkTh (tidOf b) fr mc ma hb hfa (.finished out) mx) o, g⟩
+          pair b (mkTh (tidOf b) fr mc ma hb hfa (.finished out) mx) o,
+          g, []⟩
         (tidOf b) = false := by
   cases b <;> rfl
 
@@ -2842,14 +2870,14 @@ theorem big2 (b : Bool) {p : Program} {mem : MemoryState}
     {cm : CallerMemory} {exs : List AllocConcExtra}
     {th o : ConcThreadState} {g : MoView} (n : Nat)
     (a : ConcThreadAction) :
-    tryConcStepV2 p ⟨mem, cm, exs, pair b th o, g⟩ ⟨n + 2, a⟩ =
+    tryConcStepV2 p ⟨mem, cm, exs, pair b th o, g, []⟩ ⟨n + 2, a⟩ =
       none := by
   cases b <;> rfl
 
 theorem big2_inactive (b : Bool) {mem : MemoryState} {cm : CallerMemory}
     {exs : List AllocConcExtra} {th o : ConcThreadState} {g : MoView}
     (n : Nat) :
-    threadActiveB ⟨mem, cm, exs, pair b th o, g⟩ (n + 2) = false := by
+    threadActiveB ⟨mem, cm, exs, pair b th o, g, []⟩ (n + 2) = false := by
   cases b <;> rfl
 
 /-- At the terminator of an atomic `CoreCallOp`, every choice of the
@@ -4100,7 +4128,7 @@ clock `rhb`. -/
 @[expose] noncomputable def stE (cb ab : Nat) (cm : CallerMemory)
     (cc : List (Nat × MemoryCellClocks)) (e2 : AllocConcExtra)
     (ths : List ConcThreadState) : ConcurrentState :=
-  ⟨mem2 cb ab, cm, [cellEx cc, e2], ths, []⟩
+  ⟨mem2 cb ab, cm, [cellEx cc, e2], ths, [], []⟩
 
 theorem fenced2 (b : Bool) {th o : ConcThreadState}
     (h1 : th.scFenced = false) (h2 : o.scFenced = false) :
@@ -4707,12 +4735,16 @@ theorem lkBB5 :
 theorem naPoint_switch {stmts : List StatementKind} {d : Operand}
     {ts : SwitchTargets} {c : Bool} {i : Nat} :
     NaPoint ⟨stmts, .switchInt d ts, c⟩ i :=
-  .inr ⟨fun _ _ _ _ _ h => (nomatch h), fun _ _ _ _ _ h => (nomatch h)⟩
+  .inr ⟨fun _ _ _ _ _ h => (nomatch h),
+    fun _ _ _ _ _ h => (nomatch h),
+    fun _ _ _ _ _ h => (nomatch h)⟩
 
 /-- A `return` terminator is a non-atomic program point. -/
 theorem naPoint_return {stmts : List StatementKind} {c : Bool} {i : Nat} :
     NaPoint ⟨stmts, .return_, c⟩ i :=
-  .inr ⟨fun _ _ _ _ _ h => (nomatch h), fun _ _ _ _ _ h => (nomatch h)⟩
+  .inr ⟨fun _ _ _ _ _ h => (nomatch h),
+    fun _ _ _ _ _ h => (nomatch h),
+    fun _ _ _ _ _ h => (nomatch h)⟩
 
 /-- An `UnsafeCell::get` terminator is a non-atomic program point. -/
 theorem naPoint_cellGet {stmts : List StatementKind} {ty : MirTy}
@@ -4720,6 +4752,7 @@ theorem naPoint_cellGet {stmts : List StatementKind} {ty : MirTy}
     {uw : UnwindAction} {c : Bool} {i : Nat} :
     NaPoint ⟨stmts, .coreCall (.unsafeCellGet ty) args dst tgt uw, c⟩ i :=
   .inr ⟨fun _ _ _ _ _ h => (by cases h; rfl),
+    fun _ _ _ _ _ h => (nomatch h),
     fun _ _ _ _ _ h => (nomatch h)⟩
 
 /-- Locals of a thread of the lock inside the critical section. -/
