@@ -28,6 +28,7 @@ trusted_engine_shas = [
   "d371ed34768e080d86360c81b86e6588b52dea85",
   "0f248456d318d051cdfba1030df382f32dbfc9a8",
   "6bfa75bb3564418d48fbc2607e4241d93eb2488a",
+  "1bbb58efb06178df3c90ba2d18126cbae2e75089",
 ]
 
 [tcb]
@@ -412,6 +413,7 @@ env = "anneal-verify"
 data_blobs = ["vendor-crates"]
 needs_ws_bundle = false
 runner_size = "heavy"
+matrix = ["1/4", "2/4", "3/4", "4/4"]
 required = true
 timeout_secs = 3600
 post_audit_caches = ["anneal-bundled-oleans-base-v1"]
@@ -481,7 +483,7 @@ RUSTUP_HOME = "/opt/anneal-rust-stable-rustup"
 [checks.guard-mutation-lean]
 env = "anneal-base"
 runner_size = "medium"
-matrix = ["1/4", "2/4", "3/4", "4/4"]
+matrix = ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
 required = true
 timeout_secs = 3600
 input_paths = [
@@ -640,7 +642,7 @@ input_paths = [
 ]
 command = ["python3", "-I", "-B", "/work/ci/checks/ws_heavy.py", "--mode", "diff-and-corresp"]
 
-[checks.ws-heavy-suite]
+[checks.ws-heavy-sharded-dag]
 env = "anneal-verify"
 data_blobs = ["vendor-crates"]
 needs_ws_bundle = true
@@ -670,7 +672,71 @@ input_paths = [
   "ci/checks/_bundle_stage.py",
   "ci/checks/_common.py",
 ]
-command = ["python3", "-I", "-B", "/work/ci/checks/ws_heavy.py", "--mode", "suite"]
+command = ["python3", "-I", "-B", "/work/ci/checks/ws_heavy.py", "--mode", "sharded-dag"]
+
+[checks.ws-heavy-batch-verify]
+env = "anneal-verify"
+data_blobs = ["vendor-crates"]
+needs_ws_bundle = true
+needs_sub_sandboxes = [
+  "anneal-rustc-capture-v1",
+  "anneal-ws-nextest-archive-v1",
+  "anneal-bundled-oleans-v1",
+]
+runner_size = "medium"
+required = true
+timeout_secs = 2400
+input_paths = [
+  "Cargo.toml",
+  "Cargo.lock",
+  ".config/nextest.toml",
+  "trusted/**",
+  "tests/**",
+  "theory/**",
+  "correspondence/**",
+  "vendor/*/UPSTREAM_PIN.json",
+  "ci/pack_omnibus_archive.sh",
+  "ci/prebuild_bundled_oleans.py",
+  "ci/render_correspondence_provenance.py",
+  "ci/check_bundle_tree.py",
+  "ci/anneal_ci_lib.py",
+  "ci/checks/ws_heavy.py",
+  "ci/checks/_bundle_stage.py",
+  "ci/checks/_common.py",
+]
+command = ["python3", "-I", "-B", "/work/ci/checks/ws_heavy.py", "--mode", "batch-verify"]
+
+[checks.ws-heavy-kernel-physics]
+env = "anneal-verify"
+data_blobs = ["vendor-crates"]
+needs_ws_bundle = true
+needs_sub_sandboxes = [
+  "anneal-rustc-capture-v1",
+  "anneal-ws-nextest-archive-v1",
+  "anneal-bundled-oleans-v1",
+]
+runner_size = "medium"
+required = true
+timeout_secs = 2400
+input_paths = [
+  "Cargo.toml",
+  "Cargo.lock",
+  ".config/nextest.toml",
+  "trusted/**",
+  "tests/**",
+  "theory/**",
+  "correspondence/**",
+  "vendor/*/UPSTREAM_PIN.json",
+  "ci/pack_omnibus_archive.sh",
+  "ci/prebuild_bundled_oleans.py",
+  "ci/render_correspondence_provenance.py",
+  "ci/check_bundle_tree.py",
+  "ci/anneal_ci_lib.py",
+  "ci/checks/ws_heavy.py",
+  "ci/checks/_bundle_stage.py",
+  "ci/checks/_common.py",
+]
+command = ["python3", "-I", "-B", "/work/ci/checks/ws_heavy.py", "--mode", "kernel-physics"]
 
 [checks.dogfood-zerocopy]
 env = "anneal-verify"
@@ -699,7 +765,7 @@ command = ["python3", "-I", "-B", "/work/ci/checks/dogfood.py", "--target", "zer
 [checks.dogfood-zerocopy.env_vars]
 ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy"
 
-[checks.dogfood-starnix-and-installed]
+[checks.dogfood-starnix]
 env = "anneal-verify"
 data_blobs = ["vendor-crates", "zerocopy", "starnix"]
 needs_ws_bundle = true
@@ -710,7 +776,40 @@ needs_sub_sandboxes = [
 ]
 runner_size = "medium"
 required = true
-timeout_secs = 3000
+timeout_secs = 2400
+input_paths = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "trusted/**",
+  "tests/cargo-anneal/tests/fixtures/starnix/**",
+  "theory/**",
+  "tools/anneal-spec/**",
+  "ci/pins/zerocopy-dogfood.json",
+  "ci/verify_starnix_e2e.py",
+  "ci/verify_anneal_spec_zerocopy.py",
+  "ci/verify_zerocopy.py",
+  "ci/anneal_ci_lib.py",
+  "ci/checks/dogfood.py",
+  "ci/checks/_common.py",
+]
+command = ["python3", "-I", "-B", "/work/ci/checks/dogfood.py", "--target", "starnix"]
+
+[checks.dogfood-starnix.env_vars]
+ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy"
+ANNEAL_STARNIX_SOURCE_DIR = "/opt/starnix-ebpf-src"
+
+[checks.installed-smoke]
+env = "anneal-verify"
+data_blobs = ["vendor-crates", "zerocopy"]
+needs_ws_bundle = true
+needs_sub_sandboxes = [
+  "anneal-rustc-capture-v1",
+  "anneal-ws-nextest-archive-v1",
+  "anneal-bundled-oleans-v1",
+]
+runner_size = "medium"
+required = true
+timeout_secs = 2400
 input_paths = [
   "Cargo.toml",
   "Cargo.lock",
@@ -721,10 +820,7 @@ input_paths = [
   "theory/**",
   "correspondence/**",
   "vendor/*/UPSTREAM_PIN.json",
-  "tools/anneal-spec/**",
   "ci/pins/zerocopy-dogfood.json",
-  "ci/verify_starnix_e2e.py",
-  "ci/verify_anneal_spec_zerocopy.py",
   "ci/verify_zerocopy.py",
   "ci/probe_alpha.py",
   "ci/pack_omnibus_archive.sh",
@@ -732,13 +828,11 @@ input_paths = [
   "ci/render_correspondence_provenance.py",
   "ci/check_bundle_tree.py",
   "ci/anneal_ci_lib.py",
-  "ci/checks/dogfood.py",
   "ci/checks/installed_smoke.py",
   "ci/checks/_bundle_stage.py",
   "ci/checks/_common.py",
 ]
-command = ["python3", "-I", "-B", "/work/ci/checks/dogfood.py", "--target", "starnix-and-installed"]
+command = ["python3", "-I", "-B", "/work/ci/checks/installed_smoke.py"]
 
-[checks.dogfood-starnix-and-installed.env_vars]
+[checks.installed-smoke.env_vars]
 ANNEAL_ZEROCOPY_ROOT = "/opt/zerocopy-dogfood/zerocopy"
-ANNEAL_STARNIX_SOURCE_DIR = "/opt/starnix-ebpf-src"

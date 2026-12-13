@@ -8,7 +8,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Stage-2 heavy verification driver (`ws-heavy-diff-and-corresp` and `ws-heavy-suite`)."""
+"""Stage-2 heavy verification driver (`diff-and-corresp`, split suites, and legacy `suite`)."""
 
 from __future__ import annotations
 
@@ -28,7 +28,11 @@ SEL_KERNEL_PHYSICS = "binary(kernel_physics)"
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Run Stage-2 heavy workspace suites.")
-    ap.add_argument("--mode", required=True, choices=("diff-and-corresp", "suite"))
+    ap.add_argument(
+        "--mode",
+        required=True,
+        choices=("diff-and-corresp", "suite", "sharded-dag", "batch-verify", "kernel-physics"),
+    )
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--bundle-dir", type=pathlib.Path, default=_common.CANONICAL_BUNDLE_DIR)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
@@ -86,6 +90,12 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
             ),
             ("boundary-audit-pass2-correspondence", _nextest_cmd(args, SEL_BOUNDARY_CORRESP), work, env),
         ]
+    if args.mode == "sharded-dag":
+        return [("heavy-sharded-cyclic", _nextest_cmd(args, SEL_SHARDED_CYCLIC), work, env)]
+    if args.mode == "batch-verify":
+        return [("heavy-batch-verify", _nextest_cmd(args, SEL_BATCH_VERIFY), work, env)]
+    if args.mode == "kernel-physics":
+        return [("heavy-kernel-physics", _nextest_cmd(args, SEL_KERNEL_PHYSICS), work, env)]
     return [
         ("heavy-sharded-cyclic", _nextest_cmd(args, SEL_SHARDED_CYCLIC), work, env),
         ("heavy-batch-verify", _nextest_cmd(args, SEL_BATCH_VERIFY), work, env),

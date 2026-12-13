@@ -303,6 +303,16 @@ class TestDriverWiring(unittest.TestCase):
         self.assertIn("binary(batch_verify)", " ".join(su[1][1]))
         self.assertIn("binary(kernel_physics)", " ".join(su[2][1]))
 
+        sd = ws_heavy.build_steps(ws_heavy.parse_args(["--mode", "sharded-dag"]))
+        self.assertEqual([s[0] for s in sd], ["heavy-sharded-cyclic"])
+        self.assertIn("sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache", " ".join(sd[0][1]))
+        bv = ws_heavy.build_steps(ws_heavy.parse_args(["--mode", "batch-verify"]))
+        self.assertEqual([s[0] for s in bv], ["heavy-batch-verify"])
+        self.assertIn("binary(batch_verify)", " ".join(bv[0][1]))
+        kp = ws_heavy.build_steps(ws_heavy.parse_args(["--mode", "kernel-physics"]))
+        self.assertEqual([s[0] for s in kp], ["heavy-kernel-physics"])
+        self.assertIn("binary(kernel_physics)", " ".join(kp[0][1]))
+
     def test_ring0_guard_dogfood_smoke_arm64_nix_lint_preflight(self) -> None:
         # ws_meta_and_ring0
         ring0 = ws_meta_and_ring0.build_steps(ws_meta_and_ring0.parse_args([]))
