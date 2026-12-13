@@ -47,9 +47,19 @@ the simulation to mixed atomic and non-atomic `DataRaceFree` graphs
 `DrfMixedCasRun` / `DrfMixedCasGatedRun` (Section 37a) and proves exact
 fail-closed `scGate` fault classification, flag monotonicity, and fault-freedom
 soundness across all gated atomic operations and `applyFenceOrc11`
-(Section 37b). Post-NA-write atomic re-seeding on the same location, mixed-size
-reframing, futex events, value correspondence, and `ConcStepV2` lifting remain
-out of scope.
+(Section 37b); Section 38 closes same-location post-NA-write atomic pool
+re-seeding with `moHighWater` monotonicity (Section 38a) and mixed-size
+reframing soundness for the `reframed = true` branches of
+`applyAtomicReadRange` / `applyAtomicWriteRange` and `prepareAtomicPool`
+(Section 38b); Section 39 establishes operational-to-declarative byte/value
+correspondence (`ValEnc`, `ReadValAgrees`, `IsLatestWrite`, `ValSimRel`) for
+all atomic loads, stores, RMWs, CAS success/failure outcomes, fences, and
+non-atomic reads/writes, lifting to unconditional value-preserving complete
+runs over `DrfMixedCasValRun` (embedding into `DrfMixedCasRun` and gated
+`DrfMixedCasGatedRun`). Lifting multi-epoch NA/reframing transitions into full
+complete-run schedules, acquire RMWs whose only `hb` from a prior NA read
+arrives via their own `rf`, futex events, and full MIR `ConcStepV2` program
+lifting remain out of scope.
 
 ## What Is Proved (kernel-checked, `0` `sorry`)
 
@@ -246,27 +256,91 @@ out of scope.
     `scGate_fault_free_preserves_drfCasRun`: if a gated execution is verified
     free of `.error .unsupported` gate faults, `scGate` cannot reject any
     reachable `Op-SC2'` run).
+29. **Post-NA-write atomic pool re-seeding and mixed-size reframing soundness
+    (Section 38):**
+    - *Section 38a (Same-location NA-write -> atomic pool re-seeding and
+      `moHighWater` monotonicity):* establishes total-order and `stepRight`
+      properties on `DenseTime`, monotonicity of `bumpHighWaterRange` and
+      `maxHighWaterRange`, and the `ExtraHighWaterBound` / `HighWaterPoolInv`
+      invariant across `initConcStateCore`, `bumpHighWaterRange`,
+      `removeOverlappingPools`, `ensureSeededPool`, and `appendAtomicMsg`;
+      strengthens `applyNaWriteRange` (`applyNaWriteRange_drf_clear`,
+      `drf_na_write_clears_and_preserves_hw`) to prove `atomicOps := none`,
+      overlapping pool removal (`findPool = none`), and high-water dominance
+      over all cleared pool timestamps while preserving `DrfCellInv`,
+      `DrfMemInv`, `ScSimRel`, `HbSimRel`, `HbCompleteRel`, and
+      `HighWaterPoolInv`; proves `ensureSeededPool` re-seeding
+      (`ensureSeededPool_reseed_hw`, `coherence_no_rf_pre_na_write`,
+      `moRank_succ_of_immediate_mo_pred`, `ensureSeededPool_reseed_sim`) seeds
+      a fresh singleton pool strictly above `maxHighWaterRange` and above all
+      cleared timestamps while preserving `ScSimRel`, `HbSimRel`,
+      `HbCompleteRel`, `DrfMemInv`, `HighWaterPoolInv`, and
+      `EpochPoolHasWrites`; and proves full post-NA-write re-seeded atomic load
+      and store step diagrams (`reseeded_atomic_load_step_simulated`,
+      `reseeded_atomic_store_step_simulated`).
+    - *Section 38b (Mixed-size reframing soundness, `reframed = true`):*
+      generalizes cell clocks to unframed per-byte `ByteDrfCellInv` over
+      overlapping ranges (`LocCoversByte`, `RangesOverlap`), discharges the
+      `reframed = true` branches of `applyAtomicReadRange` and
+      `applyAtomicWriteRange` (`applyAtomicReadRange_reframe_drf`,
+      `applyAtomicWriteRange_reframe_drf`), proves `prepareAtomicPool` on
+      `reframed = true` (`prepareAtomicPool_reframed_sound`) clears all stale
+      overlapping pools while preserving disjoint pools and strictly raising
+      `moHighWater` above `maxHighWaterRange` and all cleared pool timestamps,
+      and combines these with `DataRaceFree` + `HbCompleteRel` in
+      `drf_mixed_size_read_reframe_sound`,
+      `drf_mixed_size_write_reframe_sound`, and `reframe_seed_sim_preserves`.
+30. **Operational-to-declarative byte/value correspondence (`ValEnc`,
+    `ReadValAgrees`, `ValSimRel`, `DrfMixedCasValRun`, Section 39):**
+    - *Section 39a (Byte-slice algebra and value encoding):* proves `sliceBytes`
+      read-after-write and disjoint-range preservation over `spliceBytes` and
+      `updateAllocBytes`, introduces `ValEnc` (with concrete little-endian
+      instance `leValEnc` over `Trusted.MirSemantics.leBytesOfNat`),
+      `eventWriteBytes`, `eventReadBytes`, and `ReadValAgrees`.
+    - *Section 39b (`ValSimRel` invariant and initialization):* defines
+      `IsLatestWrite`, `PoolMsgValSim`, `MemValSim`, and `ValSimRel`, proving
+      that `initConcStateCore` establishes `ValSimRel` (`valSimRel_init`)
+      whenever initial caller memory agrees with `init` events
+      (`InitCallerValAgrees`), and proving under `Rc11Consistent` +
+      `DataRaceFree` that every non-atomic read's `rf`-source is the unique
+      `mo`-latest (`hb`-maximal) executed write and every non-atomic write
+      becomes the new unique `mo`-latest executed write.
+    - *Section 39c (Per-operation value preservation and exact read
+      agreement):* proves `valSimRel_prepare_pool`,
+      `valSimRel_append_atomic_msg`, and all eight per-operation step theorems
+      (`valSimRel_fence_step`, `valSimRel_naRead_step`,
+      `valSimRel_naWrite_step`, `valSimRel_load_step`,
+      `valSimRel_store_step`, `valSimRel_rmw_step`,
+      `valSimRel_casSuccess_step`, `valSimRel_casFailure_step`) showing exact
+      `ReadValAgrees` on every atomic load, RMW, CAS success, CAS failure, and
+      non-atomic read, and `ValSimRel` preservation across every write and pool
+      seeding.
+    - *Section 39d (Complete-run value correspondence):* lifts value agreement
+      across multi-step runs (`DrfMixedCasValEvStep`, `DrfMixedCasValRun`,
+      embedding into `DrfMixedCasRun` via `drfMixedCasValRun_to_casRun`),
+      proves `drfMixedCasValEvStep_readValAgrees` for every read event, and
+      establishes unconditional complete-run value correspondence directly from
+      `initConcStateCore` (`rc11_drf_mixed_cas_val_complete_run_unconditional`,
+      plus gated `Orc11Consistent` / `AllSeqCstOrNa` corollaries).
 
-Items 12–15, 20, 23–27 (`sc_complete_schedule_exists`,
+Items 12–15, 20, 23–27, 29–30 (`sc_complete_schedule_exists`,
 `scEmbeddingOfConsistent`, `moEmbeddingOfRc11`, `moRank_init_eq_zero`,
-`hb_of_drf_done`, `hb_of_rf_drf`) use excluded middle
-(`Anneal.ClassicalEm.prop_em`).
+`hb_of_drf_done`, `hb_of_rf_drf`, `moRank_succ_of_immediate_mo_pred`) use
+excluded middle (`Anneal.ClassicalEm.prop_em`).
 
 ## What Is NOT Proved Here
 
-- **Atomic re-seeding after non-atomic writes on the same location, pre-step
-  RMW race checks on same-location NA reads, and mixed-size re-framing.**
-  Section 36 proves single-step `applyNaReadRange` and `applyNaWriteRange`
-  (including clearing overlapping atomic pools via `removeOverlappingPools`)
-  for arbitrary `DataRaceFree` graphs, and Sections 36–37a lift mixed atomic +
-  non-atomic + CAS executions to complete runs under `NoAtomicAfterNaWrite`
-  and `PreStepNaToRmw` (both discharged automatically for disjoint atomic/NA
-  locations, while also covering `hb`-separated NA reads interleaved with
-  atomics and atomic-to-NA phase transitions on the same location). Re-seeding
-  a cleared atomic pool after a non-atomic write on the same location
-  (`moHighWater > .bot` with `moRank ≥ 1`), acquire RMWs whose only `hb` edge
-  from a prior same-location NA read arrives through the RMW's own `rf` edge,
-  and mixed-size re-framing (`reframed = true`) remain uncovered.
+- **Multi-epoch complete-run lifting for post-NA-write re-seeding / mixed-size
+  reframing, and pre-step RMW race checks on same-location NA reads.**
+  Sections 36–37a lift mixed atomic + non-atomic + CAS executions to complete
+  runs under `NoAtomicAfterNaWrite` and `PreStepNaToRmw`, and Section 38 proves
+  single-step / epoch-boundary post-NA-write atomic pool re-seeding (including
+  full re-seeded atomic load/store step simulation) and mixed-size reframing
+  soundness (`reframed = true`) with `moHighWater` monotonicity. Lifting
+  arbitrary multi-epoch post-NA-write re-seeding (including multi-NA-write rank
+  re-indexing) and mixed-size reframing into full multi-step complete-run
+  schedules, as well as acquire RMWs whose only `hb` edge from a prior
+  same-location NA read arrives through the RMW's own `rf` edge, remain open.
 - **`ScOrc11Run` vs. `SeededScOrc11Run` / `DrfMixedRun` / `DrfMixedCasRun` on
   RMWs and raw `initConcStateCore`.** Because `LayerReady` and
   `ScOrc11EvStep.load` require a pre-existing pool (`findPool = some pool`) and
@@ -296,11 +370,12 @@ Items 12–15, 20, 23–27 (`sc_complete_schedule_exists`,
   `DrfMixedEvStep`, `DrfMixedCasEvStep`, or `DrfMixedCasGatedEvStep` has cases
   for `futexWait` / `futexWake`. All `Op-SC2'` multi-step theorems require
   `FutexFree g`.
-- **Value correspondence and `ConcStepV2` program lifting.** Runs are chains
+- **`ConcStepV2` MIR program lifting.** Runs (`DrfMixedCasRun`,
+  `DrfMixedCasGatedRun`, and value-preserving `DrfMixedCasValRun`) are chains
   of `apply*{Orc11,Gated}` / `applyNa*Range` transitions with canonical state
-  updates and zero-filled store/RMW/CAS/NA-write byte payloads (`zeroBytes`),
-  not full `ConcStepV2` MIR program executions; message bytes are not linked to
-  declarative `Val`s, and no MIR program is related to an `ExecGraph`.
+  updates (Section 39 now links message and flat-memory bytes to declarative
+  `Val`s via `ValEnc`), not full `ConcStepV2` MIR instruction executions; no
+  MIR program is yet related to an `ExecGraph`.
 -/
 
 /-! ## 1. Boolean and Closure Helpers -/
@@ -22313,5 +22388,7058 @@ theorem scGate_fault_free_preserves_drfCasRun {plan : CasRealization}
   | Or.inl h => h
   | Or.inr (Exists.intro s1 (Exists.intro e (Exists.intro pre h))) =>
     False.elim (hfree s1 pre e h.1 h.2)
+
+/-! ## 38. Post-NA-Write Atomic Pool Re-Seeding and Mixed-Size Reframing
+Soundness
+
+Closes the two remaining `MemoryCellClocks` and pool-lifecycle operational
+gaps in `Trusted.Concurrency`:
+
+- **Section 38a:** same-location non-atomic write -> atomic pool re-seeding
+  with `moHighWater` monotonicity (`ExtraHighWaterBound`, `HighWaterPoolInv`,
+  `applyNaWriteRange_drf_clear`, `drf_na_write_clears_and_preserves_hw`,
+  `ensureSeededPool_reseed_hw`, `coherence_no_rf_pre_na_write`,
+  `moRank_succ_of_immediate_mo_pred`, `ensureSeededPool_reseed_sim`, and
+  full re-seeded `applyAtomicLoadOrc11` / `applyAtomicStoreOrc11` step
+  diagrams `reseeded_atomic_load_step_simulated` and
+  `reseeded_atomic_store_step_simulated`).
+- **Section 38b:** mixed-size reframing soundness (`reframed = true`) across
+  `applyAtomicReadRange`, `applyAtomicWriteRange`, and `prepareAtomicPool`
+  (`LocCoversByte`, `RangesOverlap`, `ByteDrfCellInv`,
+  `applyAtomicReadRange_reframe_drf`, `applyAtomicWriteRange_reframe_drf`,
+  `prepareAtomicPool_reframed_sound`, `drf_mixed_size_read_reframe_sound`,
+  `drf_mixed_size_write_reframe_sound`, and `reframe_seed_sim_preserves`). -/
+
+/-! ### 38a. Same-Location Non-Atomic Write -> Atomic Pool Re-Seeding
+(`moHighWater` Monotonicity) -/
+
+private theorem posDyadic_beq_refl :
+    ∀ p : PosDyadic, PosDyadic.beq p p = true
+  | .mid => rfl
+  | .left a => posDyadic_beq_refl a
+  | .right a => posDyadic_beq_refl a
+
+private theorem posDyadic_beq_eq :
+    ∀ {a b : PosDyadic}, PosDyadic.beq a b = true → a = b
+  | .mid, .mid, _ => rfl
+  | .left a, .left b, h =>
+    congrArg PosDyadic.left (posDyadic_beq_eq (a := a) (b := b) h)
+  | .right a, .right b, h =>
+    congrArg PosDyadic.right (posDyadic_beq_eq (a := a) (b := b) h)
+  | .mid, .left _, h => nomatch h
+  | .mid, .right _, h => nomatch h
+  | .left _, .mid, h => nomatch h
+  | .left _, .right _, h => nomatch h
+  | .right _, .mid, h => nomatch h
+  | .right _, .left _, h => nomatch h
+
+private theorem posDyadic_lt_irrefl :
+    ∀ p : PosDyadic, PosDyadic.lt p p = false
+  | .mid => rfl
+  | .left a => posDyadic_lt_irrefl a
+  | .right a => posDyadic_lt_irrefl a
+
+private theorem posDyadic_lt_trans :
+    ∀ (a b c : PosDyadic),
+      PosDyadic.lt a b = true → PosDyadic.lt b c = true →
+      PosDyadic.lt a c = true
+  | .left a, .left b, .left c, h1, h2 => posDyadic_lt_trans a b c h1 h2
+  | .left _, .left _, .mid, _, _ => rfl
+  | .left _, .left _, .right _, _, _ => rfl
+  | .left _, .mid, .right _, _, _ => rfl
+  | .left _, .right _, .right _, _, _ => rfl
+  | .mid, .right _, .right _, _, _ => rfl
+  | .right a, .right b, .right c, h1, h2 => posDyadic_lt_trans a b c h1 h2
+  | .left _, .mid, .left _, _, h2 => nomatch h2
+  | .left _, .mid, .mid, _, h2 => nomatch h2
+  | .left _, .right _, .left _, _, h2 => nomatch h2
+  | .left _, .right _, .mid, _, h2 => nomatch h2
+  | .mid, .left _, _, h1, _ => nomatch h1
+  | .mid, .mid, _, h1, _ => nomatch h1
+  | .mid, .right _, .left _, _, h2 => nomatch h2
+  | .mid, .right _, .mid, _, h2 => nomatch h2
+  | .right _, .left _, _, h1, _ => nomatch h1
+  | .right _, .mid, _, h1, _ => nomatch h1
+  | .right _, .right _, .left _, _, h2 => nomatch h2
+  | .right _, .right _, .mid, _, h2 => nomatch h2
+
+private theorem posDyadic_not_lt_imp_le :
+    ∀ a b : PosDyadic,
+      PosDyadic.lt a b = false →
+      PosDyadic.lt b a = true ∨ PosDyadic.beq b a = true
+  | .mid, .mid, _ => Or.inr rfl
+  | .mid, .left _, _ => Or.inl rfl
+  | .mid, .right _, h => nomatch h
+  | .left _, .mid, h => nomatch h
+  | .left _, .right _, h => nomatch h
+  | .left a, .left b, h => posDyadic_not_lt_imp_le a b h
+  | .right _, .mid, _ => Or.inl rfl
+  | .right _, .left _, _ => Or.inl rfl
+  | .right a, .right b, h => posDyadic_not_lt_imp_le a b h
+
+private theorem posDyadic_lt_right_self :
+    ∀ p : PosDyadic, PosDyadic.lt p (.right p) = true
+  | .mid => rfl
+  | .left _ => rfl
+  | .right a => posDyadic_lt_right_self a
+
+theorem denseTime_beq_refl :
+    ∀ t : DenseTime, DenseTime.beq t t = true
+  | .bot => rfl
+  | .pos p => posDyadic_beq_refl p
+
+theorem denseTime_beq_eq :
+    ∀ {a b : DenseTime}, DenseTime.beq a b = true → a = b
+  | .bot, .bot, _ => rfl
+  | .bot, .pos _, h => nomatch h
+  | .pos _, .bot, h => nomatch h
+  | .pos a, .pos b, h =>
+    congrArg DenseTime.pos (posDyadic_beq_eq (a := a) (b := b) h)
+
+theorem denseTime_lt_irrefl :
+    ∀ t : DenseTime, DenseTime.lt t t = false
+  | .bot => rfl
+  | .pos p => posDyadic_lt_irrefl p
+
+theorem denseTime_lt_trans :
+    ∀ {a b c : DenseTime},
+      DenseTime.lt a b = true → DenseTime.lt b c = true →
+      DenseTime.lt a c = true
+  | .bot, .pos _, .pos _, _, _ => rfl
+  | .pos a, .pos b, .pos c, h1, h2 => posDyadic_lt_trans a b c h1 h2
+  | .bot, .bot, _, h1, _ => nomatch h1
+  | .bot, .pos _, .bot, _, h2 => nomatch h2
+  | .pos _, .bot, _, h1, _ => nomatch h1
+  | .pos _, .pos _, .bot, _, h2 => nomatch h2
+
+theorem denseTime_le_refl (t : DenseTime) : DenseTime.le t t = true :=
+  bor_of_right (denseTime_beq_refl t)
+
+theorem denseTime_le_of_lt {a b : DenseTime} (h : DenseTime.lt a b = true) :
+    DenseTime.le a b = true :=
+  bor_of_left h
+
+theorem denseTime_bot_le :
+    ∀ t : DenseTime, DenseTime.le DenseTime.bot t = true
+  | .bot => rfl
+  | .pos _ => rfl
+
+private theorem denseTime_lt_or_eq_of_le {a b : DenseTime}
+    (h : DenseTime.le a b = true) : DenseTime.lt a b = true ∨ a = b := by
+  unfold Trusted.Concurrency.DenseTime.le at h
+  cases hlt : DenseTime.lt a b with
+  | true => exact Or.inl rfl
+  | false =>
+    rw [hlt] at h
+    exact Or.inr (denseTime_beq_eq h)
+
+theorem denseTime_le_trans {a b c : DenseTime}
+    (h1 : DenseTime.le a b = true) (h2 : DenseTime.le b c = true) :
+    DenseTime.le a c = true := by
+  cases denseTime_lt_or_eq_of_le h1 with
+  | inr heq => subst heq; exact h2
+  | inl hlt1 =>
+    cases denseTime_lt_or_eq_of_le h2 with
+    | inr heq => subst heq; exact denseTime_le_of_lt hlt1
+    | inl hlt2 => exact denseTime_le_of_lt (denseTime_lt_trans hlt1 hlt2)
+
+theorem denseTime_lt_of_le_of_lt {a b c : DenseTime}
+    (h1 : DenseTime.le a b = true) (h2 : DenseTime.lt b c = true) :
+    DenseTime.lt a c = true := by
+  cases denseTime_lt_or_eq_of_le h1 with
+  | inr heq => subst heq; exact h2
+  | inl hlt1 => exact denseTime_lt_trans hlt1 h2
+
+theorem denseTime_lt_of_lt_of_le {a b c : DenseTime}
+    (h1 : DenseTime.lt a b = true) (h2 : DenseTime.le b c = true) :
+    DenseTime.lt a c = true := by
+  cases denseTime_lt_or_eq_of_le h2 with
+  | inr heq => subst heq; exact h1
+  | inl hlt2 => exact denseTime_lt_trans h1 hlt2
+
+theorem denseTime_not_lt_of_le {a b : DenseTime}
+    (h : DenseTime.le a b = true) : DenseTime.lt b a = false := by
+  cases hlt : DenseTime.lt b a with
+  | false => rfl
+  | true =>
+    have hloop := denseTime_lt_of_le_of_lt h hlt
+    exact nomatch (Eq.trans (Eq.symm (denseTime_lt_irrefl a)) hloop)
+
+theorem denseTime_not_lt_imp_le :
+    ∀ a b : DenseTime, DenseTime.lt a b = false → DenseTime.le b a = true
+  | .bot, .bot, _ => rfl
+  | .bot, .pos _, h => nomatch h
+  | .pos _, .bot, _ => rfl
+  | .pos a, .pos b, h =>
+    match posDyadic_not_lt_imp_le a b h with
+    | Or.inl hlt => bor_of_left hlt
+    | Or.inr hbeq => bor_of_right hbeq
+
+/-- `DenseTime.stepRight` strictly advances every timestamp. -/
+theorem denseTime_lt_stepRight :
+    ∀ t : DenseTime, DenseTime.lt t (DenseTime.stepRight t) = true
+  | .bot => rfl
+  | .pos p => posDyadic_lt_right_self p
+
+theorem denseTime_le_max_left (a b : DenseTime) :
+    DenseTime.le a (DenseTime.max a b) = true := by
+  unfold Trusted.Concurrency.DenseTime.max
+  cases h : DenseTime.lt a b with
+  | false => exact denseTime_le_refl a
+  | true => exact denseTime_le_of_lt h
+
+theorem denseTime_le_max_right (a b : DenseTime) :
+    DenseTime.le b (DenseTime.max a b) = true := by
+  unfold Trusted.Concurrency.DenseTime.max
+  cases h : DenseTime.lt a b with
+  | true => exact denseTime_le_refl b
+  | false => exact denseTime_not_lt_imp_le a b h
+
+theorem denseTime_max_le {a b c : DenseTime}
+    (ha : DenseTime.le a c = true) (hb : DenseTime.le b c = true) :
+    DenseTime.le (DenseTime.max a b) c = true := by
+  unfold Trusted.Concurrency.DenseTime.max
+  cases DenseTime.lt a b with
+  | true => exact hb
+  | false => exact ha
+
+theorem denseTime_max_eq_right_of_lt {a b : DenseTime}
+    (h : DenseTime.lt a b = true) : DenseTime.max a b = b := by
+  unfold Trusted.Concurrency.DenseTime.max
+  rw [h]; rfl
+
+/-- Intervals `(a1, b1]` and `(a2, b2]` are disjoint whenever `b1 ≤ a2`. -/
+theorem intervalsOverlap_false_of_le {a1 b1 a2 b2 : DenseTime}
+    (h : DenseTime.le b1 a2 = true) :
+    intervalsOverlap a1 b1 a2 b2 = false := by
+  unfold Trusted.Concurrency.intervalsOverlap
+  exact band_false_right (denseTime_not_lt_of_le h)
+
+private theorem getHighWater_bumpHighWaterByte_same (ex : AllocConcExtra)
+    (b : Nat) (ts : DenseTime) :
+    getHighWater (bumpHighWaterByte ex b ts) b =
+      DenseTime.max (getHighWater ex b) ts := by
+  unfold Trusted.Concurrency.getHighWater Trusted.Concurrency.bumpHighWaterByte
+  dsimp only
+  rw [find?_cons_of_true (p := fun p : Nat × DenseTime => Nat.beq p.1 b) _
+    (nat_beq_refl b)]
+  rfl
+
+private theorem getHighWater_bumpHighWaterByte_mono (ex : AllocConcExtra)
+    (b b' : Nat) (ts : DenseTime) :
+    DenseTime.le (getHighWater ex b')
+      (getHighWater (bumpHighWaterByte ex b ts) b') = true := by
+  cases Nat.decEq b' b with
+  | isTrue heq =>
+    subst heq
+    rw [getHighWater_bumpHighWaterByte_same]
+    exact denseTime_le_max_left _ _
+  | isFalse hne =>
+    rw [getHighWater_bumpHighWaterByte_other ex b b' ts hne]
+    exact denseTime_le_refl _
+
+/-- `bumpHighWaterRange` updates every in-range byte to `max old ts`. -/
+theorem getHighWater_bumpHighWaterRange_in :
+    ∀ (sz off : Nat) (ex : AllocConcExtra) (ts : DenseTime) (b : Nat),
+      off ≤ b → b < off + sz →
+      getHighWater (bumpHighWaterRange ex off sz ts) b =
+        DenseTime.max (getHighWater ex b) ts
+  | 0, _, _, _, _, hlo, hhi =>
+    absurd (Nat.lt_of_le_of_lt hlo hhi) (Nat.lt_irrefl _)
+  | n + 1, off, ex, ts, b, hlo, hhi => by
+    cases Nat.decEq b off with
+    | isTrue heq =>
+      subst heq
+      have hout : b < b + 1 ∨ (b + 1) + n ≤ b := Or.inl (Nat.lt_succ_self b)
+      have e1 := getHighWater_bumpHighWaterRange_other n (b + 1)
+        (bumpHighWaterByte ex b ts) ts b hout
+      exact Eq.trans e1 (getHighWater_bumpHighWaterByte_same ex b ts)
+    | isFalse hne =>
+      have hlo1 : off + 1 ≤ b :=
+        Nat.succ_le_of_lt (Nat.lt_of_le_of_ne hlo (fun e => hne (Eq.symm e)))
+      have hhi1 : b < (off + 1) + n := by
+        rw [Nat.add_right_comm, Nat.add_assoc]; exact hhi
+      have ih := getHighWater_bumpHighWaterRange_in n (off + 1)
+        (bumpHighWaterByte ex off ts) ts b hlo1 hhi1
+      rw [getHighWater_bumpHighWaterByte_other ex off b ts hne] at ih
+      exact ih
+
+/-- `bumpHighWaterRange` is monotonically non-decreasing at every byte. -/
+theorem getHighWater_bumpHighWaterRange_mono :
+    ∀ (sz off : Nat) (ex : AllocConcExtra) (ts : DenseTime) (b : Nat),
+      DenseTime.le (getHighWater ex b)
+        (getHighWater (bumpHighWaterRange ex off sz ts) b) = true
+  | 0, _, ex, _, b => denseTime_le_refl (getHighWater ex b)
+  | n + 1, off, ex, ts, b =>
+    denseTime_le_trans (getHighWater_bumpHighWaterByte_mono ex off b ts)
+      (getHighWater_bumpHighWaterRange_mono n (off + 1)
+        (bumpHighWaterByte ex off ts) ts b)
+
+/-- After `bumpHighWaterRange ex off sz ts`, every byte in `[off .. off + sz)`
+has high-water at least `ts`. -/
+theorem getHighWater_bumpHighWaterRange_ge (sz off : Nat)
+    (ex : AllocConcExtra) (ts : DenseTime) (b : Nat)
+    (hlo : off ≤ b) (hhi : b < off + sz) :
+    DenseTime.le ts (getHighWater (bumpHighWaterRange ex off sz ts) b) = true :=
+  by
+    rw [getHighWater_bumpHighWaterRange_in sz off ex ts b hlo hhi]
+    exact denseTime_le_max_right _ _
+
+/-- `maxHighWaterRange ex off sz` dominates every byte in `[off .. off + sz)`.
+-/
+theorem maxHighWaterRange_ge_byte :
+    ∀ (sz off : Nat) (ex : AllocConcExtra) (b : Nat),
+      off ≤ b → b < off + sz →
+      DenseTime.le (getHighWater ex b) (maxHighWaterRange ex off sz) = true
+  | 0, _, _, _, hlo, hhi =>
+    absurd (Nat.lt_of_le_of_lt hlo hhi) (Nat.lt_irrefl _)
+  | n + 1, off, ex, b, hlo, hhi => by
+    change DenseTime.le (getHighWater ex b)
+      (DenseTime.max (getHighWater ex off)
+        (maxHighWaterRange ex (off + 1) n)) = true
+    cases Nat.decEq b off with
+    | isTrue heq =>
+      subst heq; exact denseTime_le_max_left _ _
+    | isFalse hne =>
+      have hlo1 : off + 1 ≤ b :=
+        Nat.succ_le_of_lt (Nat.lt_of_le_of_ne hlo (fun e => hne (Eq.symm e)))
+      have hhi1 : b < (off + 1) + n := by
+        rw [Nat.add_right_comm, Nat.add_assoc]; exact hhi
+      exact denseTime_le_trans
+        (maxHighWaterRange_ge_byte n (off + 1) ex b hlo1 hhi1)
+        (denseTime_le_max_right _ _)
+
+/-- If every byte in `[off .. off + sz)` is bounded by `ub`, so is
+`maxHighWaterRange ex off sz`. -/
+theorem maxHighWaterRange_le_of_forall :
+    ∀ (sz off : Nat) (ex : AllocConcExtra) (ub : DenseTime),
+      (∀ b, off ≤ b → b < off + sz →
+        DenseTime.le (getHighWater ex b) ub = true) →
+      DenseTime.le (maxHighWaterRange ex off sz) ub = true
+  | 0, _, _, ub, _ => denseTime_bot_le ub
+  | n + 1, off, ex, ub, h => by
+    change DenseTime.le
+      (DenseTime.max (getHighWater ex off)
+        (maxHighWaterRange ex (off + 1) n)) ub = true
+    exact denseTime_max_le
+      (h off (Nat.le_refl off) (Nat.lt_add_of_pos_right (Nat.zero_lt_succ n)))
+      (maxHighWaterRange_le_of_forall n (off + 1) ex ub (fun b hb1 hb2 =>
+        h b (Nat.le_trans (Nat.le_succ off) hb1) (by
+          rw [Nat.add_right_comm, Nat.add_assoc] at hb2; exact hb2)))
+
+/-- `maxHighWaterRange` is monotonically non-decreasing in per-byte
+`moHighWater`. -/
+theorem maxHighWaterRange_mono (sz off : Nat) (ex1 ex2 : AllocConcExtra)
+    (h : ∀ b, off ≤ b → b < off + sz →
+      DenseTime.le (getHighWater ex1 b) (getHighWater ex2 b) = true) :
+    DenseTime.le (maxHighWaterRange ex1 off sz)
+      (maxHighWaterRange ex2 off sz) = true :=
+  maxHighWaterRange_le_of_forall sz off ex1 (maxHighWaterRange ex2 off sz)
+    (fun b hb1 hb2 =>
+      denseTime_le_trans (h b hb1 hb2)
+        (maxHighWaterRange_ge_byte sz off ex2 b hb1 hb2))
+
+private theorem nat_blt_of_lt :
+    ∀ {a b : Nat}, a < b → Nat.blt a b = true
+  | 0, 0, h => absurd h (Nat.lt_irrefl 0)
+  | 0, _ + 1, _ => rfl
+  | _ + 1, 0, h => absurd h (Nat.not_lt_zero _)
+  | a + 1, b + 1, h =>
+    nat_blt_of_lt (a := a) (b := b) (Nat.lt_of_succ_lt_succ h)
+
+private theorem lt_of_nat_blt :
+    ∀ {a b : Nat}, Nat.blt a b = true → a < b
+  | 0, 0, h => nomatch h
+  | 0, n + 1, _ => Nat.zero_lt_succ n
+  | _ + 1, 0, h => nomatch h
+  | a + 1, b + 1, h => Nat.succ_lt_succ (lt_of_nat_blt (a := a) (b := b) h)
+
+/-- Every non-empty range overlaps itself. -/
+theorem rangeOverlaps_refl {off sz : Nat} (hsz : 0 < sz) :
+    rangeOverlaps off sz off sz = true := by
+  unfold Trusted.Concurrency.rangeOverlaps
+  have h1 : Nat.blt 0 sz = true := nat_blt_of_lt hsz
+  have h2 : Nat.blt off (off + sz) = true :=
+    nat_blt_of_lt (Nat.lt_add_of_pos_right hsz)
+  exact band_intro (band_intro (band_intro h1 h1) h2) h2
+
+/-- Overlapping ranges share a common physical byte `Nat.max off1 off2`. -/
+theorem rangeOverlaps_witness_byte {off1 sz1 off2 sz2 : Nat}
+    (h : rangeOverlaps off1 sz1 off2 sz2 = true) :
+    ∃ b, off1 ≤ b ∧ b < off1 + sz1 ∧ off2 ≤ b ∧ b < off2 + sz2 := by
+  unfold Trusted.Concurrency.rangeOverlaps at h
+  have h123 := band_left h
+  have h12 := band_left h123
+  have hsz1 : 0 < sz1 := lt_of_nat_blt (band_left h12)
+  have hsz2 : 0 < sz2 := lt_of_nat_blt (band_right h12)
+  have ho1 : off1 < off2 + sz2 := lt_of_nat_blt (band_right h123)
+  have ho2 : off2 < off1 + sz1 := lt_of_nat_blt (band_right h)
+  refine Exists.intro (Nat.max off1 off2)
+    (And.intro (nat_le_max_left off1 off2) (And.intro ?_
+      (And.intro (nat_le_max_right off1 off2) ?_)))
+  · change (if off1 ≤ off2 then off2 else off1) < off1 + sz1
+    cases Nat.decLe off1 off2 with
+    | isTrue hle => rw [ite_of_pos _ hle]; exact ho2
+    | isFalse hle => rw [ite_of_neg _ hle]; exact Nat.lt_add_of_pos_right hsz1
+  · change (if off1 ≤ off2 then off2 else off1) < off2 + sz2
+    cases Nat.decLe off1 off2 with
+    | isTrue hle => rw [ite_of_pos _ hle]; exact Nat.lt_add_of_pos_right hsz2
+    | isFalse hle => rw [ite_of_neg _ hle]; exact ho1
+
+/-- `removeOverlappingPools` clears every pool overlapping
+`[off2 .. off2 + sz2)`. -/
+theorem findPool_removeOverlappingPools_overlap (ex : AllocConcExtra)
+    {off1 sz1 off2 sz2 : Nat} (hov : rangeOverlaps off1 sz1 off2 sz2 = true) :
+    findPool (removeOverlappingPools ex off2 sz2) off1 sz1 = none := by
+  unfold Trusted.Concurrency.findPool
+  unfold Trusted.Concurrency.removeOverlappingPools
+  dsimp only
+  exact find?_filter_none_of_disj
+    (fun p : AtomicPoolEntry => Nat.beq p.off off1 && Nat.beq p.size sz1)
+    (fun p : AtomicPoolEntry => !rangeOverlaps p.off p.size off2 sz2)
+    (fun p hp => by
+      have ho : p.off = off1 := nat_eq_of_beq (band_left hp)
+      have hs : p.size = sz1 := nat_eq_of_beq (band_right hp)
+      rw [ho, hs, hov]; rfl)
+    ex.atomicPools
+
+/-- `removeOverlappingPools` clears the target range `[off .. off + sz)` when
+`0 < sz`. -/
+theorem findPool_removeOverlappingPools_same (ex : AllocConcExtra)
+    {off sz : Nat} (hsz : 0 < sz) :
+    findPool (removeOverlappingPools ex off sz) off sz = none :=
+  findPool_removeOverlappingPools_overlap ex (rangeOverlaps_refl hsz)
+
+/-- Per-allocation high-water bound invariant: every active pool message's
+`toTs` is bounded by `moHighWater` on every byte of its pool range. -/
+def ExtraHighWaterBound (ex : AllocConcExtra) : Prop :=
+  ∀ off sz pool, findPool ex off sz = some pool →
+    PoolAll (fun m =>
+      ∀ b, off ≤ b → b < off + sz →
+        DenseTime.le m.toTs (getHighWater ex b) = true) pool.msgs
+
+/-- State-level high-water bound invariant across all allocations. -/
+def HighWaterPoolInv (s : ConcurrentState) : Prop :=
+  ∀ aid, ExtraHighWaterBound (getExtra s.concExtras aid)
+
+private theorem maxHighWaterRange_congr :
+    ∀ (sz off : Nat) (a b : AllocConcExtra),
+      a.moHighWater = b.moHighWater →
+      maxHighWaterRange a off sz = maxHighWaterRange b off sz
+  | 0, _, _, _, _ => rfl
+  | n + 1, off, a, b, hab => by
+    change DenseTime.max (getHighWater a off)
+        (maxHighWaterRange a (off + 1) n) =
+      DenseTime.max (getHighWater b off)
+        (maxHighWaterRange b (off + 1) n)
+    have hg : getHighWater a off = getHighWater b off := by
+      unfold Trusted.Concurrency.getHighWater; rw [hab]
+    rw [hg, maxHighWaterRange_congr n (off + 1) a b hab]
+
+private theorem extraHighWaterBound_mono {ex ex' : AllocConcExtra}
+    (hb : ExtraHighWaterBound ex)
+    (hpools : ∀ off sz pool,
+      findPool ex' off sz = some pool → findPool ex off sz = some pool)
+    (hhw : ∀ b,
+      DenseTime.le (getHighWater ex b) (getHighWater ex' b) = true) :
+    ExtraHighWaterBound ex' :=
+  fun off sz pool hp =>
+    poolAll_mono
+      (fun _ hm b hb1 hb2 => denseTime_le_trans (hm b hb1 hb2) (hhw b))
+      pool.msgs (hb off sz pool (hpools off sz pool hp))
+
+/-- **`initConcStateCore` establishes `HighWaterPoolInv`.** -/
+theorem highWaterPoolInv_init {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (h : initConcStateCore cm frames = .ok s0) : HighWaterPoolInv s0 := by
+  unfold Trusted.Concurrency.initConcStateCore at h
+  cases hc : (!Trusted.MirSemantics.validCallerMemory cm ||
+      frames.isEmpty) with
+  | true => rw [hc] at h; nomatch h
+  | false =>
+    rw [hc] at h; injection h with h; subst h
+    intro aid off sz pool hp
+    have e : none = some pool :=
+      Eq.trans (Eq.symm (findPool_none_of_pools_nil off sz
+        (syncExtras_pools_nil _ aid))) hp
+    nomatch e
+
+theorem highWaterPoolInv_setExtra {s : ConcurrentState} {ex' : AllocConcExtra}
+    (hinv : HighWaterPoolInv s) (hex' : ExtraHighWaterBound ex')
+    {mem' : MemoryState} {ths' : List ConcThreadState} {sg' : MoView} :
+    HighWaterPoolInv
+      { s with mem := mem', concExtras := setExtra s.concExtras ex'
+               threads := ths', sGlobalSc := sg' } := by
+  intro aid
+  change ExtraHighWaterBound (getExtra (setExtra s.concExtras ex') aid)
+  cases Nat.decEq ex'.allocId aid with
+  | isTrue heq =>
+    subst heq; rw [getExtra_setExtra_same]; exact hex'
+  | isFalse hne =>
+    rw [getExtra_setExtra_other _ _ _ (nat_beq_false_of_ne hne)]
+    exact hinv aid
+
+theorem extraHighWaterBound_bumpHighWaterRange {ex : AllocConcExtra}
+    (hb : ExtraHighWaterBound ex) (off sz : Nat) (ts : DenseTime) :
+    ExtraHighWaterBound (bumpHighWaterRange ex off sz ts) :=
+  extraHighWaterBound_mono hb
+    (fun off' sz' _ hp => by
+      rw [findPool_congr (bumpHighWaterRange_fields sz ex off ts).1] at hp
+      exact hp)
+    (fun b => getHighWater_bumpHighWaterRange_mono sz off ex ts b)
+
+theorem extraHighWaterBound_removeOverlappingPools {ex : AllocConcExtra}
+    (hb : ExtraHighWaterBound ex) (off sz : Nat) :
+    ExtraHighWaterBound (removeOverlappingPools ex off sz) :=
+  extraHighWaterBound_mono hb
+    (fun _ _ _ hp => findPool_removeOverlappingPools_sub ex hp)
+    (fun b => denseTime_le_refl (getHighWater ex b))
+
+/-- `ensureSeededPool` preserves `ExtraHighWaterBound`. -/
+theorem extraHighWaterBound_ensureSeededPool {alloc : Allocation}
+    {ex : AllocConcExtra} (hb : ExtraHighWaterBound ex) (off sz : Nat) :
+    ExtraHighWaterBound (ensureSeededPool alloc ex off sz).1 := by
+  unfold Trusted.Concurrency.ensureSeededPool
+  cases hf : findPool ex off sz with
+  | some p => exact hb
+  | none =>
+    dsimp only
+    let hw := maxHighWaterRange ex off sz
+    let seedTo := DenseTime.stepRight hw
+    let msg : AtomicMsgInterval :=
+      { fromTs := hw, toTs := seedTo, bytes := (alloc.bytes.drop off).take sz
+        relMoView := [], relHbClock := [], sRel := [] }
+    let seedPool : AtomicPoolEntry := { off := off, size := sz, msgs := [msg] }
+    let ex2 := bumpHighWaterRange (setPool ex seedPool) off sz seedTo
+    have hbf := bumpHighWaterRange_fields sz (setPool ex seedPool) off seedTo
+    intro off' sz' pool' hp'
+    rw [findPool_congr hbf.1] at hp'
+    cases hkey : (Nat.beq seedPool.off off' && Nat.beq seedPool.size sz') with
+    | true =>
+      have ho : off = off' := nat_eq_of_beq (band_left hkey)
+      have hs : sz = sz' := nat_eq_of_beq (band_right hkey)
+      subst ho; subst hs
+      have heq : some seedPool = some pool' :=
+        Eq.trans (Eq.symm (findPool_setPool_same ex seedPool)) hp'
+      injection heq with heq; subst heq
+      refine And.intro (fun b hb1 hb2 => ?_) True.intro
+      exact getHighWater_bumpHighWaterRange_ge sz off (setPool ex seedPool)
+        seedTo b hb1 hb2
+    | false =>
+      rw [findPool_setPool_other ex seedPool off' sz' hkey] at hp'
+      exact poolAll_mono
+        (fun _ hm b hb1 hb2 =>
+          denseTime_le_trans (hm b hb1 hb2)
+            (getHighWater_bumpHighWaterRange_mono sz off (setPool ex seedPool)
+              seedTo b))
+        pool'.msgs (hb off' sz' pool' hp')
+
+/-- `appendAtomicMsg` preserves `ExtraHighWaterBound`. -/
+theorem extraHighWaterBound_appendAtomicMsg {aid off sz : Nat}
+    {newMsg : AtomicMsgInterval} {mem : MemoryState} {ex : AllocConcExtra}
+    {pool : AtomicPoolEntry} (hb : ExtraHighWaterBound ex)
+    (hp : findPool ex off sz = some pool) :
+    ExtraHighWaterBound
+      (appendAtomicMsg aid off sz newMsg mem ex pool).2 := by
+  have hkey := find?_some_prop
+    (fun p : AtomicPoolEntry => Nat.beq p.off off && Nat.beq p.size sz)
+    _ pool hp
+  have hoff : pool.off = off := nat_eq_of_beq (band_left hkey)
+  have hsz : pool.size = sz := nat_eq_of_beq (band_right hkey)
+  let pool' : AtomicPoolEntry := { pool with msgs := pool.msgs ++ [newMsg] }
+  let ex2 := bumpHighWaterRange (setPool ex pool') off sz newMsg.toTs
+  change ExtraHighWaterBound ex2
+  have hbf := bumpHighWaterRange_fields sz (setPool ex pool') off newMsg.toTs
+  intro off' sz' p' hp'
+  rw [findPool_congr hbf.1] at hp'
+  cases hk : (Nat.beq pool'.off off' && Nat.beq pool'.size sz') with
+  | true =>
+    have ho : off = off' :=
+      Eq.trans (Eq.symm hoff) (nat_eq_of_beq (band_left hk))
+    have hs : sz = sz' :=
+      Eq.trans (Eq.symm hsz) (nat_eq_of_beq (band_right hk))
+    subst ho; subst hs
+    have heq : some pool' = some p' := by
+      have hs0 := findPool_setPool_same ex pool'
+      rw [hoff, hsz] at hs0
+      exact Eq.trans (Eq.symm hs0) hp'
+    injection heq with heq; subst heq
+    exact poolAll_append _ _
+      (poolAll_mono
+        (fun _ hm b hb1 hb2 =>
+          denseTime_le_trans (hm b hb1 hb2)
+            (getHighWater_bumpHighWaterRange_mono sz off (setPool ex pool')
+              newMsg.toTs b))
+        pool.msgs (hb off sz pool hp))
+      (fun b hb1 hb2 =>
+        getHighWater_bumpHighWaterRange_ge sz off (setPool ex pool')
+          newMsg.toTs b hb1 hb2)
+  | false =>
+    rw [findPool_setPool_other ex pool' off' sz' hk] at hp'
+    exact poolAll_mono
+      (fun _ hm b hb1 hb2 =>
+        denseTime_le_trans (hm b hb1 hb2)
+          (getHighWater_bumpHighWaterRange_mono sz off (setPool ex pool')
+            newMsg.toTs b))
+      p'.msgs (hb off' sz' p' hp')
+
+private theorem natLoop_range_idx_ok {α : Type} (lo hi : Nat)
+    (P : Nat → α → Prop) (f : Nat → α → Except FaultKind α)
+    (hf : ∀ b st, lo ≤ b → b < hi → P b st →
+      ∃ st', f b st = .ok st' ∧ P (b + 1) st') :
+    ∀ (n cur : Nat) (st : α), lo ≤ cur → cur + n ≤ hi → P cur st →
+      ∃ st', natLoop f cur n st = .ok st' ∧ P (cur + n) st'
+  | 0, _, st, _, _, hp => Exists.intro st (And.intro rfl hp)
+  | n + 1, cur, st, hlo, hhi, hp => by
+    have hlt : cur < hi :=
+      Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right (Nat.zero_lt_succ n)) hhi
+    cases hf cur st hlo hlt hp with
+    | intro st1 h1 =>
+      have hlo1 : lo ≤ cur + 1 := Nat.le_trans hlo (Nat.le_succ cur)
+      have hhi1 : cur + 1 + n ≤ hi := by
+        rw [Nat.add_right_comm, Nat.add_assoc]; exact hhi
+      cases natLoop_range_idx_ok lo hi P f hf n (cur + 1) st1 hlo1 hhi1 h1.2
+          with
+      | intro st2 h2 =>
+        refine Exists.intro st2 (And.intro ?_ ?_)
+        · have e : natLoop f cur (n + 1) st =
+              (match f cur st with
+               | .error k => .error k
+               | .ok st' => natLoop f (cur + 1) n st') := rfl
+          rw [e, h1.1]; exact h2.1
+        · rw [Nat.add_right_comm, Nat.add_assoc] at h2
+          exact h2.2
+
+/-- **Strengthened `applyNaWriteRange` post-condition (`atomicOps := none`,
+pool clearing, and `moHighWater` dominance over cleared pools).** -/
+theorem applyNaWriteRange_drf_clear {g : ExecGraph} {done : EventId → Prop}
+    {l : Location} {e : EventId} {tid off sz : Nat} {hbCur : HbClock}
+    {ex : AllocConcExtra}
+    (hcells : ∀ b, off ≤ b → b < off + sz →
+      CellDrfInv g done l off sz (getCellClock ex b))
+    (hselfLe : hbGet hbCur tid ≤ 1)
+    (hnaWOk : ∀ w t', done w → ThreadOf g w t' →
+      NonAtomicWriteAt g w l → 1 ≤ hbGet hbCur t')
+    (hnaROk : ∀ r t', done r → ThreadOf g r t' → NonAtomicReadAt g r l →
+      1 ≤ hbGet hbCur t')
+    (hatWOk : ∀ w t', done w → ThreadOf g w t' → AtomicWriteAt g w l →
+      1 ≤ hbGet hbCur t')
+    (hatROk : ∀ r t', done r → ThreadOf g r t' → AtomicReadAt g r l →
+      1 ≤ hbGet hbCur t')
+    (hthr : ThreadOf g e tid) (hnaW : NonAtomicWriteAt g e l) :
+    ∃ ex1, applyNaWriteRange tid hbCur off sz ex = .ok ex1 ∧
+      ex1.allocId = ex.allocId ∧
+      ex1.moHighWater = ex.moHighWater ∧
+      (∀ off' sz', (off' + sz' ≤ off ∨ off + sz ≤ off') →
+        findPool ex1 off' sz' = findPool ex off' sz') ∧
+      (∀ off' sz', rangeOverlaps off' sz' off sz = true →
+        findPool ex1 off' sz' = none) ∧
+      (∀ b, off ≤ b → b < off + sz →
+        getCellClock ex1 b =
+          { naWrite := (tid, hbGet hbCur tid)
+            naRead := [], atomicOps := none } ∧
+        CellDrfInv g (Extend done e) l off sz (getCellClock ex1 b)) ∧
+      (∀ b, (b < off ∨ off + sz ≤ b) →
+        getCellClock ex1 b = getCellClock ex b) ∧
+      (ExtraHighWaterBound ex →
+        ExtraHighWaterBound ex1 ∧
+        ∀ off' sz' pool0, findPool ex off' sz' = some pool0 →
+          rangeOverlaps off' sz' off sz = true →
+          PoolAll (fun m =>
+            DenseTime.le m.toTs (maxHighWaterRange ex1 off sz) = true)
+            pool0.msgs) := by
+  let cNew : MemoryCellClocks :=
+    { naWrite := (tid, hbGet hbCur tid), naRead := [], atomicOps := none }
+  let P : Nat → AllocConcExtra → Prop := fun cur ex0 =>
+    ex0.allocId = ex.allocId ∧
+    ex0.atomicPools = ex.atomicPools ∧
+    ex0.moHighWater = ex.moHighWater ∧
+    (∀ b, off ≤ b → b < cur →
+      getCellClock ex0 b = cNew ∧
+      CellDrfInv g (Extend done e) l off sz (getCellClock ex0 b)) ∧
+    (∀ b, cur ≤ b → b < off + sz →
+      getCellClock ex0 b = getCellClock ex b) ∧
+    (∀ b, (b < off ∨ off + sz ≤ b) →
+      getCellClock ex0 b = getCellClock ex b)
+  let f : Nat → AllocConcExtra → Except FaultKind AllocConcExtra :=
+    fun b ex0 =>
+      let cell := getCellClock ex0 b
+      let atomicOk := match cell.atomicOps with
+        | none => true
+        | some ao => hbLe ao.writeVec hbCur && hbLe ao.readVec hbCur
+      if !hbPairLe cell.naWrite hbCur || !hbLe cell.naRead hbCur ||
+          !atomicOk then
+        .error .undefined
+      else .ok (setCellClock ex0 b cNew)
+  have hloop := natLoop_range_idx_ok off (off + sz) P f
+    (fun b ex0 hlo hhi hp => by
+      have hcb0 := hcells b hlo hhi
+      have hcurEq : getCellClock ex0 b = getCellClock ex b :=
+        hp.2.2.2.2.1 b (Nat.le_refl b) hhi
+      have hnaW' : hbPairLe (getCellClock ex0 b).naWrite hbCur = true := by
+        rw [hcurEq]
+        exact hbPairLe_of_just_leOne hcb0.naWriteLe hcb0.naWriteJust
+          (fun hw =>
+            match hw with
+            | Exists.intro w hw => hnaWOk w _ hw.1 hw.2.1 hw.2.2)
+      have hnaR' : hbLe (getCellClock ex0 b).naRead hbCur = true := by
+        rw [hcurEq]
+        exact hbLe_of_sat_leOne hcb0.naReadLe hcb0.naReadJust
+          (fun t' hr =>
+            match hr with
+            | Exists.intro r hr => hnaROk r t' hr.1 hr.2.1 hr.2.2)
+      have hat' : (match (getCellClock ex0 b).atomicOps with
+          | none => true
+          | some ao => hbLe ao.writeVec hbCur && hbLe ao.readVec hbCur) =
+            true := by
+        rw [hcurEq]
+        cases hops : (getCellClock ex b).atomicOps with
+        | none => rfl
+        | some ao =>
+          exact band_intro
+            (hbLe_of_sat_leOne (hcb0.atomicLe ao hops).2
+              (hcb0.atomicWriteJust ao hops)
+              (fun t' hw =>
+                match hw with
+                | Exists.intro w hw => hatWOk w t' hw.1 hw.2.1 hw.2.2))
+            (hbLe_of_sat_leOne (hcb0.atomicLe ao hops).1
+              (hcb0.atomicReadJust ao hops)
+              (fun t' hr =>
+                match hr with
+                | Exists.intro r hr => hatROk r t' hr.1 hr.2.1 hr.2.2))
+      dsimp only [f]
+      rw [hnaW', hnaR', hat']
+      refine Exists.intro (setCellClock ex0 b cNew)
+        (And.intro rfl (And.intro hp.1 (And.intro hp.2.1
+          (And.intro hp.2.2.1 (And.intro ?_ (And.intro ?_ ?_))))))
+      · intro b' hb'1 hb'2
+        cases Nat.decEq b' b with
+        | isTrue heq =>
+          subst heq
+          rw [getCellClock_setCellClock_same]
+          refine And.intro rfl (CellDrfInv.mk hselfLe
+            (fun _ => Exists.intro e (And.intro (Or.inr rfl)
+              (And.intro hthr hnaW)))
+            hbClockLeOne_nil hbClockSat_nil
+            (fun _ ha => nomatch ha) (fun _ ha => nomatch ha)
+            (fun _ ha => nomatch ha) (fun _ ha => nomatch ha))
+        | isFalse hne =>
+          rw [getCellClock_setCellClock_other _ _ _ _ hne]
+          have hlt : b' < b :=
+            Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne
+          exact hp.2.2.2.1 b' hb'1 hlt
+      · intro b' hb'1 hb'2
+        have hne : b' ≠ b :=
+          fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+        rw [getCellClock_setCellClock_other _ _ _ _ hne]
+        exact hp.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+      · intro b' hout
+        have hne : b' ≠ b := by
+          intro heq; subst heq
+          cases hout with
+          | inl hlt =>
+            exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+          | inr hle =>
+            exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+        rw [getCellClock_setCellClock_other _ _ _ _ hne]
+        exact hp.2.2.2.2.2 b' hout)
+    sz off ex (Nat.le_refl off) (Nat.le_refl (off + sz))
+    (And.intro rfl (And.intro rfl (And.intro rfl
+      (And.intro (fun _ h1 h2 => absurd (Nat.lt_of_le_of_lt h1 h2)
+        (Nat.lt_irrefl _))
+        (And.intro (fun _ _ _ => rfl) (fun _ _ => rfl))))))
+  cases hloop with
+  | intro ex0 h0 =>
+    let ex1 := removeOverlappingPools ex0 off sz
+    refine Exists.intro ex1 (And.intro ?_ (And.intro h0.2.1
+      (And.intro h0.2.2.2.1 (And.intro ?_ (And.intro ?_
+        (And.intro h0.2.2.2.2.1 (And.intro h0.2.2.2.2.2.2 ?_)))))))
+    · unfold Trusted.Concurrency.applyNaWriteRange
+      change (match natLoop f off sz ex with
+        | Except.error k => Except.error k
+        | Except.ok ex' => Except.ok (removeOverlappingPools ex' off sz)) = _
+      rw [h0.1]
+    · intro off' sz' hdj
+      exact Eq.trans (findPool_removeOverlappingPools_disjoint ex0 hdj)
+        (findPool_congr h0.2.2.1 off' sz')
+    · intro off' sz' hov
+      exact findPool_removeOverlappingPools_overlap ex0 hov
+    · intro hhwB
+      have hhw0 : ExtraHighWaterBound ex0 :=
+        extraHighWaterBound_mono hhwB
+          (fun off' sz' _ hp => by rw [findPool_congr h0.2.2.1] at hp; exact hp)
+          (fun b => by
+            unfold Trusted.Concurrency.getHighWater
+            rw [h0.2.2.2.1]
+            exact denseTime_le_refl _)
+      refine And.intro (extraHighWaterBound_removeOverlappingPools hhw0 off sz)
+        (fun off' sz' pool0 hp0 hov => ?_)
+      cases rangeOverlaps_witness_byte hov with
+      | intro b hb =>
+        have hm0 := hhwB off' sz' pool0 hp0
+        refine poolAll_mono (fun m hm => ?_) pool0.msgs hm0
+        have hmb : DenseTime.le m.toTs (getHighWater ex1 b) = true := by
+          have heq : getHighWater ex1 b = getHighWater ex b := by
+            unfold Trusted.Concurrency.getHighWater
+            exact congrArg
+              (fun xs => match xs.find? (fun p => Nat.beq p.1 b) with
+                | some (_, ts) => ts | none => DenseTime.bot)
+              h0.2.2.2.1
+          rw [heq]
+          exact hm b hb.1 hb.2.1
+        exact denseTime_le_trans hmb
+          (maxHighWaterRange_ge_byte sz off ex1 b hb.2.2.1 hb.2.2.2)
+
+/-- **State-level NA-write pool clearing and high-water preservation.**
+Under `DataRaceFree g` + `HbCompleteRel` + `DrfMemInv` + `HighWaterPoolInv`,
+`applyNaWriteRange` succeeds, clears the location's pool (`findPool = none`
+when `0 < lay.sizeOf l`), resets `atomicOps := none` across the byte range,
+preserves `moHighWater` above every cleared pool timestamp, and preserves
+`ScSimRel`, `HbSimRel`, `HbCompleteRel`, `DrfMemInv`, and `HighWaterPoolInv`.
+-/
+theorem drf_na_write_clears_and_preserves_hw {g : ExecGraph} {lay : ConcLayout}
+    {done : EventId → Prop} {s : ConcurrentState} {e : EventId}
+    {t : DeclTid} {th : ConcThreadState} {ev : Event} {l : Location}
+    {v : DeclVal} {newBytes : List AllocByte}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .write l v .nonAtomic)
+    (hlen : newBytes.length = lay.sizeOf l)
+    (hszPos : 0 < lay.sizeOf l) :
+    let emb := moEmbeddingOfRc11 hcons
+    let aid := (lay.addrOf l).1
+    let off := (lay.addrOf l).2
+    let sz := lay.sizeOf l
+    ∃ alloc ex',
+      lookupLiveAllocRange s.mem aid off sz = some alloc ∧
+      applyNaWriteRange t th.hbClocks.hbCur off sz (getExtra s.concExtras aid) =
+        .ok ex' ∧
+      findPool ex' off sz = none ∧
+      ex'.moHighWater = (getExtra s.concExtras aid).moHighWater ∧
+      (∀ b, off ≤ b → b < off + sz →
+        (getCellClock ex' b).atomicOps = none ∧
+        (getCellClock ex' b).naRead = []) ∧
+      (∀ pool0, findPool (getExtra s.concExtras aid) off sz = some pool0 →
+        PoolAll (fun m =>
+          DenseTime.le m.toTs (maxHighWaterRange ex' off sz) = true)
+          pool0.msgs) ∧
+      let s' : ConcurrentState :=
+        { s with mem := updateAllocBytes s.mem aid off newBytes
+                 concExtras := setExtra s.concExtras ex' }
+      ScSimRel g emb lay (Extend done e) s' ∧
+      HbSimRel g emb lay (Extend done e) s' ∧
+      HbCompleteRel g emb lay (Extend done e) s' ∧
+      DrfMemInv g emb lay (Extend done e) s' ∧
+      HighWaterPoolInv s' := by
+  have hbase := drf_na_write_step_simulated hcons hff hdrf hdisj hsim hhb hhbC
+    hdm hpo hrc hen hthr hth hfind hlbl hlen
+  cases hbase with
+  | intro alloc hall =>
+    cases hall with
+    | intro ex' hex' =>
+      have htc := hhbC.threads t th hth
+      have ho : ev.label.ordering? = some .nonAtomic :=
+        congrArg EventLabel.ordering? hlbl
+      have hna : isNonAtomic g e :=
+        Exists.intro ev (Exists.intro .nonAtomic
+          (And.intro hfind (And.intro ho rfl)))
+      have hwrAt : WriteAt g e l :=
+        Exists.intro ev (And.intro hfind
+          (And.intro (congrArg EventLabel.isWrite hlbl)
+            (congrArg EventLabel.loc? hlbl)))
+      have hnaW : NonAtomicWriteAt g e l := And.intro hna hwrAt
+      have hwrE : isWrite g e := isWrite_of_writeAt hwrAt
+      have hl : LocAccessed g l :=
+        Exists.intro e (Exists.intro ev
+          (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+      have hnie : ¬ isInit g e := not_isInit_of_isNonAtomic hna
+      have hme : isMemAccess g e := isMemAccess_of_writeAt hwrAt
+      have hclear := applyNaWriteRange_drf_clear (hdm.cells l hl) (htc.curLe t)
+        (fun w t' hdw htw hnw => by
+          have hhbWE := hb_of_drf_done hff hdrf hpo hrc hen.fresh hdw
+            (not_isInit_of_isNonAtomic hnw.1) hnie
+            (isMemAccess_of_writeAt hnw.2) hme
+            (match hnw.2 with
+             | Exists.intro evW hW =>
+               sameLoc_of_loc_eq hW.1 hfind hW.2.2
+                 (congrArg EventLabel.loc? hlbl))
+            (Or.inr hwrE) (Or.inr hna)
+          exact htc.curComp t' (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr
+            htw (preStepHb_of_hb_of_not_swAcq hff hthr hhbWE
+              (fun _ => not_swAcquireSide_of_nonAtomic hna))))
+        (fun r t' hdr htr hnr => by
+          have hhbRE := hb_of_drf_done hff hdrf hpo hrc hen.fresh hdr
+            (not_isInit_of_isNonAtomic hnr.1) hnie
+            (isMemAccess_of_readAt hnr.2) hme
+            (match hnr.2 with
+             | Exists.intro evR hR =>
+               sameLoc_of_loc_eq hR.1 hfind hR.2.2
+                 (congrArg EventLabel.loc? hlbl))
+            (Or.inr hwrE) (Or.inr hna)
+          exact htc.curComp t' (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr
+            htr (preStepHb_of_hb_of_not_swAcq hff hthr hhbRE
+              (fun _ => not_swAcquireSide_of_nonAtomic hna))))
+        (fun w t' hdw htw haw => by
+          have hhbWE := hb_of_drf_done hff hdrf hpo hrc hen.fresh hdw
+            (not_isInit_of_isAtomic haw.1) hnie
+            (isMemAccess_of_writeAt haw.2) hme
+            (match haw.2 with
+             | Exists.intro evW hW =>
+               sameLoc_of_loc_eq hW.1 hfind hW.2.2
+                 (congrArg EventLabel.loc? hlbl))
+            (Or.inr hwrE) (Or.inr hna)
+          exact htc.curComp t' (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr
+            htw (preStepHb_of_hb_of_not_swAcq hff hthr hhbWE
+              (fun _ => not_swAcquireSide_of_nonAtomic hna))))
+        (fun r t' hdr htr har => by
+          have hhbRE := hb_of_drf_done hff hdrf hpo hrc hen.fresh hdr
+            (not_isInit_of_isAtomic har.1) hnie
+            (isMemAccess_of_readAt har.2) hme
+            (match har.2 with
+             | Exists.intro evR hR =>
+               sameLoc_of_loc_eq hR.1 hfind hR.2.2
+                 (congrArg EventLabel.loc? hlbl))
+            (Or.inr hwrE) (Or.inr hna)
+          exact htc.curComp t' (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr
+            htr (preStepHb_of_hb_of_not_swAcq hff hthr hhbRE
+              (fun _ => not_swAcquireSide_of_nonAtomic hna))))
+        hthr hnaW
+      cases hclear with
+      | intro ex1 hex1 =>
+        have heq : Except.ok ex' = Except.ok ex1 :=
+          Eq.trans (Eq.symm hex'.2.1) hex1.1
+        injection heq with heq; subst heq
+        have hhwEx := hex1.2.2.2.2.2.2.2 (hhw (lay.addrOf l).1)
+        exact Exists.intro alloc (Exists.intro ex' (And.intro hex'.1
+          (And.intro hex'.2.1
+            (And.intro (hex1.2.2.2.2.1 _ _ (rangeOverlaps_refl hszPos))
+              (And.intro hex1.2.2.1
+                (And.intro (fun b hb1 hb2 => by
+                    rw [(hex1.2.2.2.2.2.1 b hb1 hb2).1]
+                    exact And.intro rfl rfl)
+                  (And.intro (fun pool0 hp0 =>
+                      hhwEx.2 _ _ pool0 hp0 (rangeOverlaps_refl hszPos))
+                    (And.intro hex'.2.2.1
+                      (And.intro hex'.2.2.2.1
+                        (And.intro hex'.2.2.2.2.1
+                          (And.intro hex'.2.2.2.2.2
+                            (highWaterPoolInv_setExtra hhw hhwEx.1))))))))))))
+
+/-- **Operational `ensureSeededPool` re-seeding monotonicity and dominance.**
+On any cleared range (`findPool ex off sz = none`), `ensureSeededPool` seeds a
+singleton pool strictly above `maxHighWaterRange ex off sz`, strictly raises
+`moHighWater` on `[off .. off + sz)` while preserving out-of-range high-water,
+cell clocks, and all other pools, stays strictly above and disjoint from every
+prior cleared pool timestamp `≤ maxHighWaterRange`, and preserves
+`ExtraHighWaterBound`. -/
+theorem ensureSeededPool_reseed_hw {alloc : Allocation} {ex : AllocConcExtra}
+    {off sz : Nat} (hnone : findPool ex off sz = none) :
+    let hw := maxHighWaterRange ex off sz
+    let seedTo := DenseTime.stepRight hw
+    let seedMsg : AtomicMsgInterval :=
+      { fromTs := hw, toTs := seedTo
+        bytes := (alloc.bytes.drop off).take sz
+        relMoView := [], relHbClock := [], sRel := [] }
+    let seedPool : AtomicPoolEntry :=
+      { off := off, size := sz, msgs := [seedMsg] }
+    let res := ensureSeededPool alloc ex off sz
+    let ex2 := res.1
+    res.2 = seedPool ∧
+    ex2.allocId = ex.allocId ∧
+    findPool ex2 off sz = some seedPool ∧
+    DenseTime.lt hw seedTo = true ∧
+    (∀ b, DenseTime.le (getHighWater ex b) (getHighWater ex2 b) = true) ∧
+    (∀ b, off ≤ b → b < off + sz →
+      getHighWater ex2 b = seedTo ∧
+      DenseTime.lt (getHighWater ex b) seedTo = true) ∧
+    (∀ b, (b < off ∨ off + sz ≤ b) →
+      getHighWater ex2 b = getHighWater ex b) ∧
+    (∀ b, getCellClock ex2 b = getCellClock ex b) ∧
+    (∀ off' sz', (off' ≠ off ∨ sz' ≠ sz) →
+      findPool ex2 off' sz' = findPool ex off' sz') ∧
+    (∀ m : AtomicMsgInterval, DenseTime.le m.toTs hw = true →
+      DenseTime.lt m.toTs seedTo = true ∧
+      intervalsOverlap m.fromTs m.toTs hw seedTo = false) ∧
+    (ExtraHighWaterBound ex → ExtraHighWaterBound ex2) := by
+  let hw := maxHighWaterRange ex off sz
+  let seedTo := DenseTime.stepRight hw
+  let seedMsg : AtomicMsgInterval :=
+    { fromTs := hw, toTs := seedTo
+      bytes := (alloc.bytes.drop off).take sz
+      relMoView := [], relHbClock := [], sRel := [] }
+  let seedPool : AtomicPoolEntry :=
+    { off := off, size := sz, msgs := [seedMsg] }
+  let ex2 := bumpHighWaterRange (setPool ex seedPool) off sz seedTo
+  have hres : ensureSeededPool alloc ex off sz = (ex2, seedPool) := by
+    unfold Trusted.Concurrency.ensureSeededPool
+    rw [hnone]
+  have hbf := bumpHighWaterRange_fields sz (setPool ex seedPool) off seedTo
+  have hlt : DenseTime.lt hw seedTo = true := denseTime_lt_stepRight hw
+  dsimp only
+  rw [hres]
+  refine And.intro rfl (And.intro hbf.2 (And.intro ?_ (And.intro hlt
+    (And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_
+      (And.intro ?_ (And.intro ?_ ?_)))))))))
+  · rw [findPool_congr hbf.1]; exact findPool_setPool_same ex seedPool
+  · intro b
+    exact getHighWater_bumpHighWaterRange_mono sz off (setPool ex seedPool)
+      seedTo b
+  · intro b hb1 hb2
+    have hle : DenseTime.le (getHighWater ex b) hw = true :=
+      maxHighWaterRange_ge_byte sz off ex b hb1 hb2
+    have hltB : DenseTime.lt (getHighWater ex b) seedTo = true :=
+      denseTime_lt_of_le_of_lt hle hlt
+    have heq : getHighWater ex2 b = seedTo := by
+      rw [getHighWater_bumpHighWaterRange_in sz off (setPool ex seedPool)
+        seedTo b hb1 hb2]
+      exact denseTime_max_eq_right_of_lt hltB
+    exact And.intro heq hltB
+  · intro b hout
+    exact getHighWater_bumpHighWaterRange_other sz off (setPool ex seedPool)
+      seedTo b hout
+  · intro b
+    exact bumpHighWaterRange_cells sz (setPool ex seedPool) off seedTo b
+  · intro off' sz' hne
+    rw [findPool_congr hbf.1]
+    have hbf0 : (Nat.beq seedPool.off off' && Nat.beq seedPool.size sz') =
+        false := by
+      cases hne with
+      | inl ho =>
+        exact band_false_left (nat_beq_false_of_ne (fun e => ho (Eq.symm e)))
+      | inr hs =>
+        exact band_false_right (nat_beq_false_of_ne (fun e => hs (Eq.symm e)))
+    exact findPool_setPool_other ex seedPool off' sz' hbf0
+  · intro m hm
+    exact And.intro (denseTime_lt_of_le_of_lt hm hlt)
+      (intervalsOverlap_false_of_le hm)
+  · intro hhb
+    have h0 := extraHighWaterBound_ensureSeededPool (alloc := alloc) hhb off sz
+    rw [hres] at h0
+    exact h0
+
+/-- A non-atomic write cannot be the endpoint of any release sequence, so its
+`HbMsgJust` set is empty (`relHbClock = []` is complete for `HbMsgComplete`).
+-/
+theorem not_hbMsgJust_of_nonAtomic {g : ExecGraph} {t' : DeclTid}
+    {w : EventId} (hwf : WellFormedExec g) (hna : isNonAtomic g w) :
+    ¬ HbMsgJust g t' w := by
+  intro hm
+  cases hm with
+  | intro _ hm =>
+    cases hm with
+    | intro w0 hm =>
+      cases hm.2.2.2 with
+      | inl heq =>
+        subst heq
+        exact not_isAtomic_of_isNonAtomic hna hm.2.2.1.2
+      | inr htc =>
+        cases tc_last htc with
+        | intro _ hlast =>
+          cases hlast.2.2 with
+          | intro ev hev =>
+            have hv := validOrdering_of_wf hwf hev.1
+            cases hlbl : ev.label with
+            | rmw l rv wv ord =>
+              rw [hlbl] at hv
+              have hsh := sc_rmw_ord_shape l rv wv ord hv
+              exact not_isAtomic_of_isNonAtomic hna
+                (Exists.intro ev (Exists.intro ord
+                  (And.intro hev.1
+                    (And.intro (congrArg EventLabel.ordering? hlbl) hsh.1))))
+            | init _ _ | read _ _ _ | write _ _ _ | fence _
+            | futexWait _ _ _ | futexWake _ _ =>
+              rw [hlbl] at hev; exact nomatch hev.2
+
+/-- **Coherence forbids reading any pre-NA-write message in an `hb`-later
+epoch.** If `g.mo w w_na` and `hb g w_na e`, then `¬ g.rf w e`. -/
+theorem coherence_no_rf_pre_na_write {g : ExecGraph} (hcons : Rc11Consistent g)
+    {w w_na e : EventId} (hmo : g.mo w w_na) (hhb : hb g w_na e) :
+    ¬ g.rf w e := by
+  intro hrf
+  have hne : e ≠ w_na := by
+    intro heq; subst heq
+    exact hcons.coherence.1 e (Exists.intro e (And.intro hhb (Or.inl rfl)))
+  have hrb : rb g e w_na := Exists.intro w (And.intro hrf (And.intro hmo hne))
+  exact hcons.coherence.1 w_na (Exists.intro e (And.intro hhb
+    (Or.inr (Rel.tc.single (Or.inr (Or.inr hrb))))))
+
+/-- **Immediate `mo`-predecessor rank alignment.** If `w_pred` is the immediate
+`mo`-predecessor of `w` (`g.mo w_pred w` with no write strictly between them in
+`g.mo`), then `moRank g w = moRank g w_pred + 1`, so
+`emb.fromTs w = emb.ts w_pred` for `emb = moEmbeddingOfRc11 hcons`. -/
+theorem moRank_succ_of_immediate_mo_pred {g : ExecGraph}
+    (hcons : Rc11Consistent g) {w_pred w : EventId}
+    (hmo : g.mo w_pred w)
+    (himm : ∀ x, ¬ (g.mo w_pred x ∧ g.mo x w)) :
+    moRank g w = moRank g w_pred + 1 ∧
+    (moEmbeddingOfRc11 hcons).fromTs w =
+      (moEmbeddingOfRc11 hcons).ts w_pred := by
+  have hiff : ∀ x, x ≠ w_pred → (g.mo x w ↔ g.mo x w_pred) :=
+    fun x hne =>
+    Iff.intro
+      (fun hxw => by
+        have hv := hcons.wf.moValid x w hxw
+        have hv0 := hcons.wf.moValid w_pred w hmo
+        cases hcons.wf.moTotalPerLoc x w_pred hv.1 hv0.1
+            (sameLoc_join hv.2.2 hv0.2.2) hne with
+        | inl h => exact h
+        | inr h => exact False.elim (himm x (And.intro h hxw)))
+      (fun hxp => hcons.wf.moTrans x w_pred w hxp hmo)
+  have hr : moRank g w = moRank g w_pred + 1 := by
+    unfold moRank
+    cases (hcons.wf.moValid w_pred w hmo).1 with
+    | intro ev hev =>
+      exact countIds_succ hiff hmo (hcons.wf.moIrrefl w_pred) g.events
+        hcons.wf.distinctIds (idInEvents_of_find g.events w_pred ev hev.1)
+  refine And.intro hr ?_
+  unfold MoEmbedding.fromTs MoEmbedding.ts
+  change rankTs (moRank g w) = rankTs (moRank g w_pred + 1)
+  rw [hr]
+
+/-- Epoch-scoped pool write completeness at location `l` starting at write
+`w_epoch`: every executed write `w` to `l` that is not strictly `mo`-before
+`w_epoch` has a message at `emb.ts w` in `pool.msgs`. Together with
+`coherence_no_rf_pre_na_write`, this covers every write readable by any
+`hb`-after-`w_epoch` event. -/
+def EpochPoolHasWrites (g : ExecGraph) (emb : MoEmbedding g)
+    (done : EventId → Prop) (l : Location) (w_epoch : EventId)
+    (pool : AtomicPoolEntry) : Prop :=
+  ∀ w, done w → WriteAt g w l → ¬ g.mo w w_epoch →
+    ∃ msgIdx msg, listGet? pool.msgs msgIdx = some msg ∧ msg.toTs = emb.ts w
+
+/-- **Post-NA-write `ensureSeededPool` re-seeding preserves simulation and
+epoch completeness.** On a cleared location `l` (`findPool = none`) whose
+`mo`-latest executed write is a non-atomic write `w_na` aligned with
+`maxHighWaterRange ex1 off sz = emb.fromTs w_na`, `prepareAtomicPool`
+(`ensureSeededPool`) seeds a fresh singleton pool strictly above
+`maxHighWaterRange` while preserving `ScSimRel`, `HbSimRel`, `HbCompleteRel`,
+`HighWaterPoolInv`, and `EpochPoolHasWrites`. -/
+theorem ensureSeededPool_reseed_sim {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {l : Location} {w_na : EventId} {alloc : Allocation} {ex1 : AllocConcExtra}
+    (hwf : WellFormedExec g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g emb lay done s)
+    (hhb : HbSimRel g emb lay done s)
+    (hhbC : HbCompleteRel g emb lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hdw : done w_na) (hnaW : NonAtomicWriteAt g w_na l)
+    (hmax : ∀ w, done w → WriteAt g w l → w = w_na ∨ g.mo w w_na)
+    (hnone : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = none)
+    (halign : maxHighWaterRange (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = emb.fromTs w_na)
+    (hex1id : ex1.allocId = (lay.addrOf l).1)
+    (hex1pools : ex1.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1hw : ex1.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater) :
+    let res := prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l)
+    let ex2 := res.1
+    let pool := res.2
+    let s_prep : ConcurrentState :=
+      { s with concExtras := setExtra s.concExtras ex2 }
+    ex2.allocId = (lay.addrOf l).1 ∧
+    findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool ∧
+    (∀ off' sz', off' ≠ (lay.addrOf l).2 →
+      findPool ex2 off' sz' =
+        findPool (getExtra s.concExtras (lay.addrOf l).1) off' sz') ∧
+    (∀ b, (b < (lay.addrOf l).2 ∨ (lay.addrOf l).2 + lay.sizeOf l ≤ b) →
+      getHighWater ex2 b =
+        getHighWater (getExtra s.concExtras (lay.addrOf l).1) b) ∧
+    (∀ b, (lay.addrOf l).2 ≤ b → b < (lay.addrOf l).2 + lay.sizeOf l →
+      getHighWater ex2 b = emb.ts w_na ∧
+      DenseTime.lt (getHighWater ex1 b) (emb.ts w_na) = true) ∧
+    (∀ b, getCellClock ex2 b = getCellClock ex1 b) ∧
+    ScSimRel g emb lay done s_prep ∧
+    HbSimRel g emb lay done s_prep ∧
+    HbCompleteRel g emb lay done s_prep ∧
+    HighWaterPoolInv s_prep ∧
+    EpochPoolHasWrites g emb done l w_na pool := by
+  have hfind1 : findPool ex1 (lay.addrOf l).2 (lay.sizeOf l) = none :=
+    Eq.trans (findPool_congr hex1pools _ _) hnone
+  have hmaxEq : maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l) =
+      emb.fromTs w_na := by
+    have hcongr : ∀ (sz off : Nat) (a b : AllocConcExtra),
+        a.moHighWater = b.moHighWater →
+        maxHighWaterRange a off sz = maxHighWaterRange b off sz := by
+      intro sz0
+      induction sz0 with
+      | zero => intro _ _ _ _; rfl
+      | succ n ih =>
+        intro off0 a b hab
+        change DenseTime.max (getHighWater a off0)
+            (maxHighWaterRange a (off0 + 1) n) =
+          DenseTime.max (getHighWater b off0)
+            (maxHighWaterRange b (off0 + 1) n)
+        have hg : getHighWater a off0 = getHighWater b off0 := by
+          unfold Trusted.Concurrency.getHighWater; rw [hab]
+        rw [hg, ih (off0 + 1) a b hab]
+    exact Eq.trans (hcongr _ _ ex1 _ hex1hw) halign
+  have hstepTo : DenseTime.stepRight (emb.fromTs w_na) = emb.ts w_na := by
+    unfold MoEmbedding.fromTs MoEmbedding.ts
+    exact Eq.symm (rankTs_succ_eq_stepRight (emb.rank w_na))
+  have hhwB1 : ExtraHighWaterBound ex1 :=
+    extraHighWaterBound_mono (hhw (lay.addrOf l).1)
+      (fun off' sz' _ hp => by rw [findPool_congr hex1pools] at hp; exact hp)
+      (fun b => by
+        unfold Trusted.Concurrency.getHighWater
+        rw [hex1hw]; exact denseTime_le_refl _)
+  have hre := ensureSeededPool_reseed_hw (alloc := alloc) hfind1
+  have hprepDef :
+      prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l) =
+        ensureSeededPool alloc ex1 (lay.addrOf l).2 (lay.sizeOf l) := rfl
+  let res := ensureSeededPool alloc ex1 (lay.addrOf l).2 (lay.sizeOf l)
+  let ex2 := res.1
+  let pool := res.2
+  let seedMsg : AtomicMsgInterval :=
+    { fromTs := maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l)
+      toTs := DenseTime.stepRight
+        (maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l))
+      bytes := (alloc.bytes.drop (lay.addrOf l).2).take (lay.sizeOf l)
+      relMoView := [], relHbClock := [], sRel := [] }
+  have hpoolEq : pool =
+      { off := (lay.addrOf l).2, size := lay.sizeOf l, msgs := [seedMsg] } :=
+    hre.1
+  have hex2id : ex2.allocId = (lay.addrOf l).1 := Eq.trans hre.2.1 hex1id
+  have hfind2 : findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+    rw [hpoolEq]; exact hre.2.2.1
+  have hother2 : ∀ off' sz', off' ≠ (lay.addrOf l).2 →
+      findPool ex2 off' sz' =
+        findPool (getExtra s.concExtras (lay.addrOf l).1) off' sz' :=
+    fun off' sz' hne =>
+      Eq.trans (hre.2.2.2.2.2.2.2.2.1 off' sz' (Or.inl hne))
+        (findPool_congr hex1pools off' sz')
+  have hhwOut : ∀ b, (b < (lay.addrOf l).2 ∨
+      (lay.addrOf l).2 + lay.sizeOf l ≤ b) →
+      getHighWater ex2 b =
+        getHighWater (getExtra s.concExtras (lay.addrOf l).1) b := fun b hout =>
+    by
+      rw [hre.2.2.2.2.2.2.1 b hout]
+      unfold Trusted.Concurrency.getHighWater; rw [hex1hw]
+  have hfrom : seedMsg.fromTs = emb.fromTs w_na := hmaxEq
+  have hto : seedMsg.toTs = emb.ts w_na := by
+    change DenseTime.stepRight _ = emb.ts w_na
+    rw [hmaxEq]; exact hstepTo
+  have hscSeed : ScMsgSim g emb lay done l seedMsg :=
+    Exists.intro w_na (And.intro hdw (And.intro hnaW.2
+      (And.intro hfrom (And.intro hto (And.intro True.intro True.intro)))))
+  have hhbSeed : HbMsgSim g emb done l seedMsg :=
+    Exists.intro w_na (And.intro hdw (And.intro hnaW.2
+      (And.intro hto hbClockSat_nil)))
+  have hhbCSeed : HbMsgComplete g emb done l seedMsg :=
+    Exists.intro w_na (And.intro hdw (And.intro hnaW.2
+      (And.intro hto (And.intro hbClockLeOne_nil
+        (fun _ hm => False.elim (not_hbMsgJust_of_nonAtomic hwf hnaW.1 hm))))))
+  have hhas : EpochPoolHasWrites g emb done l w_na pool := by
+    intro w hdw' hwl hnotMo
+    cases hmax w hdw' hwl with
+    | inr hmo => exact False.elim (hnotMo hmo)
+    | inl heq =>
+      subst heq
+      rw [hpoolEq]
+      exact Exists.intro 0 (Exists.intro seedMsg (And.intro rfl hto))
+  have _ := hdisj
+  dsimp only
+  rw [hprepDef]
+  refine And.intro hex2id (And.intro hfind2 (And.intro hother2
+    (And.intro hhwOut (And.intro ?_ (And.intro hre.2.2.2.2.2.2.2.1
+      (And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_ hhas)))))))))
+  · intro b hb1 hb2
+    have hi := hre.2.2.2.2.2.1 b hb1 hb2
+    rw [hmaxEq, hstepTo] at hi
+    exact hi
+  · refine ScSimRel.mk hsim.sGlobal hsim.threads (fun l' pool' hp' => ?_)
+    cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+    | isFalse hne =>
+      have hb : Nat.beq ex2.allocId (lay.addrOf l').1 = false :=
+        nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hex2id))
+      rw [getExtra_setExtra_other _ _ _ hb] at hp'
+      exact hsim.pools l' pool' hp'
+    | isTrue he =>
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [he, ← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      cases Nat.decEq (lay.addrOf l').2 (lay.addrOf l).2 with
+      | isTrue ho =>
+        have hll : l' = l := lay.addrInj l' l (prod_ext _ _ he ho)
+        subst hll
+        have heq : some pool = some pool' := Eq.trans (Eq.symm hfind2) hp'
+        injection heq with heq; subst heq
+        rw [hpoolEq]; exact And.intro hscSeed True.intro
+      | isFalse ho =>
+        rw [hother2 _ _ ho, ← he] at hp'
+        exact hsim.pools l' pool' hp'
+  · refine HbSimRel.mk hhb.threads (fun l' pool' hp' => ?_)
+    cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+    | isFalse hne =>
+      have hb : Nat.beq ex2.allocId (lay.addrOf l').1 = false :=
+        nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hex2id))
+      rw [getExtra_setExtra_other _ _ _ hb] at hp'
+      exact hhb.pools l' pool' hp'
+    | isTrue he =>
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [he, ← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      cases Nat.decEq (lay.addrOf l').2 (lay.addrOf l).2 with
+      | isTrue ho =>
+        have hll : l' = l := lay.addrInj l' l (prod_ext _ _ he ho)
+        subst hll
+        have heq : some pool = some pool' := Eq.trans (Eq.symm hfind2) hp'
+        injection heq with heq; subst heq
+        rw [hpoolEq]; exact And.intro hhbSeed True.intro
+      | isFalse ho =>
+        rw [hother2 _ _ ho, ← he] at hp'
+        exact hhb.pools l' pool' hp'
+  · refine HbCompleteRel.mk hhbC.threads (fun l' pool' hp' => ?_)
+    cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+    | isFalse hne =>
+      have hb : Nat.beq ex2.allocId (lay.addrOf l').1 = false :=
+        nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hex2id))
+      rw [getExtra_setExtra_other _ _ _ hb] at hp'
+      exact hhbC.pools l' pool' hp'
+    | isTrue he =>
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [he, ← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      cases Nat.decEq (lay.addrOf l').2 (lay.addrOf l).2 with
+      | isTrue ho =>
+        have hll : l' = l := lay.addrInj l' l (prod_ext _ _ he ho)
+        subst hll
+        have heq : some pool = some pool' := Eq.trans (Eq.symm hfind2) hp'
+        injection heq with heq; subst heq
+        rw [hpoolEq]; exact And.intro hhbCSeed True.intro
+      | isFalse ho =>
+        rw [hother2 _ _ ho, ← he] at hp'
+        exact hhbC.pools l' pool' hp'
+  · exact highWaterPoolInv_setExtra hhw (hre.2.2.2.2.2.2.2.2.2.2 hhwB1)
+
+private theorem not_swAtomic_of_rf_nonAtomic {g : ExecGraph} {e w_na : EventId}
+    {ev : Event} {l : Location} {v : DeclVal} {ord : DeclOrdering}
+    (hwf : WellFormedExec g) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .read l v ord) (hrf : g.rf w_na e)
+    (hna : isNonAtomic g w_na) : ∀ m, ¬ swAtomic g m e := by
+  intro m hsw
+  cases hsw with
+  | intro w0 h1 =>
+    cases h1 with
+    | intro w h1 =>
+      cases h1 with
+      | intro r h1 =>
+        cases h1.2.2.2.2 with
+        | inr hf => exact not_isFence_of_find_read hfind hlbl hf.2.2
+        | inl hr =>
+          have heqR : r = e := hr.2
+          subst heqR
+          have heqW : w = w_na := hwf.rfUnique w w_na r h1.2.2.1 hrf
+          subst heqW
+          cases h1.2.1.2 with
+          | inl heq0 =>
+            subst heq0
+            exact not_isAtomic_of_isNonAtomic hna h1.2.1.1.2
+          | inr htc =>
+            cases tc_last htc with
+            | intro _ hlast =>
+              cases hlast.2.2 with
+              | intro evR hevR =>
+                have hv := validOrdering_of_wf hwf hevR.1
+                cases hlblR : evR.label with
+                | rmw l' rv' wv' ord' =>
+                  rw [hlblR] at hv
+                  have hsh := sc_rmw_ord_shape l' rv' wv' ord' hv
+                  exact not_isAtomic_of_isNonAtomic hna
+                    (Exists.intro evR (Exists.intro ord'
+                      (And.intro hevR.1
+                        (And.intro (congrArg EventLabel.ordering? hlblR)
+                          hsh.1))))
+                | init _ _ | read _ _ _ | write _ _ _ | fence _
+                | futexWait _ _ _ | futexWake _ _ =>
+                  rw [hlblR] at hevR; exact nomatch hevR.2
+
+/-- **Full post-NA-write re-seeded atomic load step (`applyAtomicLoadOrc11`).**
+When a same-location non-atomic write `w_na` cleared the atomic pool on `l`
+and an `hb`-later atomic load `e` enters the new epoch (`findPool = none`,
+`maxHighWaterRange = emb.fromTs w_na`), `applyAtomicLoadOrc11` re-seeds the
+pool strictly above `maxHighWaterRange`, reads `w_na` (the unique write
+allowed by RC11 `Coherence`), and preserves `ScSimRel`, `HbSimRel`,
+`HbCompleteRel`, `DrfMemInv`, `HighWaterPoolInv`, and `EpochPoolHasWrites`. -/
+theorem reseeded_atomic_load_step_simulated {g : ExecGraph} {lay : ConcLayout}
+    {done : EventId → Prop} {s : ConcurrentState} {e w_na : EventId}
+    {t : DeclTid} {th : ConcThreadState} {ev : Event} {l : Location}
+    {v : DeclVal} {ord : DeclOrdering}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .read l v ord)
+    (hatO : ord.isAtomic = true)
+    (hdw : done w_na) (hnaW : NonAtomicWriteAt g w_na l)
+    (hmax : ∀ w, done w → WriteAt g w l → w = w_na ∨ g.mo w w_na)
+    (hnone : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = none)
+    (halign : maxHighWaterRange (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) =
+        (moEmbeddingOfRc11 hcons).fromTs w_na) :
+    let emb := moEmbeddingOfRc11 hcons
+    ∃ s' pool',
+      DrfMixedEvStep g emb lay e s s' ∧
+      findPool (getExtra s'.concExtras (lay.addrOf l).1) (lay.addrOf l).2
+        (lay.sizeOf l) = some pool' ∧
+      ScSimRel g emb lay (Extend done e) s' ∧
+      HbSimRel g emb lay (Extend done e) s' ∧
+      HbCompleteRel g emb lay (Extend done e) s' ∧
+      DrfMemInv g emb lay (Extend done e) s' ∧
+      HighWaterPoolInv s' ∧
+      EpochPoolHasWrites g emb (Extend done e) l w_na pool' := by
+  let emb := moEmbeddingOfRc11 hcons
+  have htc := hhbC.threads t th hth
+  have hfront := front_of_poClosed hcons.wf hpo hen.fresh hthr
+  have hv := validOrdering_of_wf hcons.wf hfind
+  rw [hlbl] at hv
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hrd : isRead g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hatO)))
+  have hrdAt : ReadAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isRead hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatR : AtomicReadAt g e l := And.intro hatm hrdAt
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hhbNaE : hb g w_na e :=
+    hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw
+      (not_isInit_of_isNonAtomic hnaW.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_writeAt hnaW.2) (isMemAccess_of_readAt hrdAt)
+      (match hnaW.2 with
+       | Exists.intro evW hW =>
+         sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl))
+      (Or.inl (isWrite_of_writeAt hnaW.2)) (Or.inl hnaW.1)
+  cases hcons.wf.rfTotal e hrd with
+  | intro w hrf =>
+    have hwl : WriteAt g w l :=
+      writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+    have hdw' : done w :=
+      match hen.rfDone w hrf with
+      | Or.inl h => h
+      | Or.inr hi => hdm.initDone w hi
+    have hweq : w = w_na := by
+      cases hmax w hdw' hwl with
+      | inl h => exact h
+      | inr hmo =>
+        exact False.elim (coherence_no_rf_pre_na_write hcons hmo hhbNaE hrf)
+    subst hweq
+    have hnaWOk : ∀ w0 t', done w0 → ThreadOf g w0 t' →
+        NonAtomicWriteAt g w0 l → 1 ≤ hbGet th.hbClocks.hbCur t' := by
+      intro w0 t' hdw0 htw0 hnw0
+      have hhb0 := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw0
+        (not_isInit_of_isNonAtomic hnw0.1) (not_isInit_of_isAtomic hatm)
+        (isMemAccess_of_writeAt hnw0.2) (isMemAccess_of_readAt hrdAt)
+        (match hnw0.2 with
+         | Exists.intro evW hW =>
+           sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl))
+        (Or.inl (isWrite_of_writeAt hnw0.2)) (Or.inl hnw0.1)
+      have hpre : PreStepHb g w0 e := by
+        cases hb_decomp_last hadm.futexFree hthr hhb0 with
+        | inl hp => exact hp
+        | inr hsw =>
+          cases hsw with
+          | intro m hm =>
+            exact False.elim
+              (not_swAtomic_of_rf_nonAtomic hcons.wf hfind hlbl hrf hnaW.1 m
+                hm.2)
+      exact htc.curComp t'
+        (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr htw0 hpre)
+    cases hdm.live l hl with
+    | intro alloc halloc =>
+      cases applyAtomicReadRange_drf (hdm.cells l hl) (htc.curLe t) hnaWOk hthr
+          hatR with
+      | intro ex1 hex1 =>
+        have hex1id : ex1.allocId = (lay.addrOf l).1 :=
+          Eq.trans hex1.2.1 (getExtra_allocId _ _)
+        have hprepAll := ensureSeededPool_reseed_sim (alloc := alloc) hcons.wf
+          hdisj hsim hhb hhbC hhw hdw hnaW hmax hnone halign hex1id
+          hex1.2.2.1 hex1.2.2.2.1
+        cases hpr : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+            (lay.sizeOf l) with
+        | mk ex2 pool =>
+          rw [hpr] at hprepAll
+          have hex2id := hprepAll.1
+          have hfind2 := hprepAll.2.1
+          have hother2 := hprepAll.2.2.1
+          have hhwOut := hprepAll.2.2.2.1
+          have hcells2 := hprepAll.2.2.2.2.2.1
+          have hsimPrep := hprepAll.2.2.2.2.2.2.1
+          have hhbPrep := hprepAll.2.2.2.2.2.2.2.1
+          have hhbCPrep := hprepAll.2.2.2.2.2.2.2.2.1
+          have hhwPrep := hprepAll.2.2.2.2.2.2.2.2.2.1
+          have hhas := hprepAll.2.2.2.2.2.2.2.2.2.2
+          cases hhas w hdw hwl (hcons.wf.moIrrefl w) with
+          | intro msgIdx hmi =>
+            cases hmi with
+            | intro msg hmsg =>
+              cases drf_load_ord_shape hfind hlbl hv hatO with
+              | intro ao hsh =>
+                have hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+                    (ao = .acquire ∧ isAcquire g e ∧ ¬ isSeqCst g e) ∨
+                    (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+                  cases hsh with
+                  | inl h => exact Or.inl (And.intro h.1 h.2.2)
+                  | inr h => exact Or.inr h
+                have hord' : ao = .relaxed ∨
+                    (ao = .acquire ∧ isAcquire g e) ∨
+                    (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+                  cases hord with
+                  | inl h => exact Or.inl h.1
+                  | inr h =>
+                    cases h with
+                    | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+                    | inr h => exact Or.inr (Or.inr h)
+                have hordC : (ao = .relaxed ∧ ¬ isAcquire g e) ∨
+                    (ao = .acquire ∧ isAcquire g e) ∨
+                    (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+                  cases hsh with
+                  | inl h => exact Or.inl (And.intro h.1 h.2.1)
+                  | inr h =>
+                    cases h with
+                    | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+                    | inr h => exact Or.inr (Or.inr h)
+                have hadmStep := sc_load_admitted_by_conc hcons hadm.futexFree
+                  hpo hrc hsc hsim hth hfront hen.fresh hrf hwl hord' halloc
+                  hex1.1 hpr hmsg.1 hmsg.2
+                have hfindPrep : findPool
+                    (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+                    (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+                  have e1 : getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1 = ex2 := by
+                    rw [← hex2id]; exact getExtra_setExtra_same _ _
+                  rw [e1]; exact hfind2
+                have hmv := scMsgSim_views_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hsimPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hmc := hbMsgSim_clock_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hmcC := hbMsgComplete_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbCPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hex2poolsPrep : ex2.atomicPools =
+                    (getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1).atomicPools := by
+                  have e1 : getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1 = ex2 := by
+                    rw [← hex2id]; exact getExtra_setExtra_same _ _
+                  rw [e1]
+                let ex' := bumpHighWaterRange ex2 (lay.addrOf l).2
+                  (lay.sizeOf l) msg.toTs
+                have hbf := bumpHighWaterRange_fields (lay.sizeOf l) ex2
+                  (lay.addrOf l).2 msg.toTs
+                have hsetEq : setExtra (setExtra s.concExtras ex2) ex' =
+                    setExtra s.concExtras ex' :=
+                  setExtra_setExtra_same _ _ _ (Eq.symm hbf.2)
+                have hsim' := sc_load_step_preserves_sim hadm hsimPrep hth hthr
+                  hrf (Or.inl hdw) hwl (And.intro hrd hatm) hord' hmsg.2 hmv.1
+                  hmv.2 hex2id hex2poolsPrep
+                rw [hsetEq] at hsim'
+                have hhb' := hbSimRel_load_step hhbPrep hth hthr hrf
+                  (And.intro hrd hatm) hord' hmc hex2id hex2poolsPrep
+                rw [hsetEq] at hhb'
+                have hhbC' := hbCompleteRel_load_step hcons.wf hadm.futexFree
+                  hen.poDone hhbCPrep hth hthr hrf
+                  (not_isFence_of_find_read hfind hlbl) hordC hmcC.1 hmcC.2
+                  hex2id hex2poolsPrep
+                rw [hsetEq] at hhbC'
+                have hex'id : ex'.allocId = (lay.addrOf l).1 :=
+                  Eq.trans hbf.2 hex2id
+                have hhwEx2 : ExtraHighWaterBound ex2 := by
+                  have h0 := hhwPrep (lay.addrOf l).1
+                  change ExtraHighWaterBound
+                    (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+                    at h0
+                  have e1 : getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1 = ex2 := by
+                    rw [← hex2id]; exact getExtra_setExtra_same _ _
+                  rw [e1] at h0
+                  exact h0
+                have hhw' : HighWaterPoolInv
+                    { s with
+                      concExtras := setExtra s.concExtras ex'
+                      threads := listSet s.threads t
+                        (applyLoadViewUpdate ao (lay.addrOf l) msg
+                          s.sGlobalSc th).1
+                      sGlobalSc :=
+                        (applyLoadViewUpdate ao (lay.addrOf l) msg
+                          s.sGlobalSc th).2 } :=
+                  highWaterPoolInv_setExtra hhw
+                    (extraHighWaterBound_bumpHighWaterRange hhwEx2
+                      (lay.addrOf l).2 (lay.sizeOf l) msg.toTs)
+                have hcells' : DrfCellInv g lay (Extend done e)
+                    { s with
+                      concExtras := setExtra s.concExtras ex'
+                      threads := listSet s.threads t
+                        (applyLoadViewUpdate ao (lay.addrOf l) msg
+                          s.sGlobalSc th).1
+                      sGlobalSc :=
+                        (applyLoadViewUpdate ao (lay.addrOf l) msg
+                          s.sGlobalSc th).2 } :=
+                  drfCellInv_setExtra hdisj hdm.cells hex'id
+                    (fun b hb1 hb2 => by
+                      rw [bumpHighWaterRange_cells, hcells2]
+                      exact hex1.2.2.2.2.1 b hb1 hb2)
+                    (fun b hout => by
+                      rw [bumpHighWaterRange_cells, hcells2]
+                      exact hex1.2.2.2.2.2 b hout)
+                have hpools' : DrfPoolInv g emb lay (Extend done e)
+                    { s with
+                      concExtras := setExtra s.concExtras ex'
+                      threads := listSet s.threads t
+                        (applyLoadViewUpdate ao (lay.addrOf l) msg
+                          s.sGlobalSc th).1
+                      sGlobalSc :=
+                        (applyLoadViewUpdate ao (lay.addrOf l) msg
+                          s.sGlobalSc th).2 } := by
+                  intro l' hl'
+                  cases Nat.decEq l' l with
+                  | isTrue hll =>
+                    subst hll
+                    exact Or.inl (Exists.intro w (And.intro (Or.inl hdw) hnaW))
+                  | isFalse hneL =>
+                    exact drfPoolInv_other_loc hdisj hdm.pools hl' hneL hex'id
+                      (fun off' sz' hne _ =>
+                        Eq.trans (findPool_congr hbf.1 off' sz')
+                          (hother2 off' sz' hne))
+                      (fun b hout =>
+                        Eq.trans
+                          (getHighWater_bumpHighWaterRange_other (lay.sizeOf l)
+                            (lay.addrOf l).2 ex2 msg.toTs b hout)
+                          (hhwOut b hout))
+                      (fun hw => not_writeAt_of_find_read hfind hlbl hw)
+                have hfindPost : findPool
+                    (getExtra (setExtra s.concExtras ex') (lay.addrOf l).1)
+                    (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+                  have e1 : getExtra (setExtra s.concExtras ex')
+                      (lay.addrOf l).1 = ex' := by
+                    rw [← hex'id]; exact getExtra_setExtra_same _ _
+                  rw [e1, findPool_congr hbf.1]; exact hfind2
+                have hepoch' : EpochPoolHasWrites g emb (Extend done e) l w
+                    pool := by
+                  intro w' hdw0 hwl0 hnm
+                  cases hdw0 with
+                  | inl hd => exact hhas w' hd hwl0 hnm
+                  | inr heq =>
+                    subst heq
+                    exact False.elim (not_writeAt_of_find_read hfind hlbl hwl0)
+                exact Exists.intro _ (Exists.intro pool (And.intro
+                  (DrfMixedEvStep.atomicLoad hth hthr hfind hlbl hrf hwl
+                    (And.intro hrd hatm) hord hadmStep)
+                  (And.intro hfindPost (And.intro hsim' (And.intro hhb'
+                    (And.intro hhbC'
+                      (And.intro
+                        (DrfMemInv.mk (fun i hi => Or.inl (hdm.initDone i hi))
+                          (fun e' t' ht' =>
+                            match hdm.slots e' t' ht' with
+                            | Exists.intro _ h0 =>
+                              listGet?_listSet_some _ _ _ _ _ h0)
+                          hdm.live hcells' hpools')
+                        (And.intro hhw' hepoch'))))))))
+
+/-- **Full post-NA-write re-seeded atomic store step
+(`applyAtomicStoreOrc11`).** When a same-location non-atomic write `w_na`
+cleared the atomic pool on `l` and an `hb`-later atomic store `e` enters the
+new epoch (`findPool = none`, `maxHighWaterRange = emb.fromTs w_na`),
+`applyAtomicStoreOrc11` re-seeds the pool strictly above `maxHighWaterRange`,
+appends `e`'s message, and preserves `ScSimRel`, `HbSimRel`, `HbCompleteRel`,
+`DrfMemInv`, `HighWaterPoolInv`, and `EpochPoolHasWrites`. -/
+theorem reseeded_atomic_store_step_simulated {g : ExecGraph} {lay : ConcLayout}
+    {done : EventId → Prop} {s : ConcurrentState} {e w_na : EventId}
+    {t : DeclTid} {th : ConcThreadState} {ev : Event} {l : Location}
+    {v : DeclVal} {ord : DeclOrdering}
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .write l v ord)
+    (hatO : ord.isAtomic = true)
+    (hdw : done w_na) (hnaW : NonAtomicWriteAt g w_na l)
+    (hmax : ∀ w, done w → WriteAt g w l → w = w_na ∨ g.mo w w_na)
+    (hnone : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = none)
+    (halign : maxHighWaterRange (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) =
+        (moEmbeddingOfRc11 hcons).fromTs w_na) :
+    let emb := moEmbeddingOfRc11 hcons
+    ∃ s' pool',
+      DrfMixedEvStep g emb lay e s s' ∧
+      findPool (getExtra s'.concExtras (lay.addrOf l).1) (lay.addrOf l).2
+        (lay.sizeOf l) = some pool' ∧
+      ScSimRel g emb lay (Extend done e) s' ∧
+      HbSimRel g emb lay (Extend done e) s' ∧
+      HbCompleteRel g emb lay (Extend done e) s' ∧
+      DrfMemInv g emb lay (Extend done e) s' ∧
+      HighWaterPoolInv s' ∧
+      EpochPoolHasWrites g emb (Extend done e) l w_na pool' := by
+  let emb := moEmbeddingOfRc11 hcons
+  have htc := hhbC.threads t th hth
+  have hfront := front_of_poClosed hcons.wf hpo hen.fresh hthr
+  have hv := validOrdering_of_wf hcons.wf hfind
+  rw [hlbl] at hv
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hwr : isWrite g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hatO)))
+  have hwl : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatW : AtomicWriteAt g e l := And.intro hatm hwl
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hnaWOk : ∀ w0 t', done w0 → ThreadOf g w0 t' →
+      NonAtomicWriteAt g w0 l → 1 ≤ hbGet th.hbClocks.hbCur t' := by
+    intro w0 t' hdw0 htw0 hnw0
+    have hhb0 := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw0
+      (not_isInit_of_isNonAtomic hnw0.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_writeAt hnw0.2) (isMemAccess_of_writeAt hwl)
+      (match hnw0.2 with
+       | Exists.intro evW hW =>
+         sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl))
+      (Or.inr hwr) (Or.inl hnw0.1)
+    exact htc.curComp t' (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr htw0
+      (preStepHb_of_hb_of_not_swAcq hadm.futexFree hthr hhb0
+        (fun _ => not_swAcquireSide_of_write_label hfind hlbl)))
+  have hnaROk : ∀ r0 t', done r0 → ThreadOf g r0 t' →
+      NonAtomicReadAt g r0 l → 1 ≤ hbGet th.hbClocks.hbCur t' := by
+    intro r0 t' hdr0 htr0 hnr0
+    have hhb0 := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdr0
+      (not_isInit_of_isNonAtomic hnr0.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_readAt hnr0.2) (isMemAccess_of_writeAt hwl)
+      (match hnr0.2 with
+       | Exists.intro evR hR =>
+         sameLoc_of_loc_eq hR.1 hfind hR.2.2 (congrArg EventLabel.loc? hlbl))
+      (Or.inr hwr) (Or.inl hnr0.1)
+    exact htc.curComp t' (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr htr0
+      (preStepHb_of_hb_of_not_swAcq hadm.futexFree hthr hhb0
+        (fun _ => not_swAcquireSide_of_write_label hfind hlbl)))
+  cases hdm.live l hl with
+  | intro alloc halloc =>
+    cases applyAtomicWriteRange_drf (isRmw := false) (hdm.cells l hl)
+        (htc.curLe t) hnaWOk hnaROk hthr hatW (fun h => nomatch h) with
+    | intro ex1 hex1 =>
+      have hex1id : ex1.allocId = (lay.addrOf l).1 :=
+        Eq.trans hex1.2.1 (getExtra_allocId _ _)
+      have hprepAll := ensureSeededPool_reseed_sim (alloc := alloc) hcons.wf
+        hdisj hsim hhb hhbC hhw hdw hnaW hmax hnone halign hex1id
+        hex1.2.2.1 hex1.2.2.2.1
+      cases hpr : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+          (lay.sizeOf l) with
+      | mk ex2 pool =>
+        rw [hpr] at hprepAll
+        have hex2id := hprepAll.1
+        have hfind2 := hprepAll.2.1
+        have hother2 := hprepAll.2.2.1
+        have hhwOut := hprepAll.2.2.2.1
+        have hcells2 := hprepAll.2.2.2.2.2.1
+        have hsimPrep := hprepAll.2.2.2.2.2.2.1
+        have hhbPrep := hprepAll.2.2.2.2.2.2.2.1
+        have hhbCPrep := hprepAll.2.2.2.2.2.2.2.2.1
+        have hhwPrep := hprepAll.2.2.2.2.2.2.2.2.2.1
+        have hhas := hprepAll.2.2.2.2.2.2.2.2.2.2
+        have hfindPrep : findPool
+            (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+            (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+          have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+              ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+          rw [e1]; exact hfind2
+        have hex2poolsPrep : ex2.atomicPools =
+            (getExtra (setExtra s.concExtras ex2)
+              (lay.addrOf l).1).atomicPools := by
+          have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+              ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+          rw [e1]
+        have hpoolAll := hsimPrep.pools l pool hfindPrep
+        cases drf_store_ord_shape hfind hlbl hv hatO with
+        | intro ao hsh =>
+          have hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+              (ao = .release ∧ isRelease g e ∧ ¬ isSeqCst g e) ∨
+              (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+            cases hsh with
+            | inl h => exact Or.inl (And.intro h.1 h.2.2)
+            | inr h => exact Or.inr h
+          have hord' : ao = .relaxed ∨ (ao = .release ∧ isRelease g e) ∨
+              (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+            cases hord with
+            | inl h => exact Or.inl h.1
+            | inr h =>
+              cases h with
+              | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+              | inr h => exact Or.inr (Or.inr h)
+          have hordC : (ao = .relaxed ∧ ¬ isRelease g e) ∨
+              (ao = .release ∧ isRelease g e) ∨
+              (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+            cases hsh with
+            | inl h => exact Or.inl (And.intro h.1 h.2.1)
+            | inr h =>
+              cases h with
+              | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+              | inr h => exact Or.inr (Or.inr h)
+          let nb := zeroBytes (lay.sizeOf l)
+          have hlen : Nat.beq nb.length (lay.sizeOf l) = true := by
+            rw [zeroBytes_length]; exact nat_beq_refl _
+          have hadmStep := sc_store_admitted_by_conc hcons hadm.futexFree hpo
+            hrc hsc hsim hth hfront hen.fresh hthr hwl hord' hlen halloc hex1.1
+            hpr hpoolAll
+          let res := commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.fromTs e) (emb.ts e) nb s.mem ex2 pool
+            s.sGlobalSc th
+          have hkey := find?_some_prop
+            (fun p : AtomicPoolEntry =>
+              Nat.beq p.off (lay.addrOf l).2 && Nat.beq p.size (lay.sizeOf l))
+            _ pool hfind2
+          have hoff : pool.off = (lay.addrOf l).2 :=
+            nat_eq_of_beq (band_left hkey)
+          have hsz : pool.size = lay.sizeOf l :=
+            nat_eq_of_beq (band_right hkey)
+          let isRel := Trusted.MirAst.AtomicOrdering.beq ao .release ||
+            Trusted.MirAst.AtomicOrdering.beq ao .seqCst
+          let pubMo :=
+            if isRel then moViewSet th.moCur (lay.addrOf l) (emb.ts e)
+            else th.moRel
+          let pubHb :=
+            if isRel then th.hbClocks.hbCur else th.hbClocks.hbFenceRel
+          let pubSRel :=
+            if isRel then
+              (if Trusted.MirAst.AtomicOrdering.beq ao .seqCst then
+                 moViewSet (moViewJoin th.sHbCur
+                   (moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)))
+                   (lay.addrOf l) (emb.ts e)
+               else th.sHbCur)
+            else th.sHbRel
+          let newMsg : AtomicMsgInterval :=
+            { fromTs := emb.fromTs e, toTs := emb.ts e, bytes := nb
+              relMoView := pubMo, relHbClock := pubHb, sRel := pubSRel }
+          have hres21 : res.2.1 =
+              bumpHighWaterRange (setPool ex2 (appendPool pool newMsg))
+                (lay.addrOf l).2 (lay.sizeOf l) (emb.ts e) := by
+            cases ao <;> rfl
+          have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+            (setPool ex2 (appendPool pool newMsg)) (lay.addrOf l).2 (emb.ts e)
+          have hresId : res.2.1.allocId = (lay.addrOf l).1 := by
+            rw [hres21]; exact Eq.trans hbf.2 hex2id
+          have hsetEq : setExtra (setExtra s.concExtras ex2) res.2.1 =
+              setExtra s.concExtras res.2.1 :=
+            setExtra_setExtra_same _ _ _ (Eq.trans hex2id (Eq.symm hresId))
+          have hsim' := sc_store_step_preserves_sim (newBytes := nb) hsimPrep
+            hth hfront hthr hwl (And.intro hwr hatm) hord' hex2id hex2poolsPrep
+            hfindPrep
+          dsimp only at hsim'
+          rw [hsetEq] at hsim'
+          have hhb' := hbSimRel_store_step (newBytes := nb) hhbPrep hth hfront
+            hthr hwl (And.intro hwr hatm) hord' hex2id hex2poolsPrep hfindPrep
+          dsimp only at hhb'
+          rw [hsetEq] at hhb'
+          have hhbC' := hbCompleteRel_store_step (newBytes := nb) hcons.wf
+            hadm.futexFree hen.poDone hhbCPrep hth hthr hfind hlbl hwl hordC
+            hex2id hex2poolsPrep hfindPrep
+          dsimp only at hhbC'
+          rw [hsetEq] at hhbC'
+          have hlive' : LiveLayout g lay res.1 := by
+            have hm1 : res.1 =
+                (if DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) then
+                   updateAllocBytes s.mem (lay.addrOf l).1 (lay.addrOf l).2 nb
+                 else s.mem) := by cases ao <;> rfl
+            rw [hm1]
+            cases DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) with
+            | false => exact hdm.live
+            | true =>
+              exact liveLayout_updateAllocBytes hdm.live halloc
+                (zeroBytes_length _)
+          have hcells' : DrfCellInv g lay (Extend done e)
+              { s with mem := res.1
+                       concExtras := setExtra s.concExtras res.2.1
+                       threads := listSet s.threads t res.2.2.1
+                       sGlobalSc := res.2.2.2 } :=
+            drfCellInv_setExtra hdisj hdm.cells hresId
+              (fun b hb1 hb2 => by
+                rw [hres21, bumpHighWaterRange_cells]
+                change CellDrfInv g (Extend done e) l (lay.addrOf l).2
+                  (lay.sizeOf l) (getCellClock ex2 b)
+                rw [hcells2]
+                exact hex1.2.2.2.2.1 b hb1 hb2)
+              (fun b hout => by
+                rw [hres21, bumpHighWaterRange_cells]
+                change getCellClock ex2 b = _
+                rw [hcells2]
+                exact hex1.2.2.2.2.2 b hout)
+          have hpools' : DrfPoolInv g emb lay (Extend done e)
+              { s with mem := res.1
+                       concExtras := setExtra s.concExtras res.2.1
+                       threads := listSet s.threads t res.2.2.1
+                       sGlobalSc := res.2.2.2 } := by
+            intro l' hl'
+            cases Nat.decEq l' l with
+            | isTrue hll =>
+              subst hll
+              exact Or.inl (Exists.intro w_na (And.intro (Or.inl hdw) hnaW))
+            | isFalse hneL =>
+              exact drfPoolInv_other_loc hdisj hdm.pools hl' hneL hresId
+                (fun off' sz' hne _ => by
+                  rw [hres21, findPool_congr hbf.1]
+                  have hbf0 : (Nat.beq (appendPool pool newMsg).off off' &&
+                      Nat.beq (appendPool pool newMsg).size sz') = false :=
+                    band_false_left (nat_beq_false_of_ne (fun eq =>
+                      hne (Eq.trans (Eq.symm eq) hoff)))
+                  rw [findPool_setPool_other ex2 _ off' sz' hbf0]
+                  exact hother2 off' sz' hne)
+                (fun b hout => by
+                  rw [hres21,
+                    getHighWater_bumpHighWaterRange_other (lay.sizeOf l)
+                      (lay.addrOf l).2 (setPool ex2 (appendPool pool newMsg))
+                      (emb.ts e) b hout]
+                  exact hhwOut b hout)
+                (fun hw => hneL (writeAt_loc_unique hw hwl))
+          have hhwEx2 : ExtraHighWaterBound ex2 := by
+            have h0 := hhwPrep (lay.addrOf l).1
+            change ExtraHighWaterBound
+              (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1) at h0
+            have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+                ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+            rw [e1] at h0; exact h0
+          have hhwRes : ExtraHighWaterBound res.2.1 := by
+            have h0 := extraHighWaterBound_appendAtomicMsg
+              (aid := (lay.addrOf l).1) (newMsg := newMsg) (mem := s.mem)
+              hhwEx2 hfind2
+            have heq : (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2
+                (lay.sizeOf l) newMsg s.mem ex2 pool).2 = res.2.1 := by
+              rw [hres21]; rfl
+            rw [heq] at h0; exact h0
+          have hfindPost : findPool
+              (getExtra (setExtra s.concExtras res.2.1) (lay.addrOf l).1)
+              (lay.addrOf l).2 (lay.sizeOf l) =
+              some (appendPool pool newMsg) := by
+            have e1 : getExtra (setExtra s.concExtras res.2.1)
+                (lay.addrOf l).1 = res.2.1 := by
+              rw [← hresId]; exact getExtra_setExtra_same _ _
+            rw [e1, hres21, findPool_congr hbf.1]
+            have hs0 := findPool_setPool_same ex2 (appendPool pool newMsg)
+            have ho0 : (appendPool pool newMsg).off = (lay.addrOf l).2 := hoff
+            have hs1 : (appendPool pool newMsg).size = lay.sizeOf l := hsz
+            rw [ho0, hs1] at hs0; exact hs0
+          have hepoch' : EpochPoolHasWrites g emb (Extend done e) l w_na
+              (appendPool pool newMsg) := by
+            intro w' hdw0 hwl0 hnm
+            cases hdw0 with
+            | inl hd =>
+              cases hhas w' hd hwl0 hnm with
+              | intro idx hmi =>
+                cases hmi with
+                | intro m hm =>
+                  exact Exists.intro idx (Exists.intro m
+                    (And.intro (listGet?_append_left pool.msgs [newMsg] idx m
+                      hm.1) hm.2))
+            | inr heq =>
+              subst heq
+              exact Exists.intro pool.msgs.length (Exists.intro newMsg
+                (And.intro (listGet?_append_last pool.msgs newMsg) rfl))
+          exact Exists.intro _ (Exists.intro (appendPool pool newMsg)
+            (And.intro
+              (DrfMixedEvStep.atomicStore hth hthr hfind hlbl hwl
+                (And.intro hwr hatm) hord hadmStep)
+              (And.intro hfindPost (And.intro hsim' (And.intro hhb'
+                (And.intro hhbC'
+                  (And.intro
+                    (DrfMemInv.mk (fun i hi => Or.inl (hdm.initDone i hi))
+                      (fun e' t' ht' =>
+                        match hdm.slots e' t' ht' with
+                        | Exists.intro _ h0 =>
+                          listGet?_listSet_some _ _ _ _ _ h0)
+                      hlive' hcells' hpools')
+                    (And.intro (highWaterPoolInv_setExtra hhw hhwRes)
+                      hepoch'))))))))
+
+/-! ### 38b. Mixed-Size Reframing Soundness (`reframed = true`) -/
+
+/-- Location `l` covers physical byte `(aid, b)` under layout `lay`. -/
+def LocCoversByte (lay : ConcLayout) (aid b : Nat) (l : Location) : Prop :=
+  (lay.addrOf l).1 = aid ∧ (lay.addrOf l).2 ≤ b ∧
+    b < (lay.addrOf l).2 + lay.sizeOf l
+
+/-- Locations `l1` and `l2` overlap physically under layout `lay`. -/
+def RangesOverlap (lay : ConcLayout) (l1 l2 : Location) : Prop :=
+  (lay.addrOf l1).1 = (lay.addrOf l2).1 ∧
+  rangeOverlaps (lay.addrOf l1).2 (lay.sizeOf l1)
+    (lay.addrOf l2).2 (lay.sizeOf l2) = true
+
+/-- Two locations covering a common physical byte overlap in `RangesOverlap`.
+-/
+theorem rangesOverlap_of_shared_byte {lay : ConcLayout} {aid b : Nat}
+    {l1 l2 : Location} (h1 : LocCoversByte lay aid b l1)
+    (h2 : LocCoversByte lay aid b l2) : RangesOverlap lay l1 l2 := by
+  refine And.intro (Eq.trans h1.1 (Eq.symm h2.1)) ?_
+  have hsz1 : 0 < lay.sizeOf l1 := by
+    cases Nat.decEq (lay.sizeOf l1) 0 with
+    | isFalse hnz => exact Nat.pos_of_ne_zero hnz
+    | isTrue hz =>
+      have hlt : b < (lay.addrOf l1).2 := by
+        have h' := h1.2.2; rw [hz, Nat.add_zero] at h'; exact h'
+      exact absurd (Nat.lt_of_le_of_lt h1.2.1 hlt) (Nat.lt_irrefl _)
+  have hsz2 : 0 < lay.sizeOf l2 := by
+    cases Nat.decEq (lay.sizeOf l2) 0 with
+    | isFalse hnz => exact Nat.pos_of_ne_zero hnz
+    | isTrue hz =>
+      have hlt : b < (lay.addrOf l2).2 := by
+        have h' := h2.2.2; rw [hz, Nat.add_zero] at h'; exact h'
+      exact absurd (Nat.lt_of_le_of_lt h2.2.1 hlt) (Nat.lt_irrefl _)
+  have ho1 : (lay.addrOf l1).2 < (lay.addrOf l2).2 + lay.sizeOf l2 :=
+    Nat.lt_of_le_of_lt h1.2.1 h2.2.2
+  have ho2 : (lay.addrOf l2).2 < (lay.addrOf l1).2 + lay.sizeOf l1 :=
+    Nat.lt_of_le_of_lt h2.2.1 h1.2.2
+  unfold Trusted.Concurrency.rangeOverlaps
+  exact band_intro
+    (band_intro
+      (band_intro (nat_blt_of_lt hsz1) (nat_blt_of_lt hsz2))
+      (nat_blt_of_lt ho1))
+    (nat_blt_of_lt ho2)
+
+/-- Unframed per-byte symmetric DRF cell invariant at physical byte `(aid, b)`:
+generalizes `CellDrfInv` by allowing prior accesses from any overlapping
+location covering `(aid, b)` and arbitrary `atomicOps` framing. -/
+structure ByteDrfCellInv (g : ExecGraph) (done : EventId → Prop)
+    (lay : ConcLayout) (aid b : Nat) (c : MemoryCellClocks) : Prop where
+  naWriteLe : c.naWrite.2 ≤ 1
+  naWriteJust : 0 < c.naWrite.2 →
+    ∃ l w, LocCoversByte lay aid b l ∧ done w ∧
+      ThreadOf g w c.naWrite.1 ∧ NonAtomicWriteAt g w l
+  naReadLe : HbClockLeOne c.naRead
+  naReadJust : HbClockSat
+    (fun t' => ∃ l r, LocCoversByte lay aid b l ∧ done r ∧
+      ThreadOf g r t' ∧ NonAtomicReadAt g r l)
+    c.naRead
+  atomicLe : ∀ ao, c.atomicOps = some ao →
+    HbClockLeOne ao.readVec ∧ HbClockLeOne ao.writeVec
+  atomicReadJust : ∀ ao, c.atomicOps = some ao →
+    HbClockSat
+      (fun t' => ∃ l r, LocCoversByte lay aid b l ∧ done r ∧
+        ThreadOf g r t' ∧ AtomicReadAt g r l)
+      ao.readVec
+  atomicWriteJust : ∀ ao, c.atomicOps = some ao →
+    HbClockSat
+      (fun t' => ∃ l w, LocCoversByte lay aid b l ∧ done w ∧
+        ThreadOf g w t' ∧ AtomicWriteAt g w l)
+      ao.writeVec
+
+theorem byteDrfCellInv_empty {g : ExecGraph} {done : EventId → Prop}
+    {lay : ConcLayout} {aid b : Nat} :
+    ByteDrfCellInv g done lay aid b MemoryCellClocks.empty :=
+  ByteDrfCellInv.mk (Nat.zero_le 1)
+    (fun h => absurd h (Nat.lt_irrefl 0))
+    hbClockLeOne_nil hbClockSat_nil
+    (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h)
+
+theorem byteDrfCellInv_extend {g : ExecGraph} {done : EventId → Prop}
+    {lay : ConcLayout} {aid b : Nat} {c : MemoryCellClocks} (n : EventId)
+    (h : ByteDrfCellInv g done lay aid b c) :
+    ByteDrfCellInv g (Extend done n) lay aid b c :=
+  ByteDrfCellInv.mk h.naWriteLe
+    (fun hpos =>
+      match h.naWriteJust hpos with
+      | Exists.intro l (Exists.intro w hw) =>
+        Exists.intro l (Exists.intro w (And.intro hw.1
+          (And.intro (Or.inl hw.2.1) hw.2.2))))
+    h.naReadLe
+    (hbClockSat_mono
+      (fun _ hr =>
+        match hr with
+        | Exists.intro l (Exists.intro r hr) =>
+          Exists.intro l (Exists.intro r (And.intro hr.1
+            (And.intro (Or.inl hr.2.1) hr.2.2))))
+      h.naReadJust)
+    h.atomicLe
+    (fun ao hao =>
+      hbClockSat_mono
+        (fun _ hr =>
+          match hr with
+          | Exists.intro l (Exists.intro r hr) =>
+            Exists.intro l (Exists.intro r (And.intro hr.1
+              (And.intro (Or.inl hr.2.1) hr.2.2))))
+        (h.atomicReadJust ao hao))
+    (fun ao hao =>
+      hbClockSat_mono
+        (fun _ hw =>
+          match hw with
+          | Exists.intro l (Exists.intro w hw) =>
+            Exists.intro l (Exists.intro w (And.intro hw.1
+              (And.intro (Or.inl hw.2.1) hw.2.2))))
+        (h.atomicWriteJust ao hao))
+
+/-- Every framed `CellDrfInv` on location `l` implies `ByteDrfCellInv` on each
+byte covered by `l`. -/
+theorem byteDrfCellInv_of_cellDrfInv {g : ExecGraph} {done : EventId → Prop}
+    {lay : ConcLayout} {l : Location} {b : Nat} {c : MemoryCellClocks}
+    (hb1 : (lay.addrOf l).2 ≤ b) (hb2 : b < (lay.addrOf l).2 + lay.sizeOf l)
+    (h : CellDrfInv g done l (lay.addrOf l).2 (lay.sizeOf l) c) :
+    ByteDrfCellInv g done lay (lay.addrOf l).1 b c :=
+  let hcov : LocCoversByte lay (lay.addrOf l).1 b l :=
+    And.intro rfl (And.intro hb1 hb2)
+  ByteDrfCellInv.mk h.naWriteLe
+    (fun hpos =>
+      match h.naWriteJust hpos with
+      | Exists.intro w hw =>
+        Exists.intro l (Exists.intro w (And.intro hcov hw)))
+    h.naReadLe
+    (hbClockSat_mono
+      (fun _ hr =>
+        match hr with
+        | Exists.intro r hr =>
+          Exists.intro l (Exists.intro r (And.intro hcov hr)))
+      h.naReadJust)
+    h.atomicLe
+    (fun ao hao =>
+      hbClockSat_mono
+        (fun _ hr =>
+          match hr with
+          | Exists.intro r hr =>
+            Exists.intro l (Exists.intro r (And.intro hcov hr)))
+        (h.atomicReadJust ao hao))
+    (fun ao hao =>
+      hbClockSat_mono
+        (fun _ hw =>
+          match hw with
+          | Exists.intro w hw =>
+            Exists.intro l (Exists.intro w (And.intro hcov hw)))
+        (h.atomicWriteJust ao hao))
+
+theorem sameAtomicFrame_iff (ao : AtomicOpsMeta) (off sz : Nat) :
+    sameAtomicFrame ao off sz = true ↔
+      ao.byteSize = some sz ∧ ao.wordBase = off := by
+  unfold Trusted.Concurrency.sameAtomicFrame
+  cases hbs : ao.byteSize with
+  | none =>
+    exact Iff.intro (fun h => nomatch h) (fun h => nomatch h.1)
+  | some prevSz =>
+    exact Iff.intro
+      (fun h => And.intro (congrArg some (nat_eq_of_beq (band_left h)))
+        (nat_eq_of_beq (band_right h)))
+      (fun h => by
+        injection h.1 with hs
+        rw [hs, h.2]
+        exact band_intro (nat_beq_refl sz) (nat_beq_refl off))
+
+/-- **Mixed-size reframing discharge for `applyAtomicReadRange`
+(`reframed = true`).** When all prior non-atomic writes and all prior
+overlapping atomic accesses on `[off .. off + sz)` happen-before `hbCur` and
+at least one byte in `[off .. off + sz)` carries a different atomic frame,
+`applyAtomicReadRange` succeeds with `reframed = true`, preserves `allocId`,
+`atomicPools`, `moHighWater`, and out-of-range cell clocks, and resets every
+cell in `[off .. off + sz)` cleanly to frame `(off, sz)` under
+`ByteDrfCellInv`. -/
+theorem applyAtomicReadRange_reframe_drf {g : ExecGraph}
+    {done : EventId → Prop} {lay : ConcLayout} {l : Location} {e : EventId}
+    {tid : Nat} {hbCur : HbClock} {ex : AllocConcExtra}
+    (hcells : ∀ b, (lay.addrOf l).2 ≤ b →
+      b < (lay.addrOf l).2 + lay.sizeOf l →
+      ByteDrfCellInv g done lay (lay.addrOf l).1 b (getCellClock ex b))
+    (hselfLe : hbGet hbCur tid ≤ 1)
+    (hnaWOk : ∀ l' w t', RangesOverlap lay l' l → done w →
+      ThreadOf g w t' → NonAtomicWriteAt g w l' → 1 ≤ hbGet hbCur t')
+    (hatWOk : ∀ l' w t', RangesOverlap lay l' l → done w →
+      ThreadOf g w t' → AtomicWriteAt g w l' → 1 ≤ hbGet hbCur t')
+    (hatROk : ∀ l' r t', RangesOverlap lay l' l → done r →
+      ThreadOf g r t' → AtomicReadAt g r l' → 1 ≤ hbGet hbCur t')
+    (hthr : ThreadOf g e tid) (hatR : AtomicReadAt g e l)
+    (hmismatch : ∃ b ao, (lay.addrOf l).2 ≤ b ∧
+      b < (lay.addrOf l).2 + lay.sizeOf l ∧
+      (getCellClock ex b).atomicOps = some ao ∧
+      sameAtomicFrame ao (lay.addrOf l).2 (lay.sizeOf l) = false) :
+    let aid := (lay.addrOf l).1
+    let off := (lay.addrOf l).2
+    let sz := lay.sizeOf l
+    ∃ ex1, applyAtomicReadRange tid hbCur off sz ex = .ok (ex1, true) ∧
+      ex1.allocId = ex.allocId ∧
+      ex1.atomicPools = ex.atomicPools ∧
+      ex1.moHighWater = ex.moHighWater ∧
+      (∀ b, off ≤ b → b < off + sz →
+        CellFramed off sz (getCellClock ex1 b) ∧
+        ByteDrfCellInv g (Extend done e) lay aid b (getCellClock ex1 b)) ∧
+      (∀ b, (b < off ∨ off + sz ≤ b) →
+        getCellClock ex1 b = getCellClock ex b) := by
+  let aid := (lay.addrOf l).1
+  let off := (lay.addrOf l).2
+  let sz := lay.sizeOf l
+  let P : Nat → AllocConcExtra × Bool → Prop := fun cur st =>
+    (st.2 = true ↔
+      ∃ b, off ≤ b ∧ b < cur ∧
+        ∃ ao, (getCellClock ex b).atomicOps = some ao ∧
+          sameAtomicFrame ao off sz = false) ∧
+    st.1.allocId = ex.allocId ∧
+    st.1.atomicPools = ex.atomicPools ∧
+    st.1.moHighWater = ex.moHighWater ∧
+    (∀ b, off ≤ b → b < cur →
+      CellFramed off sz (getCellClock st.1 b) ∧
+      ByteDrfCellInv g (Extend done e) lay aid b (getCellClock st.1 b)) ∧
+    (∀ b, cur ≤ b → b < off + sz →
+      getCellClock st.1 b = getCellClock ex b) ∧
+    (∀ b, (b < off ∨ off + sz ≤ b) →
+      getCellClock st.1 b = getCellClock ex b)
+  let f : Nat → AllocConcExtra × Bool →
+      Except FaultKind (AllocConcExtra × Bool) :=
+    fun b st =>
+      let ex0 := st.1
+      let reframed := st.2
+      let cell := getCellClock ex0 b
+      if !hbPairLe cell.naWrite hbCur then .error .undefined
+      else
+        let selfVec := hbSet [] tid (hbGet hbCur tid)
+        let freshAo : AtomicOpsMeta :=
+          { readVec := selfVec, writeVec := []
+            byteSize := some sz, wordBase := off }
+        match cell.atomicOps with
+        | none =>
+          .ok (setCellClock ex0 b { cell with atomicOps := some freshAo },
+            reframed)
+        | some ao =>
+          if sameAtomicFrame ao off sz then
+            let ao' :=
+              { ao with readVec := hbSet ao.readVec tid (hbGet hbCur tid) }
+            .ok (setCellClock ex0 b { cell with atomicOps := some ao' },
+              reframed)
+          else if hbLe ao.writeVec hbCur && hbLe ao.readVec hbCur then
+            .ok (setCellClock ex0 b { cell with atomicOps := some freshAo },
+              true)
+          else if hbLe ao.writeVec hbCur then
+            let ao' :=
+              { ao with readVec := hbSet ao.readVec tid (hbGet hbCur tid)
+                        byteSize := none }
+            .ok (setCellClock ex0 b { cell with atomicOps := some ao' },
+              reframed)
+          else .error .undefined
+  change ∃ ex1, natLoop f off sz (ex, false) = .ok (ex1, true) ∧ _
+  have hloop := natLoop_range_idx_ok off (off + sz) P f
+    (fun b st hlo hhi hp => by
+      cases st with
+      | mk ex0 fl =>
+        have hcb0 := hcells b hlo hhi
+        have hcbE := byteDrfCellInv_extend e hcb0
+        have hcurEq : getCellClock ex0 b = getCellClock ex b :=
+          hp.2.2.2.2.2.1 b (Nat.le_refl b) hhi
+        have hcb0E : ByteDrfCellInv g (Extend done e) lay aid b
+            (getCellClock ex0 b) := by
+          rw [hcurEq]; exact hcbE
+        have hcovL : LocCoversByte lay aid b l :=
+          And.intro rfl (And.intro hlo hhi)
+        have hnaW : hbPairLe (getCellClock ex0 b).naWrite hbCur = true := by
+          rw [hcurEq]
+          exact hbPairLe_of_just_leOne hcb0.naWriteLe hcb0.naWriteJust
+            (fun hw =>
+              match hw with
+              | Exists.intro l' (Exists.intro w hw) =>
+                hnaWOk l' w _ (rangesOverlap_of_shared_byte hw.1 hcovL)
+                  hw.2.1 hw.2.2.1 hw.2.2.2)
+        dsimp only [f]
+        rw [hnaW]
+        cases hops : (getCellClock ex0 b).atomicOps with
+        | none =>
+          have hops0 : (getCellClock ex b).atomicOps = none := by
+            rw [← hcurEq]; exact hops
+          let c' : MemoryCellClocks :=
+            { getCellClock ex0 b with
+              atomicOps := some
+                { readVec := hbSet [] tid (hbGet hbCur tid)
+                  writeVec := []
+                  byteSize := some sz, wordBase := off } }
+          refine Exists.intro (setCellClock ex0 b c', fl)
+            (And.intro rfl (And.intro ?_ (And.intro hp.2.1
+              (And.intro hp.2.2.1 (And.intro hp.2.2.2.1
+                (And.intro ?_ (And.intro ?_ ?_)))))))
+          · exact Iff.intro
+              (fun hfl =>
+                match hp.1.1 hfl with
+                | Exists.intro b0 hb0 =>
+                  Exists.intro b0 (And.intro hb0.1
+                    (And.intro (Nat.lt_succ_of_lt hb0.2.1) hb0.2.2)))
+              (fun hex0 =>
+                match hex0 with
+                | Exists.intro b0 hb0 =>
+                  match Nat.decEq b0 b with
+                  | isTrue heq =>
+                    match hb0.2.2 with
+                    | Exists.intro _ hao => by
+                      subst heq
+                      exact nomatch (Eq.trans (Eq.symm hops0) hao.1)
+                  | isFalse hne =>
+                    hp.1.2 (Exists.intro b0 (And.intro hb0.1
+                      (And.intro
+                        (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb0.2.1) hne)
+                        hb0.2.2))))
+          · intro b' hb'1 hb'2
+            cases Nat.decEq b' b with
+            | isTrue heq =>
+              subst heq
+              rw [getCellClock_setCellClock_same]
+              refine And.intro
+                (fun _ ha => by
+                  injection ha with ha; subst ha; exact And.intro rfl rfl)
+                (ByteDrfCellInv.mk hcb0E.naWriteLe
+                  hcb0E.naWriteJust hcb0E.naReadLe hcb0E.naReadJust
+                  (fun _ ha => by
+                    injection ha with ha; subst ha
+                    exact And.intro (hbClockLeOne_set hbClockLeOne_nil hselfLe)
+                      hbClockLeOne_nil)
+                  (fun _ ha => by
+                    injection ha with ha; subst ha
+                    exact hbClockSat_set hbClockSat_nil
+                      (Exists.intro l (Exists.intro e (And.intro hcovL
+                        (And.intro (Or.inr rfl) (And.intro hthr hatR))))))
+                  (fun _ ha => by
+                    injection ha with ha; subst ha; exact hbClockSat_nil))
+            | isFalse hne =>
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.1 b' hb'1
+                (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne)
+          · intro b' hb'1 hb'2
+            have hne : b' ≠ b :=
+              fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+            rw [getCellClock_setCellClock_other _ _ _ _ hne]
+            exact hp.2.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+          · intro b' hout
+            have hne : b' ≠ b := by
+              intro heq; subst heq
+              cases hout with
+              | inl hlt =>
+                exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+              | inr hle =>
+                exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+            rw [getCellClock_setCellClock_other _ _ _ _ hne]
+            exact hp.2.2.2.2.2.2 b' hout
+        | some ao =>
+          have hops0 : (getCellClock ex b).atomicOps = some ao := by
+            rw [← hcurEq]; exact hops
+          cases hsf : sameAtomicFrame ao off sz with
+          | true =>
+            have hfr := (sameAtomicFrame_iff ao off sz).1 hsf
+            dsimp only
+            rw [hsf]
+            let c' : MemoryCellClocks :=
+              { getCellClock ex0 b with
+                atomicOps := some
+                  { ao with
+                    readVec := hbSet ao.readVec tid (hbGet hbCur tid) } }
+            refine Exists.intro (setCellClock ex0 b c', fl)
+              (And.intro rfl (And.intro ?_ (And.intro hp.2.1
+                (And.intro hp.2.2.1 (And.intro hp.2.2.2.1
+                  (And.intro ?_ (And.intro ?_ ?_)))))))
+            · exact Iff.intro
+                (fun hfl =>
+                  match hp.1.1 hfl with
+                  | Exists.intro b0 hb0 =>
+                    Exists.intro b0 (And.intro hb0.1
+                      (And.intro (Nat.lt_succ_of_lt hb0.2.1) hb0.2.2)))
+                (fun hex0 =>
+                  match hex0 with
+                  | Exists.intro b0 hb0 =>
+                    match Nat.decEq b0 b with
+                    | isTrue heq =>
+                      match hb0.2.2 with
+                      | Exists.intro ao' hao' => by
+                        subst heq
+                        have heqAo : some ao = some ao' :=
+                          Eq.trans (Eq.symm hops0) hao'.1
+                        injection heqAo with heqAo; subst heqAo
+                        exact nomatch (Eq.trans (Eq.symm hsf) hao'.2)
+                    | isFalse hne =>
+                      hp.1.2 (Exists.intro b0 (And.intro hb0.1
+                        (And.intro
+                          (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb0.2.1) hne)
+                          hb0.2.2))))
+            · intro b' hb'1 hb'2
+              cases Nat.decEq b' b with
+              | isTrue heq =>
+                subst heq
+                rw [getCellClock_setCellClock_same]
+                refine And.intro
+                  (fun _ ha => by injection ha with ha; subst ha; exact hfr)
+                  (ByteDrfCellInv.mk hcb0E.naWriteLe
+                    hcb0E.naWriteJust hcb0E.naReadLe hcb0E.naReadJust
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact And.intro
+                        (hbClockLeOne_set (hcbE.atomicLe ao hops0).1 hselfLe)
+                        (hcbE.atomicLe ao hops0).2)
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact hbClockSat_set (hcbE.atomicReadJust ao hops0)
+                        (Exists.intro l (Exists.intro e (And.intro hcovL
+                          (And.intro (Or.inr rfl) (And.intro hthr hatR))))))
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact hcbE.atomicWriteJust ao hops0))
+              | isFalse hne =>
+                rw [getCellClock_setCellClock_other _ _ _ _ hne]
+                exact hp.2.2.2.2.1 b' hb'1
+                  (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne)
+            · intro b' hb'1 hb'2
+              have hne : b' ≠ b :=
+                fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+            · intro b' hout
+              have hne : b' ≠ b := by
+                intro heq; subst heq
+                cases hout with
+                | inl hlt =>
+                  exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+                | inr hle =>
+                  exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.2 b' hout
+          | false =>
+            have hleW : hbLe ao.writeVec hbCur = true :=
+              hbLe_of_sat_leOne (hcb0.atomicLe ao hops0).2
+                (hcb0.atomicWriteJust ao hops0)
+                (fun t' hw =>
+                  match hw with
+                  | Exists.intro l' (Exists.intro w hw) =>
+                    hatWOk l' w t' (rangesOverlap_of_shared_byte hw.1 hcovL)
+                      hw.2.1 hw.2.2.1 hw.2.2.2)
+            have hleR : hbLe ao.readVec hbCur = true :=
+              hbLe_of_sat_leOne (hcb0.atomicLe ao hops0).1
+                (hcb0.atomicReadJust ao hops0)
+                (fun t' hr =>
+                  match hr with
+                  | Exists.intro l' (Exists.intro r hr) =>
+                    hatROk l' r t' (rangesOverlap_of_shared_byte hr.1 hcovL)
+                      hr.2.1 hr.2.2.1 hr.2.2.2)
+            dsimp only
+            rw [hsf, hleW, hleR]
+            let c' : MemoryCellClocks :=
+              { getCellClock ex0 b with
+                atomicOps := some
+                  { readVec := hbSet [] tid (hbGet hbCur tid)
+                    writeVec := []
+                    byteSize := some sz, wordBase := off } }
+            refine Exists.intro (setCellClock ex0 b c', true)
+              (And.intro rfl (And.intro ?_ (And.intro hp.2.1
+                (And.intro hp.2.2.1 (And.intro hp.2.2.2.1
+                  (And.intro ?_ (And.intro ?_ ?_)))))))
+            · exact Iff.intro
+                (fun _ => Exists.intro b (And.intro hlo
+                  (And.intro (Nat.lt_succ_self b)
+                    (Exists.intro ao (And.intro hops0 hsf)))))
+                (fun _ => rfl)
+            · intro b' hb'1 hb'2
+              cases Nat.decEq b' b with
+              | isTrue heq =>
+                subst heq
+                rw [getCellClock_setCellClock_same]
+                refine And.intro
+                  (fun _ ha => by
+                    injection ha with ha; subst ha; exact And.intro rfl rfl)
+                  (ByteDrfCellInv.mk hcb0E.naWriteLe
+                    hcb0E.naWriteJust hcb0E.naReadLe hcb0E.naReadJust
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact And.intro
+                        (hbClockLeOne_set hbClockLeOne_nil hselfLe)
+                        hbClockLeOne_nil)
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact hbClockSat_set hbClockSat_nil
+                        (Exists.intro l (Exists.intro e (And.intro hcovL
+                          (And.intro (Or.inr rfl) (And.intro hthr hatR))))))
+                    (fun _ ha => by
+                      injection ha with ha; subst ha; exact hbClockSat_nil))
+              | isFalse hne =>
+                rw [getCellClock_setCellClock_other _ _ _ _ hne]
+                exact hp.2.2.2.2.1 b' hb'1
+                  (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne)
+            · intro b' hb'1 hb'2
+              have hne : b' ≠ b :=
+                fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+            · intro b' hout
+              have hne : b' ≠ b := by
+                intro heq; subst heq
+                cases hout with
+                | inl hlt =>
+                  exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+                | inr hle =>
+                  exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.2 b' hout)
+    sz off (ex, false) (Nat.le_refl off) (Nat.le_refl (off + sz))
+    (And.intro
+      (Iff.intro (fun h => nomatch h) (fun hex0 =>
+        match hex0 with
+        | Exists.intro _ hb =>
+          False.elim (absurd (Nat.lt_of_le_of_lt hb.1 hb.2.1)
+            (Nat.lt_irrefl _))))
+      (And.intro rfl (And.intro rfl (And.intro rfl
+        (And.intro (fun _ h1 h2 =>
+            absurd (Nat.lt_of_le_of_lt h1 h2) (Nat.lt_irrefl _))
+          (And.intro (fun _ _ _ => rfl) (fun _ _ => rfl)))))))
+  cases hloop with
+  | intro st' hst' =>
+    cases st' with
+    | mk ex1 fl1 =>
+      have hfl1 : fl1 = true := hst'.2.1.2 (match hmismatch with
+        | Exists.intro b (Exists.intro ao hm) =>
+          Exists.intro b (And.intro hm.1 (And.intro hm.2.1
+            (Exists.intro ao hm.2.2))))
+      subst hfl1
+      exact Exists.intro ex1 (And.intro hst'.1
+        (And.intro hst'.2.2.1 (And.intro hst'.2.2.2.1
+          (And.intro hst'.2.2.2.2.1
+            (And.intro hst'.2.2.2.2.2.1 hst'.2.2.2.2.2.2.2)))))
+
+/-- **Mixed-size reframing discharge for `applyAtomicWriteRange`
+(`reframed = true`).** When all prior overlapping non-atomic and atomic
+accesses on `[off .. off + sz)` happen-before `hbCur` and at least one byte
+carries a different atomic frame, `applyAtomicWriteRange` succeeds with
+`reframed = true`, preserves `allocId`, `atomicPools`, `moHighWater`, and
+out-of-range cell clocks, and resets every cell in `[off .. off + sz)` cleanly
+to frame `(off, sz)` under `ByteDrfCellInv`. -/
+theorem applyAtomicWriteRange_reframe_drf {g : ExecGraph}
+    {done : EventId → Prop} {lay : ConcLayout} {l : Location} {e : EventId}
+    {tid : Nat} {isRmw : Bool} {hbCur : HbClock} {ex : AllocConcExtra}
+    (hcells : ∀ b, (lay.addrOf l).2 ≤ b →
+      b < (lay.addrOf l).2 + lay.sizeOf l →
+      ByteDrfCellInv g done lay (lay.addrOf l).1 b (getCellClock ex b))
+    (hselfLe : hbGet hbCur tid ≤ 1)
+    (hnaWOk : ∀ l' w t', RangesOverlap lay l' l → done w →
+      ThreadOf g w t' → NonAtomicWriteAt g w l' → 1 ≤ hbGet hbCur t')
+    (hnaROk : ∀ l' r t', RangesOverlap lay l' l → done r →
+      ThreadOf g r t' → NonAtomicReadAt g r l' → 1 ≤ hbGet hbCur t')
+    (hatWOk : ∀ l' w t', RangesOverlap lay l' l → done w →
+      ThreadOf g w t' → AtomicWriteAt g w l' → 1 ≤ hbGet hbCur t')
+    (hatROk : ∀ l' r t', RangesOverlap lay l' l → done r →
+      ThreadOf g r t' → AtomicReadAt g r l' → 1 ≤ hbGet hbCur t')
+    (hthr : ThreadOf g e tid) (hatW : AtomicWriteAt g e l)
+    (hrmwR : isRmw = true → AtomicReadAt g e l)
+    (hmismatch : ∃ b ao, (lay.addrOf l).2 ≤ b ∧
+      b < (lay.addrOf l).2 + lay.sizeOf l ∧
+      (getCellClock ex b).atomicOps = some ao ∧
+      sameAtomicFrame ao (lay.addrOf l).2 (lay.sizeOf l) = false) :
+    let aid := (lay.addrOf l).1
+    let off := (lay.addrOf l).2
+    let sz := lay.sizeOf l
+    ∃ ex1,
+      applyAtomicWriteRange tid isRmw hbCur off sz ex = .ok (ex1, true) ∧
+      ex1.allocId = ex.allocId ∧
+      ex1.atomicPools = ex.atomicPools ∧
+      ex1.moHighWater = ex.moHighWater ∧
+      (∀ b, off ≤ b → b < off + sz →
+        CellFramed off sz (getCellClock ex1 b) ∧
+        ByteDrfCellInv g (Extend done e) lay aid b (getCellClock ex1 b)) ∧
+      (∀ b, (b < off ∨ off + sz ≤ b) →
+        getCellClock ex1 b = getCellClock ex b) := by
+  let aid := (lay.addrOf l).1
+  let off := (lay.addrOf l).2
+  let sz := lay.sizeOf l
+  let P : Nat → AllocConcExtra × Bool → Prop := fun cur st =>
+    (st.2 = true ↔
+      ∃ b, off ≤ b ∧ b < cur ∧
+        ∃ ao, (getCellClock ex b).atomicOps = some ao ∧
+          sameAtomicFrame ao off sz = false) ∧
+    st.1.allocId = ex.allocId ∧
+    st.1.atomicPools = ex.atomicPools ∧
+    st.1.moHighWater = ex.moHighWater ∧
+    (∀ b, off ≤ b → b < cur →
+      CellFramed off sz (getCellClock st.1 b) ∧
+      ByteDrfCellInv g (Extend done e) lay aid b (getCellClock st.1 b)) ∧
+    (∀ b, cur ≤ b → b < off + sz →
+      getCellClock st.1 b = getCellClock ex b) ∧
+    (∀ b, (b < off ∨ off + sz ≤ b) →
+      getCellClock st.1 b = getCellClock ex b)
+  let f : Nat → AllocConcExtra × Bool →
+      Except FaultKind (AllocConcExtra × Bool) :=
+    fun b st =>
+      let ex0 := st.1
+      let reframed := st.2
+      let cell := getCellClock ex0 b
+      if !hbPairLe cell.naWrite hbCur || !hbLe cell.naRead hbCur then
+        .error .undefined
+      else
+        let selfVec := hbSet [] tid (hbGet hbCur tid)
+        let freshAo : AtomicOpsMeta :=
+          { readVec := if isRmw then selfVec else [], writeVec := selfVec
+            byteSize := some sz, wordBase := off }
+        match cell.atomicOps with
+        | none =>
+          .ok (setCellClock ex0 b { cell with atomicOps := some freshAo },
+            reframed)
+        | some ao =>
+          if sameAtomicFrame ao off sz then
+            let ao' :=
+              { ao with
+                readVec :=
+                  if isRmw then hbSet ao.readVec tid (hbGet hbCur tid)
+                  else ao.readVec
+                writeVec := hbSet ao.writeVec tid (hbGet hbCur tid) }
+            .ok (setCellClock ex0 b { cell with atomicOps := some ao' },
+              reframed)
+          else if hbLe ao.writeVec hbCur && hbLe ao.readVec hbCur then
+            .ok (setCellClock ex0 b { cell with atomicOps := some freshAo },
+              true)
+          else .error .undefined
+  change ∃ ex1, natLoop f off sz (ex, false) = .ok (ex1, true) ∧ _
+  have hloop := natLoop_range_idx_ok off (off + sz) P f
+    (fun b st hlo hhi hp => by
+      cases st with
+      | mk ex0 fl =>
+        have hcb0 := hcells b hlo hhi
+        have hcbE := byteDrfCellInv_extend e hcb0
+        have hcurEq : getCellClock ex0 b = getCellClock ex b :=
+          hp.2.2.2.2.2.1 b (Nat.le_refl b) hhi
+        have hcb0E : ByteDrfCellInv g (Extend done e) lay aid b
+            (getCellClock ex0 b) := by
+          rw [hcurEq]; exact hcbE
+        have hcovL : LocCoversByte lay aid b l :=
+          And.intro rfl (And.intro hlo hhi)
+        have hnaW : hbPairLe (getCellClock ex0 b).naWrite hbCur = true := by
+          rw [hcurEq]
+          exact hbPairLe_of_just_leOne hcb0.naWriteLe hcb0.naWriteJust
+            (fun hw =>
+              match hw with
+              | Exists.intro l' (Exists.intro w hw) =>
+                hnaWOk l' w _ (rangesOverlap_of_shared_byte hw.1 hcovL)
+                  hw.2.1 hw.2.2.1 hw.2.2.2)
+        have hnaR : hbLe (getCellClock ex0 b).naRead hbCur = true := by
+          rw [hcurEq]
+          exact hbLe_of_sat_leOne hcb0.naReadLe hcb0.naReadJust
+            (fun t' hr =>
+              match hr with
+              | Exists.intro l' (Exists.intro r hr) =>
+                hnaROk l' r t' (rangesOverlap_of_shared_byte hr.1 hcovL)
+                  hr.2.1 hr.2.2.1 hr.2.2.2)
+        dsimp only [f]
+        rw [hnaW, hnaR]
+        cases hops : (getCellClock ex0 b).atomicOps with
+        | none =>
+          have hops0 : (getCellClock ex b).atomicOps = none := by
+            rw [← hcurEq]; exact hops
+          let c' : MemoryCellClocks :=
+            { getCellClock ex0 b with
+              atomicOps := some
+                { readVec :=
+                    if isRmw then hbSet [] tid (hbGet hbCur tid) else []
+                  writeVec := hbSet [] tid (hbGet hbCur tid)
+                  byteSize := some sz, wordBase := off } }
+          refine Exists.intro (setCellClock ex0 b c', fl)
+            (And.intro rfl (And.intro ?_ (And.intro hp.2.1
+              (And.intro hp.2.2.1 (And.intro hp.2.2.2.1
+                (And.intro ?_ (And.intro ?_ ?_)))))))
+          · exact Iff.intro
+              (fun hfl =>
+                match hp.1.1 hfl with
+                | Exists.intro b0 hb0 =>
+                  Exists.intro b0 (And.intro hb0.1
+                    (And.intro (Nat.lt_succ_of_lt hb0.2.1) hb0.2.2)))
+              (fun hex0 =>
+                match hex0 with
+                | Exists.intro b0 hb0 =>
+                  match Nat.decEq b0 b with
+                  | isTrue heq =>
+                    match hb0.2.2 with
+                    | Exists.intro _ hao => by
+                      subst heq
+                      exact nomatch (Eq.trans (Eq.symm hops0) hao.1)
+                  | isFalse hne =>
+                    hp.1.2 (Exists.intro b0 (And.intro hb0.1
+                      (And.intro
+                        (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb0.2.1) hne)
+                        hb0.2.2))))
+          · intro b' hb'1 hb'2
+            cases Nat.decEq b' b with
+            | isTrue heq =>
+              subst heq
+              rw [getCellClock_setCellClock_same]
+              refine And.intro
+                (fun _ ha => by
+                  injection ha with ha; subst ha; exact And.intro rfl rfl)
+                (ByteDrfCellInv.mk hcb0E.naWriteLe
+                  hcb0E.naWriteJust hcb0E.naReadLe hcb0E.naReadJust
+                  (fun _ ha => by
+                    injection ha with ha; subst ha
+                    refine And.intro ?_
+                      (hbClockLeOne_set hbClockLeOne_nil hselfLe)
+                    cases isRmw with
+                    | false => exact hbClockLeOne_nil
+                    | true => exact hbClockLeOne_set hbClockLeOne_nil hselfLe)
+                  (fun _ ha => by
+                    injection ha with ha; subst ha
+                    cases hrmw : isRmw with
+                    | false => exact hbClockSat_nil
+                    | true =>
+                      exact hbClockSat_set hbClockSat_nil
+                        (Exists.intro l (Exists.intro e (And.intro hcovL
+                          (And.intro (Or.inr rfl)
+                            (And.intro hthr (hrmwR hrmw)))))))
+                  (fun _ ha => by
+                    injection ha with ha; subst ha
+                    exact hbClockSat_set hbClockSat_nil
+                      (Exists.intro l (Exists.intro e (And.intro hcovL
+                        (And.intro (Or.inr rfl) (And.intro hthr hatW)))))))
+            | isFalse hne =>
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.1 b' hb'1
+                (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne)
+          · intro b' hb'1 hb'2
+            have hne : b' ≠ b :=
+              fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+            rw [getCellClock_setCellClock_other _ _ _ _ hne]
+            exact hp.2.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+          · intro b' hout
+            have hne : b' ≠ b := by
+              intro heq; subst heq
+              cases hout with
+              | inl hlt =>
+                exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+              | inr hle =>
+                exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+            rw [getCellClock_setCellClock_other _ _ _ _ hne]
+            exact hp.2.2.2.2.2.2 b' hout
+        | some ao =>
+          have hops0 : (getCellClock ex b).atomicOps = some ao := by
+            rw [← hcurEq]; exact hops
+          cases hsf : sameAtomicFrame ao off sz with
+          | true =>
+            have hfr := (sameAtomicFrame_iff ao off sz).1 hsf
+            dsimp only
+            rw [hsf]
+            let c' : MemoryCellClocks :=
+              { getCellClock ex0 b with
+                atomicOps := some
+                  { ao with
+                    readVec :=
+                      if isRmw then hbSet ao.readVec tid (hbGet hbCur tid)
+                      else ao.readVec
+                    writeVec := hbSet ao.writeVec tid (hbGet hbCur tid) } }
+            refine Exists.intro (setCellClock ex0 b c', fl)
+              (And.intro rfl (And.intro ?_ (And.intro hp.2.1
+                (And.intro hp.2.2.1 (And.intro hp.2.2.2.1
+                  (And.intro ?_ (And.intro ?_ ?_)))))))
+            · exact Iff.intro
+                (fun hfl =>
+                  match hp.1.1 hfl with
+                  | Exists.intro b0 hb0 =>
+                    Exists.intro b0 (And.intro hb0.1
+                      (And.intro (Nat.lt_succ_of_lt hb0.2.1) hb0.2.2)))
+                (fun hex0 =>
+                  match hex0 with
+                  | Exists.intro b0 hb0 =>
+                    match Nat.decEq b0 b with
+                    | isTrue heq =>
+                      match hb0.2.2 with
+                      | Exists.intro ao' hao' => by
+                        subst heq
+                        have heqAo : some ao = some ao' :=
+                          Eq.trans (Eq.symm hops0) hao'.1
+                        injection heqAo with heqAo; subst heqAo
+                        exact nomatch (Eq.trans (Eq.symm hsf) hao'.2)
+                    | isFalse hne =>
+                      hp.1.2 (Exists.intro b0 (And.intro hb0.1
+                        (And.intro
+                          (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb0.2.1) hne)
+                          hb0.2.2))))
+            · intro b' hb'1 hb'2
+              cases Nat.decEq b' b with
+              | isTrue heq =>
+                subst heq
+                rw [getCellClock_setCellClock_same]
+                refine And.intro
+                  (fun _ ha => by injection ha with ha; subst ha; exact hfr)
+                  (ByteDrfCellInv.mk hcb0E.naWriteLe
+                    hcb0E.naWriteJust hcb0E.naReadLe hcb0E.naReadJust
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      refine And.intro ?_
+                        (hbClockLeOne_set (hcbE.atomicLe ao hops0).2 hselfLe)
+                      cases isRmw with
+                      | false => exact (hcbE.atomicLe ao hops0).1
+                      | true =>
+                        exact hbClockLeOne_set (hcbE.atomicLe ao hops0).1
+                          hselfLe)
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      cases hrmw : isRmw with
+                      | false => exact hcbE.atomicReadJust ao hops0
+                      | true =>
+                        exact hbClockSat_set (hcbE.atomicReadJust ao hops0)
+                          (Exists.intro l (Exists.intro e (And.intro hcovL
+                            (And.intro (Or.inr rfl)
+                              (And.intro hthr (hrmwR hrmw)))))))
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact hbClockSat_set (hcbE.atomicWriteJust ao hops0)
+                        (Exists.intro l (Exists.intro e (And.intro hcovL
+                          (And.intro (Or.inr rfl) (And.intro hthr hatW)))))))
+              | isFalse hne =>
+                rw [getCellClock_setCellClock_other _ _ _ _ hne]
+                exact hp.2.2.2.2.1 b' hb'1
+                  (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne)
+            · intro b' hb'1 hb'2
+              have hne : b' ≠ b :=
+                fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+            · intro b' hout
+              have hne : b' ≠ b := by
+                intro heq; subst heq
+                cases hout with
+                | inl hlt =>
+                  exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+                | inr hle =>
+                  exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.2 b' hout
+          | false =>
+            have hleW : hbLe ao.writeVec hbCur = true :=
+              hbLe_of_sat_leOne (hcb0.atomicLe ao hops0).2
+                (hcb0.atomicWriteJust ao hops0)
+                (fun t' hw =>
+                  match hw with
+                  | Exists.intro l' (Exists.intro w hw) =>
+                    hatWOk l' w t' (rangesOverlap_of_shared_byte hw.1 hcovL)
+                      hw.2.1 hw.2.2.1 hw.2.2.2)
+            have hleR : hbLe ao.readVec hbCur = true :=
+              hbLe_of_sat_leOne (hcb0.atomicLe ao hops0).1
+                (hcb0.atomicReadJust ao hops0)
+                (fun t' hr =>
+                  match hr with
+                  | Exists.intro l' (Exists.intro r hr) =>
+                    hatROk l' r t' (rangesOverlap_of_shared_byte hr.1 hcovL)
+                      hr.2.1 hr.2.2.1 hr.2.2.2)
+            dsimp only
+            rw [hsf, hleW, hleR]
+            let c' : MemoryCellClocks :=
+              { getCellClock ex0 b with
+                atomicOps := some
+                  { readVec :=
+                      if isRmw then hbSet [] tid (hbGet hbCur tid) else []
+                    writeVec := hbSet [] tid (hbGet hbCur tid)
+                    byteSize := some sz, wordBase := off } }
+            refine Exists.intro (setCellClock ex0 b c', true)
+              (And.intro rfl (And.intro ?_ (And.intro hp.2.1
+                (And.intro hp.2.2.1 (And.intro hp.2.2.2.1
+                  (And.intro ?_ (And.intro ?_ ?_)))))))
+            · exact Iff.intro
+                (fun _ => Exists.intro b (And.intro hlo
+                  (And.intro (Nat.lt_succ_self b)
+                    (Exists.intro ao (And.intro hops0 hsf)))))
+                (fun _ => rfl)
+            · intro b' hb'1 hb'2
+              cases Nat.decEq b' b with
+              | isTrue heq =>
+                subst heq
+                rw [getCellClock_setCellClock_same]
+                refine And.intro
+                  (fun _ ha => by
+                    injection ha with ha; subst ha; exact And.intro rfl rfl)
+                  (ByteDrfCellInv.mk hcb0E.naWriteLe
+                    hcb0E.naWriteJust hcb0E.naReadLe hcb0E.naReadJust
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      refine And.intro ?_
+                        (hbClockLeOne_set hbClockLeOne_nil hselfLe)
+                      cases isRmw with
+                      | false => exact hbClockLeOne_nil
+                      | true => exact hbClockLeOne_set hbClockLeOne_nil hselfLe)
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      cases hrmw : isRmw with
+                      | false => exact hbClockSat_nil
+                      | true =>
+                        exact hbClockSat_set hbClockSat_nil
+                          (Exists.intro l (Exists.intro e (And.intro hcovL
+                            (And.intro (Or.inr rfl)
+                              (And.intro hthr (hrmwR hrmw)))))))
+                    (fun _ ha => by
+                      injection ha with ha; subst ha
+                      exact hbClockSat_set hbClockSat_nil
+                        (Exists.intro l (Exists.intro e (And.intro hcovL
+                          (And.intro (Or.inr rfl) (And.intro hthr hatW)))))))
+              | isFalse hne =>
+                rw [getCellClock_setCellClock_other _ _ _ _ hne]
+                exact hp.2.2.2.2.1 b' hb'1
+                  (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hb'2) hne)
+            · intro b' hb'1 hb'2
+              have hne : b' ≠ b :=
+                fun heq => absurd (heq ▸ hb'1) (Nat.not_succ_le_self b)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.1 b' (Nat.le_of_succ_le hb'1) hb'2
+            · intro b' hout
+              have hne : b' ≠ b := by
+                intro heq; subst heq
+                cases hout with
+                | inl hlt =>
+                  exact absurd (Nat.lt_of_lt_of_le hlt hlo) (Nat.lt_irrefl _)
+                | inr hle =>
+                  exact absurd (Nat.lt_of_lt_of_le hhi hle) (Nat.lt_irrefl _)
+              rw [getCellClock_setCellClock_other _ _ _ _ hne]
+              exact hp.2.2.2.2.2.2 b' hout)
+    sz off (ex, false) (Nat.le_refl off) (Nat.le_refl (off + sz))
+    (And.intro
+      (Iff.intro (fun h => nomatch h) (fun hex0 =>
+        match hex0 with
+        | Exists.intro _ hb =>
+          False.elim (absurd (Nat.lt_of_le_of_lt hb.1 hb.2.1)
+            (Nat.lt_irrefl _))))
+      (And.intro rfl (And.intro rfl (And.intro rfl
+        (And.intro (fun _ h1 h2 =>
+            absurd (Nat.lt_of_le_of_lt h1 h2) (Nat.lt_irrefl _))
+          (And.intro (fun _ _ _ => rfl) (fun _ _ => rfl)))))))
+  cases hloop with
+  | intro st' hst' =>
+    cases st' with
+    | mk ex1 fl1 =>
+      have hfl1 : fl1 = true := hst'.2.1.2 (match hmismatch with
+        | Exists.intro b (Exists.intro ao hm) =>
+          Exists.intro b (And.intro hm.1 (And.intro hm.2.1
+            (Exists.intro ao hm.2.2))))
+      subst hfl1
+      exact Exists.intro ex1 (And.intro hst'.1
+        (And.intro hst'.2.2.1 (And.intro hst'.2.2.2.1
+          (And.intro hst'.2.2.2.2.1
+            (And.intro hst'.2.2.2.2.2.1 hst'.2.2.2.2.2.2.2)))))
+
+/-- **Reframed pool preparation soundness (`prepareAtomicPool` with
+`reframed = true`).** For any non-empty target frame `[off .. off + sz)`
+(`0 < sz`), `prepareAtomicPool alloc ex1 true off sz` removes all overlapping
+differently-framed pools while preserving all disjoint pools, re-seeds a fresh
+singleton pool strictly above `maxHighWaterRange ex1 off sz` and above every
+cleared overlapping pool's timestamps, preserves cell clocks and out-of-range
+`moHighWater`, and preserves `ExtraHighWaterBound`. -/
+theorem prepareAtomicPool_reframed_sound {alloc : Allocation}
+    {ex1 : AllocConcExtra} {off sz : Nat} (hsz : 0 < sz) :
+    let hw := maxHighWaterRange ex1 off sz
+    let seedTo := DenseTime.stepRight hw
+    let seedMsg : AtomicMsgInterval :=
+      { fromTs := hw, toTs := seedTo
+        bytes := (alloc.bytes.drop off).take sz
+        relMoView := [], relHbClock := [], sRel := [] }
+    let seedPool : AtomicPoolEntry :=
+      { off := off, size := sz, msgs := [seedMsg] }
+    let res := prepareAtomicPool alloc ex1 true off sz
+    let ex2 := res.1
+    res.2 = seedPool ∧
+    ex2.allocId = ex1.allocId ∧
+    findPool ex2 off sz = some seedPool ∧
+    (∀ off' sz', rangeOverlaps off' sz' off sz = true →
+      (off' ≠ off ∨ sz' ≠ sz) → findPool ex2 off' sz' = none) ∧
+    (∀ off' sz', (off' + sz' ≤ off ∨ off + sz ≤ off') →
+      findPool ex2 off' sz' = findPool ex1 off' sz') ∧
+    (∀ off' sz' pool', (off' ≠ off ∨ sz' ≠ sz) →
+      findPool ex2 off' sz' = some pool' →
+      findPool ex1 off' sz' = some pool') ∧
+    DenseTime.lt hw seedTo = true ∧
+    (∀ b, DenseTime.le (getHighWater ex1 b) (getHighWater ex2 b) = true) ∧
+    (∀ b, off ≤ b → b < off + sz →
+      getHighWater ex2 b = seedTo ∧
+      DenseTime.lt (getHighWater ex1 b) seedTo = true) ∧
+    (∀ b, (b < off ∨ off + sz ≤ b) →
+      getHighWater ex2 b = getHighWater ex1 b) ∧
+    (∀ b, getCellClock ex2 b = getCellClock ex1 b) ∧
+    (ExtraHighWaterBound ex1 →
+      ExtraHighWaterBound ex2 ∧
+      ∀ off' sz' pool0, findPool ex1 off' sz' = some pool0 →
+        rangeOverlaps off' sz' off sz = true →
+        PoolAll (fun m =>
+          DenseTime.le m.toTs hw = true ∧
+          DenseTime.lt m.toTs seedTo = true ∧
+          intervalsOverlap m.fromTs m.toTs hw seedTo = false) pool0.msgs) := by
+  let exClr := removeOverlappingPools ex1 off sz
+  have hnone : findPool exClr off sz = none :=
+    findPool_removeOverlappingPools_same ex1 hsz
+  have hre := ensureSeededPool_reseed_hw (alloc := alloc) hnone
+  have hmaxClr : maxHighWaterRange exClr off sz =
+      maxHighWaterRange ex1 off sz :=
+    maxHighWaterRange_congr sz off exClr ex1 rfl
+  rw [hmaxClr] at hre
+  have hprepDef : prepareAtomicPool alloc ex1 true off sz =
+      ensureSeededPool alloc exClr off sz := rfl
+  dsimp only
+  rw [hprepDef]
+  refine And.intro hre.1 (And.intro hre.2.1 (And.intro hre.2.2.1
+    (And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro hre.2.2.2.1
+      (And.intro hre.2.2.2.2.1 (And.intro hre.2.2.2.2.2.1
+        (And.intro hre.2.2.2.2.2.2.1 (And.intro hre.2.2.2.2.2.2.2.1 ?_))))))))))
+  · intro off' sz' hov hne
+    rw [hre.2.2.2.2.2.2.2.2.1 off' sz' hne]
+    exact findPool_removeOverlappingPools_overlap ex1 hov
+  · intro off' sz' hdj
+    have hne : off' ≠ off ∨ sz' ≠ sz := by
+      cases Nat.decEq off' off with
+      | isFalse h => exact Or.inl h
+      | isTrue heq =>
+        subst heq
+        cases hdj with
+        | inl hle =>
+          have hsz0 : sz' = 0 := by
+            cases Nat.decEq sz' 0 with
+            | isTrue hz => exact hz
+            | isFalse hnz =>
+              have hgt := Nat.lt_add_of_pos_right (n := off')
+                (Nat.pos_of_ne_zero hnz)
+              exact False.elim (absurd (Nat.lt_of_lt_of_le hgt hle)
+                (Nat.lt_irrefl _))
+          refine Or.inr (fun hs => ?_)
+          have hpos : 0 < sz' := by rw [hs]; exact hsz
+          rw [hsz0] at hpos
+          exact absurd hpos (Nat.lt_irrefl 0)
+        | inr hle =>
+          exact False.elim (absurd (Nat.lt_of_lt_of_le
+            (Nat.lt_add_of_pos_right hsz) hle) (Nat.lt_irrefl _))
+    rw [hre.2.2.2.2.2.2.2.2.1 off' sz' hne]
+    exact findPool_removeOverlappingPools_disjoint ex1 hdj
+  · intro off' sz' pool' hne hp'
+    rw [hre.2.2.2.2.2.2.2.2.1 off' sz' hne] at hp'
+    exact findPool_removeOverlappingPools_sub ex1 hp'
+  · intro hhb1
+    refine And.intro
+      (hre.2.2.2.2.2.2.2.2.2.2 (extraHighWaterBound_removeOverlappingPools hhb1
+        off sz))
+      (fun off' sz' pool0 hp0 hov => ?_)
+    cases rangeOverlaps_witness_byte hov with
+    | intro b hb =>
+      refine poolAll_mono (fun m hm => ?_) pool0.msgs (hhb1 off' sz' pool0 hp0)
+      have hle : DenseTime.le m.toTs (maxHighWaterRange ex1 off sz) = true :=
+        denseTime_le_trans (hm b hb.1 hb.2.1)
+          (maxHighWaterRange_ge_byte sz off ex1 b hb.2.2.1 hb.2.2.2)
+      exact And.intro hle (hre.2.2.2.2.2.2.2.2.2.1 m hle)
+
+/-- **Graph-level mixed-size atomic read reframing soundness
+(`reframed = true`).** Under `DataRaceFree g`, `HbCompleteRel`,
+`HighWaterPoolInv`, and `ByteDrfCellInv`, whenever all prior overlapping atomic
+and non-atomic accesses happen-before the reframing thread's pre-step clock
+(`PreStepHb`) and at least one byte in `[off .. off + sz)` carries a different
+atomic frame, `applyAtomicReadRange` succeeds with `reframed = true`, resets
+every cell clock in `[off .. off + sz)` cleanly to frame `(off, sz)`, and
+`prepareAtomicPool` clears all overlapping stale pools and re-seeds cleanly
+above `maxHighWaterRange` while preserving `HighWaterPoolInv`. -/
+theorem drf_mixed_size_read_reframe_sound {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {t : DeclTid} {th : ConcThreadState} {ev : Event}
+    {l : Location} {v : DeclVal} {ord : DeclOrdering} {alloc : Allocation}
+    (hwf : WellFormedExec g) (hhbC : HbCompleteRel g emb lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .read l v ord)
+    (hatO : ord.isAtomic = true) (hsz : 0 < lay.sizeOf l)
+    (hcells : ∀ b, (lay.addrOf l).2 ≤ b →
+      b < (lay.addrOf l).2 + lay.sizeOf l →
+      ByteDrfCellInv g done lay (lay.addrOf l).1 b
+        (getCellClock (getExtra s.concExtras (lay.addrOf l).1) b))
+    (hoverHb : ∀ l' a, RangesOverlap lay l' l → done a → ¬ isInit g a →
+      (NonAtomicWriteAt g a l' ∨ AtomicWriteAt g a l' ∨
+        AtomicReadAt g a l') → PreStepHb g a e)
+    (hmismatch : ∃ b ao, (lay.addrOf l).2 ≤ b ∧
+      b < (lay.addrOf l).2 + lay.sizeOf l ∧
+      (getCellClock (getExtra s.concExtras (lay.addrOf l).1) b).atomicOps =
+        some ao ∧
+      sameAtomicFrame ao (lay.addrOf l).2 (lay.sizeOf l) = false) :
+    let aid := (lay.addrOf l).1
+    let off := (lay.addrOf l).2
+    let sz := lay.sizeOf l
+    let ex0 := getExtra s.concExtras aid
+    let hw := maxHighWaterRange ex0 off sz
+    let seedTo := DenseTime.stepRight hw
+    ∃ ex1 ex2 seedPool,
+      applyAtomicReadRange t th.hbClocks.hbCur off sz ex0 = .ok (ex1, true) ∧
+      prepareAtomicPool alloc ex1 true off sz = (ex2, seedPool) ∧
+      seedPool.msgs =
+        [{ fromTs := hw, toTs := seedTo
+           bytes := (alloc.bytes.drop off).take sz
+           relMoView := [], relHbClock := [], sRel := [] }] ∧
+      findPool ex2 off sz = some seedPool ∧
+      (∀ off' sz', rangeOverlaps off' sz' off sz = true →
+        (off' ≠ off ∨ sz' ≠ sz) → findPool ex2 off' sz' = none) ∧
+      (∀ off' sz', (off' + sz' ≤ off ∨ off + sz ≤ off') →
+        findPool ex2 off' sz' = findPool ex0 off' sz') ∧
+      DenseTime.lt hw seedTo = true ∧
+      (∀ b, off ≤ b → b < off + sz →
+        getHighWater ex2 b = seedTo ∧
+        DenseTime.lt (getHighWater ex0 b) seedTo = true ∧
+        CellFramed off sz (getCellClock ex2 b) ∧
+        ByteDrfCellInv g (Extend done e) lay aid b (getCellClock ex2 b)) ∧
+      (∀ b, (b < off ∨ off + sz ≤ b) →
+        getHighWater ex2 b = getHighWater ex0 b ∧
+        getCellClock ex2 b = getCellClock ex0 b) ∧
+      HighWaterPoolInv { s with concExtras := setExtra s.concExtras ex2 } := by
+  have htc := hhbC.threads t th hth
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hatO)))
+  have hrdAt : ReadAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isRead hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatR : AtomicReadAt g e l := And.intro hatm hrdAt
+  cases applyAtomicReadRange_reframe_drf hcells (htc.curLe t)
+      (fun l' w t' hov hdw htw hnw =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htw
+          (hoverHb l' w hov hdw (not_isInit_of_isNonAtomic hnw.1)
+            (Or.inl hnw))))
+      (fun l' w t' hov hdw htw haw =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htw
+          (hoverHb l' w hov hdw (not_isInit_of_isAtomic haw.1)
+            (Or.inr (Or.inl haw)))))
+      (fun l' r t' hov hdr htr har =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htr
+          (hoverHb l' r hov hdr (not_isInit_of_isAtomic har.1)
+            (Or.inr (Or.inr har)))))
+      hthr hatR hmismatch with
+  | intro ex1 hex1 =>
+    have hhwEq : ∀ b, getHighWater ex1 b =
+        getHighWater (getExtra s.concExtras (lay.addrOf l).1) b := fun b => by
+      unfold Trusted.Concurrency.getHighWater; rw [hex1.2.2.2.1]
+    have hmaxEq : maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l) =
+        maxHighWaterRange (getExtra s.concExtras (lay.addrOf l).1)
+          (lay.addrOf l).2 (lay.sizeOf l) :=
+      maxHighWaterRange_congr _ _ ex1 _ hex1.2.2.2.1
+    have hhw1 : ExtraHighWaterBound ex1 :=
+      extraHighWaterBound_mono (hhw (lay.addrOf l).1)
+        (fun off' sz' _ hp => by
+          rw [findPool_congr hex1.2.2.1] at hp; exact hp)
+        (fun b => by rw [hhwEq b]; exact denseTime_le_refl _)
+    have hprAll := prepareAtomicPool_reframed_sound (alloc := alloc)
+      (ex1 := ex1) (off := (lay.addrOf l).2) hsz
+    cases hpr : prepareAtomicPool alloc ex1 true (lay.addrOf l).2
+        (lay.sizeOf l) with
+    | mk ex2 seedPool =>
+      rw [hpr] at hprAll
+      dsimp only at hprAll
+      refine Exists.intro ex1 (Exists.intro ex2 (Exists.intro seedPool
+        (And.intro hex1.1 (And.intro hpr (And.intro ?_
+          (And.intro ?_ (And.intro hprAll.2.2.2.1 (And.intro ?_
+            (And.intro ?_ (And.intro ?_ (And.intro ?_ ?_)))))))))))
+      · rw [hprAll.1, hmaxEq]
+      · rw [hprAll.1]; exact hprAll.2.2.1
+      · intro off' sz' hdj
+        exact Eq.trans (hprAll.2.2.2.2.1 off' sz' hdj)
+          (findPool_congr hex1.2.2.1 off' sz')
+      · rw [← hmaxEq]; exact hprAll.2.2.2.2.2.2.1
+      · intro b hb1 hb2
+        have hi := hprAll.2.2.2.2.2.2.2.2.1 b hb1 hb2
+        rw [hmaxEq, hhwEq b] at hi
+        have hc := hex1.2.2.2.2.1 b hb1 hb2
+        rw [hprAll.2.2.2.2.2.2.2.2.2.2.1 b]
+        exact And.intro hi.1 (And.intro hi.2 hc)
+      · intro b hout
+        rw [hprAll.2.2.2.2.2.2.2.2.2.1 b hout, hhwEq b,
+          hprAll.2.2.2.2.2.2.2.2.2.2.1 b, hex1.2.2.2.2.2 b hout]
+        exact And.intro rfl rfl
+      · exact highWaterPoolInv_setExtra hhw
+          (hprAll.2.2.2.2.2.2.2.2.2.2.2 hhw1).1
+
+/-- **Graph-level mixed-size atomic write/RMW reframing soundness
+(`reframed = true`).** Analogue of `drf_mixed_size_read_reframe_sound` for
+`applyAtomicWriteRange` (`isRmw = false` atomic store or `isRmw = true` atomic
+RMW). -/
+theorem drf_mixed_size_write_reframe_sound {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {t : DeclTid} {th : ConcThreadState} {l : Location}
+    {isRmw : Bool} {alloc : Allocation}
+    (hwf : WellFormedExec g) (hhbC : HbCompleteRel g emb lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hatW : AtomicWriteAt g e l)
+    (hrmwR : isRmw = true → AtomicReadAt g e l)
+    (hsz : 0 < lay.sizeOf l)
+    (hcells : ∀ b, (lay.addrOf l).2 ≤ b →
+      b < (lay.addrOf l).2 + lay.sizeOf l →
+      ByteDrfCellInv g done lay (lay.addrOf l).1 b
+        (getCellClock (getExtra s.concExtras (lay.addrOf l).1) b))
+    (hoverHb : ∀ l' a, RangesOverlap lay l' l → done a → ¬ isInit g a →
+      (NonAtomicWriteAt g a l' ∨ NonAtomicReadAt g a l' ∨
+        AtomicWriteAt g a l' ∨ AtomicReadAt g a l') →
+      PreStepHb g a e)
+    (hmismatch : ∃ b ao, (lay.addrOf l).2 ≤ b ∧
+      b < (lay.addrOf l).2 + lay.sizeOf l ∧
+      (getCellClock (getExtra s.concExtras (lay.addrOf l).1) b).atomicOps =
+        some ao ∧
+      sameAtomicFrame ao (lay.addrOf l).2 (lay.sizeOf l) = false) :
+    let aid := (lay.addrOf l).1
+    let off := (lay.addrOf l).2
+    let sz := lay.sizeOf l
+    let ex0 := getExtra s.concExtras aid
+    let hw := maxHighWaterRange ex0 off sz
+    let seedTo := DenseTime.stepRight hw
+    ∃ ex1 ex2 seedPool,
+      applyAtomicWriteRange t isRmw th.hbClocks.hbCur off sz ex0 =
+        .ok (ex1, true) ∧
+      prepareAtomicPool alloc ex1 true off sz = (ex2, seedPool) ∧
+      seedPool.msgs =
+        [{ fromTs := hw, toTs := seedTo
+           bytes := (alloc.bytes.drop off).take sz
+           relMoView := [], relHbClock := [], sRel := [] }] ∧
+      findPool ex2 off sz = some seedPool ∧
+      (∀ off' sz', rangeOverlaps off' sz' off sz = true →
+        (off' ≠ off ∨ sz' ≠ sz) → findPool ex2 off' sz' = none) ∧
+      (∀ off' sz', (off' + sz' ≤ off ∨ off + sz ≤ off') →
+        findPool ex2 off' sz' = findPool ex0 off' sz') ∧
+      DenseTime.lt hw seedTo = true ∧
+      (∀ b, off ≤ b → b < off + sz →
+        getHighWater ex2 b = seedTo ∧
+        DenseTime.lt (getHighWater ex0 b) seedTo = true ∧
+        CellFramed off sz (getCellClock ex2 b) ∧
+        ByteDrfCellInv g (Extend done e) lay aid b (getCellClock ex2 b)) ∧
+      (∀ b, (b < off ∨ off + sz ≤ b) →
+        getHighWater ex2 b = getHighWater ex0 b ∧
+        getCellClock ex2 b = getCellClock ex0 b) ∧
+      HighWaterPoolInv { s with concExtras := setExtra s.concExtras ex2 } := by
+  have htc := hhbC.threads t th hth
+  cases applyAtomicWriteRange_reframe_drf hcells (htc.curLe t)
+      (fun l' w t' hov hdw htw hnw =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htw
+          (hoverHb l' w hov hdw (not_isInit_of_isNonAtomic hnw.1)
+            (Or.inl hnw))))
+      (fun l' r t' hov hdr htr hnr =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htr
+          (hoverHb l' r hov hdr (not_isInit_of_isNonAtomic hnr.1)
+            (Or.inr (Or.inl hnr)))))
+      (fun l' w t' hov hdw htw haw =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htw
+          (hoverHb l' w hov hdw (not_isInit_of_isAtomic haw.1)
+            (Or.inr (Or.inr (Or.inl haw))))))
+      (fun l' r t' hov hdr htr har =>
+        htc.curComp t' (hbCurJust_of_preStepHb hwf hen.poDone hthr htr
+          (hoverHb l' r hov hdr (not_isInit_of_isAtomic har.1)
+            (Or.inr (Or.inr (Or.inr har))))))
+      hthr hatW hrmwR hmismatch with
+  | intro ex1 hex1 =>
+    have hhwEq : ∀ b, getHighWater ex1 b =
+        getHighWater (getExtra s.concExtras (lay.addrOf l).1) b := fun b => by
+      unfold Trusted.Concurrency.getHighWater; rw [hex1.2.2.2.1]
+    have hmaxEq : maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l) =
+        maxHighWaterRange (getExtra s.concExtras (lay.addrOf l).1)
+          (lay.addrOf l).2 (lay.sizeOf l) :=
+      maxHighWaterRange_congr _ _ ex1 _ hex1.2.2.2.1
+    have hhw1 : ExtraHighWaterBound ex1 :=
+      extraHighWaterBound_mono (hhw (lay.addrOf l).1)
+        (fun off' sz' _ hp => by
+          rw [findPool_congr hex1.2.2.1] at hp; exact hp)
+        (fun b => by rw [hhwEq b]; exact denseTime_le_refl _)
+    have hprAll := prepareAtomicPool_reframed_sound (alloc := alloc)
+      (ex1 := ex1) (off := (lay.addrOf l).2) hsz
+    cases hpr : prepareAtomicPool alloc ex1 true (lay.addrOf l).2
+        (lay.sizeOf l) with
+    | mk ex2 seedPool =>
+      rw [hpr] at hprAll
+      dsimp only at hprAll
+      refine Exists.intro ex1 (Exists.intro ex2 (Exists.intro seedPool
+        (And.intro hex1.1 (And.intro hpr (And.intro ?_
+          (And.intro ?_ (And.intro hprAll.2.2.2.1 (And.intro ?_
+            (And.intro ?_ (And.intro ?_ (And.intro ?_ ?_)))))))))))
+      · rw [hprAll.1, hmaxEq]
+      · rw [hprAll.1]; exact hprAll.2.2.1
+      · intro off' sz' hdj
+        exact Eq.trans (hprAll.2.2.2.2.1 off' sz' hdj)
+          (findPool_congr hex1.2.2.1 off' sz')
+      · rw [← hmaxEq]; exact hprAll.2.2.2.2.2.2.1
+      · intro b hb1 hb2
+        have hi := hprAll.2.2.2.2.2.2.2.2.1 b hb1 hb2
+        rw [hmaxEq, hhwEq b] at hi
+        have hc := hex1.2.2.2.2.1 b hb1 hb2
+        rw [hprAll.2.2.2.2.2.2.2.2.2.2.1 b]
+        exact And.intro hi.1 (And.intro hi.2 hc)
+      · intro b hout
+        rw [hprAll.2.2.2.2.2.2.2.2.2.1 b hout, hhwEq b,
+          hprAll.2.2.2.2.2.2.2.2.2.2.1 b, hex1.2.2.2.2.2 b hout]
+        exact And.intro rfl rfl
+      · exact highWaterPoolInv_setExtra hhw
+          (hprAll.2.2.2.2.2.2.2.2.2.2.2 hhw1).1
+
+/-- **Reframed pool re-seeding preserves `ScSimRel`, `HbSimRel`,
+`HbCompleteRel`, and `HighWaterPoolInv` (without requiring `DisjointLayout`).**
+Because `prepareAtomicPool alloc ex1 true off sz` removes every overlapping
+pool before re-seeding `(hw, stepRight hw]`, every surviving pool at another
+location `l' ≠ l` already existed in `s`, while the newly seeded singleton
+pool at `l` aligns with base write `w_base` whenever
+`maxHighWaterRange ex1 off sz = emb.fromTs w_base`. -/
+theorem reframe_seed_sim_preserves {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s : ConcurrentState}
+    {l : Location} {w_base : EventId} {alloc : Allocation}
+    {ex1 : AllocConcExtra}
+    (hsim : ScSimRel g emb lay done s)
+    (hhb : HbSimRel g emb lay done s)
+    (hhbC : HbCompleteRel g emb lay done s)
+    (hhw : HighWaterPoolInv s)
+    (hsz : 0 < lay.sizeOf l)
+    (hdw : done w_base) (hwl : WriteAt g w_base l)
+    (hnoMsgJust : ∀ t', ¬ HbMsgJust g t' w_base)
+    (halign : maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l) =
+      emb.fromTs w_base)
+    (hex1id : ex1.allocId = (lay.addrOf l).1)
+    (hex1pools : ex1.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1hw : ex1.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater) :
+    let res := prepareAtomicPool alloc ex1 true (lay.addrOf l).2 (lay.sizeOf l)
+    let ex2 := res.1
+    let pool := res.2
+    let s_prep : ConcurrentState :=
+      { s with concExtras := setExtra s.concExtras ex2 }
+    ex2.allocId = (lay.addrOf l).1 ∧
+    findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool ∧
+    ScSimRel g emb lay done s_prep ∧
+    HbSimRel g emb lay done s_prep ∧
+    HbCompleteRel g emb lay done s_prep ∧
+    HighWaterPoolInv s_prep := by
+  have hstepTo : DenseTime.stepRight (emb.fromTs w_base) = emb.ts w_base := by
+    unfold MoEmbedding.fromTs MoEmbedding.ts
+    exact Eq.symm (rankTs_succ_eq_stepRight (emb.rank w_base))
+  have hhwB1 : ExtraHighWaterBound ex1 :=
+    extraHighWaterBound_mono (hhw (lay.addrOf l).1)
+      (fun off' sz' _ hp => by rw [findPool_congr hex1pools] at hp; exact hp)
+      (fun b => by
+        unfold Trusted.Concurrency.getHighWater
+        rw [hex1hw]; exact denseTime_le_refl _)
+  have hprAll := prepareAtomicPool_reframed_sound (alloc := alloc)
+    (ex1 := ex1) (off := (lay.addrOf l).2) hsz
+  let res := prepareAtomicPool alloc ex1 true (lay.addrOf l).2 (lay.sizeOf l)
+  let ex2 := res.1
+  let pool := res.2
+  let seedMsg : AtomicMsgInterval :=
+    { fromTs := maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l)
+      toTs := DenseTime.stepRight
+        (maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l))
+      bytes := (alloc.bytes.drop (lay.addrOf l).2).take (lay.sizeOf l)
+      relMoView := [], relHbClock := [], sRel := [] }
+  have hpoolEq : pool =
+      { off := (lay.addrOf l).2, size := lay.sizeOf l, msgs := [seedMsg] } :=
+    hprAll.1
+  have hex2id : ex2.allocId = (lay.addrOf l).1 := Eq.trans hprAll.2.1 hex1id
+  have hfind2 : findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+    rw [hpoolEq]; exact hprAll.2.2.1
+  have hfrom : seedMsg.fromTs = emb.fromTs w_base := halign
+  have hto : seedMsg.toTs = emb.ts w_base := by
+    change DenseTime.stepRight _ = emb.ts w_base
+    rw [halign]; exact hstepTo
+  have hscSeed : ScMsgSim g emb lay done l seedMsg :=
+    Exists.intro w_base (And.intro hdw (And.intro hwl
+      (And.intro hfrom (And.intro hto (And.intro True.intro True.intro)))))
+  have hhbSeed : HbMsgSim g emb done l seedMsg :=
+    Exists.intro w_base (And.intro hdw (And.intro hwl
+      (And.intro hto hbClockSat_nil)))
+  have hhbCSeed : HbMsgComplete g emb done l seedMsg :=
+    Exists.intro w_base (And.intro hdw (And.intro hwl
+      (And.intro hto (And.intro hbClockLeOne_nil
+        (fun t' hm => False.elim (hnoMsgJust t' hm))))))
+  have hsurv : ∀ l' pool', l' ≠ l →
+      findPool (getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1)
+        (lay.addrOf l').2 (lay.sizeOf l') = some pool' →
+      findPool (getExtra s.concExtras (lay.addrOf l').1)
+        (lay.addrOf l').2 (lay.sizeOf l') = some pool' := by
+    intro l' pool' hneL hp'
+    cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+    | isFalse hne =>
+      have hb : Nat.beq ex2.allocId (lay.addrOf l').1 = false :=
+        nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hex2id))
+      rw [getExtra_setExtra_other _ _ _ hb] at hp'
+      exact hp'
+    | isTrue he =>
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [he, ← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      have hneOff : (lay.addrOf l').2 ≠ (lay.addrOf l).2 :=
+        fun ho => hneL (lay.addrInj l' l (prod_ext _ _ he ho))
+      have hp1 := hprAll.2.2.2.2.2.1 _ _ pool' (Or.inl hneOff) hp'
+      rw [findPool_congr hex1pools, ← he] at hp1
+      exact hp1
+  dsimp only
+  refine And.intro hex2id (And.intro hfind2 (And.intro ?_ (And.intro ?_
+    (And.intro ?_ (highWaterPoolInv_setExtra hhw
+      (hprAll.2.2.2.2.2.2.2.2.2.2.2 hhwB1).1)))))
+  · refine ScSimRel.mk hsim.sGlobal hsim.threads (fun l' pool' hp' => ?_)
+    cases Nat.decEq l' l with
+    | isFalse hneL => exact hsim.pools l' pool' (hsurv l' pool' hneL hp')
+    | isTrue hll =>
+      subst hll
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      have heq : some pool = some pool' := Eq.trans (Eq.symm hfind2) hp'
+      injection heq with heq; subst heq
+      rw [hpoolEq]; exact And.intro hscSeed True.intro
+  · refine HbSimRel.mk hhb.threads (fun l' pool' hp' => ?_)
+    cases Nat.decEq l' l with
+    | isFalse hneL => exact hhb.pools l' pool' (hsurv l' pool' hneL hp')
+    | isTrue hll =>
+      subst hll
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      have heq : some pool = some pool' := Eq.trans (Eq.symm hfind2) hp'
+      injection heq with heq; subst heq
+      rw [hpoolEq]; exact And.intro hhbSeed True.intro
+  · refine HbCompleteRel.mk hhbC.threads (fun l' pool' hp' => ?_)
+    cases Nat.decEq l' l with
+    | isFalse hneL => exact hhbC.pools l' pool' (hsurv l' pool' hneL hp')
+    | isTrue hll =>
+      subst hll
+      have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+          ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp'
+      have heq : some pool = some pool' := Eq.trans (Eq.symm hfind2) hp'
+      injection heq with heq; subst heq
+      rw [hpoolEq]; exact And.intro hhbCSeed True.intro
+
+/-! ## 39. Byte and Value Correspondence (`ValEnc`, `ValSimRel`,
+`ReadValAgrees`)
+
+Links declarative `Rc11Declarative.Val` payloads (`EventLabel.readVal?` and
+`EventLabel.writeVal?`) to operational `List AllocByte` payloads in
+`Trusted.Concurrency` (`AtomicMsgInterval.bytes` and `Allocation.bytes` via
+`spliceBytes` / `updateAllocBytes` / `ensureSeededPool`) without modifying
+Sections 1–38:
+- **Section 39a:** `sliceBytes` read-after-write and disjoint-range lemmas over
+  `spliceBytes` / `updateAllocBytes`, byte-encoding bridge `ValEnc` (with
+  little-endian instance `leValEnc`), `eventWriteBytes` / `eventReadBytes`, and
+  `ReadValAgrees`.
+- **Section 39b:** `IsLatestWrite` (unique `mo`-latest executed write, which
+  coincides with the unique `hb`-latest executed write on `DataRaceFree`
+  non-atomic accesses), `PoolMsgValSim`, `MemValSim`, `ValSimRel`, and
+  `valSimRel_init` from `initConcStateCore`.
+- **Section 39c:** `valSimRel_prepare_pool`, `valSimRel_append_atomic_msg`, and
+  exact read-value agreement + `ValSimRel` preservation for all eight operation
+  kinds (`valSimRel_fence_step`, `valSimRel_naRead_step`,
+  `valSimRel_naWrite_step`, `valSimRel_load_step`, `valSimRel_store_step`,
+  `valSimRel_rmw_step`, `valSimRel_casSuccess_step`,
+  `valSimRel_casFailure_step`).
+- **Section 39d:** Value-preserving multi-step runs (`DrfMixedCasValEvStep`,
+  `DrfMixedCasValRun`, embedding into `DrfMixedCasRun` and gated
+  `DrfMixedCasGatedRun`), read observation extraction
+  (`drfMixedCasValEvStep_readValAgrees`), and unconditional complete-run value
+  correspondence (`rc11_drf_mixed_cas_val_complete_run_unconditional`). -/
+
+/-! ### 39a. Byte-Slice Algebra and Declarative Value Encoding -/
+
+/-- Operational byte slice `[off .. off + sz)` from an allocation buffer,
+matching `ensureSeededPool`. -/
+noncomputable def sliceBytes (bs : List AllocByte) (off sz : Nat) :
+    List AllocByte :=
+  (bs.drop off).take sz
+
+private theorem list_append_assoc {α : Type} :
+    ∀ (xs ys zs : List α), (xs ++ ys) ++ zs = xs ++ (ys ++ zs)
+  | [], _, _ => rfl
+  | x :: xs, ys, zs =>
+    congrArg (List.cons x) (list_append_assoc xs ys zs)
+
+private theorem list_drop_append_of_le {α : Type} :
+    ∀ (xs ys : List α) (n : Nat),
+      xs.length ≤ n → (xs ++ ys).drop n = ys.drop (n - xs.length)
+  | [], ys, n, _ => by
+    change ys.drop n = ys.drop (n - 0)
+    rw [Nat.sub_zero]
+  | _ :: _, _, 0, h => absurd h (Nat.not_succ_le_zero _)
+  | _ :: xs, ys, n + 1, h => by
+    have h1 : xs.length ≤ n := Nat.le_of_succ_le_succ h
+    change (xs ++ ys).drop n = ys.drop ((n + 1) - (xs.length + 1))
+    rw [Nat.succ_sub_succ]
+    exact list_drop_append_of_le xs ys n h1
+
+private theorem list_drop_append_exact {α : Type} (xs ys : List α) :
+    (xs ++ ys).drop xs.length = ys := by
+  rw [list_drop_append_of_le xs ys xs.length (Nat.le_refl _), Nat.sub_self]
+  cases ys <;> rfl
+
+private theorem list_drop_drop {α : Type} :
+    ∀ (a b : Nat) (xs : List α), (xs.drop a).drop b = xs.drop (a + b)
+  | 0, _, xs => by
+    rw [Nat.zero_add]
+    cases xs <;> rfl
+  | a + 1, b, [] => by
+    rw [Nat.succ_add]
+    cases b <;> rfl
+  | a + 1, b, _ :: xs => by
+    rw [Nat.succ_add]
+    exact list_drop_drop a b xs
+
+private theorem list_take_append_of_le {α : Type} :
+    ∀ (xs ys : List α) (n : Nat),
+      n ≤ xs.length → (xs ++ ys).take n = xs.take n
+  | _, _, 0, _ => rfl
+  | [], _, _ + 1, h => absurd h (Nat.not_succ_le_zero _)
+  | x :: xs, ys, n + 1, h =>
+    congrArg (List.cons x)
+      (list_take_append_of_le xs ys n (Nat.le_of_succ_le_succ h))
+
+private theorem list_take_self {α : Type} :
+    ∀ (xs : List α), xs.take xs.length = xs
+  | [] => rfl
+  | x :: xs => congrArg (List.cons x) (list_take_self xs)
+
+private theorem list_take_append_exact {α : Type} (xs ys : List α) :
+    (xs ++ ys).take xs.length = xs := by
+  rw [list_take_append_of_le xs ys xs.length (Nat.le_refl _)]
+  exact list_take_self xs
+
+private theorem list_take_take_of_le {α : Type} :
+    ∀ (a b : Nat) (xs : List α),
+      a ≤ b → (xs.take b).take a = xs.take a
+  | 0, _, _, _ => rfl
+  | _ + 1, 0, _, h => absurd h (Nat.not_succ_le_zero _)
+  | _ + 1, _ + 1, [], _ => rfl
+  | a + 1, b + 1, x :: xs, h =>
+    congrArg (List.cons x)
+      (list_take_take_of_le a b xs (Nat.le_of_succ_le_succ h))
+
+private theorem list_drop_take_eq {α : Type} :
+    ∀ (off sz k : Nat) (xs : List α),
+      off + sz ≤ k → ((xs.take k).drop off).take sz = (xs.drop off).take sz
+  | 0, sz, k, xs, h => by
+    have hle : sz ≤ k := by rw [Nat.zero_add] at h; exact h
+    have hd1 : (xs.take k).drop 0 = xs.take k := by cases xs.take k <;> rfl
+    have hd2 : xs.drop 0 = xs := by cases xs <;> rfl
+    rw [hd1, hd2]
+    exact list_take_take_of_le sz k xs hle
+  | off + 1, sz, 0, _, h => by
+    rw [Nat.succ_add] at h
+    exact absurd h (Nat.not_succ_le_zero _)
+  | _ + 1, _, _ + 1, [], _ => rfl
+  | off + 1, sz, k + 1, _ :: xs, h => by
+    rw [Nat.succ_add] at h
+    exact list_drop_take_eq off sz k xs (Nat.le_of_succ_le_succ h)
+
+/-- Reading the exact range overwritten by `spliceBytes` returns `rep`. -/
+theorem sliceBytes_spliceBytes_same {orig rep : List AllocByte} {off : Nat}
+    (h : off + rep.length ≤ orig.length) :
+    sliceBytes (spliceBytes orig off rep) off rep.length = rep := by
+  unfold sliceBytes Trusted.Concurrency.spliceBytes
+  have h1 : off ≤ orig.length :=
+    Nat.le_trans (Nat.le_add_right off rep.length) h
+  have hlen : (orig.take off).length = off := list_take_length off orig h1
+  rw [list_append_assoc]
+  have hd := list_drop_append_exact (orig.take off)
+    (rep ++ orig.drop (off + rep.length))
+  rw [hlen] at hd
+  rw [hd]
+  exact list_take_append_exact rep (orig.drop (off + rep.length))
+
+/-- `spliceBytes` at `[off .. off + rep.length)` leaves any disjoint range to
+its left (`off2 + sz2 ≤ off`) unchanged. -/
+theorem sliceBytes_spliceBytes_left {orig rep : List AllocByte}
+    {off off2 sz2 : Nat} (h : off + rep.length ≤ orig.length)
+    (hleft : off2 + sz2 ≤ off) :
+    sliceBytes (spliceBytes orig off rep) off2 sz2 =
+      sliceBytes orig off2 sz2 := by
+  unfold sliceBytes Trusted.Concurrency.spliceBytes
+  have h1 : off ≤ orig.length :=
+    Nat.le_trans (Nat.le_add_right off rep.length) h
+  have hlen : (orig.take off).length = off := list_take_length off orig h1
+  rw [list_append_assoc]
+  rw [← list_drop_take_eq off2 sz2 off _ hleft]
+  have ht := list_take_append_exact (orig.take off)
+    (rep ++ orig.drop (off + rep.length))
+  rw [hlen] at ht
+  rw [ht]
+  exact list_drop_take_eq off2 sz2 off orig hleft
+
+/-- `spliceBytes` at `[off .. off + rep.length)` leaves any disjoint range to
+its right (`off + rep.length ≤ off2`) unchanged. -/
+theorem sliceBytes_spliceBytes_right {orig rep : List AllocByte}
+    {off off2 sz2 : Nat} (h : off + rep.length ≤ orig.length)
+    (hright : off + rep.length ≤ off2) :
+    sliceBytes (spliceBytes orig off rep) off2 sz2 =
+      sliceBytes orig off2 sz2 := by
+  unfold sliceBytes Trusted.Concurrency.spliceBytes
+  have h1 : off ≤ orig.length :=
+    Nat.le_trans (Nat.le_add_right off rep.length) h
+  have hlen : (orig.take off ++ rep).length = off + rep.length := by
+    rw [list_append_length, list_take_length off orig h1]
+  have hle : (orig.take off ++ rep).length ≤ off2 := by
+    rw [hlen]; exact hright
+  rw [list_drop_append_of_le (orig.take off ++ rep) _ off2 hle, hlen,
+    list_drop_drop, nat_add_sub_of_le hright]
+
+/-- Exact byte-slice behavior of `updateAllocBytes`: the written range reads
+back `rep`, while any range in another allocation or at a disjoint offset in
+the same allocation is unchanged. -/
+theorem lookupLiveAllocRange_updateAllocBytes_slice {m : MemoryState}
+    {aid off sz aid2 off2 sz2 : Nat} {rep : List AllocByte}
+    {a0 a2 a2' : Allocation}
+    (h0 : lookupLiveAllocRange m aid off sz = some a0)
+    (hlen : rep.length = sz)
+    (h2 : lookupLiveAllocRange m aid2 off2 sz2 = some a2)
+    (h2' : lookupLiveAllocRange (updateAllocBytes m aid off rep)
+      aid2 off2 sz2 = some a2') :
+    (aid2 = aid → off2 = off → sz2 = sz →
+      sliceBytes a2'.bytes off2 sz2 = rep) ∧
+    ((aid2 ≠ aid ∨ off2 + sz2 ≤ off ∨ off + sz ≤ off2) →
+      sliceBytes a2'.bytes off2 sz2 = sliceBytes a2.bytes off2 sz2) := by
+  unfold Trusted.Concurrency.lookupLiveAllocRange at h0 h2 h2'
+  unfold Trusted.Concurrency.updateAllocBytes at h2'
+  dsimp only at h2'
+  cases hf0 : findAllocation aid m.allocations with
+  | none => rw [hf0] at h0; nomatch h0
+  | some alloc0 =>
+    rw [hf0] at h0; dsimp only at h0
+    cases hb0 : (alloc0.live && isInBounds alloc0 off sz) with
+    | false => rw [hb0] at h0; nomatch h0
+    | true =>
+      rw [hb0] at h0; injection h0 with h0; subst h0
+      cases hf2 : findAllocation aid2 m.allocations with
+      | none => rw [hf2] at h2; nomatch h2
+      | some alloc2 =>
+        rw [hf2] at h2; dsimp only at h2
+        cases hb2 : (alloc2.live && isInBounds alloc2 off2 sz2) with
+        | false => rw [hb2] at h2; nomatch h2
+        | true =>
+          rw [hb2] at h2; injection h2 with h2; subst h2
+          have hmap := findAllocation_map_update aid off rep m.allocations
+            aid2 alloc2 hf2
+          refine And.intro (fun haid hoff hsz => ?_) (fun hdisj => ?_)
+          · subst haid; subst hoff; subst hsz
+            have haeq : some alloc0 = some alloc2 :=
+              Eq.trans (Eq.symm hf0) hf2
+            injection haeq with haeq; subst haeq
+            rw [hmap.1 rfl] at h2'
+            dsimp only at h2'
+            have hbounds0 : off2 + rep.length ≤ alloc0.bytes.length := by
+              rw [hlen]; exact le_of_nat_ble (band_right hb0)
+            have hspl := spliceBytes_length hbounds0
+            have hinb : isInBounds
+                { alloc0 with bytes := spliceBytes alloc0.bytes off2 rep }
+                off2 sz2 = true := by
+              unfold Trusted.MirSemantics.isInBounds
+              dsimp only; rw [hspl]; exact band_right hb2
+            rw [hinb, band_left hb2] at h2'
+            injection h2' with h2'; subst h2'
+            rw [← hlen]
+            exact sliceBytes_spliceBytes_same hbounds0
+          · cases Nat.decEq aid2 aid with
+            | isFalse hne =>
+              rw [hmap.2 hne] at h2'
+              dsimp only at h2'
+              rw [hb2] at h2'
+              injection h2' with h2'; subst h2'
+              rfl
+            | isTrue haid =>
+              have hdj : off2 + sz2 ≤ off ∨ off + sz ≤ off2 := by
+                cases hdisj with
+                | inl hne => exact False.elim (hne haid)
+                | inr h => exact h
+              subst haid
+              have haeq : some alloc0 = some alloc2 :=
+                Eq.trans (Eq.symm hf0) hf2
+              injection haeq with haeq; subst haeq
+              rw [hmap.1 rfl] at h2'
+              dsimp only at h2'
+              have hbounds0 : off + rep.length ≤ alloc0.bytes.length := by
+                rw [hlen]; exact le_of_nat_ble (band_right hb0)
+              have hspl := spliceBytes_length hbounds0
+              have hinb : isInBounds
+                  { alloc0 with bytes := spliceBytes alloc0.bytes off rep }
+                  off2 sz2 = true := by
+                unfold Trusted.MirSemantics.isInBounds
+                dsimp only; rw [hspl]; exact band_right hb2
+              rw [hinb, band_left hb2] at h2'
+              injection h2' with h2'; subst h2'
+              cases hdj with
+              | inl hleft =>
+                exact sliceBytes_spliceBytes_left hbounds0 hleft
+              | inr hright =>
+                have hright' : off + rep.length ≤ off2 := by
+                  rw [hlen]; exact hright
+                exact sliceBytes_spliceBytes_right hbounds0 hright'
+
+/-- Byte-level encoding mapping each declarative `(Location, DeclVal)` pair to
+an operational `List AllocByte` whose length matches `ConcLayout.sizeOf`. -/
+structure ValEnc (lay : ConcLayout) where
+  encode : Location → DeclVal → List AllocByte
+  encode_length : ∀ l v, (encode l v).length = lay.sizeOf l
+
+private theorem list_map_length {α β : Type} (f : α → β) :
+    ∀ (xs : List α), (xs.map f).length = xs.length
+  | [] => rfl
+  | _ :: xs => congrArg Nat.succ (list_map_length f xs)
+
+private theorem leBytesOfNat_length :
+    ∀ (n v : Nat), (leBytesOfNat n v).length = n
+  | 0, _ => rfl
+  | n + 1, v =>
+    congrArg Nat.succ (leBytesOfNat_length n (Nat.div v 256))
+
+/-- Canonical little-endian `ValEnc` instance built directly on
+`Trusted.MirSemantics.leBytesOfNat` (provenance-free initialized bytes). -/
+noncomputable def leValEnc (lay : ConcLayout) : ValEnc lay :=
+  { encode := fun l v =>
+      (leBytesOfNat (lay.sizeOf l) v).map (fun b => AllocByte.init b none)
+    encode_length := fun l v =>
+      Eq.trans (list_map_length _ _) (leBytesOfNat_length (lay.sizeOf l) v) }
+
+private noncomputable def optNatBeq : Option Nat → Option Nat → Bool
+  | none, none => true
+  | some a, some b => Nat.beq a b
+  | _, _ => false
+
+private noncomputable def allocByteBeq : AllocByte → AllocByte → Bool
+  | .uninit, .uninit => true
+  | .init b1 p1, .init b2 p2 =>
+    Nat.beq b1.toNat b2.toNat && optNatBeq p1 p2
+  | _, _ => false
+
+/-- Structural boolean equality on operational byte buffers. -/
+noncomputable def bytesBeq : List AllocByte → List AllocByte → Bool
+  | [], [] => true
+  | a :: xs, b :: ys => allocByteBeq a b && bytesBeq xs ys
+  | _, _ => false
+
+private theorem optNatBeq_refl : ∀ o : Option Nat, optNatBeq o o = true
+  | none => rfl
+  | some n => nat_beq_refl n
+
+private theorem allocByteBeq_refl : ∀ b : AllocByte, allocByteBeq b b = true
+  | .uninit => rfl
+  | .init b p => by
+    change (Nat.beq b.toNat b.toNat && optNatBeq p p) = true
+    rw [nat_beq_refl b.toNat, optNatBeq_refl p]
+    rfl
+
+theorem bytesBeq_refl : ∀ bs : List AllocByte, bytesBeq bs bs = true
+  | [] => rfl
+  | b :: bs => by
+    unfold bytesBeq
+    rw [allocByteBeq_refl b, bytesBeq_refl bs]
+    rfl
+
+/-- Encoded operational bytes written by declarative event `e` (if `e` is a
+write-bearing event in `g`). -/
+noncomputable def eventWriteBytes (g : ExecGraph) {lay : ConcLayout}
+    (enc : ValEnc lay) (e : EventId) : Option (List AllocByte) :=
+  match g.findEvent? e with
+  | none => none
+  | some ev =>
+    match ev.label.loc?, ev.label.writeVal? with
+    | some l, some v => some (enc.encode l v)
+    | _, _ => none
+
+/-- Encoded operational bytes read by declarative event `e` (if `e` is a
+read-bearing event in `g`). -/
+noncomputable def eventReadBytes (g : ExecGraph) {lay : ConcLayout}
+    (enc : ValEnc lay) (e : EventId) : Option (List AllocByte) :=
+  match g.findEvent? e with
+  | none => none
+  | some ev =>
+    match ev.label.loc?, ev.label.readVal? with
+    | some l, some v => some (enc.encode l v)
+    | _, _ => none
+
+/-- Exact operational-to-declarative read-value agreement for event `e`: the
+observed operational byte sequence `readBytes` equals both `e`'s encoded
+declarative read value and every `g.rf`-source write's encoded write value. -/
+def ReadValAgrees (g : ExecGraph) {lay : ConcLayout} (enc : ValEnc lay)
+    (e : EventId) (readBytes : List AllocByte) : Prop :=
+  eventReadBytes g enc e = some readBytes ∧
+  ∀ w, g.rf w e → eventWriteBytes g enc w = some readBytes
+
+theorem eventWriteBytes_of_write_label {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {ev : Event} {l : Location} {v : DeclVal}
+    {ord : DeclOrdering} (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .write l v ord) :
+    eventWriteBytes g enc e = some (enc.encode l v) := by
+  unfold eventWriteBytes; rw [hfind]; dsimp only; rw [hlbl]; rfl
+
+theorem eventWriteBytes_of_rmw_label {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {ev : Event} {l : Location}
+    {rv wv : DeclVal} {ord : DeclOrdering}
+    (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .rmw l rv wv ord) :
+    eventWriteBytes g enc e = some (enc.encode l wv) := by
+  unfold eventWriteBytes; rw [hfind]; dsimp only; rw [hlbl]; rfl
+
+theorem eventReadBytes_of_read_label {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {ev : Event} {l : Location} {v : DeclVal}
+    {ord : DeclOrdering} (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .read l v ord) :
+    eventReadBytes g enc e = some (enc.encode l v) := by
+  unfold eventReadBytes; rw [hfind]; dsimp only; rw [hlbl]; rfl
+
+theorem eventReadBytes_of_rmw_label {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {ev : Event} {l : Location}
+    {rv wv : DeclVal} {ord : DeclOrdering}
+    (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .rmw l rv wv ord) :
+    eventReadBytes g enc e = some (enc.encode l rv) := by
+  unfold eventReadBytes; rw [hfind]; dsimp only; rw [hlbl]; rfl
+
+/-- Under `WellFormedExec`, `g.rf w e` equates `eventReadBytes g enc e` with
+`eventWriteBytes g enc w`. -/
+theorem eventReadBytes_eq_eventWriteBytes_of_rf {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {w e : EventId}
+    (hwf : WellFormedExec g) (hrf : g.rf w e) :
+    eventReadBytes g enc e = eventWriteBytes g enc w := by
+  cases hwf.rfValid w e hrf with
+  | intro evW h1 =>
+    cases h1 with
+    | intro evR h1 =>
+      cases h1 with
+      | intro l h1 =>
+        cases h1 with
+        | intro v h1 =>
+          unfold eventReadBytes eventWriteBytes
+          rw [h1.1, h1.2.1]; dsimp only
+          rw [h1.2.2.2.2.1, h1.2.2.2.2.2.1,
+            h1.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2]
+
+/-- Matching the encoded write bytes of a single `rf`-source `w` suffices to
+establish `ReadValAgrees g enc e bs`. -/
+theorem readValAgrees_of_rf {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {w e : EventId} {bs : List AllocByte}
+    (hwf : WellFormedExec g) (hrf : g.rf w e)
+    (hwb : eventWriteBytes g enc w = some bs) :
+    ReadValAgrees g enc e bs :=
+  And.intro
+    (Eq.trans (eventReadBytes_eq_eventWriteBytes_of_rf hwf hrf) hwb)
+    (fun w' hrf' => by
+      have heq := hwf.rfUnique w' w e hrf' hrf
+      subst heq; exact hwb)
+
+/-! ### 39b. `IsLatestWrite`, `ValSimRel`, and Initialization -/
+
+/-- Write `w` is the unique `mo`-latest executed write to location `l` in
+`done`. Under `Rc11Consistent` + `DataRaceFree`, this coincides with the unique
+`hb`-latest executed write on non-atomic locations (and on mixed locations
+before any non-atomic read or write). -/
+def IsLatestWrite (g : ExecGraph) (done : EventId → Prop) (l : Location)
+    (w : EventId) : Prop :=
+  done w ∧ WriteAt g w l ∧
+  ∀ w', done w' → WriteAt g w' l → w' ≠ w → g.mo w' w
+
+theorem isLatestWrite_unique {g : ExecGraph} {done : EventId → Prop}
+    {l : Location} {w1 w2 : EventId} (hwf : WellFormedExec g)
+    (h1 : IsLatestWrite g done l w1) (h2 : IsLatestWrite g done l w2) :
+    w1 = w2 := by
+  cases Nat.decEq w1 w2 with
+  | isTrue heq => exact heq
+  | isFalse hne =>
+    have h12 : g.mo w1 w2 := h2.2.2 w1 h1.1 h1.2.1 hne
+    have h21 : g.mo w2 w1 := h1.2.2 w2 h2.1 h2.2.1 (fun e => hne (Eq.symm e))
+    exact False.elim (hwf.moIrrefl w1 (hwf.moTrans w1 w2 w1 h12 h21))
+
+theorem isLatestWrite_extend_of_not_write {g : ExecGraph}
+    {done : EventId → Prop} {l : Location} {e w : EventId}
+    (hnw : ¬ WriteAt g e l) :
+    IsLatestWrite g (Extend done e) l w ↔ IsLatestWrite g done l w := by
+  refine Iff.intro (fun h => ?_) (fun h => ?_)
+  · have hdw : done w := by
+      cases h.1 with
+      | inl hd => exact hd
+      | inr heq => subst heq; exact False.elim (hnw h.2.1)
+    exact And.intro hdw (And.intro h.2.1
+      (fun w' hdw' hwl' hne => h.2.2 w' (Or.inl hdw') hwl' hne))
+  · refine And.intro (Or.inl h.1)
+      (And.intro h.2.1 (fun w' hdw' hwl' hne => ?_))
+    cases hdw' with
+    | inl hd => exact h.2.2 w' hd hwl' hne
+    | inr heq => subst heq; exact False.elim (hnw hwl')
+
+theorem isLatestWrite_init {g : ExecGraph} {l : Location} {i : EventId}
+    (hwf : WellFormedExec g) (hi : isInit g i) (hwi : WriteAt g i l) :
+    IsLatestWrite g (isInit g) l i :=
+  And.intro hi (And.intro hwi (fun w' hi' hwl' hne =>
+    False.elim (hne (hwf.uniqueInit w' i hi' hi
+      (sameLoc_of_writeAt hwl' hwi)))))
+
+theorem isLatestWrite_of_poolFresh {g : ExecGraph} {lay : ConcLayout}
+    {done : EventId → Prop} {l : Location} {ex : AllocConcExtra} {i : EventId}
+    (hwf : WellFormedExec g) (hfr : PoolFresh g lay done l ex)
+    (hdi : done i) (hi : isInit g i) (hwi : WriteAt g i l) :
+    IsLatestWrite g done l i :=
+  And.intro hdi (And.intro hwi (fun w' hdw' hwl' hne =>
+    have hi' : isInit g w' := hfr.2 w' hdw' hwl'
+    False.elim (hne (hwf.uniqueInit w' i hi' hi
+      (sameLoc_of_writeAt hwl' hwi)))))
+
+/-- Under `Rc11Consistent` + `DataRaceFree`, the declarative `rf`-source `w` of
+an enabled non-atomic read `e` is the unique `mo`-latest (and `hb`-maximal)
+executed write to `l` in `done`. -/
+theorem rf_source_isLatestWrite_of_naRead {g : ExecGraph}
+    {done : EventId → Prop} {e w : EventId} {ev : Event} {l : Location}
+    {v : DeclVal}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hinitDone : ∀ i, isInit g i → done i)
+    (hen : ScEnabled g done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .read l v .nonAtomic) (hrf : g.rf w e) :
+    IsLatestWrite g done l w ∧
+    (∀ w', done w' → WriteAt g w' l → ¬ hb g w w') := by
+  have hna : isNonAtomic g e :=
+    Exists.intro ev (Exists.intro .nonAtomic
+      (And.intro hfind (And.intro (congrArg EventLabel.ordering? hlbl) rfl)))
+  have hrdAt : ReadAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isRead hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hnie : ¬ isInit g e := not_isInit_of_isNonAtomic hna
+  have hme : isMemAccess g e := isMemAccess_of_readAt hrdAt
+  have hwl : WriteAt g w l :=
+    writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+  have hdw : done w :=
+    match hen.rfDone w hrf with
+    | Or.inl h => h
+    | Or.inr hi => hinitDone w hi
+  have hlat : IsLatestWrite g done l w := by
+    refine And.intro hdw (And.intro hwl (fun w' hdw' hwl' hne => ?_))
+    cases Anneal.ClassicalEm.prop_em (isInit g w') with
+    | inl hi' =>
+      cases Anneal.ClassicalEm.prop_em (isInit g w) with
+      | inl hiw =>
+        exact False.elim (hne (hcons.wf.uniqueInit w' w hi' hiw
+          (sameLoc_of_writeAt hwl' hwl)))
+      | inr hniw =>
+        exact hcons.wf.moInitMinimal w' w hi' (isWrite_of_writeAt hwl) hniw
+          (sameLoc_of_writeAt hwl' hwl)
+    | inr hni' =>
+      have hsl : sameLoc g w' e :=
+        match hwl' with
+        | Exists.intro evW hW =>
+          sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl)
+      have hhbW'E : hb g w' e :=
+        hb_of_drf_done hff hdrf hpo hrc hen.fresh hdw' hni' hnie
+          (isMemAccess_of_writeAt hwl') hme hsl
+          (Or.inl (isWrite_of_writeAt hwl')) (Or.inr hna)
+      cases hcons.wf.moTotalPerLoc w' w (isWrite_of_writeAt hwl')
+          (isWrite_of_writeAt hwl) (sameLoc_of_writeAt hwl' hwl) hne with
+      | inl hmo => exact hmo
+      | inr hmo =>
+        have hneEW' : e ≠ w' := fun heq => by
+          subst heq
+          exact not_writeAt_of_find_read hfind hlbl hwl'
+        have hrb : rb g e w' :=
+          Exists.intro w (And.intro hrf (And.intro hmo hneEW'))
+        exact False.elim (hcons.coherence.1 w'
+          (Exists.intro e (And.intro hhbW'E
+            (Or.inr (Rel.tc.single (Or.inr (Or.inr hrb)))))))
+  refine And.intro hlat (fun w' hdw' hwl' hhb => ?_)
+  cases Nat.decEq w' w with
+  | isTrue heq =>
+    subst heq
+    exact hcons.coherence.1 w' (Exists.intro w' (And.intro hhb (Or.inl rfl)))
+  | isFalse hne =>
+    have hmo : g.mo w' w := hlat.2.2 w' hdw' hwl' hne
+    exact hcons.coherence.1 w (Exists.intro w'
+      (And.intro hhb (Or.inr (Rel.tc.single (Or.inr (Or.inl hmo))))))
+
+/-- Under `Rc11Consistent` + `DataRaceFree`, an enabled non-atomic write `e` to
+`l` is strictly `mo`-after every executed write in `done` and therefore becomes
+the unique `IsLatestWrite` in `Extend done e`. -/
+theorem naWrite_isLatestWrite {g : ExecGraph} {done : EventId → Prop}
+    {e : EventId} {ev : Event} {l : Location} {v : DeclVal}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hen : ScEnabled g done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .write l v .nonAtomic) :
+    IsLatestWrite g (Extend done e) l e := by
+  have hna : isNonAtomic g e :=
+    Exists.intro ev (Exists.intro .nonAtomic
+      (And.intro hfind (And.intro (congrArg EventLabel.ordering? hlbl) rfl)))
+  have hwrAt : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hwrE : isWrite g e := isWrite_of_writeAt hwrAt
+  have hnie : ¬ isInit g e := not_isInit_of_isNonAtomic hna
+  have hme : isMemAccess g e := isMemAccess_of_writeAt hwrAt
+  refine And.intro (Or.inr rfl) (And.intro hwrAt (fun w' hdw' hwl' hne => ?_))
+  have hdw0 : done w' := by
+    cases hdw' with
+    | inl hd => exact hd
+    | inr heq => exact False.elim (hne heq)
+  cases Anneal.ClassicalEm.prop_em (isInit g w') with
+  | inl hi' =>
+    exact hcons.wf.moInitMinimal w' e hi' hwrE hnie
+      (sameLoc_of_writeAt hwl' hwrAt)
+  | inr hni' =>
+    have hsl : sameLoc g w' e := sameLoc_of_writeAt hwl' hwrAt
+    have hhbW'E : hb g w' e :=
+      hb_of_drf_done hff hdrf hpo hrc hen.fresh hdw0 hni' hnie
+        (isMemAccess_of_writeAt hwl') hme hsl (Or.inr hwrE) (Or.inr hna)
+    cases hcons.wf.moTotalPerLoc w' e (isWrite_of_writeAt hwl') hwrE hsl
+        hne with
+    | inl hmo => exact hmo
+    | inr hmo =>
+      exact False.elim (hcons.coherence.1 w'
+        (Exists.intro e (And.intro hhbW'E
+          (Or.inr (Rel.tc.single (Or.inr (Or.inl hmo)))))))
+
+/-- Per-message value agreement inside a seeded atomic pool at location `l`:
+each message carries the exact encoded declarative write bytes of its executed
+write event `w`. -/
+def PoolMsgValSim (g : ExecGraph) (emb : MoEmbedding g) {lay : ConcLayout}
+    (enc : ValEnc lay) (done : EventId → Prop) (l : Location)
+    (m : AtomicMsgInterval) : Prop :=
+  ∃ w, done w ∧ WriteAt g w l ∧ m.toTs = emb.ts w ∧
+    eventWriteBytes g enc w = some m.bytes
+
+theorem poolMsgValSim_extend {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {l : Location} {m : AtomicMsgInterval} (n : EventId)
+    (h : PoolMsgValSim g emb enc done l m) :
+    PoolMsgValSim g emb enc (Extend done n) l m := by
+  cases h with
+  | intro w hw => exact Exists.intro w (And.intro (Or.inl hw.1) hw.2)
+
+/-- Extracting the exact encoded write bytes of `w` from `PoolMsgValSim` via
+timestamp injectivity on writes to location `l`. -/
+theorem poolMsgValSim_bytes_of_ts {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {l : Location} {m : AtomicMsgInterval} {w : EventId}
+    (hwf : WellFormedExec g) (hm : PoolMsgValSim g emb enc done l m)
+    (hwl : WriteAt g w l) (hts : m.toTs = emb.ts w) :
+    eventWriteBytes g enc w = some m.bytes := by
+  cases hm with
+  | intro w2 h2 =>
+    cases Nat.decEq w2 w with
+    | isTrue he => subst he; exact h2.2.2.2
+    | isFalse hne =>
+      have heq : emb.ts w2 = emb.ts w := Eq.trans (Eq.symm h2.2.2.1) hts
+      cases hwf.moTotalPerLoc w2 w (isWrite_of_writeAt h2.2.1)
+          (isWrite_of_writeAt hwl) (sameLoc_of_writeAt h2.2.1 hwl) hne with
+      | inl hmo =>
+        have hlt := mo_ts_lt emb hmo
+        rw [heq] at hlt
+        exact nomatch (Eq.trans (Eq.symm hlt) (rankTs_not_lt (Nat.le_refl _)))
+      | inr hmo =>
+        have hlt := mo_ts_lt emb hmo
+        rw [heq] at hlt
+        exact nomatch (Eq.trans (Eq.symm hlt) (rankTs_not_lt (Nat.le_refl _)))
+
+/-- Per-location flat-memory value agreement: for every accessed location `l`,
+the live byte slice `[off .. off + sz)` in `s.mem` equals the encoded bytes of
+the `mo`-latest executed write `w` to `l` in `done`. -/
+def MemValSim (g : ExecGraph) {lay : ConcLayout} (enc : ValEnc lay)
+    (done : EventId → Prop) (s : ConcurrentState) : Prop :=
+  ∀ l, LocAccessed g l →
+    ∀ w, IsLatestWrite g done l w →
+      ∀ alloc, lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) = some alloc →
+        eventWriteBytes g enc w =
+          some (sliceBytes alloc.bytes (lay.addrOf l).2 (lay.sizeOf l))
+
+/-- Combined operational-to-declarative value correspondence invariant
+(`ValSimRel`): both seeded atomic message pools and flat allocation bytes track
+the exact encoded declarative write values. -/
+structure ValSimRel (g : ExecGraph) (emb : MoEmbedding g) {lay : ConcLayout}
+    (enc : ValEnc lay) (done : EventId → Prop) (s : ConcurrentState) :
+    Prop where
+  pools : ∀ l pool,
+    findPool (getExtra s.concExtras (lay.addrOf l).1) (lay.addrOf l).2
+      (lay.sizeOf l) = some pool →
+    PoolAll (PoolMsgValSim g emb enc done l) pool.msgs
+  mem : MemValSim g enc done s
+
+/-- Initial caller memory agrees with the declarative `init` event values at
+every accessed location. -/
+def InitCallerValAgrees (g : ExecGraph) (lay : ConcLayout)
+    (enc : ValEnc lay) (cm : CallerMemory) : Prop :=
+  ∀ l i, LocAccessed g l → isInit g i → WriteAt g i l →
+    ∀ alloc, lookupLiveAllocRange (entryMemoryWithCaller cm)
+        (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) = some alloc →
+      eventWriteBytes g enc i =
+        some (sliceBytes alloc.bytes (lay.addrOf l).2 (lay.sizeOf l))
+
+/-- **`initConcStateCore` establishes `ValSimRel` for `done0 = isInit g`**
+whenever initial caller allocation bytes agree with `init` events. -/
+theorem valSimRel_init {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hagree : InitCallerValAgrees g lay enc cm) :
+    ValSimRel g emb enc (isInit g) s0 := by
+  unfold Trusted.Concurrency.initConcStateCore at hinit
+  cases hc : (!Trusted.MirSemantics.validCallerMemory cm ||
+      frames.isEmpty) with
+  | true => rw [hc] at hinit; nomatch hinit
+  | false =>
+    rw [hc] at hinit; injection hinit with hinit; subst hinit
+    refine ValSimRel.mk (fun l pool hp => ?_)
+      (fun l hl w hlat alloc hall => ?_)
+    · have e : none = some pool :=
+        Eq.trans (Eq.symm
+          (findPool_none_of_pools_nil (lay.addrOf l).2 (lay.sizeOf l)
+            (syncExtras_pools_nil _ (lay.addrOf l).1))) hp
+      exact nomatch e
+    · exact hagree l w hl hlat.1 hlat.2.1 alloc hall
+
+/-! ### 39c. Pool Preparation, Message Appending, and Per-Operation Step
+Preservation -/
+
+private theorem maxPoolToTs_ge :
+    ∀ (ms : List AtomicMsgInterval) (idx : Nat) (m : AtomicMsgInterval),
+      listGet? ms idx = some m →
+      DenseTime.le m.toTs (maxPoolToTs ms) = true
+  | [], _, _, h => nomatch h
+  | m0 :: ms, 0, m, h => by
+    injection h with h; subst h
+    exact denseTime_le_max_left m0.toTs (maxPoolToTs ms)
+  | m0 :: ms, idx + 1, m, h =>
+    denseTime_le_trans (maxPoolToTs_ge ms idx m h)
+      (denseTime_le_max_right m0.toTs (maxPoolToTs ms))
+
+private theorem maxPoolToTs_mem :
+    ∀ (ms : List AtomicMsgInterval) (m0 : AtomicMsgInterval),
+      ∃ idx m, listGet? (m0 :: ms) idx = some m ∧
+        m.toTs = maxPoolToTs (m0 :: ms)
+  | [], m0 => by
+    refine Exists.intro 0 (Exists.intro m0 (And.intro rfl ?_))
+    change m0.toTs = DenseTime.max m0.toTs DenseTime.bot
+    unfold Trusted.Concurrency.DenseTime.max
+    cases m0.toTs with
+    | bot => rfl
+    | pos _ => rfl
+  | m1 :: ms, m0 => by
+    cases maxPoolToTs_mem ms m1 with
+    | intro idx hidx =>
+      cases hidx with
+      | intro m hm =>
+        change ∃ idx' m', listGet? (m0 :: m1 :: ms) idx' = some m' ∧
+          m'.toTs = DenseTime.max m0.toTs (maxPoolToTs (m1 :: ms))
+        unfold Trusted.Concurrency.DenseTime.max
+        cases DenseTime.lt m0.toTs (maxPoolToTs (m1 :: ms)) with
+        | true =>
+          exact Exists.intro (idx + 1) (Exists.intro m (And.intro hm.1 hm.2))
+        | false =>
+          exact Exists.intro 0 (Exists.intro m0 (And.intro rfl rfl))
+
+private theorem memValSim_congr_mem {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s s' : ConcurrentState}
+    (hmem : MemValSim g enc done s) (heq : s'.mem = s.mem) :
+    MemValSim g enc done s' := by
+  intro l hl w hlat alloc hall
+  rw [heq] at hall
+  exact hmem l hl w hlat alloc hall
+
+private theorem memValSim_extend_not_write {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s s' : ConcurrentState}
+    {e : EventId} (hmem : MemValSim g enc done s) (heq : s'.mem = s.mem)
+    (hnw : ∀ l, ¬ WriteAt g e l) :
+    MemValSim g enc (Extend done e) s' := by
+  intro l hl w hlat alloc hall
+  rw [heq] at hall
+  exact hmem l hl w
+    ((isLatestWrite_extend_of_not_write (hnw l)).1 hlat) alloc hall
+
+private theorem memValSim_updateAllocBytes {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s s' : ConcurrentState}
+    {l : Location} {e : EventId} {alloc : Allocation} {rep : List AllocByte}
+    (hwf : WellFormedExec g) (hdisj : DisjointLayout lay)
+    (hlive : LiveLayout g lay s.mem) (hmem : MemValSim g enc done s)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hlen : rep.length = lay.sizeOf l)
+    (hmemEq : s'.mem = updateAllocBytes s.mem (lay.addrOf l).1
+      (lay.addrOf l).2 rep)
+    (hwrE : WriteAt g e l) (hlatE : IsLatestWrite g (Extend done e) l e)
+    (hbytes : eventWriteBytes g enc e = some rep) :
+    MemValSim g enc (Extend done e) s' := by
+  intro l' hl' w hlat alloc' hall'
+  rw [hmemEq] at hall'
+  cases hlive l' hl' with
+  | intro alloc0 hall0 =>
+    have hsl := lookupLiveAllocRange_updateAllocBytes_slice halloc hlen hall0
+      hall'
+    cases Nat.decEq l' l with
+    | isTrue hll =>
+      subst hll
+      have hweq := isLatestWrite_unique hwf hlat hlatE
+      subst hweq
+      rw [hsl.1 rfl rfl rfl]
+      exact hbytes
+    | isFalse hneL =>
+      have hnw : ¬ WriteAt g e l' :=
+        fun h => hneL (writeAt_loc_unique h hwrE)
+      have hlat0 := (isLatestWrite_extend_of_not_write hnw).1 hlat
+      have hdj : (lay.addrOf l').1 ≠ (lay.addrOf l).1 ∨
+          (lay.addrOf l').2 + lay.sizeOf l' ≤ (lay.addrOf l).2 ∨
+          (lay.addrOf l).2 + lay.sizeOf l ≤ (lay.addrOf l').2 := by
+        cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+        | isFalse hne => exact Or.inl hne
+        | isTrue he => exact Or.inr (hdisj l' l hneL he)
+      rw [hsl.2 hdj]
+      exact hmem l' hl' w hlat0 alloc0 hall0
+
+/-- **First-access pool preparation preserves `ValSimRel`:** when `findPool`
+was absent at `l` (with no prior NA write), `ensureSeededPool` copies
+`sliceBytes alloc.bytes off sz` which matches the unique `init` write by
+`MemValSim`. -/
+theorem valSimRel_prepare_pool {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {l : Location} {alloc : Allocation} {ex1 : AllocConcExtra}
+    (hcons : Rc11Consistent g) (hinit : HasInitPerLoc g)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hl : LocAccessed g l)
+    (hnoNaW : ∀ w, done w → NonAtomicWriteAt g w l → False)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex1id : ex1.allocId = (lay.addrOf l).1)
+    (hex1pools : ex1.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1hw : ex1.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater) :
+    let emb := moEmbeddingOfRc11 hcons
+    let res := prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l)
+    ValSimRel g emb enc done
+      { s with concExtras := setExtra s.concExtras res.1 } := by
+  let emb := moEmbeddingOfRc11 hcons
+  let res := prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l)
+  have hmem' : MemValSim g enc done
+      { s with concExtras := setExtra s.concExtras res.1 } :=
+    memValSim_congr_mem hval.mem rfl
+  cases hdm.pools l hl with
+  | inl hnw =>
+    cases hnw with
+    | intro w hw => exact False.elim (hnoNaW w hw.1 hw.2)
+  | inr hpst =>
+    cases hpst with
+    | inr hex =>
+      cases hex with
+      | intro pool0 hp0 =>
+        have hfind1 : findPool ex1 (lay.addrOf l).2 (lay.sizeOf l) =
+            some pool0 :=
+          Eq.trans (findPool_congr hex1pools _ _) hp0.1
+        have hprep : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+            (lay.sizeOf l) = (ex1, pool0) :=
+          prepareAtomicPool_steady hfind1
+        dsimp only
+        rw [hprep]
+        refine ValSimRel.mk (fun l' pool' hp' => ?_) hmem'
+        cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+        | isFalse hne =>
+          have hb : Nat.beq ex1.allocId (lay.addrOf l').1 = false :=
+            nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hex1id))
+          rw [getExtra_setExtra_other _ _ _ hb] at hp'
+          exact hval.pools l' pool' hp'
+        | isTrue he =>
+          have e1 : getExtra (setExtra s.concExtras ex1) (lay.addrOf l').1 =
+              ex1 := by rw [he, ← hex1id]; exact getExtra_setExtra_same _ _
+          rw [e1, findPool_congr hex1pools, ← he] at hp'
+          exact hval.pools l' pool' hp'
+    | inl hfr =>
+      have hfind1 : findPool ex1 (lay.addrOf l).2 (lay.sizeOf l) = none :=
+        Eq.trans (findPool_congr hex1pools _ _) hfr.1
+      have hmax : maxHighWaterRange ex1 (lay.addrOf l).2 (lay.sizeOf l) =
+          DenseTime.bot := by
+        rw [maxHighWaterRange_congr (lay.sizeOf l) (lay.addrOf l).2 ex1
+          (getExtra s.concExtras (lay.addrOf l).1) hex1hw]
+        exact maxHighWaterRange_bot (lay.sizeOf l) (lay.addrOf l).2 _
+          hfr.2.1
+      let seedMsg : AtomicMsgInterval :=
+        { fromTs := DenseTime.bot, toTs := DenseTime.stepRight DenseTime.bot
+          bytes := (alloc.bytes.drop (lay.addrOf l).2).take (lay.sizeOf l)
+          relMoView := [], relHbClock := [], sRel := [] }
+      let seedPool : AtomicPoolEntry :=
+        { off := (lay.addrOf l).2, size := lay.sizeOf l, msgs := [seedMsg] }
+      let ex2 : AllocConcExtra :=
+        bumpHighWaterRange (setPool ex1 seedPool) (lay.addrOf l).2
+          (lay.sizeOf l) (DenseTime.stepRight DenseTime.bot)
+      have hprep : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+          (lay.sizeOf l) = (ex2, seedPool) := by
+        have e0 : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+            (lay.sizeOf l) =
+            ensureSeededPool alloc ex1 (lay.addrOf l).2 (lay.sizeOf l) := rfl
+        rw [e0]
+        unfold Trusted.Concurrency.ensureSeededPool
+        rw [hfind1]; dsimp only; rw [hmax]
+      have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+        (setPool ex1 seedPool) (lay.addrOf l).2
+        (DenseTime.stepRight DenseTime.bot)
+      have hex2id : ex2.allocId = (lay.addrOf l).1 := Eq.trans hbf.2 hex1id
+      have hfind2 : findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) =
+          some seedPool := by
+        rw [findPool_congr hbf.1]
+        exact findPool_setPool_same ex1 seedPool
+      have hother2 : ∀ off' sz', off' ≠ (lay.addrOf l).2 →
+          findPool ex2 off' sz' =
+            findPool (getExtra s.concExtras (lay.addrOf l).1) off' sz' := by
+        intro off' sz' hne
+        rw [findPool_congr hbf.1]
+        have hbf0 : (Nat.beq seedPool.off off' &&
+            Nat.beq seedPool.size sz') = false :=
+          band_false_left (nat_beq_false_of_ne (fun e => hne (Eq.symm e)))
+        rw [findPool_setPool_other ex1 seedPool off' sz' hbf0]
+        exact findPool_congr hex1pools off' sz'
+      cases hinit l hl with
+      | intro i hi =>
+        have hdi : done i := hdm.initDone i hi.1
+        have hlatI : IsLatestWrite g done l i :=
+          isLatestWrite_of_poolFresh hcons.wf hfr.2 hdi hi.1 hi.2
+        have hbytesI : eventWriteBytes g enc i = some seedMsg.bytes :=
+          hval.mem l hl i hlatI alloc halloc
+        have hr0 : emb.rank i = 0 := moRank_init_eq_zero hcons.wf hi.1
+        have hto0 : seedMsg.toTs = emb.ts i := by
+          unfold MoEmbedding.ts; rw [hr0]; rfl
+        have hvalSeed : PoolMsgValSim g emb enc done l seedMsg :=
+          Exists.intro i (And.intro hdi (And.intro hi.2
+            (And.intro hto0 hbytesI)))
+        dsimp only
+        rw [hprep]
+        refine ValSimRel.mk (fun l' pool' hp' => ?_) hmem'
+        cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+        | isFalse hne =>
+          have hb : Nat.beq ex2.allocId (lay.addrOf l').1 = false :=
+            nat_beq_false_of_ne (fun e => hne (Eq.trans (Eq.symm e) hex2id))
+          rw [getExtra_setExtra_other _ _ _ hb] at hp'
+          exact hval.pools l' pool' hp'
+        | isTrue he =>
+          have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+              ex2 := by rw [he, ← hex2id]; exact getExtra_setExtra_same _ _
+          rw [e1] at hp'
+          cases Nat.decEq (lay.addrOf l').2 (lay.addrOf l).2 with
+          | isTrue ho =>
+            have hll : l' = l := lay.addrInj l' l (prod_ext _ _ he ho)
+            subst hll
+            have heq : some seedPool = some pool' :=
+              Eq.trans (Eq.symm hfind2) hp'
+            injection heq with heq; subst heq
+            exact And.intro hvalSeed True.intro
+          | isFalse ho =>
+            rw [hother2 _ _ ho, ← he] at hp'
+            exact hval.pools l' pool' hp'
+
+/-- **Appending an atomic write/RMW message preserves `ValSimRel`** (both
+`PoolMsgValSim` on every pool and `MemValSim` on flat memory, matching
+`appendAtomicMsg`'s `DenseTime.lt (maxPoolToTs pool.msgs) newMsg.toTs` check
+for updating `alloc.bytes`). -/
+theorem valSimRel_append_atomic_msg {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s : ConcurrentState} {l : Location} {e : EventId} {alloc : Allocation}
+    {ex : AllocConcExtra} {pool : AtomicPoolEntry}
+    {newMsg : AtomicMsgInterval} {threads' : List ConcThreadState}
+    {sg' : MoView}
+    (hwf : WellFormedExec g) (hinit : HasInitPerLoc g)
+    (hdisj : DisjointLayout lay) (hinitDone : ∀ i, isInit g i → done i)
+    (hlive : LiveLayout g lay s.mem) (hval : ValSimRel g emb enc done s)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hfind : findPool (getExtra s.concExtras (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hhas : PoolHasWrites g emb done l pool)
+    (hexId : ex.allocId = (lay.addrOf l).1)
+    (hexPools : ex.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hnd : ¬ done e) (hwl : WriteAt g e l) (hmsgTs : newMsg.toTs = emb.ts e)
+    (hmsgBytes : eventWriteBytes g enc e = some newMsg.bytes)
+    (hmsgLen : newMsg.bytes.length = lay.sizeOf l) :
+    let res := appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l)
+      newMsg s.mem ex pool
+    ValSimRel g emb enc (Extend done e)
+      { s with mem := res.1, concExtras := setExtra s.concExtras res.2
+               threads := threads', sGlobalSc := sg' } := by
+  have hkey : (Nat.beq pool.off (lay.addrOf l).2 &&
+      Nat.beq pool.size (lay.sizeOf l)) = true :=
+    find?_some_prop
+      (fun p : AtomicPoolEntry =>
+        Nat.beq p.off (lay.addrOf l).2 && Nat.beq p.size (lay.sizeOf l))
+      _ pool hfind
+  have hoff : pool.off = (lay.addrOf l).2 := nat_eq_of_beq (band_left hkey)
+  have hsz : pool.size = lay.sizeOf l := nat_eq_of_beq (band_right hkey)
+  have hpoolVal : PoolAll (PoolMsgValSim g emb enc done l) pool.msgs :=
+    hval.pools l pool hfind
+  let pool' : AtomicPoolEntry := { pool with msgs := pool.msgs ++ [newMsg] }
+  let ex' : AllocConcExtra :=
+    bumpHighWaterRange (setPool ex pool') (lay.addrOf l).2 (lay.sizeOf l)
+      newMsg.toTs
+  have hbf := bumpHighWaterRange_fields (lay.sizeOf l) (setPool ex pool')
+    (lay.addrOf l).2 newMsg.toTs
+  have hex'id : ex'.allocId = (lay.addrOf l).1 := Eq.trans hbf.2 hexId
+  have hfind' : findPool ex' (lay.addrOf l).2 (lay.sizeOf l) = some pool' := by
+    rw [findPool_congr hbf.1, ← hoff, ← hsz]
+    exact findPool_setPool_same ex pool'
+  have hpools' : ∀ l' pool0,
+      findPool (getExtra (setExtra s.concExtras ex') (lay.addrOf l').1)
+        (lay.addrOf l').2 (lay.sizeOf l') = some pool0 →
+      PoolAll (PoolMsgValSim g emb enc (Extend done e) l') pool0.msgs := by
+    intro l' pool0 hp0
+    cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+    | isFalse hne =>
+      have hb : Nat.beq ex'.allocId (lay.addrOf l').1 = false :=
+        nat_beq_false_of_ne (fun eq => hne (Eq.trans (Eq.symm eq) hex'id))
+      rw [getExtra_setExtra_other _ _ _ hb] at hp0
+      exact poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+        (hval.pools l' pool0 hp0)
+    | isTrue he =>
+      have e1 : getExtra (setExtra s.concExtras ex') (lay.addrOf l').1 =
+          ex' := by rw [he, ← hex'id]; exact getExtra_setExtra_same _ _
+      rw [e1] at hp0
+      cases Nat.decEq (lay.addrOf l').2 (lay.addrOf l).2 with
+      | isTrue ho =>
+        have hll : l' = l := lay.addrInj l' l (prod_ext _ _ he ho)
+        subst hll
+        have heq : some pool' = some pool0 := Eq.trans (Eq.symm hfind') hp0
+        injection heq with heq; subst heq
+        exact poolAll_append pool.msgs newMsg
+          (poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _ hpoolVal)
+          (Exists.intro e (And.intro (Or.inr rfl)
+            (And.intro hwl (And.intro hmsgTs hmsgBytes))))
+      | isFalse ho =>
+        rw [findPool_congr hbf.1] at hp0
+        have hbf0 : (Nat.beq pool'.off (lay.addrOf l').2 &&
+            Nat.beq pool'.size (lay.sizeOf l')) = false :=
+          band_false_left (nat_beq_false_of_ne
+            (fun eq => ho (Eq.trans (Eq.symm eq) hoff)))
+        rw [findPool_setPool_other ex pool' _ _ hbf0,
+          findPool_congr hexPools, ← he] at hp0
+        exact poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+          (hval.pools l' pool0 hp0)
+  have hl : LocAccessed g l :=
+    match hwl with
+    | Exists.intro ev hev =>
+      Exists.intro e (Exists.intro ev (And.intro hev.1 hev.2.2))
+  have hmem' : MemValSim g enc (Extend done e)
+      { s with
+        mem := if DenseTime.lt (maxPoolToTs pool.msgs) newMsg.toTs then
+            updateAllocBytes s.mem (lay.addrOf l).1 (lay.addrOf l).2
+              newMsg.bytes
+          else s.mem
+        concExtras := setExtra s.concExtras ex'
+        threads := threads', sGlobalSc := sg' } := by
+    cases hlt : DenseTime.lt (maxPoolToTs pool.msgs) newMsg.toTs with
+    | true =>
+      have hlatE : IsLatestWrite g (Extend done e) l e := by
+        refine And.intro (Or.inr rfl)
+          (And.intro hwl (fun w' hdw' hwl' hne => ?_))
+        have hdw0 : done w' := by
+          cases hdw' with
+          | inl hd => exact hd
+          | inr heq => exact False.elim (hne heq)
+        cases hhas w' hdw0 hwl' with
+        | intro idx hidx =>
+          cases hidx with
+          | intro m hm =>
+            have hle : DenseTime.le (emb.ts w') (maxPoolToTs pool.msgs) =
+                true := by
+              rw [← hm.2]; exact maxPoolToTs_ge pool.msgs idx m hm.1
+            have hltWE : DenseTime.lt (emb.ts w') (emb.ts e) = true := by
+              rw [← hmsgTs]
+              exact denseTime_lt_of_le_of_lt hle hlt
+            cases hwf.moTotalPerLoc w' e (isWrite_of_writeAt hwl')
+                (isWrite_of_writeAt hwl) (sameLoc_of_writeAt hwl' hwl) hne with
+            | inl hmo => exact hmo
+            | inr hmo =>
+              have hltEW := mo_ts_lt emb hmo
+              exact False.elim (Bool.noConfusion
+                (Eq.trans (Eq.symm (denseTime_lt_trans hltWE hltEW))
+                  (denseTime_lt_irrefl (emb.ts w'))))
+      exact memValSim_updateAllocBytes hwf hdisj hlive hval.mem halloc
+        hmsgLen (s' := { s with
+          mem := updateAllocBytes s.mem (lay.addrOf l).1 (lay.addrOf l).2
+            newMsg.bytes
+          concExtras := setExtra s.concExtras ex'
+          threads := threads', sGlobalSc := sg' }) rfl hwl hlatE hmsgBytes
+    | false =>
+      cases hinit l hl with
+      | intro i hi =>
+        cases hhas i (hinitDone i hi.1) hi.2 with
+        | intro idx0 hidx0 =>
+          cases hidx0 with
+          | intro m0 hm0 =>
+            have hmemMax : ∃ idxM mM,
+                listGet? pool.msgs idxM = some mM ∧
+                mM.toTs = maxPoolToTs pool.msgs := by
+              cases hms : pool.msgs with
+              | nil => rw [hms] at hm0; exact nomatch hm0.1
+              | cons mh mt => exact maxPoolToTs_mem mt mh
+            cases hmemMax with
+            | intro idxM hidxM =>
+              cases hidxM with
+              | intro mM hmM =>
+                cases poolAll_get _ _ _ hpoolVal hmM.1 with
+                | intro wMax hwMax =>
+                  have htsMax : emb.ts wMax = maxPoolToTs pool.msgs :=
+                    Eq.trans (Eq.symm hwMax.2.2.1) hmM.2
+                  have hlatMax0 : IsLatestWrite g done l wMax := by
+                    refine And.intro hwMax.1 (And.intro hwMax.2.1
+                      (fun w' hdw' hwl' hne => ?_))
+                    cases hhas w' hdw' hwl' with
+                    | intro idx' hidx' =>
+                      cases hidx' with
+                      | intro m' hm' =>
+                        have hle : DenseTime.le (emb.ts w') (emb.ts wMax) =
+                            true := by
+                          rw [← hm'.2, htsMax]
+                          exact maxPoolToTs_ge pool.msgs idx' m' hm'.1
+                        cases hwf.moTotalPerLoc w' wMax
+                            (isWrite_of_writeAt hwl')
+                            (isWrite_of_writeAt hwMax.2.1)
+                            (sameLoc_of_writeAt hwl' hwMax.2.1) hne with
+                        | inl hmo => exact hmo
+                        | inr hmo =>
+                          exact False.elim
+                            (Bool.noConfusion (Eq.trans
+                              (Eq.symm (mo_ts_lt emb hmo))
+                              (denseTime_not_lt_of_le hle)))
+                  have hmoEMax : g.mo e wMax := by
+                    have hne : e ≠ wMax := fun heq => by
+                      subst heq; exact hnd hwMax.1
+                    cases hwf.moTotalPerLoc e wMax (isWrite_of_writeAt hwl)
+                        (isWrite_of_writeAt hwMax.2.1)
+                        (sameLoc_of_writeAt hwl hwMax.2.1) hne with
+                    | inl hmo => exact hmo
+                    | inr hmo =>
+                      have hlt1 := mo_ts_lt emb hmo
+                      rw [htsMax, ← hmsgTs] at hlt1
+                      exact False.elim
+                        (Bool.noConfusion (Eq.trans (Eq.symm hlt1) hlt))
+                  have hlatMax1 : IsLatestWrite g (Extend done e) l wMax := by
+                    refine And.intro (Or.inl hwMax.1)
+                      (And.intro hwMax.2.1 (fun w' hdw' hwl' hne => ?_))
+                    cases hdw' with
+                    | inl hd => exact hlatMax0.2.2 w' hd hwl' hne
+                    | inr heq => subst heq; exact hmoEMax
+                  intro l' hl' w hlat alloc' hall'
+                  cases Nat.decEq l' l with
+                  | isTrue hll =>
+                    subst hll
+                    have hweq := isLatestWrite_unique hwf hlat hlatMax1
+                    subst hweq
+                    exact hval.mem l' hl' w hlatMax0 alloc' hall'
+                  | isFalse hneL =>
+                    have hnw : ¬ WriteAt g e l' :=
+                      fun h => hneL (writeAt_loc_unique h hwl)
+                    exact hval.mem l' hl' w
+                      ((isLatestWrite_extend_of_not_write hnw).1 hlat)
+                      alloc' hall'
+  exact ValSimRel.mk hpools' hmem'
+
+/-- **1. Fence step preserves `ValSimRel`.** -/
+theorem valSimRel_fence_step {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s : ConcurrentState} {e : EventId} {ev : Event} {ord : DeclOrdering}
+    {t : DeclTid} {th' : ConcThreadState} {sg' : MoView}
+    (hval : ValSimRel g emb enc done s)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord) :
+    ValSimRel g emb enc (Extend done e)
+      { s with threads := listSet s.threads t th', sGlobalSc := sg' } :=
+  ValSimRel.mk
+    (fun l' pool' hp' =>
+      poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+        (hval.pools l' pool' hp'))
+    (memValSim_extend_not_write hval.mem rfl
+      (fun _ hw => not_writeAt_of_find_fence hfind hlbl hw))
+
+/-- **2. Non-atomic read step returns exact `rf`-source bytes and preserves
+`ValSimRel`.** Under `Rc11Consistent` + `DataRaceFree`, the `rf`-source `w` is
+the unique `mo`-latest (`hb`-maximal) executed write to `l`, so
+`sliceBytes alloc.bytes off sz` equals `enc` applied to `w` (and `e`). -/
+theorem valSimRel_naRead_step {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s : ConcurrentState} {e w : EventId} {ev : Event} {l : Location}
+    {v : DeclVal} {alloc : Allocation} {ex' : AllocConcExtra}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hinitDone : ∀ i, isInit g i → done i)
+    (hval : ValSimRel g emb enc done s)
+    (hen : ScEnabled g done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .read l v .nonAtomic) (hrf : g.rf w e)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex'id : ex'.allocId = (lay.addrOf l).1)
+    (hex'pools : ex'.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools) :
+    ReadValAgrees g enc e
+      (sliceBytes alloc.bytes (lay.addrOf l).2 (lay.sizeOf l)) ∧
+    ValSimRel g emb enc (Extend done e)
+      { s with concExtras := setExtra s.concExtras ex' } := by
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hlat := (rf_source_isLatestWrite_of_naRead hcons hff hdrf hpo hrc
+    hinitDone hen hfind hlbl hrf).1
+  have hbytes : eventWriteBytes g enc w =
+      some (sliceBytes alloc.bytes (lay.addrOf l).2 (lay.sizeOf l)) :=
+    hval.mem l hl w hlat alloc halloc
+  refine And.intro (readValAgrees_of_rf hcons.wf hrf hbytes)
+    (ValSimRel.mk (fun l' pool' hp' => ?_)
+      (memValSim_extend_not_write hval.mem rfl
+        (fun _ hw => not_writeAt_of_find_read hfind hlbl hw)))
+  cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+  | isFalse hne =>
+    have hb : Nat.beq ex'.allocId (lay.addrOf l').1 = false :=
+      nat_beq_false_of_ne (fun eq => hne (Eq.trans (Eq.symm eq) hex'id))
+    rw [getExtra_setExtra_other _ _ _ hb] at hp'
+    exact poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+      (hval.pools l' pool' hp')
+  | isTrue he =>
+    have e1 : getExtra (setExtra s.concExtras ex') (lay.addrOf l').1 = ex' := by
+      rw [he, ← hex'id]; exact getExtra_setExtra_same _ _
+    rw [e1, findPool_congr hex'pools, ← he] at hp'
+    exact poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+      (hval.pools l' pool' hp')
+
+/-- **3. Non-atomic write step updates flat bytes to `enc.encode l v` and
+preserves `ValSimRel`** on all disjoint bytes and surviving atomic pools. -/
+theorem valSimRel_naWrite_step {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s : ConcurrentState} {e : EventId} {ev : Event} {l : Location}
+    {v : DeclVal} {alloc : Allocation} {ex' : AllocConcExtra}
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hdisj : DisjointLayout lay) (hpo : PoClosed g done) (hrc : RfClosed g done)
+    (hlive : LiveLayout g lay s.mem) (hval : ValSimRel g emb enc done s)
+    (hen : ScEnabled g done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .write l v .nonAtomic)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hpoolsSub : ∀ l' pool',
+      findPool (getExtra (setExtra s.concExtras ex') (lay.addrOf l').1)
+        (lay.addrOf l').2 (lay.sizeOf l') = some pool' →
+      findPool (getExtra s.concExtras (lay.addrOf l').1) (lay.addrOf l').2
+        (lay.sizeOf l') = some pool') :
+    ValSimRel g emb enc (Extend done e)
+      { s with mem := updateAllocBytes s.mem (lay.addrOf l).1
+                        (lay.addrOf l).2 (enc.encode l v)
+               concExtras := setExtra s.concExtras ex' } := by
+  have hwrAt : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hlatE := naWrite_isLatestWrite hcons hff hdrf hpo hrc hen hfind hlbl
+  have hbytes := eventWriteBytes_of_write_label (enc := enc) hfind hlbl
+  exact ValSimRel.mk
+    (fun l' pool' hp' =>
+      poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+        (hval.pools l' pool' (hpoolsSub l' pool' hp')))
+    (memValSim_updateAllocBytes hcons.wf hdisj hlive hval.mem halloc
+      (enc.encode_length l v) rfl hwrAt hlatE hbytes)
+
+/-- **4. Atomic load step returns exact `rf`-source bytes (`ReadValAgrees`) and
+preserves `ValSimRel`.** -/
+theorem valSimRel_load_step {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e w : EventId} {ev : Event} {l : Location} {v : DeclVal}
+    {ord : DeclOrdering} {t : DeclTid} {th' : ConcThreadState} {sg' : MoView}
+    {alloc : Allocation} {ex1 ex2 : AllocConcExtra} {pool : AtomicPoolEntry}
+    {msgIdx : Nat} {msg : AtomicMsgInterval}
+    (hcons : Rc11Consistent g) (hinit : HasInitPerLoc g)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .read l v ord)
+    (hrf : g.rf w e) (hwl : WriteAt g w l)
+    (hnoNaW : ∀ w0, done w0 → NonAtomicWriteAt g w0 l → False)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex1id : ex1.allocId = (lay.addrOf l).1)
+    (hex1pools : ex1.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1hw : ex1.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater)
+    (hprep : prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l) =
+      (ex2, pool))
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hfind2 : findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = (moEmbeddingOfRc11 hcons).ts w) :
+    let ex' := bumpHighWaterRange ex2 (lay.addrOf l).2 (lay.sizeOf l) msg.toTs
+    ReadValAgrees g enc e msg.bytes ∧
+    ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e)
+      { s with concExtras := setExtra s.concExtras ex'
+               threads := listSet s.threads t th', sGlobalSc := sg' } := by
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hvalPrep := valSimRel_prepare_pool hcons hinit hdm hval hl hnoNaW halloc
+    hex1id hex1pools hex1hw
+  dsimp only at hvalPrep
+  rw [hprep] at hvalPrep
+  have hfindPrep : findPool
+      (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+    have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 = ex2 := by
+      rw [← hex2id]; exact getExtra_setExtra_same _ _
+    rw [e1]; exact hfind2
+  have hwb := poolMsgValSim_bytes_of_ts hcons.wf
+    (poolAll_get _ _ _ (hvalPrep.pools l pool hfindPrep) hmsg) hwl hts
+  let ex' := bumpHighWaterRange ex2 (lay.addrOf l).2 (lay.sizeOf l) msg.toTs
+  have hbf := bumpHighWaterRange_fields (lay.sizeOf l) ex2 (lay.addrOf l).2
+    msg.toTs
+  have hex'id : ex'.allocId = (lay.addrOf l).1 := Eq.trans hbf.2 hex2id
+  refine And.intro (readValAgrees_of_rf hcons.wf hrf hwb)
+    (ValSimRel.mk (fun l' pool' hp' => ?_)
+      (memValSim_extend_not_write hval.mem rfl
+        (fun _ hw => not_writeAt_of_find_read hfind hlbl hw)))
+  have hsetEq : setExtra (setExtra s.concExtras ex2) ex' =
+      setExtra s.concExtras ex' :=
+    setExtra_setExtra_same _ _ _ (Eq.symm hbf.2)
+  rw [← hsetEq] at hp'
+  cases Nat.decEq (lay.addrOf l').1 (lay.addrOf l).1 with
+  | isFalse hne =>
+    have hb : Nat.beq ex'.allocId (lay.addrOf l').1 = false :=
+      nat_beq_false_of_ne (fun eq => hne (Eq.trans (Eq.symm eq) hex'id))
+    rw [getExtra_setExtra_other _ _ _ hb] at hp'
+    exact poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+      (hvalPrep.pools l' pool' hp')
+  | isTrue he =>
+    have e1 : getExtra (setExtra (setExtra s.concExtras ex2) ex')
+        (lay.addrOf l').1 = ex' := by
+      rw [he, ← hex'id]; exact getExtra_setExtra_same _ _
+    have e2 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l').1 =
+        ex2 := by
+      rw [he, ← hex2id]; exact getExtra_setExtra_same _ _
+    rw [e1, findPool_congr hbf.1, ← e2] at hp'
+    exact poolAll_mono (fun _ hm => poolMsgValSim_extend e hm) _
+      (hvalPrep.pools l' pool' hp')
+
+/-- **5. Atomic store step appends `enc.encode l v` and preserves
+`ValSimRel`.** -/
+theorem valSimRel_store_step {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {ev : Event} {l : Location} {v : DeclVal}
+    {ord : DeclOrdering} {t : DeclTid} {th : ConcThreadState}
+    {ao : OpOrdering} {alloc : Allocation} {ex1 ex2 : AllocConcExtra}
+    {pool : AtomicPoolEntry}
+    (hcons : Rc11Consistent g) (hinit : HasInitPerLoc g)
+    (hdisj : DisjointLayout lay)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hnd : ¬ done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .write l v ord)
+    (hnoNaW : ∀ w0, done w0 → NonAtomicWriteAt g w0 l → False)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex1id : ex1.allocId = (lay.addrOf l).1)
+    (hex1pools : ex1.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1hw : ex1.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater)
+    (hprep : prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l) =
+      (ex2, pool))
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hfind2 : findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hhas : PoolHasWrites g (moEmbeddingOfRc11 hcons) done l pool) :
+    let emb := moEmbeddingOfRc11 hcons
+    let res := commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) (emb.fromTs e) (emb.ts e) (enc.encode l v) s.mem ex2 pool
+      s.sGlobalSc th
+    ValSimRel g emb enc (Extend done e)
+      { s with mem := res.1, concExtras := setExtra s.concExtras res.2.1
+               threads := listSet s.threads t res.2.2.1
+               sGlobalSc := res.2.2.2 } := by
+  let emb := moEmbeddingOfRc11 hcons
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hwl : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hvalPrep := valSimRel_prepare_pool hcons hinit hdm hval hl hnoNaW halloc
+    hex1id hex1pools hex1hw
+  dsimp only at hvalPrep
+  rw [hprep] at hvalPrep
+  dsimp only at hvalPrep
+  have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 = ex2 := by
+    rw [← hex2id]; exact getExtra_setExtra_same _ _
+  have hfindPrep : findPool
+      (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool := by rw [e1]; exact hfind2
+  have hex2poolsPrep : ex2.atomicPools =
+      (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1).atomicPools := by
+    rw [e1]
+  let isSc := Trusted.MirAst.AtomicOrdering.beq ao .seqCst
+  let writesRel := Trusted.MirAst.AtomicOrdering.beq ao .release || isSc
+  let moCur' := moViewSet th.moCur (lay.addrOf l) (emb.ts e)
+  let sGlobalSc' :=
+    if isSc then moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)
+    else s.sGlobalSc
+  let sHbCur' :=
+    if isSc then
+      moViewSet (moViewJoin th.sHbCur sGlobalSc') (lay.addrOf l) (emb.ts e)
+    else th.sHbCur
+  let pub :=
+    if writesRel then (moCur', th.hbClocks.hbCur, sHbCur')
+    else (th.moRel, th.hbClocks.hbFenceRel, th.sHbRel)
+  let newMsg : AtomicMsgInterval :=
+    { fromTs := emb.fromTs e, toTs := emb.ts e, bytes := enc.encode l v
+      relMoView := pub.1, relHbClock := pub.2.1, sRel := pub.2.2 }
+  have happ := valSimRel_append_atomic_msg
+    (s := { s with concExtras := setExtra s.concExtras ex2 })
+    (newMsg := newMsg)
+    (threads' := listSet s.threads t
+      { th with moCur := moCur', sHbCur := sHbCur'
+                scMixed := th.scMixed || !isSc })
+    (sg' := sGlobalSc') hcons.wf hinit hdisj hdm.initDone hdm.live hvalPrep
+    halloc hfindPrep hhas hex2id hex2poolsPrep hnd hwl rfl
+    (eventWriteBytes_of_write_label hfind hlbl) (enc.encode_length l v)
+  have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+    (setPool ex2 (appendPool pool newMsg)) (lay.addrOf l).2 (emb.ts e)
+  have hsetEq : setExtra (setExtra s.concExtras ex2)
+      (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) newMsg
+        s.mem ex2 pool).2 =
+      setExtra s.concExtras
+        (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l)
+          newMsg s.mem ex2 pool).2 :=
+    setExtra_setExtra_same _ _ _ (Eq.symm hbf.2)
+  dsimp only at happ
+  rw [hsetEq] at happ
+  exact happ
+
+/-- **6. Atomic RMW step reads exact `rf`-source bytes (`ReadValAgrees`),
+appends `enc.encode l wv`, and preserves `ValSimRel`.** -/
+theorem valSimRel_rmw_step {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e w : EventId} {ev : Event} {l : Location} {rv wv : DeclVal}
+    {ord : DeclOrdering} {t : DeclTid} {th : ConcThreadState}
+    {ao : OpOrdering} {alloc : Allocation} {ex1 ex2 : AllocConcExtra}
+    {pool : AtomicPoolEntry} {msgIdx : Nat} {msg : AtomicMsgInterval}
+    (hcons : Rc11Consistent g) (hinit : HasInitPerLoc g)
+    (hdisj : DisjointLayout lay)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hnd : ¬ done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .rmw l rv wv ord) (hrf : g.rf w e) (hwl : WriteAt g w l)
+    (hnoNaW : ∀ w0, done w0 → NonAtomicWriteAt g w0 l → False)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex1id : ex1.allocId = (lay.addrOf l).1)
+    (hex1pools : ex1.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1hw : ex1.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater)
+    (hprep : prepareAtomicPool alloc ex1 false (lay.addrOf l).2 (lay.sizeOf l) =
+      (ex2, pool))
+    (hex2id : ex2.allocId = (lay.addrOf l).1)
+    (hfind2 : findPool ex2 (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hhas : PoolHasWrites g (moEmbeddingOfRc11 hcons) done l pool)
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = (moEmbeddingOfRc11 hcons).ts w) :
+    let emb := moEmbeddingOfRc11 hcons
+    let res := commitAtomicRmwMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) (emb.ts e) msg (enc.encode l wv) s.mem ex2 pool
+      s.sGlobalSc th
+    ReadValAgrees g enc e msg.bytes ∧
+    msg.bytes = enc.encode l rv ∧
+    ValSimRel g emb enc (Extend done e)
+      { s with mem := res.1, concExtras := setExtra s.concExtras res.2.1
+               threads := listSet s.threads t res.2.2.1
+               sGlobalSc := res.2.2.2 } := by
+  let emb := moEmbeddingOfRc11 hcons
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hul : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hvalPrep := valSimRel_prepare_pool hcons hinit hdm hval hl hnoNaW halloc
+    hex1id hex1pools hex1hw
+  dsimp only at hvalPrep
+  rw [hprep] at hvalPrep
+  dsimp only at hvalPrep
+  have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 = ex2 := by
+    rw [← hex2id]; exact getExtra_setExtra_same _ _
+  have hfindPrep : findPool
+      (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool := by rw [e1]; exact hfind2
+  have hex2poolsPrep : ex2.atomicPools =
+      (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1).atomicPools := by
+    rw [e1]
+  have hwb := poolMsgValSim_bytes_of_ts hcons.wf
+    (poolAll_get _ _ _ (hvalPrep.pools l pool hfindPrep) hmsg) hwl hts
+  have hag := readValAgrees_of_rf hcons.wf hrf hwb
+  have hmsgRv : msg.bytes = enc.encode l rv := by
+    have hr := eventReadBytes_of_rmw_label (enc := enc) hfind hlbl
+    have heq : some msg.bytes = some (enc.encode l rv) :=
+      Eq.trans (Eq.symm hag.1) hr
+    injection heq
+  let isSc := Trusted.MirAst.AtomicOrdering.beq ao .seqCst
+  let readsAcq := Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+    Trusted.MirAst.AtomicOrdering.beq ao .acqRel || isSc
+  let writesRel := Trusted.MirAst.AtomicOrdering.beq ao .release ||
+    Trusted.MirAst.AtomicOrdering.beq ao .acqRel || isSc
+  let moAcq' := moViewJoin th.moAcq msg.relMoView
+  let hbAcq' := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock
+  let sHbAcq' := moViewJoin th.sHbAcq msg.sRel
+  let moCurRead := if readsAcq then moViewJoin th.moCur msg.relMoView
+    else th.moCur
+  let hbCurRead := if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock
+    else th.hbClocks.hbCur
+  let sHbCurRead := if readsAcq then moViewJoin th.sHbCur msg.sRel
+    else th.sHbCur
+  let moCur' := moViewSet moCurRead (lay.addrOf l) (emb.ts e)
+  let sGlobalSc' :=
+    if isSc then moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)
+    else s.sGlobalSc
+  let sHbCur' :=
+    if isSc then
+      moViewSet (moViewJoin sHbCurRead sGlobalSc') (lay.addrOf l) (emb.ts e)
+    else sHbCurRead
+  let newMsg : AtomicMsgInterval :=
+    { fromTs := msg.toTs, toTs := emb.ts e, bytes := enc.encode l wv
+      relMoView := moViewJoin msg.relMoView
+        (if writesRel then moCur' else th.moRel)
+      relHbClock := hbJoin msg.relHbClock
+        (if writesRel then hbCurRead else th.hbClocks.hbFenceRel)
+      sRel := moViewJoin msg.sRel
+        (if writesRel then sHbCur' else th.sHbRel) }
+  have happ := valSimRel_append_atomic_msg
+    (s := { s with concExtras := setExtra s.concExtras ex2 })
+    (newMsg := newMsg)
+    (threads' := listSet s.threads t
+      { th with moCur := moCur', moAcq := moAcq'
+                sHbCur := sHbCur', sHbAcq := sHbAcq'
+                hbClocks := { th.hbClocks with
+                  hbCur := hbCurRead, hbFenceAcq := hbAcq' }
+                scMixed := th.scMixed || !isSc })
+    (sg' := sGlobalSc') hcons.wf hinit hdisj hdm.initDone hdm.live hvalPrep
+    halloc hfindPrep hhas hex2id hex2poolsPrep hnd hul rfl
+    (eventWriteBytes_of_rmw_label hfind hlbl) (enc.encode_length l wv)
+  have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+    (setPool ex2 (appendPool pool newMsg)) (lay.addrOf l).2 (emb.ts e)
+  have hsetEq : setExtra (setExtra s.concExtras ex2)
+      (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) newMsg
+        s.mem ex2 pool).2 =
+      setExtra s.concExtras
+        (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l)
+          newMsg s.mem ex2 pool).2 :=
+    setExtra_setExtra_same _ _ _ (Eq.symm hbf.2)
+  dsimp only at happ
+  rw [hsetEq] at happ
+  exact And.intro hag (And.intro hmsgRv happ)
+
+/-- **7. Atomic CAS success step reads exact `rf`-source bytes
+(`ReadValAgrees`), appends `enc.encode l wv`, and preserves `ValSimRel`.** -/
+theorem valSimRel_casSuccess_step {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e w : EventId} {ev : Event} {l : Location} {rv wv : DeclVal}
+    {ord : DeclOrdering} {t : DeclTid} {th : ConcThreadState}
+    {succOrd : OpOrdering} {alloc : Allocation}
+    {ex1r ex2r ex1w : AllocConcExtra} {pool : AtomicPoolEntry}
+    {msgIdx : Nat} {msg : AtomicMsgInterval}
+    (hcons : Rc11Consistent g) (hinit : HasInitPerLoc g)
+    (hdisj : DisjointLayout lay)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hnd : ¬ done e) (hfind : g.findEvent? e = some ev)
+    (hlbl : ev.label = .rmw l rv wv ord) (hrf : g.rf w e) (hwl : WriteAt g w l)
+    (hnoNaW : ∀ w0, done w0 → NonAtomicWriteAt g w0 l → False)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex1rId : ex1r.allocId = (lay.addrOf l).1)
+    (hex1rPools : ex1r.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1rHw : ex1r.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater)
+    (hprepR : prepareAtomicPool alloc ex1r false (lay.addrOf l).2
+      (lay.sizeOf l) = (ex2r, pool))
+    (hex2rId : ex2r.allocId = (lay.addrOf l).1)
+    (hfind2r : findPool ex2r (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hhas : PoolHasWrites g (moEmbeddingOfRc11 hcons) done l pool)
+    (hex1wId : ex1w.allocId = (lay.addrOf l).1)
+    (hex1wPools : ex1w.atomicPools = ex2r.atomicPools)
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = (moEmbeddingOfRc11 hcons).ts w) :
+    let emb := moEmbeddingOfRc11 hcons
+    let res := commitAtomicRmwMsg succOrd (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) (emb.ts e) msg (enc.encode l wv) s.mem ex1w pool
+      s.sGlobalSc th
+    ReadValAgrees g enc e msg.bytes ∧
+    msg.bytes = enc.encode l rv ∧
+    ValSimRel g emb enc (Extend done e)
+      { s with mem := res.1, concExtras := setExtra s.concExtras res.2.1
+               threads := listSet s.threads t res.2.2.1
+               sGlobalSc := res.2.2.2 } := by
+  let emb := moEmbeddingOfRc11 hcons
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hul : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hvalPrep := valSimRel_prepare_pool hcons hinit hdm hval hl hnoNaW halloc
+    hex1rId hex1rPools hex1rHw
+  dsimp only at hvalPrep
+  rw [hprepR] at hvalPrep
+  dsimp only at hvalPrep
+  have e1 : getExtra (setExtra s.concExtras ex2r) (lay.addrOf l).1 = ex2r := by
+    rw [← hex2rId]; exact getExtra_setExtra_same _ _
+  have hfindPrep : findPool
+      (getExtra (setExtra s.concExtras ex2r) (lay.addrOf l).1)
+      (lay.addrOf l).2 (lay.sizeOf l) = some pool := by rw [e1]; exact hfind2r
+  have hex1wPoolsPrep : ex1w.atomicPools =
+      (getExtra (setExtra s.concExtras ex2r) (lay.addrOf l).1).atomicPools := by
+    rw [e1]; exact hex1wPools
+  have hwb := poolMsgValSim_bytes_of_ts hcons.wf
+    (poolAll_get _ _ _ (hvalPrep.pools l pool hfindPrep) hmsg) hwl hts
+  have hag := readValAgrees_of_rf hcons.wf hrf hwb
+  have hmsgRv : msg.bytes = enc.encode l rv := by
+    have hr := eventReadBytes_of_rmw_label (enc := enc) hfind hlbl
+    have heq : some msg.bytes = some (enc.encode l rv) :=
+      Eq.trans (Eq.symm hag.1) hr
+    injection heq
+  let isSc := Trusted.MirAst.AtomicOrdering.beq succOrd .seqCst
+  let readsAcq := Trusted.MirAst.AtomicOrdering.beq succOrd .acquire ||
+    Trusted.MirAst.AtomicOrdering.beq succOrd .acqRel || isSc
+  let writesRel := Trusted.MirAst.AtomicOrdering.beq succOrd .release ||
+    Trusted.MirAst.AtomicOrdering.beq succOrd .acqRel || isSc
+  let moAcq' := moViewJoin th.moAcq msg.relMoView
+  let hbAcq' := hbJoin th.hbClocks.hbFenceAcq msg.relHbClock
+  let sHbAcq' := moViewJoin th.sHbAcq msg.sRel
+  let moCurRead := if readsAcq then moViewJoin th.moCur msg.relMoView
+    else th.moCur
+  let hbCurRead := if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock
+    else th.hbClocks.hbCur
+  let sHbCurRead := if readsAcq then moViewJoin th.sHbCur msg.sRel
+    else th.sHbCur
+  let moCur' := moViewSet moCurRead (lay.addrOf l) (emb.ts e)
+  let sGlobalSc' :=
+    if isSc then moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)
+    else s.sGlobalSc
+  let sHbCur' :=
+    if isSc then
+      moViewSet (moViewJoin sHbCurRead sGlobalSc') (lay.addrOf l) (emb.ts e)
+    else sHbCurRead
+  let newMsg : AtomicMsgInterval :=
+    { fromTs := msg.toTs, toTs := emb.ts e, bytes := enc.encode l wv
+      relMoView := moViewJoin msg.relMoView
+        (if writesRel then moCur' else th.moRel)
+      relHbClock := hbJoin msg.relHbClock
+        (if writesRel then hbCurRead else th.hbClocks.hbFenceRel)
+      sRel := moViewJoin msg.sRel
+        (if writesRel then sHbCur' else th.sHbRel) }
+  have happ := valSimRel_append_atomic_msg
+    (s := { s with concExtras := setExtra s.concExtras ex2r })
+    (newMsg := newMsg)
+    (threads' := listSet s.threads t
+      { th with moCur := moCur', moAcq := moAcq'
+                sHbCur := sHbCur', sHbAcq := sHbAcq'
+                hbClocks := { th.hbClocks with
+                  hbCur := hbCurRead, hbFenceAcq := hbAcq' }
+                scMixed := th.scMixed || !isSc })
+    (sg' := sGlobalSc') hcons.wf hinit hdisj hdm.initDone hdm.live hvalPrep
+    halloc hfindPrep hhas hex1wId hex1wPoolsPrep hnd hul rfl
+    (eventWriteBytes_of_rmw_label hfind hlbl) (enc.encode_length l wv)
+  have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+    (setPool ex1w (appendPool pool newMsg)) (lay.addrOf l).2 (emb.ts e)
+  have hsetEq : setExtra (setExtra s.concExtras ex2r)
+      (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) newMsg
+        s.mem ex1w pool).2 =
+      setExtra s.concExtras
+        (appendAtomicMsg (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l)
+          newMsg s.mem ex1w pool).2 :=
+    setExtra_setExtra_same _ _ _
+      (Eq.trans hex2rId (Eq.symm (Eq.trans hbf.2 hex1wId)))
+  dsimp only at happ
+  rw [hsetEq] at happ
+  exact And.intro hag (And.intro hmsgRv happ)
+
+/-- **8. Atomic CAS failure step returns exact `rf`-source bytes
+(`ReadValAgrees`) and preserves `ValSimRel`.** -/
+theorem valSimRel_casFailure_step {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e w : EventId} {ev : Event} {l : Location} {v : DeclVal}
+    {ord : DeclOrdering} {t : DeclTid} {th' : ConcThreadState} {sg' : MoView}
+    {alloc : Allocation} {ex1r ex2r : AllocConcExtra} {pool : AtomicPoolEntry}
+    {msgIdx : Nat} {msg : AtomicMsgInterval}
+    (hcons : Rc11Consistent g) (hinit : HasInitPerLoc g)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .read l v ord)
+    (hrf : g.rf w e) (hwl : WriteAt g w l)
+    (hnoNaW : ∀ w0, done w0 → NonAtomicWriteAt g w0 l → False)
+    (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+      (lay.sizeOf l) = some alloc)
+    (hex1rId : ex1r.allocId = (lay.addrOf l).1)
+    (hex1rPools : ex1r.atomicPools =
+      (getExtra s.concExtras (lay.addrOf l).1).atomicPools)
+    (hex1rHw : ex1r.moHighWater =
+      (getExtra s.concExtras (lay.addrOf l).1).moHighWater)
+    (hprepR : prepareAtomicPool alloc ex1r false (lay.addrOf l).2
+      (lay.sizeOf l) = (ex2r, pool))
+    (hex2rId : ex2r.allocId = (lay.addrOf l).1)
+    (hfind2r : findPool ex2r (lay.addrOf l).2 (lay.sizeOf l) = some pool)
+    (hmsg : listGet? pool.msgs msgIdx = some msg)
+    (hts : msg.toTs = (moEmbeddingOfRc11 hcons).ts w) :
+    let ex' := bumpHighWaterRange ex2r (lay.addrOf l).2 (lay.sizeOf l) msg.toTs
+    ReadValAgrees g enc e msg.bytes ∧
+    msg.bytes = enc.encode l v ∧
+    ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e)
+      { s with concExtras := setExtra s.concExtras ex'
+               threads := listSet s.threads t th', sGlobalSc := sg' } := by
+  have hld := valSimRel_load_step (t := t) (th' := th') (sg' := sg') hcons
+    hinit hdm hval hfind hlbl hrf hwl hnoNaW halloc hex1rId hex1rPools hex1rHw
+    hprepR hex2rId hfind2r hmsg hts
+  have hmsgV : msg.bytes = enc.encode l v := by
+    have hr := eventReadBytes_of_read_label (enc := enc) hfind hlbl
+    have heq : some msg.bytes = some (enc.encode l v) :=
+      Eq.trans (Eq.symm hld.1.1) hr
+    injection heq
+  exact And.intro hld.1 (And.intro hmsgV hld.2)
+
+/-! ### 39d. Value-Preserving Multi-Step Runs and Complete-Run Correspondence -/
+
+private theorem natLoop_rel {α : Type} (P : α → α → Prop)
+    (hrefl : ∀ a, P a a) (htrans : ∀ a b c, P a b → P b c → P a c)
+    (f : Nat → α → Except FaultKind α)
+    (hf : ∀ b a a', f b a = .ok a' → P a a') :
+    ∀ (sz off : Nat) (a a' : α), natLoop f off sz a = .ok a' → P a a'
+  | 0, _, _, _, h => by
+    unfold Trusted.Concurrency.natLoop at h
+    injection h with h; subst h; exact hrefl _
+  | sz + 1, off, a, a', h => by
+    unfold Trusted.Concurrency.natLoop at h
+    cases h1 : f off a with
+    | error _ => rw [h1] at h; nomatch h
+    | ok a1 =>
+      rw [h1] at h
+      exact htrans a a1 a' (hf off a a1 h1)
+        (natLoop_rel P hrefl htrans f hf sz (off + 1) a1 a' h)
+
+private theorem if_err_ok_eq {α : Type} {c : Bool} {k : FaultKind} {x y : α}
+    (h : (if c = true then Except.error k else Except.ok x) = Except.ok y) :
+    x = y := by
+  cases c with
+  | true => nomatch h
+  | false => injection h
+
+private theorem applyNaReadRange_fields (tid : DeclTid) (hbCur : HbClock)
+    (sz off : Nat) (ex ex' : AllocConcExtra)
+    (h : applyNaReadRange tid hbCur off sz ex = .ok ex') :
+    ex'.allocId = ex.allocId ∧ ex'.atomicPools = ex.atomicPools :=
+  natLoop_rel
+    (fun (a b : AllocConcExtra) =>
+      b.allocId = a.allocId ∧ b.atomicPools = a.atomicPools)
+    (fun _ => And.intro rfl rfl)
+    (fun _ _ _ h1 h2 => And.intro (Eq.trans h2.1 h1.1) (Eq.trans h2.2 h1.2))
+    _
+    (fun _ _ _ h1 => by
+      dsimp only at h1
+      have heq := if_err_ok_eq h1
+      subst heq; exact And.intro rfl rfl)
+    sz off ex ex' h
+
+private theorem applyNaWriteLoop_fields (tid : DeclTid) (hbCur : HbClock)
+    (sz off : Nat) (ex ex' : AllocConcExtra)
+    (h : natLoop (fun b ex0 =>
+        let cell := getCellClock ex0 b
+        let atomicOk := match cell.atomicOps with
+          | none => true
+          | some ao => hbLe ao.writeVec hbCur && hbLe ao.readVec hbCur
+        if !hbPairLe cell.naWrite hbCur || !hbLe cell.naRead hbCur ||
+           !atomicOk then .error .undefined
+        else .ok (setCellClock ex0 b
+          { naWrite := (tid, hbGet hbCur tid), naRead := []
+            atomicOps := none }))
+        off sz ex = .ok ex') :
+    ex'.allocId = ex.allocId ∧ ex'.atomicPools = ex.atomicPools :=
+  natLoop_rel
+    (fun (a b : AllocConcExtra) =>
+      b.allocId = a.allocId ∧ b.atomicPools = a.atomicPools)
+    (fun _ => And.intro rfl rfl)
+    (fun _ _ _ h1 h2 => And.intro (Eq.trans h2.1 h1.1) (Eq.trans h2.2 h1.2))
+    _
+    (fun _ _ _ h1 => by
+      dsimp only at h1
+      have heq := if_err_ok_eq h1
+      subst heq; exact And.intro rfl rfl)
+    sz off ex ex' h
+
+private theorem applyNaWriteRange_pools_sub {tid : DeclTid} {hbCur : HbClock}
+    {off sz : Nat} {ex ex' : AllocConcExtra}
+    (h : applyNaWriteRange tid hbCur off sz ex = .ok ex') :
+    ex'.allocId = ex.allocId ∧
+    ∀ off' sz' pool',
+      findPool ex' off' sz' = some pool' →
+      findPool ex off' sz' = some pool' := by
+  unfold Trusted.Concurrency.applyNaWriteRange at h
+  cases hl : natLoop _ off sz ex with
+  | error _ => rw [hl] at h; nomatch h
+  | ok ex1 =>
+    rw [hl] at h
+    injection h with h; subst h
+    have hf := applyNaWriteLoop_fields tid hbCur sz off ex ex1 hl
+    refine And.intro hf.1 (fun off' sz' pool' hp => ?_)
+    have hp1 := findPool_removeOverlappingPools_sub ex1 hp
+    rw [findPool_congr hf.2] at hp1
+    exact hp1
+
+/-- Value-preserving operational mixed atomic + non-atomic + `compare_exchange`
+transition labelled by graph event `e`: every read-bearing step (`atomicLoad`,
+`atomicRmw`, `casSuccess`, `casFailure`, `naRead`) witnesses `ReadValAgrees` on
+its operational bytes, and every write-bearing step (`atomicStore`,
+`atomicRmw`, `casSuccess`, `naWrite`) writes `eventWriteBytes g enc e`. -/
+inductive DrfMixedCasValEvStep (plan : CasRealization) (g : ExecGraph)
+    (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay)
+    (e : EventId) (s : ConcurrentState) : ConcurrentState → Prop where
+  | fence {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {ord : DeclOrdering} {ao : OpOrdering} {sg' : MoView}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t)
+      (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .fence ord)
+      (hao : ordToAtomic ord = some ao)
+      (hstep : applyFenceOrc11 ao s.sGlobalSc th = .ok (th', sg')) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with threads := listSet s.threads t th', sGlobalSc := sg' }
+  | atomicLoad {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {w : EventId} {l : Location} {v : DeclVal} {ord : DeclOrdering}
+      {tid msgIdx : Nat} {ao : OpOrdering} {bytes : List AllocByte}
+      {extras' : List AllocConcExtra} {sg' : MoView}
+      (hnotCas : plan.useCas e = false)
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .read l v ord) (hrf : g.rf w e)
+      (hwl : WriteAt g w l) (hread : isAtomicRead g e)
+      (hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+        (ao = .acquire ∧ isAcquire g e ∧ ¬ isSeqCst g e) ∨
+        (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e))
+      (hstep : applyAtomicLoadOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx s th =
+        some (.ok (bytes, extras', th', sg')))
+      (hag : ReadValAgrees g enc e bytes) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | atomicStore {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {l : Location} {v : DeclVal} {ord : DeclOrdering}
+      {tid : Nat} {ao : OpOrdering} {newBytes : List AllocByte}
+      {mem' : MemoryState} {extras' : List AllocConcExtra} {sg' : MoView}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .write l v ord) (hwl : WriteAt g e l)
+      (haw : isAtomicWrite g e)
+      (hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+        (ao = .release ∧ isRelease g e ∧ ¬ isSeqCst g e) ∨
+        (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e))
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (hstep : applyAtomicStoreOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) (emb.fromTs e) (emb.ts e) newBytes s th =
+        some (.ok (mem', extras', th', sg'))) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | atomicRmw {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {w : EventId} {l : Location} {rv wv : DeclVal} {ord : DeclOrdering}
+      {tid msgIdx : Nat} {ao : OpOrdering}
+      {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+      {bytes newBytes : List AllocByte} {mem' : MemoryState}
+      {extras' : List AllocConcExtra} {sg' : MoView}
+      (hnotCas : plan.useCas e = false)
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .rmw l rv wv ord) (hrf : g.rf w e)
+      (hu : isRmw g e) (hat : isAtomic g e) (hwl : WriteAt g w l)
+      (hul : WriteAt g e l)
+      (hacq : (Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+          Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+        isAcquire g e)
+      (hrel : (Trusted.MirAst.AtomicOrdering.beq ao .release ||
+          Trusted.MirAst.AtomicOrdering.beq ao .acqRel ||
+          Trusted.MirAst.AtomicOrdering.beq ao .seqCst) = true →
+        isRelease g e)
+      (husc : ao = .seqCst ↔ isSeqCst g e)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (hnext : computeNext bytes = .ok newBytes)
+      (hstep : applyAtomicRmwOrc11 tid ao (lay.addrOf l).1 (lay.addrOf l).2
+          (lay.sizeOf l) msgIdx (emb.ts e) computeNext s th =
+        some (.ok (bytes, mem', extras', th', sg')))
+      (hag : ReadValAgrees g enc e bytes) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | casSuccess {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {w : EventId} {l : Location} {rv wv : DeclVal} {ord : DeclOrdering}
+      {tid msgIdx : Nat} {succOrd failOrd : OpOrdering}
+      {bytesMatch : List AllocByte → Except FaultKind Bool}
+      {bytes newBytes : List AllocByte} {mem' : MemoryState}
+      {extras' : List AllocConcExtra} {sg' : MoView}
+      (huse : plan.useCas e = true)
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .rmw l rv wv ord) (hrf : g.rf w e)
+      (hat : isAtomic g e) (hwl : WriteAt g w l)
+      (husc : succOrd = .seqCst ↔ isSeqCst g e)
+      (hfailSc : succOrd = .seqCst → failOrd = .seqCst)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (hmatch : bytesMatch bytes = .ok true)
+      (hstep : applyAtomicCasOrc11 (plan.isWeak e) tid succOrd failOrd
+          (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) msgIdx (emb.ts e)
+          false bytesMatch newBytes s th =
+        some (.ok (true, bytes, mem', extras', th', sg')))
+      (hag : ReadValAgrees g enc e bytes) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with mem := mem', concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | casFailure {t : DeclTid} {th th' : ConcThreadState} {ev : Event}
+      {w : EventId} {l : Location} {v : DeclVal} {ord : DeclOrdering}
+      {tid msgIdx : Nat} {succOrd failOrd : OpOrdering} {toTs : DenseTime}
+      {bytesMatch : List AllocByte → Except FaultKind Bool}
+      {bytes newBytes : List AllocByte}
+      {extras' : List AllocConcExtra} {sg' : MoView}
+      (huse : plan.useCas e = true)
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .read l v ord) (hrf : g.rf w e)
+      (hread : isAtomicRead g e) (hwl : WriteAt g w l)
+      (hfsc : failOrd = .seqCst ↔ isSeqCst g e)
+      (hsuccSc : failOrd = .seqCst → succOrd = .seqCst)
+      (hstep : applyAtomicCasOrc11 (plan.isWeak e) tid succOrd failOrd
+          (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) msgIdx toTs
+          (plan.spuriousFail e) bytesMatch newBytes s th =
+        some (.ok (false, bytes, s.mem, extras', th', sg')))
+      (hag : ReadValAgrees g enc e bytes) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with concExtras := extras'
+                 threads := listSet s.threads t th'
+                 sGlobalSc := sg' }
+  | naRead {t : DeclTid} {th : ConcThreadState} {ev : Event}
+      {l : Location} {v : DeclVal} {alloc : Allocation} {ex' : AllocConcExtra}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .read l v .nonAtomic)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hstep : applyNaReadRange t th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) = .ok ex')
+      (hag : ReadValAgrees g enc e
+        (sliceBytes alloc.bytes (lay.addrOf l).2 (lay.sizeOf l))) :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with concExtras := setExtra s.concExtras ex' }
+  | naWrite {t : DeclTid} {th : ConcThreadState} {ev : Event}
+      {l : Location} {v : DeclVal} {alloc : Allocation} {ex' : AllocConcExtra}
+      {newBytes : List AllocByte}
+      (hth : listGet? s.threads t = some th)
+      (hthr : ThreadOf g e t) (hfind : g.findEvent? e = some ev)
+      (hlbl : ev.label = .write l v .nonAtomic)
+      (halloc : lookupLiveAllocRange s.mem (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) = some alloc)
+      (hlen : newBytes.length = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (hstep : applyNaWriteRange t th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) = .ok ex') :
+      DrfMixedCasValEvStep plan g emb lay enc e s
+        { s with mem := updateAllocBytes s.mem (lay.addrOf l).1
+                          (lay.addrOf l).2 newBytes
+                 concExtras := setExtra s.concExtras ex' }
+
+/-- Multi-step value-preserving mixed atomic + non-atomic + CAS operational run
+executing `es`. -/
+inductive DrfMixedCasValRun (plan : CasRealization) (g : ExecGraph)
+    (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay) :
+    ConcurrentState → List EventId → ConcurrentState → Prop where
+  | nil {s : ConcurrentState} : DrfMixedCasValRun plan g emb lay enc s [] s
+  | cons {s s' s'' : ConcurrentState} {e : EventId} {es : List EventId}
+      (hstep : DrfMixedCasValEvStep plan g emb lay enc e s s')
+      (hrest : DrfMixedCasValRun plan g emb lay enc s' es s'') :
+      DrfMixedCasValRun plan g emb lay enc s (e :: es) s''
+
+/-- Every `DrfMixedCasValEvStep` embeds directly into `DrfMixedCasEvStep`. -/
+theorem drfMixedCasValEvStep_to_casEvStep {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout} {enc : ValEnc lay}
+    {e : EventId} {s s' : ConcurrentState}
+    (hstep : DrfMixedCasValEvStep plan g emb lay enc e s s') :
+    DrfMixedCasEvStep plan g emb lay e s s' := by
+  cases hstep with
+  | fence hth hthr hfind hlbl hao hs =>
+    exact DrfMixedCasEvStep.base
+      (DrfMixedEvStep.fence hth hthr hfind hlbl hao hs)
+      (fun _ => not_atomicRead_rmw_of_fence hfind hlbl)
+  | atomicLoad hnc hth hthr hfind hlbl hrf hwl hread hord hs _ =>
+    exact DrfMixedCasEvStep.base
+      (DrfMixedEvStep.atomicLoad hth hthr hfind hlbl hrf hwl hread hord hs)
+      (fun hu => Bool.noConfusion (Eq.trans (Eq.symm hnc) hu))
+  | atomicStore hth hthr hfind hlbl hwl haw hord _ hs =>
+    exact DrfMixedCasEvStep.base
+      (DrfMixedEvStep.atomicStore hth hthr hfind hlbl hwl haw hord hs)
+      (fun _ => not_atomicRead_rmw_of_write hfind hlbl)
+  | atomicRmw hnc hth hthr hfind hlbl hrf hu hat hwl hul hacq hrel husc _ _
+      hs _ =>
+    exact DrfMixedCasEvStep.base
+      (DrfMixedEvStep.atomicRmw hth hthr hfind hlbl hrf hu hat hwl hul hacq
+        hrel husc hs)
+      (fun huse => Bool.noConfusion (Eq.trans (Eq.symm hnc) huse))
+  | casSuccess huse hth hthr hfind hlbl hrf hat hwl husc hfailSc _ _ hs _ =>
+    exact DrfMixedCasEvStep.casSuccess huse hth hthr hfind hlbl hrf hat hwl
+      husc hfailSc hs
+  | casFailure huse hth hthr hfind hlbl hrf hread hwl hfsc hsuccSc hs _ =>
+    exact DrfMixedCasEvStep.casFailure huse hth hthr hfind hlbl hrf hread hwl
+      hfsc hsuccSc hs
+  | naRead hth hthr hfind hlbl halloc hs _ =>
+    exact DrfMixedCasEvStep.base
+      (DrfMixedEvStep.naRead hth hthr hfind hlbl halloc hs)
+      (fun _ => not_atomicRead_rmw_of_naRead hfind hlbl)
+  | naWrite hth hthr hfind hlbl halloc hlen _ hs =>
+    exact DrfMixedCasEvStep.base
+      (DrfMixedEvStep.naWrite hth hthr hfind hlbl halloc hlen hs)
+      (fun _ => not_atomicRead_rmw_of_write hfind hlbl)
+
+/-- Every `DrfMixedCasValRun` embeds directly into `DrfMixedCasRun`. -/
+theorem drfMixedCasValRun_to_casRun {plan : CasRealization} {g : ExecGraph}
+    {emb : MoEmbedding g} {lay : ConcLayout} {enc : ValEnc lay} :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      DrfMixedCasValRun plan g emb lay enc s es s' →
+      DrfMixedCasRun plan g emb lay s es s'
+  | _, _, _, DrfMixedCasValRun.nil => DrfMixedCasRun.nil
+  | _, _, _, DrfMixedCasValRun.cons hs hr =>
+    DrfMixedCasRun.cons (drfMixedCasValEvStep_to_casEvStep hs)
+      (drfMixedCasValRun_to_casRun hr)
+
+/-- Every read-bearing `DrfMixedCasValEvStep` (`atomicLoad`, `atomicRmw`,
+`casSuccess`, `casFailure`, `naRead`) produces an operational read byte vector
+matching the exact declarative `rf`-source value (`ReadValAgrees`). -/
+theorem drfMixedCasValEvStep_readValAgrees {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout} {enc : ValEnc lay}
+    {e : EventId} {s s' : ConcurrentState}
+    (hstep : DrfMixedCasValEvStep plan g emb lay enc e s s')
+    (hread : isRead g e) :
+    ∃ readBytes, ReadValAgrees g enc e readBytes := by
+  cases hstep with
+  | fence _ _ hfind hlbl _ _ =>
+    cases hread with
+    | intro ev' h =>
+      have heq : some _ = some ev' := Eq.trans (Eq.symm hfind) h.1
+      injection heq with heq; subst heq
+      rw [hlbl] at h; exact nomatch h.2
+  | atomicLoad _ _ _ _ _ _ _ _ _ _ hag => exact Exists.intro _ hag
+  | atomicStore _ _ hfind hlbl _ _ _ _ _ =>
+    cases hread with
+    | intro ev' h =>
+      have heq : some _ = some ev' := Eq.trans (Eq.symm hfind) h.1
+      injection heq with heq; subst heq
+      rw [hlbl] at h; exact nomatch h.2
+  | atomicRmw _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hag => exact Exists.intro _ hag
+  | casSuccess _ _ _ _ _ _ _ _ _ _ _ _ _ hag => exact Exists.intro _ hag
+  | casFailure _ _ _ _ _ _ _ _ _ _ _ hag => exact Exists.intro _ hag
+  | naRead _ _ _ _ _ _ hag => exact Exists.intro _ hag
+  | naWrite _ _ hfind hlbl _ _ _ _ =>
+    cases hread with
+    | intro ev' h =>
+      have heq : some _ = some ev' := Eq.trans (Eq.symm hfind) h.1
+      injection heq with heq; subst heq
+      rw [hlbl] at h; exact nomatch h.2
+
+/-- Single-step value-preserving atomic read (load or CAS failure) simulation
+depending on `plan.useCas e`. -/
+theorem drf_atomic_read_val_step_simulated {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {t : DeclTid} {th : ConcThreadState} {ev : Event}
+    {l : Location} {v : DeclVal} {ord : DeclOrdering}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hnoAfter : NoAtomicAfterNaWrite g)
+    (hinit : HasInitPerLoc g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .read l v ord)
+    (hatO : ord.isAtomic = true) :
+    ∃ s',
+      DrfMixedCasValEvStep plan g (moEmbeddingOfRc11 hcons) lay enc e s s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e) s' := by
+  let emb := moEmbeddingOfRc11 hcons
+  have htc := hhbC.threads t th hth
+  have hfront := front_of_poClosed hcons.wf hpo hen.fresh hthr
+  have hv := validOrdering_of_wf hcons.wf hfind
+  rw [hlbl] at hv
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hrd : isRead g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hatO)))
+  have hrdAt : ReadAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isRead hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatR : AtomicReadAt g e l := And.intro hatm hrdAt
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hnoNaW : ∀ w, done w → NonAtomicWriteAt g w l → False := by
+    intro w hdw hnw
+    have hsl : sameLoc g w e :=
+      match hnw.2 with
+      | Exists.intro evW hW =>
+        sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl)
+    have hhbWE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw
+      (not_isInit_of_isNonAtomic hnw.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_writeAt hnw.2) (isMemAccess_of_readAt hrdAt) hsl
+      (Or.inl (isWrite_of_writeAt hnw.2)) (Or.inl hnw.1)
+    exact hnoAfter w e hnw.1 (isWrite_of_writeAt hnw.2) hatm hsl hhbWE
+  cases hcons.wf.rfTotal e hrd with
+  | intro w hrf =>
+    have hwl : WriteAt g w l :=
+      writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+    have hdw : done w :=
+      match hen.rfDone w hrf with
+      | Or.inl h => h
+      | Or.inr hi => hdm.initDone w hi
+    cases hdm.live l hl with
+    | intro alloc halloc =>
+      cases applyAtomicReadRange_drf (hdm.cells l hl) (htc.curLe t)
+          (fun w0 _ hdw0 _ hnw0 => False.elim (hnoNaW w0 hdw0 hnw0))
+          hthr hatR with
+      | intro ex1 hex1 =>
+        have hex1id : ex1.allocId = (lay.addrOf l).1 :=
+          Eq.trans hex1.2.1 (getExtra_allocId _ _)
+        have hprepAll := prepare_pool_drf hcons hinit hdisj hsim hhb hhbC hdm
+          hl hnoNaW hex1id hex1.2.2.1 hex1.2.2.2.1 (alloc := alloc)
+        cases hpr : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+            (lay.sizeOf l) with
+        | mk ex2 pool =>
+          rw [hpr] at hprepAll
+          have hex2id := hprepAll.1
+          have hfind2 := hprepAll.2.1
+          have hother2 := hprepAll.2.2.1
+          have hhw2 := hprepAll.2.2.2.1
+          have hcells2 := hprepAll.2.2.2.2.1
+          have hsimPrep := hprepAll.2.2.2.2.2.1
+          have hhbPrep := hprepAll.2.2.2.2.2.2.1
+          have hhbCPrep := hprepAll.2.2.2.2.2.2.2.1
+          have hhas := hprepAll.2.2.2.2.2.2.2.2
+          cases hhas w hdw hwl with
+          | intro msgIdx hmi =>
+            cases hmi with
+            | intro msg hmsg =>
+              cases drf_load_ord_shape hfind hlbl hv hatO with
+              | intro ao hsh =>
+                have hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+                    (ao = .acquire ∧ isAcquire g e ∧ ¬ isSeqCst g e) ∨
+                    (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+                  cases hsh with
+                  | inl h => exact Or.inl (And.intro h.1 h.2.2)
+                  | inr h => exact Or.inr h
+                have hord' : ao = .relaxed ∨
+                    (ao = .acquire ∧ isAcquire g e) ∨
+                    (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+                  cases hord with
+                  | inl h => exact Or.inl h.1
+                  | inr h =>
+                    cases h with
+                    | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+                    | inr h => exact Or.inr (Or.inr h)
+                have hordC : (ao = .relaxed ∧ ¬ isAcquire g e) ∨
+                    (ao = .acquire ∧ isAcquire g e) ∨
+                    (ao = .seqCst ∧ isAcquire g e ∧ isSeqCst g e) := by
+                  cases hsh with
+                  | inl h => exact Or.inl (And.intro h.1 h.2.1)
+                  | inr h =>
+                    cases h with
+                    | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+                    | inr h => exact Or.inr (Or.inr h)
+                have hscIff : ao = .seqCst ↔ isSeqCst g e := by
+                  refine Iff.intro (fun h => ?_) (fun h => ?_)
+                  · cases hord with
+                    | inl h0 => rw [h0.1] at h; nomatch h
+                    | inr h0 =>
+                      cases h0 with
+                      | inl h1 => rw [h1.1] at h; nomatch h
+                      | inr h2 => exact h2.2.2
+                  · cases hord with
+                    | inl h0 => exact False.elim (h0.2 h)
+                    | inr h0 =>
+                      cases h0 with
+                      | inl h1 => exact False.elim (h1.2.2 h)
+                      | inr h2 => exact h2.1
+                have hfindPrep : findPool
+                    (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+                    (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+                  have e1 : getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1 = ex2 := by
+                    rw [← hex2id]; exact getExtra_setExtra_same _ _
+                  rw [e1]; exact hfind2
+                have hmv := scMsgSim_views_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hsimPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hmc := hbMsgSim_clock_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hmcC := hbMsgComplete_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbCPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hex2poolsPrep : ex2.atomicPools =
+                    (getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1).atomicPools := by
+                  have e1 : getExtra (setExtra s.concExtras ex2)
+                      (lay.addrOf l).1 = ex2 := by
+                    rw [← hex2id]; exact getExtra_setExtra_same _ _
+                  rw [e1]
+                let ex' := bumpHighWaterRange ex2 (lay.addrOf l).2
+                  (lay.sizeOf l) msg.toTs
+                have hbf := bumpHighWaterRange_fields (lay.sizeOf l) ex2
+                  (lay.addrOf l).2 msg.toTs
+                have hsetEq : setExtra (setExtra s.concExtras ex2) ex' =
+                    setExtra s.concExtras ex' :=
+                  setExtra_setExtra_same _ _ _ (Eq.symm hbf.2)
+                let lu := applyLoadViewUpdate ao (lay.addrOf l) msg
+                  s.sGlobalSc th
+                let s' : ConcurrentState :=
+                  { s with concExtras := setExtra s.concExtras ex'
+                           threads := listSet s.threads t lu.1
+                           sGlobalSc := lu.2 }
+                have hsim' := sc_load_step_preserves_sim hadm hsimPrep hth hthr
+                  hrf (Or.inl hdw) hwl (And.intro hrd hatm) hord' hmsg.2 hmv.1
+                  hmv.2 hex2id hex2poolsPrep
+                rw [hsetEq] at hsim'
+                have hhb' := hbSimRel_load_step hhbPrep hth hthr hrf
+                  (And.intro hrd hatm) hord' hmc hex2id hex2poolsPrep
+                rw [hsetEq] at hhb'
+                have hhbC' := hbCompleteRel_load_step hcons.wf hadm.futexFree
+                  hen.poDone hhbCPrep hth hthr hrf
+                  (not_isFence_of_find_read hfind hlbl) hordC hmcC.1 hmcC.2
+                  hex2id hex2poolsPrep
+                rw [hsetEq] at hhbC'
+                have hex'id : ex'.allocId = (lay.addrOf l).1 :=
+                  Eq.trans hbf.2 hex2id
+                have hcells' : DrfCellInv g lay (Extend done e) s' :=
+                  drfCellInv_setExtra hdisj hdm.cells hex'id
+                    (fun b hb1 hb2 => by
+                      rw [bumpHighWaterRange_cells, hcells2]
+                      exact hex1.2.2.2.2.1 b hb1 hb2)
+                    (fun b hout => by
+                      rw [bumpHighWaterRange_cells, hcells2]
+                      exact hex1.2.2.2.2.2 b hout)
+                have hpools' : DrfPoolInv g emb lay (Extend done e) s' := by
+                  intro l' hl'
+                  cases Nat.decEq l' l with
+                  | isTrue hll =>
+                    subst hll
+                    have e1 : getExtra (setExtra s.concExtras ex')
+                        (lay.addrOf l').1 = ex' := by
+                      rw [← hex'id]; exact getExtra_setExtra_same _ _
+                    refine Or.inr ?_
+                    dsimp only
+                    rw [e1, findPool_congr hbf.1]
+                    refine Or.inr (Exists.intro pool (And.intro hfind2 ?_))
+                    intro w' hdw' hwl'
+                    cases hdw' with
+                    | inl h => exact hhas w' h hwl'
+                    | inr heq =>
+                      subst heq
+                      exact False.elim
+                        (not_writeAt_of_find_read hfind hlbl hwl')
+                  | isFalse hneL =>
+                    exact drfPoolInv_other_loc hdisj hdm.pools hl' hneL hex'id
+                      (fun off' sz' hne _ =>
+                        Eq.trans (findPool_congr hbf.1 off' sz')
+                          (hother2 off' sz' hne))
+                      (fun b hout =>
+                        Eq.trans
+                          (getHighWater_bumpHighWaterRange_other (lay.sizeOf l)
+                            (lay.addrOf l).2 ex2 msg.toTs b hout)
+                          (hhw2 b hout))
+                      (fun hw => not_writeAt_of_find_read hfind hlbl hw)
+                have hdm' : DrfMemInv g emb lay (Extend done e) s' :=
+                  DrfMemInv.mk (fun i hi => Or.inl (hdm.initDone i hi))
+                    (fun e' t' ht' =>
+                      match hdm.slots e' t' ht' with
+                      | Exists.intro _ h0 => listGet?_listSet_some _ _ _ _ _ h0)
+                    hdm.live hcells' hpools'
+                have hvalAll := valSimRel_casFailure_step (t := t) (th' := lu.1)
+                  (sg' := lu.2) hcons hinit hdm hval hfind hlbl hrf hwl hnoNaW
+                  halloc hex1id hex1.2.2.1 hex1.2.2.2.1 hpr hex2id hfind2
+                  hmsg.1 hmsg.2
+                cases huse : plan.useCas e with
+                | false =>
+                  have hadmStep := sc_load_admitted_by_conc hcons hadm.futexFree
+                    hpo hrc hsc hsim hth hfront hen.fresh hrf hwl hord' halloc
+                    hex1.1 hpr hmsg.1 hmsg.2
+                  exact Exists.intro s' (And.intro
+                    (DrfMixedCasValEvStep.atomicLoad huse hth hthr hfind hlbl
+                      hrf hwl (And.intro hrd hatm) hord hadmStep hvalAll.1)
+                    (And.intro hsim' (And.intro hhb' (And.intro hhbC'
+                      (And.intro hdm' hvalAll.2.2)))))
+                | true =>
+                  let nb := enc.encode l v
+                  have hlen : Nat.beq nb.length (lay.sizeOf l) = true := by
+                    rw [enc.encode_length l v]; exact nat_beq_refl _
+                  let bytesMatch :
+                      List AllocByte → Except FaultKind Bool :=
+                    fun obs =>
+                      if plan.spuriousFail e then
+                        .ok (bytesBeq obs (enc.encode l v))
+                      else .ok (!bytesBeq obs (enc.encode l v))
+                  have hmatch :
+                      bytesMatch msg.bytes = .ok (plan.spuriousFail e) := by
+                    dsimp only [bytesMatch]
+                    rw [hvalAll.2.1, bytesBeq_refl]
+                    cases plan.spuriousFail e <;> rfl
+                  have hfail : (plan.spuriousFail e &&
+                      !plan.spuriousFail e) = false := by
+                    cases plan.spuriousFail e <;> rfl
+                  have hadmStep := sc_cas_failure_admitted_by_conc
+                    (isWeak := plan.isWeak e)
+                    (spuriousFail := plan.spuriousFail e)
+                    (matched := plan.spuriousFail e) (succOrd := .seqCst)
+                    (toTs := .bot) (bytesMatch := bytesMatch) (newBytes := nb)
+                    hcons hadm.futexFree hpo hrc hsc hsim hth hfront hen.fresh
+                    hrf hwl hord' hlen (plan.spuriousValid e) halloc hex1.1 hpr
+                    hmsg.1 hmsg.2 hmatch hfail
+                  exact Exists.intro s' (And.intro
+                    (DrfMixedCasValEvStep.casFailure huse hth hthr hfind hlbl
+                      hrf (And.intro hrd hatm) hwl hscIff (fun _ => rfl)
+                      hadmStep hvalAll.1)
+                    (And.intro hsim' (And.intro hhb' (And.intro hhbC'
+                      (And.intro hdm' hvalAll.2.2)))))
+
+/-- Single-step value-preserving atomic store simulation writing
+`enc.encode l v`. -/
+theorem drf_atomic_store_val_step_simulated {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {t : DeclTid} {th : ConcThreadState} {ev : Event}
+    {l : Location} {v : DeclVal} {ord : DeclOrdering}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hnoAfter : NoAtomicAfterNaWrite g)
+    (hinit : HasInitPerLoc g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .write l v ord)
+    (hatO : ord.isAtomic = true) :
+    ∃ s',
+      DrfMixedCasValEvStep plan g (moEmbeddingOfRc11 hcons) lay enc e s s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e) s' := by
+  let emb := moEmbeddingOfRc11 hcons
+  have htc := hhbC.threads t th hth
+  have hfront := front_of_poClosed hcons.wf hpo hen.fresh hthr
+  have hv := validOrdering_of_wf hcons.wf hfind
+  rw [hlbl] at hv
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hwr : isWrite g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hatO)))
+  have hwl : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatW : AtomicWriteAt g e l := And.intro hatm hwl
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hnoNaW : ∀ w, done w → NonAtomicWriteAt g w l → False := by
+    intro w hdw hnw
+    have hsl : sameLoc g w e :=
+      match hnw.2 with
+      | Exists.intro evW hW =>
+        sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl)
+    have hhbWE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw
+      (not_isInit_of_isNonAtomic hnw.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_writeAt hnw.2) (isMemAccess_of_writeAt hwl) hsl
+      (Or.inr hwr) (Or.inl hnw.1)
+    exact hnoAfter w e hnw.1 (isWrite_of_writeAt hnw.2) hatm hsl hhbWE
+  have hnaROk : ∀ r t', done r → ThreadOf g r t' →
+      NonAtomicReadAt g r l → 1 ≤ hbGet th.hbClocks.hbCur t' := by
+    intro r t' hdr htr hnr
+    have hsl : sameLoc g r e :=
+      match hnr.2 with
+      | Exists.intro evR hR =>
+        sameLoc_of_loc_eq hR.1 hfind hR.2.2 (congrArg EventLabel.loc? hlbl)
+    have hhbRE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdr
+      (not_isInit_of_isNonAtomic hnr.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_readAt hnr.2) (isMemAccess_of_writeAt hwl) hsl
+      (Or.inr hwr) (Or.inl hnr.1)
+    have hpre := preStepHb_of_hb_of_not_swAcq hadm.futexFree hthr hhbRE
+      (fun _ => not_swAcquireSide_of_write_label hfind hlbl)
+    exact htc.curComp t'
+      (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr htr hpre)
+  cases hdm.live l hl with
+  | intro alloc halloc =>
+    cases applyAtomicWriteRange_drf (isRmw := false) (hdm.cells l hl)
+        (htc.curLe t)
+        (fun w0 _ hdw0 _ hnw0 => False.elim (hnoNaW w0 hdw0 hnw0))
+        hnaROk hthr hatW (fun h => nomatch h) with
+    | intro ex1 hex1 =>
+      have hex1id : ex1.allocId = (lay.addrOf l).1 :=
+        Eq.trans hex1.2.1 (getExtra_allocId _ _)
+      have hprepAll := prepare_pool_drf hcons hinit hdisj hsim hhb hhbC hdm hl
+        hnoNaW hex1id hex1.2.2.1 hex1.2.2.2.1 (alloc := alloc)
+      cases hpr : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+          (lay.sizeOf l) with
+      | mk ex2 pool =>
+        rw [hpr] at hprepAll
+        have hex2id := hprepAll.1
+        have hfind2 := hprepAll.2.1
+        have hother2 := hprepAll.2.2.1
+        have hhw2 := hprepAll.2.2.2.1
+        have hcells2 := hprepAll.2.2.2.2.1
+        have hsimPrep := hprepAll.2.2.2.2.2.1
+        have hhbPrep := hprepAll.2.2.2.2.2.2.1
+        have hhbCPrep := hprepAll.2.2.2.2.2.2.2.1
+        have hhas := hprepAll.2.2.2.2.2.2.2.2
+        have hfindPrep : findPool
+            (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+            (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+          have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+              ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+          rw [e1]; exact hfind2
+        have hex2poolsPrep : ex2.atomicPools =
+            (getExtra (setExtra s.concExtras ex2)
+              (lay.addrOf l).1).atomicPools := by
+          have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+              ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+          rw [e1]
+        have hpoolAll := hsimPrep.pools l pool hfindPrep
+        cases drf_store_ord_shape hfind hlbl hv hatO with
+        | intro ao hsh =>
+          have hord : (ao = .relaxed ∧ ¬ isSeqCst g e) ∨
+              (ao = .release ∧ isRelease g e ∧ ¬ isSeqCst g e) ∨
+              (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+            cases hsh with
+            | inl h => exact Or.inl (And.intro h.1 h.2.2)
+            | inr h => exact Or.inr h
+          have hord' : ao = .relaxed ∨ (ao = .release ∧ isRelease g e) ∨
+              (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+            cases hord with
+            | inl h => exact Or.inl h.1
+            | inr h =>
+              cases h with
+              | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+              | inr h => exact Or.inr (Or.inr h)
+          have hordC : (ao = .relaxed ∧ ¬ isRelease g e) ∨
+              (ao = .release ∧ isRelease g e) ∨
+              (ao = .seqCst ∧ isRelease g e ∧ isSeqCst g e) := by
+            cases hsh with
+            | inl h => exact Or.inl (And.intro h.1 h.2.1)
+            | inr h =>
+              cases h with
+              | inl h => exact Or.inr (Or.inl (And.intro h.1 h.2.1))
+              | inr h => exact Or.inr (Or.inr h)
+          let nb := enc.encode l v
+          have hlen : Nat.beq nb.length (lay.sizeOf l) = true := by
+            rw [enc.encode_length l v]; exact nat_beq_refl _
+          have hadmStep := sc_store_admitted_by_conc hcons hadm.futexFree hpo
+            hrc hsc hsim hth hfront hen.fresh hthr hwl hord' hlen halloc hex1.1
+            hpr hpoolAll
+          let res := commitAtomicStoreMsg ao (lay.addrOf l).1 (lay.addrOf l).2
+            (lay.sizeOf l) (emb.fromTs e) (emb.ts e) nb s.mem ex2 pool
+            s.sGlobalSc th
+          have hkey : (Nat.beq pool.off (lay.addrOf l).2 &&
+              Nat.beq pool.size (lay.sizeOf l)) = true :=
+            find?_some_prop
+              (fun p : AtomicPoolEntry =>
+                Nat.beq p.off (lay.addrOf l).2 &&
+                  Nat.beq p.size (lay.sizeOf l))
+              _ pool hfind2
+          have hoff : pool.off = (lay.addrOf l).2 :=
+            nat_eq_of_beq (band_left hkey)
+          have hsz : pool.size = lay.sizeOf l :=
+            nat_eq_of_beq (band_right hkey)
+          let isRel := Trusted.MirAst.AtomicOrdering.beq ao .release ||
+            Trusted.MirAst.AtomicOrdering.beq ao .seqCst
+          let pubMo :=
+            if isRel then moViewSet th.moCur (lay.addrOf l) (emb.ts e)
+            else th.moRel
+          let pubHb :=
+            if isRel then th.hbClocks.hbCur else th.hbClocks.hbFenceRel
+          let pubSRel :=
+            if isRel then
+              (if Trusted.MirAst.AtomicOrdering.beq ao .seqCst then
+                 moViewSet (moViewJoin th.sHbCur
+                   (moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)))
+                   (lay.addrOf l) (emb.ts e)
+               else th.sHbCur)
+            else th.sHbRel
+          let newMsg : AtomicMsgInterval :=
+            { fromTs := emb.fromTs e, toTs := emb.ts e, bytes := nb
+              relMoView := pubMo, relHbClock := pubHb, sRel := pubSRel }
+          have hres21 : res.2.1 =
+              bumpHighWaterRange (setPool ex2 (appendPool pool newMsg))
+                (lay.addrOf l).2 (lay.sizeOf l) (emb.ts e) := by
+            cases ao <;> rfl
+          have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+            (setPool ex2 (appendPool pool newMsg)) (lay.addrOf l).2 (emb.ts e)
+          have hresId : res.2.1.allocId = (lay.addrOf l).1 := by
+            rw [hres21]; exact Eq.trans hbf.2 hex2id
+          have hsetEq : setExtra (setExtra s.concExtras ex2) res.2.1 =
+              setExtra s.concExtras res.2.1 :=
+            setExtra_setExtra_same _ _ _ (Eq.trans hex2id (Eq.symm hresId))
+          have hsim' := sc_store_step_preserves_sim (newBytes := nb) hsimPrep
+            hth hfront hthr hwl (And.intro hwr hatm) hord' hex2id hex2poolsPrep
+            hfindPrep
+          dsimp only at hsim'; rw [hsetEq] at hsim'
+          have hhb' := hbSimRel_store_step (newBytes := nb) hhbPrep hth hfront
+            hthr hwl (And.intro hwr hatm) hord' hex2id hex2poolsPrep hfindPrep
+          dsimp only at hhb'; rw [hsetEq] at hhb'
+          have hhbC' := hbCompleteRel_store_step (newBytes := nb) hcons.wf
+            hadm.futexFree hen.poDone hhbCPrep hth hthr hfind hlbl hwl hordC
+            hex2id hex2poolsPrep hfindPrep
+          dsimp only at hhbC'; rw [hsetEq] at hhbC'
+          have hlive' : LiveLayout g lay res.1 := by
+            have hm1 : res.1 =
+                (if DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) then
+                   updateAllocBytes s.mem (lay.addrOf l).1 (lay.addrOf l).2 nb
+                 else s.mem) := by cases ao <;> rfl
+            rw [hm1]
+            cases DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) with
+            | false => exact hdm.live
+            | true =>
+              exact liveLayout_updateAllocBytes hdm.live halloc
+                (enc.encode_length l v)
+          let s' : ConcurrentState :=
+            { s with mem := res.1, concExtras := setExtra s.concExtras res.2.1
+                     threads := listSet s.threads t res.2.2.1
+                     sGlobalSc := res.2.2.2 }
+          have hcells' : DrfCellInv g lay (Extend done e) s' :=
+            drfCellInv_setExtra hdisj hdm.cells hresId
+              (fun b hb1 hb2 => by
+                rw [hres21, bumpHighWaterRange_cells]
+                change CellDrfInv g (Extend done e) l (lay.addrOf l).2
+                  (lay.sizeOf l) (getCellClock ex2 b)
+                rw [hcells2]
+                exact hex1.2.2.2.2.1 b hb1 hb2)
+              (fun b hout => by
+                rw [hres21, bumpHighWaterRange_cells]
+                change getCellClock ex2 b = _
+                rw [hcells2]
+                exact hex1.2.2.2.2.2 b hout)
+          have hpools' : DrfPoolInv g emb lay (Extend done e) s' := by
+            intro l' hl'
+            cases Nat.decEq l' l with
+            | isTrue hll =>
+              subst hll
+              have e1 : getExtra (setExtra s.concExtras res.2.1)
+                  (lay.addrOf l').1 = res.2.1 := by
+                rw [← hresId]; exact getExtra_setExtra_same _ _
+              refine Or.inr ?_
+              dsimp only
+              rw [e1, hres21, findPool_congr hbf.1, ← hoff, ← hsz]
+              refine Or.inr (Exists.intro (appendPool pool newMsg)
+                (And.intro (findPool_setPool_same ex2 _) ?_))
+              intro w' hdw' hwl'
+              cases hdw' with
+              | inl h =>
+                cases hhas w' h hwl' with
+                | intro idx hidx =>
+                  cases hidx with
+                  | intro m hm =>
+                    exact Exists.intro idx (Exists.intro m
+                      (And.intro (listGet?_append_left _ _ _ _ hm.1) hm.2))
+              | inr heq =>
+                subst heq
+                exact Exists.intro pool.msgs.length (Exists.intro newMsg
+                  (And.intro (listGet?_append_last _ _) rfl))
+            | isFalse hneL =>
+              exact drfPoolInv_other_loc hdisj hdm.pools hl' hneL hresId
+                (fun off' sz' hne _ => by
+                  rw [hres21, findPool_congr hbf.1]
+                  have hbf0 : (Nat.beq (appendPool pool newMsg).off off' &&
+                      Nat.beq (appendPool pool newMsg).size sz') = false :=
+                    band_false_left (nat_beq_false_of_ne
+                      (fun eq => hne (Eq.trans (Eq.symm eq) hoff)))
+                  rw [findPool_setPool_other ex2 _ off' sz' hbf0]
+                  exact hother2 off' sz' hne)
+                (fun b hout => by
+                  rw [hres21]
+                  have e2 := getHighWater_bumpHighWaterRange_other
+                    (lay.sizeOf l) (lay.addrOf l).2
+                    (setPool ex2 (appendPool pool newMsg)) (emb.ts e) b hout
+                  rw [e2]
+                  exact hhw2 b hout)
+                (fun hw => hneL (writeAt_loc_unique hw hwl))
+          have hval' := valSimRel_store_step (t := t) (th := th) (ao := ao)
+            hcons hinit hdisj hdm hval hen.fresh hfind hlbl hnoNaW halloc
+            hex1id hex1.2.2.1 hex1.2.2.2.1 hpr hex2id hfind2 hhas
+          exact Exists.intro s' (And.intro
+            (DrfMixedCasValEvStep.atomicStore hth hthr hfind hlbl hwl
+              (And.intro hwr hatm) hord
+              (eventWriteBytes_of_write_label hfind hlbl) hadmStep)
+            (And.intro hsim' (And.intro hhb' (And.intro hhbC'
+              (And.intro
+                (DrfMemInv.mk (fun i hi => Or.inl (hdm.initDone i hi))
+                  (fun e' t' ht' =>
+                    match hdm.slots e' t' ht' with
+                    | Exists.intro _ h0 => listGet?_listSet_some _ _ _ _ _ h0)
+                  hlive' hcells' hpools')
+                hval')))))
+
+/-- Single-step value-preserving atomic RMW simulation (when
+`plan.useCas e = false`), verifying `ReadValAgrees`, checking the expected read
+bytes via `bytesBeq`, and writing `enc.encode l wv`. -/
+theorem drf_atomic_rmw_val_step_simulated {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {t : DeclTid} {th : ConcThreadState} {ev : Event}
+    {l : Location} {rv wv : DeclVal} {ord : DeclOrdering}
+    (plan : CasRealization) (hnc : plan.useCas e = false)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hnoAfter : NoAtomicAfterNaWrite g)
+    (hpreRmw : PreStepNaToRmw g)
+    (hinit : HasInitPerLoc g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .rmw l rv wv ord) :
+    ∃ s',
+      DrfMixedCasValEvStep plan g (moEmbeddingOfRc11 hcons) lay enc e s s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e) s' := by
+  let emb := moEmbeddingOfRc11 hcons
+  have htc := hhbC.threads t th hth
+  have hfront := front_of_poClosed hcons.wf hpo hen.fresh hthr
+  have hv := validOrdering_of_wf hcons.wf hfind
+  rw [hlbl] at hv
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hsh := drf_rmw_ord_shape hfind hlbl hv
+  have hrd : isRead g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+  have hwr : isWrite g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+  have hu : isRmw g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isRmw hlbl))
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hsh.1)))
+  have hrdAt : ReadAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isRead hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hul : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatR : AtomicReadAt g e l := And.intro hatm hrdAt
+  have hatW : AtomicWriteAt g e l := And.intro hatm hul
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hnoNaW : ∀ w, done w → NonAtomicWriteAt g w l → False := by
+    intro w hdw hnw
+    have hsl : sameLoc g w e :=
+      match hnw.2 with
+      | Exists.intro evW hW =>
+        sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl)
+    have hhbWE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw
+      (not_isInit_of_isNonAtomic hnw.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_writeAt hnw.2) (isMemAccess_of_writeAt hul) hsl
+      (Or.inr hwr) (Or.inl hnw.1)
+    exact hnoAfter w e hnw.1 (isWrite_of_writeAt hnw.2) hatm hsl hhbWE
+  have hnaROk : ∀ r t', done r → ThreadOf g r t' →
+      NonAtomicReadAt g r l → 1 ≤ hbGet th.hbClocks.hbCur t' := by
+    intro r t' hdr htr hnr
+    have hsl : sameLoc g r e :=
+      match hnr.2 with
+      | Exists.intro evR hR =>
+        sameLoc_of_loc_eq hR.1 hfind hR.2.2 (congrArg EventLabel.loc? hlbl)
+    have hhbRE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdr
+      (not_isInit_of_isNonAtomic hnr.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_readAt hnr.2) (isMemAccess_of_writeAt hul) hsl
+      (Or.inr hwr) (Or.inl hnr.1)
+    have hpre := hpreRmw r e hnr.1 hu hsl hhbRE
+    exact htc.curComp t'
+      (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr htr hpre)
+  cases hcons.wf.rfTotal e hrd with
+  | intro w hrf =>
+    have hwl : WriteAt g w l :=
+      writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+    have hdw : done w :=
+      match hen.rfDone w hrf with
+      | Or.inl h => h
+      | Or.inr hi => hdm.initDone w hi
+    cases hdm.live l hl with
+    | intro alloc halloc =>
+      cases applyAtomicWriteRange_drf (isRmw := true) (hdm.cells l hl)
+          (htc.curLe t)
+          (fun w0 _ hdw0 _ hnw0 => False.elim (hnoNaW w0 hdw0 hnw0))
+          hnaROk hthr hatW (fun _ => hatR) with
+      | intro ex1 hex1 =>
+        have hex1id : ex1.allocId = (lay.addrOf l).1 :=
+          Eq.trans hex1.2.1 (getExtra_allocId _ _)
+        have hprepAll := prepare_pool_drf hcons hinit hdisj hsim hhb hhbC hdm
+          hl hnoNaW hex1id hex1.2.2.1 hex1.2.2.2.1 (alloc := alloc)
+        cases hpr : prepareAtomicPool alloc ex1 false (lay.addrOf l).2
+            (lay.sizeOf l) with
+        | mk ex2 pool =>
+          rw [hpr] at hprepAll
+          have hex2id := hprepAll.1
+          have hfind2 := hprepAll.2.1
+          have hother2 := hprepAll.2.2.1
+          have hhw2 := hprepAll.2.2.2.1
+          have hcells2 := hprepAll.2.2.2.2.1
+          have hsimPrep := hprepAll.2.2.2.2.2.1
+          have hhbPrep := hprepAll.2.2.2.2.2.2.1
+          have hhbCPrep := hprepAll.2.2.2.2.2.2.2.1
+          have hhas := hprepAll.2.2.2.2.2.2.2.2
+          have hfindPrep : findPool
+              (getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1)
+              (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+            have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+                ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+            rw [e1]; exact hfind2
+          have hex2poolsPrep : ex2.atomicPools =
+              (getExtra (setExtra s.concExtras ex2)
+                (lay.addrOf l).1).atomicPools := by
+            have e1 : getExtra (setExtra s.concExtras ex2) (lay.addrOf l).1 =
+                ex2 := by rw [← hex2id]; exact getExtra_setExtra_same _ _
+            rw [e1]
+          have hpoolAll := hsimPrep.pools l pool hfindPrep
+          cases hhas w hdw hwl with
+          | intro msgIdx hmi =>
+            cases hmi with
+            | intro msg hmsg =>
+              cases hsh.2 with
+              | intro ao hao =>
+                have hvalAll := valSimRel_rmw_step (t := t) (th := th)
+                  (ao := ao) hcons hinit hdisj hdm hval hen.fresh hfind hlbl
+                  hrf hwl hnoNaW halloc hex1id hex1.2.2.1 hex1.2.2.2.1 hpr
+                  hex2id hfind2 hhas hmsg.1 hmsg.2
+                let nb := enc.encode l wv
+                let computeNext :
+                    List AllocByte → Except FaultKind (List AllocByte) :=
+                  fun obs =>
+                    if bytesBeq obs (enc.encode l rv) then .ok nb
+                    else .error .undefined
+                have hnext : computeNext msg.bytes = .ok nb := by
+                  dsimp only [computeNext]
+                  rw [hvalAll.2.1, bytesBeq_refl]; rfl
+                have hlen : Nat.beq nb.length (lay.sizeOf l) = true := by
+                  rw [enc.encode_length l wv]; exact nat_beq_refl _
+                have hadmStep := sc_rmw_admitted_by_conc
+                  (computeNext := computeNext) (newBytes := nb) hcons
+                  hadm.futexFree hpo hrc hsc hsim hth hfront hrf hu hwl hul
+                  hen.fresh hao.2.2.1 halloc hex1.1 hpr hmsg.1 hmsg.2 hpoolAll
+                  hnext hlen
+                have hmv := scMsgSim_views_of_ts hcons.wf
+                  (poolAll_get _ _ _ hpoolAll hmsg.1) hwl hmsg.2
+                have hmc := hbMsgSim_clock_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hmcC := hbMsgComplete_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbCPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                let res := commitAtomicRmwMsg ao (lay.addrOf l).1
+                  (lay.addrOf l).2 (lay.sizeOf l) (emb.ts e) msg nb s.mem ex2
+                  pool s.sGlobalSc th
+                have hkey : (Nat.beq pool.off (lay.addrOf l).2 &&
+                    Nat.beq pool.size (lay.sizeOf l)) = true :=
+                  find?_some_prop
+                    (fun p : AtomicPoolEntry =>
+                      Nat.beq p.off (lay.addrOf l).2 &&
+                        Nat.beq p.size (lay.sizeOf l))
+                    _ pool hfind2
+                have hoff : pool.off = (lay.addrOf l).2 :=
+                  nat_eq_of_beq (band_left hkey)
+                have hsz : pool.size = lay.sizeOf l :=
+                  nat_eq_of_beq (band_right hkey)
+                let isSc := Trusted.MirAst.AtomicOrdering.beq ao .seqCst
+                let readsAcq :=
+                  Trusted.MirAst.AtomicOrdering.beq ao .acquire ||
+                  Trusted.MirAst.AtomicOrdering.beq ao .acqRel || isSc
+                let writesRel :=
+                  Trusted.MirAst.AtomicOrdering.beq ao .release ||
+                  Trusted.MirAst.AtomicOrdering.beq ao .acqRel || isSc
+                let moCurRead :=
+                  if readsAcq then moViewJoin th.moCur msg.relMoView
+                  else th.moCur
+                let hbCurRead :=
+                  if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock
+                  else th.hbClocks.hbCur
+                let sHbCurRead :=
+                  if readsAcq then moViewJoin th.sHbCur msg.sRel
+                  else th.sHbCur
+                let moCur' := moViewSet moCurRead (lay.addrOf l) (emb.ts e)
+                let sGlobalSc' :=
+                  if isSc then moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)
+                  else s.sGlobalSc
+                let sHbCur' :=
+                  if isSc then
+                    moViewSet (moViewJoin sHbCurRead sGlobalSc')
+                      (lay.addrOf l) (emb.ts e)
+                  else sHbCurRead
+                let newMsg : AtomicMsgInterval :=
+                  { fromTs := msg.toTs, toTs := emb.ts e, bytes := nb
+                    relMoView := moViewJoin msg.relMoView
+                      (if writesRel then moCur' else th.moRel)
+                    relHbClock := hbJoin msg.relHbClock
+                      (if writesRel then hbCurRead
+                       else th.hbClocks.hbFenceRel)
+                    sRel := moViewJoin msg.sRel
+                      (if writesRel then sHbCur' else th.sHbRel) }
+                have hres21 : res.2.1 =
+                    bumpHighWaterRange (setPool ex2 (appendPool pool newMsg))
+                      (lay.addrOf l).2 (lay.sizeOf l) (emb.ts e) := rfl
+                have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+                  (setPool ex2 (appendPool pool newMsg)) (lay.addrOf l).2
+                  (emb.ts e)
+                have hresId : res.2.1.allocId = (lay.addrOf l).1 := by
+                  rw [hres21]; exact Eq.trans hbf.2 hex2id
+                have hsetEq : setExtra (setExtra s.concExtras ex2) res.2.1 =
+                    setExtra s.concExtras res.2.1 :=
+                  setExtra_setExtra_same _ _ _
+                    (Eq.trans hex2id (Eq.symm hresId))
+                have hsim' := sc_rmw_step_preserves_sim (newBytes := nb)
+                  hsimPrep hth hfront hthr hrf hu hul (And.intro hrd hatm)
+                  (And.intro hwr hatm) hao.1.1 hao.2.1.1 hao.2.2.1 hmsg.2 hmv.1
+                  hmv.2 hex2id hex2poolsPrep hfindPrep
+                dsimp only at hsim'; rw [hsetEq] at hsim'
+                have hhb' := hbSimRel_rmw_step (newBytes := nb) hhbPrep hth
+                  hfront hthr hrf hu hul (And.intro hrd hatm)
+                  (And.intro hwr hatm) hao.1.1 hao.2.1.1 hmc hex2id
+                  hex2poolsPrep hfindPrep
+                dsimp only at hhb'; rw [hsetEq] at hhb'
+                have hhbC' := hbCompleteRel_rmw_step (newBytes := nb) hcons.wf
+                  hadm.futexFree hen.poDone hhbCPrep hth hthr hrf hul
+                  (not_isFence_of_find_rmw hfind hlbl) hao.1.2 hao.2.1.2 hmcC.1
+                  hmcC.2 hex2id hex2poolsPrep hfindPrep
+                dsimp only at hhbC'; rw [hsetEq] at hhbC'
+                have hlive' : LiveLayout g lay res.1 := by
+                  have hm1 : res.1 =
+                      (if DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) then
+                         updateAllocBytes s.mem (lay.addrOf l).1
+                           (lay.addrOf l).2 nb
+                       else s.mem) := rfl
+                  rw [hm1]
+                  cases DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) with
+                  | false => exact hdm.live
+                  | true =>
+                    exact liveLayout_updateAllocBytes hdm.live halloc
+                      (enc.encode_length l wv)
+                let s' : ConcurrentState :=
+                  { s with mem := res.1
+                           concExtras := setExtra s.concExtras res.2.1
+                           threads := listSet s.threads t res.2.2.1
+                           sGlobalSc := res.2.2.2 }
+                have hcells' : DrfCellInv g lay (Extend done e) s' :=
+                  drfCellInv_setExtra hdisj hdm.cells hresId
+                    (fun b hb1 hb2 => by
+                      rw [hres21, bumpHighWaterRange_cells]
+                      change CellDrfInv g (Extend done e) l (lay.addrOf l).2
+                        (lay.sizeOf l) (getCellClock ex2 b)
+                      rw [hcells2]
+                      exact hex1.2.2.2.2.1 b hb1 hb2)
+                    (fun b hout => by
+                      rw [hres21, bumpHighWaterRange_cells]
+                      change getCellClock ex2 b = _
+                      rw [hcells2]
+                      exact hex1.2.2.2.2.2 b hout)
+                have hpools' : DrfPoolInv g emb lay (Extend done e) s' := by
+                  intro l' hl'
+                  cases Nat.decEq l' l with
+                  | isTrue hll =>
+                    subst hll
+                    have e1 : getExtra (setExtra s.concExtras res.2.1)
+                        (lay.addrOf l').1 = res.2.1 := by
+                      rw [← hresId]; exact getExtra_setExtra_same _ _
+                    refine Or.inr ?_
+                    dsimp only
+                    rw [e1, hres21, findPool_congr hbf.1, ← hoff, ← hsz]
+                    refine Or.inr (Exists.intro (appendPool pool newMsg)
+                      (And.intro (findPool_setPool_same ex2 _) ?_))
+                    intro w' hdw' hwl'
+                    cases hdw' with
+                    | inl h =>
+                      cases hhas w' h hwl' with
+                      | intro idx hidx =>
+                        cases hidx with
+                        | intro m hm =>
+                          exact Exists.intro idx (Exists.intro m
+                            (And.intro (listGet?_append_left _ _ _ _ hm.1)
+                              hm.2))
+                    | inr heq =>
+                      subst heq
+                      exact Exists.intro pool.msgs.length (Exists.intro newMsg
+                        (And.intro (listGet?_append_last _ _) rfl))
+                  | isFalse hneL =>
+                    exact drfPoolInv_other_loc hdisj hdm.pools hl' hneL hresId
+                      (fun off' sz' hne _ => by
+                        rw [hres21, findPool_congr hbf.1]
+                        have hbf0 :
+                            (Nat.beq (appendPool pool newMsg).off off' &&
+                             Nat.beq (appendPool pool newMsg).size sz') =
+                            false :=
+                          band_false_left (nat_beq_false_of_ne
+                            (fun eq => hne (Eq.trans (Eq.symm eq) hoff)))
+                        rw [findPool_setPool_other ex2 _ off' sz' hbf0]
+                        exact hother2 off' sz' hne)
+                      (fun b hout => by
+                        rw [hres21]
+                        have e2 := getHighWater_bumpHighWaterRange_other
+                          (lay.sizeOf l) (lay.addrOf l).2
+                          (setPool ex2 (appendPool pool newMsg)) (emb.ts e) b
+                          hout
+                        rw [e2]
+                        exact hhw2 b hout)
+                      (fun hw => hneL (writeAt_loc_unique hw hul))
+                exact Exists.intro s' (And.intro
+                  (DrfMixedCasValEvStep.atomicRmw hnc hth hthr hfind hlbl hrf hu
+                    hatm hwl hul hao.1.1 hao.2.1.1 hao.2.2
+                    (eventWriteBytes_of_rmw_label hfind hlbl) hnext hadmStep
+                    hvalAll.1)
+                  (And.intro hsim' (And.intro hhb' (And.intro hhbC'
+                    (And.intro
+                      (DrfMemInv.mk (fun i hi => Or.inl (hdm.initDone i hi))
+                        (fun e' t' ht' =>
+                          match hdm.slots e' t' ht' with
+                          | Exists.intro _ h0 =>
+                            listGet?_listSet_some _ _ _ _ _ h0)
+                        hlive' hcells' hpools')
+                      hvalAll.2.2)))))
+
+/-- Single-step value-preserving atomic CAS success simulation (when
+`plan.useCas e = true`), checking `bytesBeq obs (enc.encode l rv)` and writing
+`enc.encode l wv`. -/
+theorem drf_cas_success_val_step_simulated {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {done : EventId → Prop} {s : ConcurrentState}
+    {e : EventId} {t : DeclTid} {th : ConcThreadState} {ev : Event}
+    {l : Location} {rv wv : DeclVal} {ord : DeclOrdering}
+    (plan : CasRealization) (huse : plan.useCas e = true)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hnoAfter : NoAtomicAfterNaWrite g)
+    (hpreRmw : PreStepNaToRmw g)
+    (hinit : HasInitPerLoc g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) (hthr : ThreadOf g e t)
+    (hth : listGet? s.threads t = some th)
+    (hfind : g.findEvent? e = some ev) (hlbl : ev.label = .rmw l rv wv ord) :
+    ∃ s',
+      DrfMixedCasValEvStep plan g (moEmbeddingOfRc11 hcons) lay enc e s s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e) s' := by
+  let emb := moEmbeddingOfRc11 hcons
+  have htc := hhbC.threads t th hth
+  have hfront := front_of_poClosed hcons.wf hpo hen.fresh hthr
+  have hv := validOrdering_of_wf hcons.wf hfind
+  rw [hlbl] at hv
+  have ho : ev.label.ordering? = some ord :=
+    congrArg EventLabel.ordering? hlbl
+  have hsh := drf_rmw_ord_shape hfind hlbl hv
+  have hrd : isRead g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isRead hlbl))
+  have hwr : isWrite g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isWrite hlbl))
+  have hu : isRmw g e :=
+    Exists.intro ev (And.intro hfind (congrArg EventLabel.isRmw hlbl))
+  have hatm : isAtomic g e :=
+    Exists.intro ev (Exists.intro ord (And.intro hfind (And.intro ho hsh.1)))
+  have hrdAt : ReadAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isRead hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hul : WriteAt g e l :=
+    Exists.intro ev (And.intro hfind
+      (And.intro (congrArg EventLabel.isWrite hlbl)
+        (congrArg EventLabel.loc? hlbl)))
+  have hatR : AtomicReadAt g e l := And.intro hatm hrdAt
+  have hatW : AtomicWriteAt g e l := And.intro hatm hul
+  have hl : LocAccessed g l :=
+    Exists.intro e (Exists.intro ev
+      (And.intro hfind (congrArg EventLabel.loc? hlbl)))
+  have hnoNaW : ∀ w, done w → NonAtomicWriteAt g w l → False := by
+    intro w hdw hnw
+    have hsl : sameLoc g w e :=
+      match hnw.2 with
+      | Exists.intro evW hW =>
+        sameLoc_of_loc_eq hW.1 hfind hW.2.2 (congrArg EventLabel.loc? hlbl)
+    have hhbWE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdw
+      (not_isInit_of_isNonAtomic hnw.1) (not_isInit_of_isAtomic hatm)
+      (isMemAccess_of_writeAt hnw.2) (isMemAccess_of_writeAt hul) hsl
+      (Or.inr hwr) (Or.inl hnw.1)
+    exact hnoAfter w e hnw.1 (isWrite_of_writeAt hnw.2) hatm hsl hhbWE
+  have hnoNaWExt : ∀ w, Extend done e w →
+      NonAtomicWriteAt g w l → False := by
+    intro w hdw hnw
+    cases hdw with
+    | inl h => exact hnoNaW w h hnw
+    | inr heq => subst heq; exact not_isAtomic_of_isNonAtomic hnw.1 hatm
+  have hnaROkExt : ∀ r t', Extend done e r → ThreadOf g r t' →
+      NonAtomicReadAt g r l → 1 ≤ hbGet th.hbClocks.hbCur t' := by
+    intro r t' hdr htr hnr
+    cases hdr with
+    | inr heq =>
+      subst heq; exact False.elim (not_isAtomic_of_isNonAtomic hnr.1 hatm)
+    | inl hdr =>
+      have hsl : sameLoc g r e :=
+        match hnr.2 with
+        | Exists.intro evR hR =>
+          sameLoc_of_loc_eq hR.1 hfind hR.2.2 (congrArg EventLabel.loc? hlbl)
+      have hhbRE := hb_of_drf_done hadm.futexFree hdrf hpo hrc hen.fresh hdr
+        (not_isInit_of_isNonAtomic hnr.1) (not_isInit_of_isAtomic hatm)
+        (isMemAccess_of_readAt hnr.2) (isMemAccess_of_writeAt hul) hsl
+        (Or.inr hwr) (Or.inl hnr.1)
+      have hpre := hpreRmw r e hnr.1 hu hsl hhbRE
+      exact htc.curComp t'
+        (hbCurJust_of_preStepHb hcons.wf hen.poDone hthr htr hpre)
+  cases hcons.wf.rfTotal e hrd with
+  | intro w hrf =>
+    have hwl : WriteAt g w l :=
+      writeAt_of_rf hcons.wf hrf hfind (congrArg EventLabel.loc? hlbl)
+    have hdw : done w :=
+      match hen.rfDone w hrf with
+      | Or.inl h => h
+      | Or.inr hi => hdm.initDone w hi
+    cases hdm.live l hl with
+    | intro alloc halloc =>
+      cases applyAtomicReadRange_drf (hdm.cells l hl) (htc.curLe t)
+          (fun w0 _ hdw0 _ hnw0 => False.elim (hnoNaW w0 hdw0 hnw0))
+          hthr hatR with
+      | intro ex1r hex1r =>
+        have hex1rId : ex1r.allocId = (lay.addrOf l).1 :=
+          Eq.trans hex1r.2.1 (getExtra_allocId _ _)
+        have hprepAll := prepare_pool_drf hcons hinit hdisj hsim hhb hhbC hdm
+          hl hnoNaW hex1rId hex1r.2.2.1 hex1r.2.2.2.1 (alloc := alloc)
+        cases hprR : prepareAtomicPool alloc ex1r false (lay.addrOf l).2
+            (lay.sizeOf l) with
+        | mk ex2r pool =>
+          rw [hprR] at hprepAll
+          have hex2rId := hprepAll.1
+          have hfind2r := hprepAll.2.1
+          have hother2r := hprepAll.2.2.1
+          have hhw2r := hprepAll.2.2.2.1
+          have hcells2r := hprepAll.2.2.2.2.1
+          have hsimPrep := hprepAll.2.2.2.2.2.1
+          have hhbPrep := hprepAll.2.2.2.2.2.2.1
+          have hhbCPrep := hprepAll.2.2.2.2.2.2.2.1
+          have hhas := hprepAll.2.2.2.2.2.2.2.2
+          have hfindPrep : findPool
+              (getExtra (setExtra s.concExtras ex2r) (lay.addrOf l).1)
+              (lay.addrOf l).2 (lay.sizeOf l) = some pool := by
+            have e1 : getExtra (setExtra s.concExtras ex2r) (lay.addrOf l).1 =
+                ex2r := by rw [← hex2rId]; exact getExtra_setExtra_same _ _
+            rw [e1]; exact hfind2r
+          have hpoolAll := hsimPrep.pools l pool hfindPrep
+          cases hhas w hdw hwl with
+          | intro msgIdx hmi =>
+            cases hmi with
+            | intro msg hmsg =>
+              cases hsh.2 with
+              | intro succOrd hso =>
+                have hmv := scMsgSim_views_of_ts hcons.wf
+                  (poolAll_get _ _ _ hpoolAll hmsg.1) hwl hmsg.2
+                have hmc := hbMsgSim_clock_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hmcC := hbMsgComplete_of_ts hcons.wf
+                  (poolAll_get _ _ _ (hhbCPrep.pools l pool hfindPrep) hmsg.1)
+                  hwl hmsg.2
+                have hcellsEx2r : ∀ b, (lay.addrOf l).2 ≤ b →
+                    b < (lay.addrOf l).2 + lay.sizeOf l →
+                    CellDrfInv g (Extend done e) l (lay.addrOf l).2
+                      (lay.sizeOf l) (getCellClock ex2r b) := by
+                  intro b hb1 hb2
+                  rw [hcells2r b]; exact hex1r.2.2.2.2.1 b hb1 hb2
+                have hkey : (Nat.beq pool.off (lay.addrOf l).2 &&
+                    Nat.beq pool.size (lay.sizeOf l)) = true :=
+                  find?_some_prop
+                    (fun p : AtomicPoolEntry =>
+                      Nat.beq p.off (lay.addrOf l).2 &&
+                        Nat.beq p.size (lay.sizeOf l))
+                    _ pool hfind2r
+                have hoff : pool.off = (lay.addrOf l).2 :=
+                  nat_eq_of_beq (band_left hkey)
+                have hsz : pool.size = lay.sizeOf l :=
+                  nat_eq_of_beq (band_right hkey)
+                cases applyAtomicWriteRange_drf (isRmw := true) hcellsEx2r
+                    (htc.curLe t)
+                    (fun w0 _ hdw0 _ hnw0 =>
+                      False.elim (hnoNaWExt w0 hdw0 hnw0))
+                    hnaROkExt hthr hatW (fun _ => hatR) with
+                | intro ex1w hex1w =>
+                  have hex1wId : ex1w.allocId = (lay.addrOf l).1 :=
+                    Eq.trans hex1w.2.1 hex2rId
+                  have hfind1w : findPool ex1w (lay.addrOf l).2 (lay.sizeOf l) =
+                      some pool :=
+                    Eq.trans (findPool_congr hex1w.2.2.1 _ _) hfind2r
+                  have hprW : prepareAtomicPool alloc ex1w false
+                      (lay.addrOf l).2 (lay.sizeOf l) = (ex1w, pool) :=
+                    prepareAtomicPool_steady hfind1w
+                  have hex1wPoolsPrep : ex1w.atomicPools =
+                      (getExtra (setExtra s.concExtras ex2r)
+                        (lay.addrOf l).1).atomicPools := by
+                    have e1 : getExtra (setExtra s.concExtras ex2r)
+                        (lay.addrOf l).1 = ex2r := by
+                      rw [← hex2rId]; exact getExtra_setExtra_same _ _
+                    rw [e1]; exact hex1w.2.2.1
+                  have hvalAll := valSimRel_casSuccess_step (t := t) (th := th)
+                    (succOrd := succOrd) hcons hinit hdisj hdm hval hen.fresh
+                    hfind hlbl hrf hwl hnoNaW halloc hex1rId hex1r.2.2.1
+                    hex1r.2.2.2.1 hprR hex2rId hfind2r hhas hex1wId hex1w.2.2.1
+                    hmsg.1 hmsg.2
+                  let nb := enc.encode l wv
+                  let bytesMatch : List AllocByte → Except FaultKind Bool :=
+                    fun obs => .ok (bytesBeq obs (enc.encode l rv))
+                  have hmatch : bytesMatch msg.bytes = .ok true := by
+                    dsimp only [bytesMatch]
+                    rw [hvalAll.2.1, bytesBeq_refl]
+                  have hlen : Nat.beq nb.length (lay.sizeOf l) = true := by
+                    rw [enc.encode_length l wv]; exact nat_beq_refl _
+                  have hadmStep := sc_cas_success_admitted_by_conc
+                    (isWeak := plan.isWeak e) (bytesMatch := bytesMatch)
+                    (newBytes := nb) hcons hadm.futexFree hpo hrc hsc hsim hth
+                    hfront hrf hu hwl hul hen.fresh hso.2.2.1
+                    (Or.inr (Or.inr rfl)) hlen halloc hex1r.1 hprR hmsg.1
+                    hmsg.2 hmatch hex1w.1 hprW hpoolAll
+                  let res := commitAtomicRmwMsg succOrd (lay.addrOf l).1
+                    (lay.addrOf l).2 (lay.sizeOf l) (emb.ts e) msg nb s.mem
+                    ex1w pool s.sGlobalSc th
+                  let isSc :=
+                    Trusted.MirAst.AtomicOrdering.beq succOrd .seqCst
+                  let readsAcq :=
+                    Trusted.MirAst.AtomicOrdering.beq succOrd .acquire ||
+                    Trusted.MirAst.AtomicOrdering.beq succOrd .acqRel || isSc
+                  let writesRel :=
+                    Trusted.MirAst.AtomicOrdering.beq succOrd .release ||
+                    Trusted.MirAst.AtomicOrdering.beq succOrd .acqRel || isSc
+                  let moCurRead :=
+                    if readsAcq then moViewJoin th.moCur msg.relMoView
+                    else th.moCur
+                  let hbCurRead :=
+                    if readsAcq then hbJoin th.hbClocks.hbCur msg.relHbClock
+                    else th.hbClocks.hbCur
+                  let sHbCurRead :=
+                    if readsAcq then moViewJoin th.sHbCur msg.sRel
+                    else th.sHbCur
+                  let moCur' := moViewSet moCurRead (lay.addrOf l) (emb.ts e)
+                  let sGlobalSc' :=
+                    if isSc then moViewSet s.sGlobalSc (lay.addrOf l) (emb.ts e)
+                    else s.sGlobalSc
+                  let sHbCur' :=
+                    if isSc then
+                      moViewSet (moViewJoin sHbCurRead sGlobalSc')
+                        (lay.addrOf l) (emb.ts e)
+                    else sHbCurRead
+                  let newMsg : AtomicMsgInterval :=
+                    { fromTs := msg.toTs, toTs := emb.ts e, bytes := nb
+                      relMoView := moViewJoin msg.relMoView
+                        (if writesRel then moCur' else th.moRel)
+                      relHbClock := hbJoin msg.relHbClock
+                        (if writesRel then hbCurRead
+                         else th.hbClocks.hbFenceRel)
+                      sRel := moViewJoin msg.sRel
+                        (if writesRel then sHbCur' else th.sHbRel) }
+                  have hres21 : res.2.1 =
+                      bumpHighWaterRange (setPool ex1w (appendPool pool newMsg))
+                        (lay.addrOf l).2 (lay.sizeOf l) (emb.ts e) := rfl
+                  have hbf := bumpHighWaterRange_fields (lay.sizeOf l)
+                    (setPool ex1w (appendPool pool newMsg)) (lay.addrOf l).2
+                    (emb.ts e)
+                  have hresId : res.2.1.allocId = (lay.addrOf l).1 := by
+                    rw [hres21]; exact Eq.trans hbf.2 hex1wId
+                  have hsetEq : setExtra (setExtra s.concExtras ex2r) res.2.1 =
+                      setExtra s.concExtras res.2.1 :=
+                    setExtra_setExtra_same _ _ _
+                      (Eq.trans hex2rId (Eq.symm hresId))
+                  have hsim' := sc_rmw_step_preserves_sim (newBytes := nb)
+                    hsimPrep hth hfront hthr hrf hu hul (And.intro hrd hatm)
+                    (And.intro hwr hatm) hso.1.1 hso.2.1.1 hso.2.2.1 hmsg.2
+                    hmv.1 hmv.2 hex1wId hex1wPoolsPrep hfindPrep
+                  dsimp only at hsim'; rw [hsetEq] at hsim'
+                  have hhb' := hbSimRel_rmw_step (newBytes := nb) hhbPrep hth
+                    hfront hthr hrf hu hul (And.intro hrd hatm)
+                    (And.intro hwr hatm) hso.1.1 hso.2.1.1 hmc hex1wId
+                    hex1wPoolsPrep hfindPrep
+                  dsimp only at hhb'; rw [hsetEq] at hhb'
+                  have hhbC' := hbCompleteRel_rmw_step (newBytes := nb) hcons.wf
+                    hadm.futexFree hen.poDone hhbCPrep hth hthr hrf hul
+                    (not_isFence_of_find_rmw hfind hlbl) hso.1.2 hso.2.1.2
+                    hmcC.1 hmcC.2 hex1wId hex1wPoolsPrep hfindPrep
+                  dsimp only at hhbC'; rw [hsetEq] at hhbC'
+                  have hlive' : LiveLayout g lay res.1 := by
+                    have hm1 : res.1 =
+                        (if DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) then
+                           updateAllocBytes s.mem (lay.addrOf l).1
+                             (lay.addrOf l).2 nb
+                         else s.mem) := rfl
+                    rw [hm1]
+                    cases DenseTime.lt (maxPoolToTs pool.msgs) (emb.ts e) with
+                    | false => exact hdm.live
+                    | true =>
+                      exact liveLayout_updateAllocBytes hdm.live halloc
+                        (enc.encode_length l wv)
+                  let s' : ConcurrentState :=
+                    { s with mem := res.1
+                             concExtras := setExtra s.concExtras res.2.1
+                             threads := listSet s.threads t res.2.2.1
+                             sGlobalSc := res.2.2.2 }
+                  have hcells' : DrfCellInv g lay (Extend done e) s' :=
+                    drfCellInv_setExtra hdisj hdm.cells hresId
+                      (fun b hb1 hb2 => by
+                        rw [hres21, bumpHighWaterRange_cells]
+                        exact cellDrfInv_extend_idem
+                          (hex1w.2.2.2.2.1 b hb1 hb2))
+                      (fun b hout => by
+                        rw [hres21, bumpHighWaterRange_cells]
+                        change getCellClock ex1w b = _
+                        rw [hex1w.2.2.2.2.2 b hout, hcells2r b]
+                        exact hex1r.2.2.2.2.2 b hout)
+                  have hpools' : DrfPoolInv g emb lay (Extend done e) s' := by
+                    intro l' hl'
+                    cases Nat.decEq l' l with
+                    | isTrue hll =>
+                      subst hll
+                      have e1 : getExtra (setExtra s.concExtras res.2.1)
+                          (lay.addrOf l').1 = res.2.1 := by
+                        rw [← hresId]; exact getExtra_setExtra_same _ _
+                      refine Or.inr ?_
+                      dsimp only
+                      rw [e1, hres21, findPool_congr hbf.1, ← hoff, ← hsz]
+                      refine Or.inr (Exists.intro (appendPool pool newMsg)
+                        (And.intro (findPool_setPool_same ex1w _) ?_))
+                      intro w' hdw' hwl'
+                      cases hdw' with
+                      | inl h =>
+                        cases hhas w' h hwl' with
+                        | intro idx hidx =>
+                          cases hidx with
+                          | intro m hm =>
+                            exact Exists.intro idx (Exists.intro m
+                              (And.intro (listGet?_append_left _ _ _ _ hm.1)
+                                hm.2))
+                      | inr heq =>
+                        subst heq
+                        exact Exists.intro pool.msgs.length (Exists.intro newMsg
+                          (And.intro (listGet?_append_last _ _) rfl))
+                    | isFalse hneL =>
+                      exact drfPoolInv_other_loc hdisj hdm.pools hl' hneL hresId
+                        (fun off' sz' hne _ => by
+                          rw [hres21, findPool_congr hbf.1]
+                          have hbf0 :
+                              (Nat.beq (appendPool pool newMsg).off off' &&
+                               Nat.beq (appendPool pool newMsg).size sz') =
+                              false :=
+                            band_false_left (nat_beq_false_of_ne
+                              (fun eq => hne (Eq.trans (Eq.symm eq) hoff)))
+                          rw [findPool_setPool_other ex1w _ off' sz' hbf0,
+                            findPool_congr hex1w.2.2.1]
+                          exact hother2r off' sz' hne)
+                        (fun b hout => by
+                          rw [hres21]
+                          have e2 := getHighWater_bumpHighWaterRange_other
+                            (lay.sizeOf l) (lay.addrOf l).2
+                            (setPool ex1w (appendPool pool newMsg)) (emb.ts e) b
+                            hout
+                          rw [e2]
+                          change getHighWater ex1w b = _
+                          have e3 : getHighWater ex1w b =
+                              getHighWater ex2r b := by
+                            unfold Trusted.Concurrency.getHighWater
+                            rw [hex1w.2.2.2.1]
+                          rw [e3]
+                          exact hhw2r b hout)
+                        (fun hw => hneL (writeAt_loc_unique hw hul))
+                  exact Exists.intro s' (And.intro
+                    (DrfMixedCasValEvStep.casSuccess huse hth hthr hfind hlbl
+                      hrf hatm hwl hso.2.2 (fun _ => rfl)
+                      (eventWriteBytes_of_rmw_label hfind hlbl) hmatch hadmStep
+                      hvalAll.1)
+                    (And.intro hsim' (And.intro hhb' (And.intro hhbC'
+                      (And.intro
+                        (DrfMemInv.mk (fun i hi => Or.inl (hdm.initDone i hi))
+                          (fun e' t' ht' =>
+                            match hdm.slots e' t' ht' with
+                            | Exists.intro _ h0 =>
+                              listGet?_listSet_some _ _ _ _ _ h0)
+                          hlive' hcells' hpools')
+                        hvalAll.2.2)))))
+
+/-- **Unified single-step value-preserving mixed atomic + non-atomic + CAS
+simulation.** -/
+theorem drf_mixed_cas_val_event_step_simulated {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s : ConcurrentState} {e : EventId}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinit : HasInitPerLoc g) (hdisj : DisjointLayout lay)
+    (hsim : ScSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhb : HbSimRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hhbC : HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s)
+    (hdm : DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s)
+    (hval : ValSimRel g (moEmbeddingOfRc11 hcons) enc done s)
+    (hpo : PoClosed g done) (hrc : RfClosed g done) (hsc : ScClosed g done)
+    (hen : ScEnabled g done e) :
+    ∃ s',
+      DrfMixedCasValEvStep plan g (moEmbeddingOfRc11 hcons) lay enc e s s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (Extend done e) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (Extend done e) s' := by
+  cases hen.isThread with
+  | intro t hthr =>
+    cases hdm.slots e t hthr with
+    | intro th hth =>
+      cases hmix e t hthr with
+      | intro ev hev =>
+        cases hev.2 with
+        | inl hf =>
+          cases hf with
+          | intro ord hlbl =>
+            cases drf_fence_step_simulated hcons hadm hsim hhb hhbC hdm hpo hrc
+                hsc hen hthr hth hev.1 hlbl with
+            | intro s' h' =>
+              cases h'.1 with
+              | fence hth1 hthr1 hfind1 hlbl1 hao1 hst1 =>
+                exact Exists.intro _ (And.intro
+                  (DrfMixedCasValEvStep.fence hth1 hthr1 hfind1 hlbl1 hao1 hst1)
+                  (And.intro h'.2.1 (And.intro h'.2.2.1 (And.intro h'.2.2.2.1
+                    (And.intro h'.2.2.2.2
+                      (valSimRel_fence_step hval hev.1 hlbl))))))
+              | atomicLoad _ _ hfind1 hlbl1 _ _ _ _ _ =>
+                have heq : some ev = some _ := Eq.trans (Eq.symm hev.1) hfind1
+                injection heq with heq; subst heq
+                rw [hlbl] at hlbl1; exact nomatch hlbl1
+              | atomicStore _ _ hfind1 hlbl1 _ _ _ _ =>
+                have heq : some ev = some _ := Eq.trans (Eq.symm hev.1) hfind1
+                injection heq with heq; subst heq
+                rw [hlbl] at hlbl1; exact nomatch hlbl1
+              | atomicRmw _ _ hfind1 hlbl1 _ _ _ _ _ _ _ _ _ =>
+                have heq : some ev = some _ := Eq.trans (Eq.symm hev.1) hfind1
+                injection heq with heq; subst heq
+                rw [hlbl] at hlbl1; exact nomatch hlbl1
+              | naRead _ _ hfind1 hlbl1 _ _ =>
+                have heq : some ev = some _ := Eq.trans (Eq.symm hev.1) hfind1
+                injection heq with heq; subst heq
+                rw [hlbl] at hlbl1; exact nomatch hlbl1
+              | naWrite _ _ hfind1 hlbl1 _ _ _ =>
+                have heq : some ev = some _ := Eq.trans (Eq.symm hev.1) hfind1
+                injection heq with heq; subst heq
+                rw [hlbl] at hlbl1; exact nomatch hlbl1
+        | inr hrest =>
+          cases hrest with
+          | inl hr =>
+            cases hr with
+            | intro l hr =>
+              cases hr with
+              | intro v hr =>
+                cases hr with
+                | intro ord hlbl =>
+                  cases ord with
+                  | nonAtomic =>
+                    have hrd : isRead g e :=
+                      Exists.intro ev (And.intro hev.1
+                        (congrArg EventLabel.isRead hlbl))
+                    cases hcons.wf.rfTotal e hrd with
+                    | intro w hrf =>
+                      cases drf_na_read_step_simulated hcons hadm.futexFree hdrf
+                          hdisj hsim hhb hhbC hdm hpo hrc hen hthr hth hev.1
+                          hlbl with
+                      | intro alloc h1 =>
+                        cases h1 with
+                        | intro ex' h2 =>
+                          have hfl := applyNaReadRange_fields t
+                            th.hbClocks.hbCur (lay.sizeOf l) (lay.addrOf l).2
+                            (getExtra s.concExtras (lay.addrOf l).1) ex' h2.2.1
+                          have hex'id : ex'.allocId = (lay.addrOf l).1 :=
+                            Eq.trans hfl.1 (getExtra_allocId _ _)
+                          have hvr := valSimRel_naRead_step hcons
+                            hadm.futexFree hdrf hpo hrc hdm.initDone hval hen
+                            hev.1 hlbl hrf h2.1 hex'id hfl.2
+                          exact Exists.intro _ (And.intro
+                            (DrfMixedCasValEvStep.naRead hth hthr hev.1 hlbl
+                              h2.1 h2.2.1 hvr.1)
+                            (And.intro h2.2.2.1 (And.intro h2.2.2.2.1
+                              (And.intro h2.2.2.2.2.1
+                                (And.intro h2.2.2.2.2.2 hvr.2)))))
+                  | relaxed | acquire | release | acqRel | seqCst =>
+                    exact drf_atomic_read_val_step_simulated plan hcons hadm
+                      hdrf hnoAfter hinit hdisj hsim hhb hhbC hdm hval hpo hrc
+                      hsc hen hthr hth hev.1 hlbl rfl
+          | inr hrest2 =>
+            cases hrest2 with
+            | inl hw =>
+              cases hw with
+              | intro l hw =>
+                cases hw with
+                | intro v hw =>
+                  cases hw with
+                  | intro ord hlbl =>
+                    cases ord with
+                    | nonAtomic =>
+                      cases drf_na_write_step_simulated hcons hadm.futexFree
+                          hdrf hdisj hsim hhb hhbC hdm hpo hrc hen hthr hth
+                          hev.1 hlbl (enc.encode_length l v) with
+                      | intro alloc h1 =>
+                        cases h1 with
+                        | intro ex' h2 =>
+                          have hsub := applyNaWriteRange_pools_sub h2.2.1
+                          have hex'id : ex'.allocId = (lay.addrOf l).1 :=
+                            Eq.trans hsub.1 (getExtra_allocId _ _)
+                          have hpoolsSub : ∀ l' pool',
+                              findPool (getExtra (setExtra s.concExtras ex')
+                                (lay.addrOf l').1) (lay.addrOf l').2
+                                (lay.sizeOf l') = some pool' →
+                              findPool (getExtra s.concExtras (lay.addrOf l').1)
+                                (lay.addrOf l').2 (lay.sizeOf l') =
+                                some pool' := by
+                            intro l' pool' hp'
+                            cases Nat.decEq (lay.addrOf l').1
+                                (lay.addrOf l).1 with
+                            | isFalse hne =>
+                              have hb : Nat.beq ex'.allocId
+                                  (lay.addrOf l').1 = false :=
+                                nat_beq_false_of_ne (fun eq =>
+                                  hne (Eq.trans (Eq.symm eq) hex'id))
+                              rw [getExtra_setExtra_other _ _ _ hb] at hp'
+                              exact hp'
+                            | isTrue he =>
+                              have e1 : getExtra (setExtra s.concExtras ex')
+                                  (lay.addrOf l').1 = ex' := by
+                                rw [he, ← hex'id]
+                                exact getExtra_setExtra_same _ _
+                              rw [e1] at hp'
+                              rw [he]
+                              exact hsub.2 _ _ _ hp'
+                          have hvw := valSimRel_naWrite_step hcons
+                            hadm.futexFree hdrf hdisj hpo hrc hdm.live hval hen
+                            hev.1 hlbl h2.1 hpoolsSub
+                          exact Exists.intro _ (And.intro
+                            (DrfMixedCasValEvStep.naWrite hth hthr hev.1 hlbl
+                              h2.1 (enc.encode_length l v)
+                              (eventWriteBytes_of_write_label hev.1 hlbl)
+                              h2.2.1)
+                            (And.intro h2.2.2.1 (And.intro h2.2.2.2.1
+                              (And.intro h2.2.2.2.2.1
+                                (And.intro h2.2.2.2.2.2 hvw)))))
+                    | relaxed | acquire | release | acqRel | seqCst =>
+                      exact drf_atomic_store_val_step_simulated plan hcons hadm
+                        hdrf hnoAfter hinit hdisj hsim hhb hhbC hdm hval hpo hrc
+                        hsc hen hthr hth hev.1 hlbl rfl
+            | inr hu =>
+              cases hu with
+              | intro l hu =>
+                cases hu with
+                | intro rv hu =>
+                  cases hu with
+                  | intro wv hu =>
+                    cases hu with
+                    | intro ord hlbl =>
+                      cases huse : plan.useCas e with
+                      | false =>
+                        exact drf_atomic_rmw_val_step_simulated plan huse hcons
+                          hadm hdrf hnoAfter hpreRmw hinit hdisj hsim hhb hhbC
+                          hdm hval hpo hrc hsc hen hthr hth hev.1 hlbl
+                      | true =>
+                        exact drf_cas_success_val_step_simulated plan huse hcons
+                          hadm hdrf hnoAfter hpreRmw hinit hdisj hsim hhb hhbC
+                          hdm hval hpo hrc hsc hen hthr hth hev.1 hlbl
+
+/-- **Multi-step value-preserving mixed atomic + non-atomic + CAS simulation.**
+-/
+theorem drf_mixed_cas_val_run_simulated {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinit : HasInitPerLoc g) (hdisj : DisjointLayout lay) :
+    ∀ (es : List EventId) (done : EventId → Prop) (s : ConcurrentState),
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay done s →
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay done s →
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay done s →
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay done s →
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc done s →
+      PoClosed g done → RfClosed g done → ScClosed g done →
+      ScSchedOk g done es →
+      ∃ s',
+        DrfMixedCasValRun plan g (moEmbeddingOfRc11 hcons) lay enc s es s' ∧
+        ScSimRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll done es) s' ∧
+        HbSimRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll done es) s' ∧
+        HbCompleteRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll done es) s' ∧
+        DrfMemInv g (moEmbeddingOfRc11 hcons) lay (ExtendAll done es) s' ∧
+        ValSimRel g (moEmbeddingOfRc11 hcons) enc (ExtendAll done es) s'
+  | [], _, s, hsim, hhb, hhbC, hdm, hval, _, _, _, _ =>
+    Exists.intro s (And.intro DrfMixedCasValRun.nil
+      (And.intro hsim (And.intro hhb (And.intro hhbC (And.intro hdm hval)))))
+  | e :: es, done, _, hsim, hhb, hhbC, hdm, hval, hpo, hrc, hsc, hs =>
+    match drf_mixed_cas_val_event_step_simulated plan hcons hadm hdrf hmix
+        hnoAfter hpreRmw hinit hdisj hsim hhb hhbC hdm hval hpo hrc hsc
+        hs.1 with
+    | Exists.intro s1 h1 =>
+      match drf_mixed_cas_val_run_simulated plan hcons hadm hdrf hmix hnoAfter
+          hpreRmw hinit hdisj es (Extend done e) s1 h1.2.1 h1.2.2.1
+          h1.2.2.2.1 h1.2.2.2.2.1 h1.2.2.2.2.2
+          (poClosed_extend hpo hs.1.poDone)
+          (rfClosed_extend hrc hs.1.rfDone)
+          (scClosed_extend hsc hs.1.scDone) hs.2 with
+      | Exists.intro s' h' =>
+        Exists.intro s' (And.intro (DrfMixedCasValRun.cons h1.1 h'.1) h'.2)
+
+/-- **Unconditional complete-run value correspondence directly from
+`initConcStateCore`.** For any `ValEnc lay` whose initial caller memory agrees
+with `init` events (`InitCallerValAgrees`) and any `CasRealization` policy,
+every `Rc11Consistent` + `OpSc2Admissible` + `DataRaceFree` mixed graph has a
+complete `DrfMixedCasValRun` (embedding into `DrfMixedCasRun`) executing every
+thread event where EVERY atomic load, atomic RMW, CAS success/failure, and
+non-atomic read observes the EXACT encoded declarative `rf`-source value, and
+every atomic store, RMW, CAS success, and non-atomic write stores the exact
+encoded declarative write value while preserving `ValSimRel`. -/
+theorem rc11_drf_mixed_cas_val_complete_run_unconditional {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hadm : OpSc2Admissible g)
+    (hacyc : Rel.acyclic (Rel.union (Rel.union g.po g.rf) g.sc))
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length) :
+    ∃ es s',
+      DrfMixedCasValRun plan g (moEmbeddingOfRc11 hcons) lay enc s0 es s' ∧
+      DrfMixedCasRun plan g (moEmbeddingOfRc11 hcons) lay s0 es s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll (isInit g) es) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll (isInit g) es) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (ExtendAll (isInit g) es) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (ExtendAll (isInit g) es) s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match sc_complete_schedule_exists hcons hacyc (isInit g) (fun _ h => h) with
+  | Exists.intro es hes =>
+    match drf_mixed_cas_val_run_simulated plan hcons hadm hdrf hmix hnoAfter
+        hpreRmw hinitLocs hdisj es (isInit g) s0
+        (scSimRel_init_done hinit) (hbSimRel_init hinit)
+        (hbCompleteRel_init hcons.wf hinit) (drfMemInv_init hinit hlive hT)
+        (valSimRel_init hinit hinitVal)
+        (poClosed_isInit hcons.wf) (rfClosed_isInit hcons.wf)
+        (scClosed_isInit hcons.wf) hes.1 with
+    | Exists.intro s' h' =>
+      Exists.intro es (Exists.intro s'
+        (And.intro h'.1 (And.intro (drfMixedCasValRun_to_casRun h'.1)
+          (And.intro h'.2.1 (And.intro h'.2.2.1 (And.intro h'.2.2.2.1
+            (And.intro h'.2.2.2.2.1
+              (And.intro h'.2.2.2.2.2 hes.2))))))))
+
+/-- **Gated `NoScFenced` complete-run value-correspondence corollary for
+`Orc11Consistent` mixed + CAS `DataRaceFree` graphs** directly from
+`initConcStateCore`. -/
+theorem rc11_drf_orc11_mixed_cas_val_complete_run_unconditional {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (plan : CasRealization)
+    (hcons : Orc11Consistent g) (hff : FutexFree g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length) :
+    let hrc := rc11Consistent_of_orc11 hcons
+    ∃ es s',
+      DrfMixedCasValRun plan g (moEmbeddingOfRc11 hrc) lay enc s0 es s' ∧
+      DrfMixedCasGatedRun plan g (moEmbeddingOfRc11 hrc) lay s0 es s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hrc) lay (ExtendAll (isInit g) es) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hrc) lay (ExtendAll (isInit g) es) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hrc) lay
+        (ExtendAll (isInit g) es) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hrc) lay (ExtendAll (isInit g) es) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hrc) enc (ExtendAll (isInit g) es) s' ∧
+      NoScFenced s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_mixed_cas_val_complete_run_unconditional plan
+      (rc11Consistent_of_orc11 hcons)
+      (opSc2Admissible_of_seqCstFree hff hcons.seqCstFree)
+      (po_rf_sc_acyclic_of_seqCstFree hcons)
+      hdrf hmix hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj hT with
+  | Exists.intro es (Exists.intro s' h) =>
+    let hg := drfMixedCasRun_to_gated_of_scFenceFree
+      (fun e hscf => hcons.seqCstFree e hscf.2) h.2.1 (noScFenced_init hinit)
+    Exists.intro es (Exists.intro s'
+      (And.intro h.1 (And.intro hg.1 (And.intro h.2.2.1 (And.intro h.2.2.2.1
+        (And.intro h.2.2.2.2.1 (And.intro h.2.2.2.2.2.1
+          (And.intro h.2.2.2.2.2.2.1
+            (And.intro hg.2 h.2.2.2.2.2.2.2)))))))))
+
+/-- **Gated `NoScMixed` complete-run value-correspondence corollary for
+`AllSeqCstOrNa` mixed + CAS `DataRaceFree` graphs** directly from
+`initConcStateCore`. -/
+theorem rc11_drf_allSeqCstOrNa_cas_val_complete_run_unconditional
+    {g : ExecGraph} {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hmix : MixedAtomicNa g) (hall : AllSeqCstOrNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length) :
+    ∃ es s',
+      DrfMixedCasValRun plan g (moEmbeddingOfRc11 hcons) lay enc s0 es s' ∧
+      DrfMixedCasGatedRun plan g (moEmbeddingOfRc11 hcons) lay s0 es s' ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll (isInit g) es) s' ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay (ExtendAll (isInit g) es) s' ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) s' ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay (ExtendAll (isInit g) es) s' ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc (ExtendAll (isInit g) es) s' ∧
+      NoScMixed s' ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_mixed_cas_val_complete_run_unconditional plan hcons
+      (opSc2Admissible_of_allSeqCstOrNa hcons hff hdrf hall hnoAfter)
+      (po_rf_sc_acyclic_of_allSeqCstOrNa hcons hff hdrf hall)
+      hdrf hmix hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj hT with
+  | Exists.intro es (Exists.intro s' h) =>
+    let hg := drfMixedCasRun_to_gated_of_allSeqCstOrNa hall h.2.1
+      (noScMixed_init hinit)
+    Exists.intro es (Exists.intro s'
+      (And.intro h.1 (And.intro hg.1 (And.intro h.2.2.1 (And.intro h.2.2.2.1
+        (And.intro h.2.2.2.2.1 (And.intro h.2.2.2.2.2.1
+          (And.intro h.2.2.2.2.2.2.1
+            (And.intro hg.2 h.2.2.2.2.2.2.2)))))))))
 
 end Anneal.MirCorrespondence.ConcRc11Sim
