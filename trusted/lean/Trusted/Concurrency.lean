@@ -4322,6 +4322,676 @@ inductive ConcReachesV3Tb (p : Program) (progMeta : TbProgramMeta) :
       ConcStepV3Tb p progMeta s₂ (.step s₃) →
       ConcReachesV3Tb p progMeta s₁ s₃
 
+/-! ## 11. Thread Spawn, Join, and Scoped Threads (`T3b`)
+
+Purely additive Ring-0 operational semantics for `std::thread::spawn`,
+`JoinHandle::join`, and `std::thread::scope` (`scopeEnter`, `scopeSpawn`,
+`scopeExit` implicit join barrier) with lockstep `(MoView, sHb, HbClock)`
+transfer across both `ConcurrentState` (V2) and `ConcurrentStateTb` (V3Tb).
+
+- Spawning transfers the parent's current `(moCur, sHbCur, hbCur)` into the
+  child (initializing all child `mo*`/`sHb*`/`hbFence*` views from it and
+  ticking the child's own `hbCur` coordinate), then ticks the parent's own
+  `hbCur` coordinate so post-spawn parent accesses do not falsely
+  happen-before the child.
+- Joining a finished child merges the child's `(moCur, sHbCur, hbCur)` into
+  the joiner's current and acquire views/clocks in lockstep and ticks the
+  joiner's `hbCur`. Self-join, out-of-bounds join, and double-join fail
+  closed with `.fault .undefined`; joining an `.active` or `.waiting` child
+  blocks (`none`).
+- Scoped threads record each child spawned inside an open `ThreadScopeRecord`;
+  `scopeExit` blocks (`none`) while any unjoined scoped child is not
+  `.finished`, and otherwise folds `threadJoinParentThread` over all unjoined
+  scoped children before marking the scope closed. -/
+
+/-- Pure lockstep `(MoView, sHb, HbClock)` initialization for a newly spawned
+child thread `childTid` inheriting `parent`'s current views and clocks. -/
+noncomputable def threadSpawnChildThread (parent : ConcThreadState)
+    (childTid : ThreadId) (childFrames : List FrameState) :
+    ConcThreadState :=
+  { tid := childTid
+    frames := childFrames
+    moCur := parent.moCur
+    moAcq := parent.moCur
+    moRel := parent.moCur
+    sHbCur := parent.sHbCur
+    sHbAcq := parent.sHbCur
+    sHbRel := parent.sHbCur
+    hbClocks :=
+      { hbCur := hbTick parent.hbClocks.hbCur childTid
+        hbFenceAcq := parent.hbClocks.hbCur
+        hbFenceRel := parent.hbClocks.hbCur }
+    status := .active
+    scMixed := false
+    scFenced := false
+    waitEpisodeDepth := none }
+
+/-- Pure lockstep `(MoView, sHb, HbClock)` acquire transfer when `joiner`
+joins a finished `child` thread. -/
+noncomputable def threadJoinParentThread (joiner child : ConcThreadState) :
+    ConcThreadState :=
+  { joiner with
+    moCur := moViewJoin joiner.moCur child.moCur
+    moAcq := moViewJoin joiner.moAcq child.moCur
+    sHbCur := moViewJoin joiner.sHbCur child.sHbCur
+    sHbAcq := moViewJoin joiner.sHbAcq child.sHbCur
+    hbClocks :=
+      { joiner.hbClocks with
+        hbCur := hbTick
+          (hbJoin joiner.hbClocks.hbCur child.hbClocks.hbCur) joiner.tid
+        hbFenceAcq :=
+          hbJoin joiner.hbClocks.hbFenceAcq child.hbClocks.hbCur } }
+
+/-- Pure lockstep `(MoView, sHb, HbClock)` initialization for a newly spawned
+Tree Borrows child thread `childTid` (`ConcThreadStateTb`). -/
+noncomputable def threadSpawnChildThreadTb (parent : ConcThreadStateTb)
+    (childTid : ThreadId) (childFrames : List FrameTb) :
+    ConcThreadStateTb :=
+  { tid := childTid
+    frames := childFrames
+    moCur := parent.moCur
+    moAcq := parent.moCur
+    moRel := parent.moCur
+    sHbCur := parent.sHbCur
+    sHbAcq := parent.sHbCur
+    sHbRel := parent.sHbCur
+    hbClocks :=
+      { hbCur := hbTick parent.hbClocks.hbCur childTid
+        hbFenceAcq := parent.hbClocks.hbCur
+        hbFenceRel := parent.hbClocks.hbCur }
+    status := .active
+    scMixed := false
+    scFenced := false
+    waitEpisodeDepth := none }
+
+/-- Pure lockstep `(MoView, sHb, HbClock)` acquire transfer when `joiner`
+joins a finished `child` thread under Tree Borrows (`ConcThreadStateTb`),
+preserving `joiner.frames` and `joiner.waitEpisodeDepth`. -/
+noncomputable def threadJoinParentThreadTb
+    (joiner child : ConcThreadStateTb) : ConcThreadStateTb :=
+  { joiner with
+    moCur := moViewJoin joiner.moCur child.moCur
+    moAcq := moViewJoin joiner.moAcq child.moCur
+    sHbCur := moViewJoin joiner.sHbCur child.sHbCur
+    sHbAcq := moViewJoin joiner.sHbAcq child.sHbCur
+    hbClocks :=
+      { joiner.hbClocks with
+        hbCur := hbTick
+          (hbJoin joiner.hbClocks.hbCur child.hbClocks.hbCur) joiner.tid
+        hbFenceAcq :=
+          hbJoin joiner.hbClocks.hbFenceAcq child.hbClocks.hbCur } }
+
+/-- Scope identifier allocated monotonically by `ThreadLifecycleMeta`. -/
+abbrev ScopeId := Nat
+
+/-- Record of one `std::thread::scope` lexical region owned by `ownerTid`. -/
+structure ThreadScopeRecord where
+  scopeId : ScopeId
+  ownerTid : ThreadId
+  parentFrameDepth : Nat
+  childTids : List ThreadId
+  closed : Bool
+
+/-- Auxiliary thread-lifecycle metadata tracking joined thread IDs (to reject
+double-join) and active/closed `std::thread::scope` records. -/
+structure ThreadLifecycleMeta where
+  joinedTids : List ThreadId
+  nextScopeId : ScopeId
+  scopes : List ThreadScopeRecord
+
+/-- Initial empty `ThreadLifecycleMeta`. -/
+noncomputable def emptyThreadLifecycleMeta : ThreadLifecycleMeta :=
+  { joinedTids := [], nextScopeId := 0, scopes := [] }
+
+/-- Concurrent Profile v2 state paired with `ThreadLifecycleMeta`. -/
+structure ConcurrentStateScoped where
+  state : ConcurrentState
+  lifecycle : ThreadLifecycleMeta
+
+/-- Concurrent Profile v3 Tree Borrows state paired with
+`ThreadLifecycleMeta`. -/
+structure ConcurrentStateScopedTb where
+  state : ConcurrentStateTb
+  lifecycle : ThreadLifecycleMeta
+
+/-- Wrap `s : ConcurrentState` with `emptyThreadLifecycleMeta`. -/
+noncomputable def initConcurrentStateScoped (s : ConcurrentState) :
+    ConcurrentStateScoped :=
+  { state := s, lifecycle := emptyThreadLifecycleMeta }
+
+/-- Wrap `s : ConcurrentStateTb` with `emptyThreadLifecycleMeta`. -/
+noncomputable def initConcurrentStateScopedTb (s : ConcurrentStateTb) :
+    ConcurrentStateScopedTb :=
+  { state := s, lifecycle := emptyThreadLifecycleMeta }
+
+/-- Structural membership test on `List Nat`. -/
+noncomputable def natListContains (x : Nat) : List Nat → Bool
+  | [] => false
+  | y :: rest => Nat.beq x y || natListContains x rest
+
+/-- Look up scope `sid` in `scopes`. -/
+noncomputable def findThreadScope (sid : ScopeId) :
+    List ThreadScopeRecord → Option ThreadScopeRecord
+  | [] => none
+  | sc :: rest =>
+    if Nat.beq sc.scopeId sid then some sc else findThreadScope sid rest
+
+/-- Replace the entry matching `sc.scopeId` in `scopes`. -/
+noncomputable def updateThreadScope (sc : ThreadScopeRecord) :
+    List ThreadScopeRecord → List ThreadScopeRecord
+  | [] => []
+  | cur :: rest =>
+    if Nat.beq cur.scopeId sc.scopeId then sc :: rest
+    else cur :: updateThreadScope sc rest
+
+/-- Fold `threadJoinParentThread` over all unjoined `cids` in `threads`,
+returning `none` if any unjoined child is missing, equals `owner.tid`, or is
+not `.finished`. -/
+noncomputable def scopeJoinChildrenV2 (threads : List ConcThreadState)
+    (joined : List ThreadId) (owner : ConcThreadState) :
+    List ThreadId → Option (ConcThreadState × List ThreadId)
+  | [] => some (owner, joined)
+  | cid :: rest =>
+    if natListContains cid joined then
+      scopeJoinChildrenV2 threads joined owner rest
+    else if Nat.beq cid owner.tid then
+      none
+    else
+      match listGet? threads cid with
+      | some child =>
+        match child.status with
+        | .finished _ =>
+          let owner' := threadJoinParentThread owner child
+          scopeJoinChildrenV2 threads (joined ++ [cid]) owner' rest
+        | .active | .waiting _ => none
+      | none => none
+
+/-- Tree Borrows mirror of `scopeJoinChildrenV2`. -/
+noncomputable def scopeJoinChildrenV3Tb (threads : List ConcThreadStateTb)
+    (joined : List ThreadId) (owner : ConcThreadStateTb) :
+    List ThreadId → Option (ConcThreadStateTb × List ThreadId)
+  | [] => some (owner, joined)
+  | cid :: rest =>
+    if natListContains cid joined then
+      scopeJoinChildrenV3Tb threads joined owner rest
+    else if Nat.beq cid owner.tid then
+      none
+    else
+      match listGet? threads cid with
+      | some child =>
+        match child.status with
+        | .finished _ =>
+          let owner' := threadJoinParentThreadTb owner child
+          scopeJoinChildrenV3Tb threads (joined ++ [cid]) owner' rest
+        | .active | .waiting _ => none
+      | none => none
+
+/-- Spawn a new child thread from active `parentTid` in `ConcurrentState`:
+assigns fresh `childTid := s.threads.length`, appends
+`threadSpawnChildThread parent childTid childFrames`, and ticks `parent` so
+post-spawn parent accesses do not happen-before the child. -/
+noncomputable def evalThreadSpawnV2 (s : ConcurrentState)
+    (lmeta : ThreadLifecycleMeta) (parentTid : ThreadId)
+    (childFrames : List FrameState) :
+    Option (StepResult (ConcurrentState × ThreadLifecycleMeta × ThreadId)
+      TerminalOut) :=
+  match listGet? s.threads parentTid with
+  | some parent =>
+    match parent.status with
+    | .active =>
+      let childTid := s.threads.length
+      let child := threadSpawnChildThread parent childTid childFrames
+      let parent' := tickThreadHb parent
+      let threads' := listSet s.threads parentTid parent' ++ [child]
+      some (.step ({ s with threads := threads' }, lmeta, childTid))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Join thread `childTid` from active `joinerTid` in `ConcurrentState`.
+Self-join, out-of-bounds `childTid`, and double-join fail closed with
+`.fault .undefined`; joining an `.active` or `.waiting` child returns `none`
+(blocked). -/
+noncomputable def evalThreadJoinV2 (s : ConcurrentState)
+    (lmeta : ThreadLifecycleMeta) (joinerTid childTid : ThreadId) :
+    Option (StepResult
+      (ConcurrentState × ThreadLifecycleMeta × TerminalOut) TerminalOut) :=
+  match listGet? s.threads joinerTid with
+  | some joiner =>
+    match joiner.status with
+    | .active =>
+      if Nat.beq joinerTid childTid ||
+          natListContains childTid lmeta.joinedTids then
+        some (.fault .undefined)
+      else
+        match listGet? s.threads childTid with
+        | none => some (.fault .undefined)
+        | some child =>
+          match child.status with
+          | .active | .waiting _ => none
+          | .finished out =>
+            let joiner' := threadJoinParentThread joiner child
+            let s' : ConcurrentState :=
+              { s with threads := listSet s.threads joinerTid joiner' }
+            let lmeta' : ThreadLifecycleMeta :=
+              { lmeta with joinedTids := lmeta.joinedTids ++ [childTid] }
+            some (.step (s', lmeta', out))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Open a new `std::thread::scope` owned by active `ownerTid` in
+`ConcurrentState`, recording `parentFrameDepth` and ticking `owner`. -/
+noncomputable def evalScopeEnterV2 (s : ConcurrentState)
+    (lmeta : ThreadLifecycleMeta) (ownerTid : ThreadId) :
+    Option (StepResult (ConcurrentState × ThreadLifecycleMeta × ScopeId)
+      TerminalOut) :=
+  match listGet? s.threads ownerTid with
+  | some owner =>
+    match owner.status with
+    | .active =>
+      let sid := lmeta.nextScopeId
+      let scopeRec : ThreadScopeRecord :=
+        { scopeId := sid
+          ownerTid := ownerTid
+          parentFrameDepth := owner.frames.length
+          childTids := []
+          closed := false }
+      let lmeta' : ThreadLifecycleMeta :=
+        { lmeta with
+          nextScopeId := sid + 1
+          scopes := scopeRec :: lmeta.scopes }
+      let s' : ConcurrentState :=
+        { s with threads := listSet s.threads ownerTid (tickThreadHb owner) }
+      some (.step (s', lmeta', sid))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Spawn a scoped child thread inside open scope `sid` owned by active
+`ownerTid` in `ConcurrentState`. Faults `.undefined` if `sid` is missing,
+closed, or owned by another thread. -/
+noncomputable def evalScopeSpawnV2 (s : ConcurrentState)
+    (lmeta : ThreadLifecycleMeta) (ownerTid : ThreadId) (sid : ScopeId)
+    (childFrames : List FrameState) :
+    Option (StepResult (ConcurrentState × ThreadLifecycleMeta × ThreadId)
+      TerminalOut) :=
+  match listGet? s.threads ownerTid with
+  | some owner =>
+    match owner.status with
+    | .active =>
+      match findThreadScope sid lmeta.scopes with
+      | none => some (.fault .undefined)
+      | some scopeRec =>
+        if scopeRec.closed || !Nat.beq scopeRec.ownerTid ownerTid then
+          some (.fault .undefined)
+        else
+          match evalThreadSpawnV2 s lmeta ownerTid childFrames with
+          | none => none
+          | some (.fault k) => some (.fault k)
+          | some (.done out) => some (.done out)
+          | some (.step (s', lmeta1, childTid)) =>
+            let scopeRec' : ThreadScopeRecord :=
+              { scopeRec with childTids := scopeRec.childTids ++ [childTid] }
+            let lmeta' : ThreadLifecycleMeta :=
+              { lmeta1 with
+                scopes := updateThreadScope scopeRec' lmeta1.scopes }
+            some (.step (s', lmeta', childTid))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Exit open scope `sid` owned by active `ownerTid` in `ConcurrentState`.
+Blocks (`none`) if any unjoined scoped child is not `.finished`; otherwise
+joins every unjoined scoped child in lockstep and marks `sid` closed. -/
+noncomputable def evalScopeExitV2 (s : ConcurrentState)
+    (lmeta : ThreadLifecycleMeta) (ownerTid : ThreadId) (sid : ScopeId) :
+    Option (StepResult (ConcurrentState × ThreadLifecycleMeta)
+      TerminalOut) :=
+  match listGet? s.threads ownerTid with
+  | some owner =>
+    match owner.status with
+    | .active =>
+      match findThreadScope sid lmeta.scopes with
+      | none => some (.fault .undefined)
+      | some scopeRec =>
+        if scopeRec.closed || !Nat.beq scopeRec.ownerTid ownerTid then
+          some (.fault .undefined)
+        else
+          match scopeJoinChildrenV2 s.threads lmeta.joinedTids owner
+              scopeRec.childTids with
+          | none => none
+          | some (owner', joined') =>
+            let scopeRec' : ThreadScopeRecord :=
+              { scopeRec with closed := true }
+            let lmeta' : ThreadLifecycleMeta :=
+              { lmeta with
+                joinedTids := joined'
+                scopes := updateThreadScope scopeRec' lmeta.scopes }
+            let s' : ConcurrentState :=
+              { s with threads := listSet s.threads ownerTid owner' }
+            some (.step (s', lmeta'))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Register any unregistered `frameId`s from `childFrames` in `tb.frames`. -/
+noncomputable def tbEnsureSpawnFrames (tb : MiriTbState) :
+    List FrameTb → MiriTbState
+  | [] => tb
+  | fr :: rest =>
+    let tb1 :=
+      match miriBeginFrame tb fr.frameId with
+      | .ok tb' => tb'
+      | .err _ _ => tb
+    tbEnsureSpawnFrames tb1 rest
+
+/-- Advance `nextFrameId` strictly past every `frameId` in `frames`. -/
+noncomputable def tbBumpNextFrameId (cur : Nat) : List FrameTb → Nat
+  | [] => cur
+  | fr :: rest => tbBumpNextFrameId (Nat.max cur (fr.frameId + 1)) rest
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalThreadSpawnV2`, also
+ensuring each spawned `FrameTb.frameId` is registered in `tbState.frames`. -/
+noncomputable def evalThreadSpawnV3Tb (s : ConcurrentStateTb)
+    (lmeta : ThreadLifecycleMeta) (parentTid : ThreadId)
+    (childFrames : List FrameTb) :
+    Option (StepResult (ConcurrentStateTb × ThreadLifecycleMeta × ThreadId)
+      TerminalOut) :=
+  match listGet? s.threads parentTid with
+  | some parent =>
+    match parent.status with
+    | .active =>
+      let childTid := s.threads.length
+      let child := threadSpawnChildThreadTb parent childTid childFrames
+      let parent' := tickThreadHbTb parent
+      let threads' := listSet s.threads parentTid parent' ++ [child]
+      let tb' := tbEnsureSpawnFrames s.tbState childFrames
+      let nextFid' := tbBumpNextFrameId s.nextFrameId childFrames
+      some (.step
+        ({ s with
+           tbState := tb'
+           nextFrameId := nextFid'
+           threads := threads' },
+         lmeta, childTid))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalThreadJoinV2`. -/
+noncomputable def evalThreadJoinV3Tb (s : ConcurrentStateTb)
+    (lmeta : ThreadLifecycleMeta) (joinerTid childTid : ThreadId) :
+    Option (StepResult
+      (ConcurrentStateTb × ThreadLifecycleMeta × TerminalOut) TerminalOut) :=
+  match listGet? s.threads joinerTid with
+  | some joiner =>
+    match joiner.status with
+    | .active =>
+      if Nat.beq joinerTid childTid ||
+          natListContains childTid lmeta.joinedTids then
+        some (.fault .undefined)
+      else
+        match listGet? s.threads childTid with
+        | none => some (.fault .undefined)
+        | some child =>
+          match child.status with
+          | .active | .waiting _ => none
+          | .finished out =>
+            let joiner' := threadJoinParentThreadTb joiner child
+            let s' : ConcurrentStateTb :=
+              { s with threads := listSet s.threads joinerTid joiner' }
+            let lmeta' : ThreadLifecycleMeta :=
+              { lmeta with joinedTids := lmeta.joinedTids ++ [childTid] }
+            some (.step (s', lmeta', out))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalScopeEnterV2`. -/
+noncomputable def evalScopeEnterV3Tb (s : ConcurrentStateTb)
+    (lmeta : ThreadLifecycleMeta) (ownerTid : ThreadId) :
+    Option (StepResult (ConcurrentStateTb × ThreadLifecycleMeta × ScopeId)
+      TerminalOut) :=
+  match listGet? s.threads ownerTid with
+  | some owner =>
+    match owner.status with
+    | .active =>
+      let sid := lmeta.nextScopeId
+      let scopeRec : ThreadScopeRecord :=
+        { scopeId := sid
+          ownerTid := ownerTid
+          parentFrameDepth := owner.frames.length
+          childTids := []
+          closed := false }
+      let lmeta' : ThreadLifecycleMeta :=
+        { lmeta with
+          nextScopeId := sid + 1
+          scopes := scopeRec :: lmeta.scopes }
+      let s' : ConcurrentStateTb :=
+        { s with
+          threads := listSet s.threads ownerTid (tickThreadHbTb owner) }
+      some (.step (s', lmeta', sid))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalScopeSpawnV2`. -/
+noncomputable def evalScopeSpawnV3Tb (s : ConcurrentStateTb)
+    (lmeta : ThreadLifecycleMeta) (ownerTid : ThreadId) (sid : ScopeId)
+    (childFrames : List FrameTb) :
+    Option (StepResult (ConcurrentStateTb × ThreadLifecycleMeta × ThreadId)
+      TerminalOut) :=
+  match listGet? s.threads ownerTid with
+  | some owner =>
+    match owner.status with
+    | .active =>
+      match findThreadScope sid lmeta.scopes with
+      | none => some (.fault .undefined)
+      | some scopeRec =>
+        if scopeRec.closed || !Nat.beq scopeRec.ownerTid ownerTid then
+          some (.fault .undefined)
+        else
+          match evalThreadSpawnV3Tb s lmeta ownerTid childFrames with
+          | none => none
+          | some (.fault k) => some (.fault k)
+          | some (.done out) => some (.done out)
+          | some (.step (s', lmeta1, childTid)) =>
+            let scopeRec' : ThreadScopeRecord :=
+              { scopeRec with childTids := scopeRec.childTids ++ [childTid] }
+            let lmeta' : ThreadLifecycleMeta :=
+              { lmeta1 with
+                scopes := updateThreadScope scopeRec' lmeta1.scopes }
+            some (.step (s', lmeta', childTid))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Tree Borrows (`ConcurrentStateTb`) mirror of `evalScopeExitV2`, enabling
+`std::thread::scope` to compose directly with `evalConcStepV3Tb` and `FnExit`
+protector clocks (`MemoryCellClocks`). -/
+noncomputable def evalScopeExitV3Tb (s : ConcurrentStateTb)
+    (lmeta : ThreadLifecycleMeta) (ownerTid : ThreadId) (sid : ScopeId) :
+    Option (StepResult (ConcurrentStateTb × ThreadLifecycleMeta)
+      TerminalOut) :=
+  match listGet? s.threads ownerTid with
+  | some owner =>
+    match owner.status with
+    | .active =>
+      match findThreadScope sid lmeta.scopes with
+      | none => some (.fault .undefined)
+      | some scopeRec =>
+        if scopeRec.closed || !Nat.beq scopeRec.ownerTid ownerTid then
+          some (.fault .undefined)
+        else
+          match scopeJoinChildrenV3Tb s.threads lmeta.joinedTids owner
+              scopeRec.childTids with
+          | none => none
+          | some (owner', joined') =>
+            let scopeRec' : ThreadScopeRecord :=
+              { scopeRec with closed := true }
+            let lmeta' : ThreadLifecycleMeta :=
+              { lmeta with
+                joinedTids := joined'
+                scopes := updateThreadScope scopeRec' lmeta.scopes }
+            let s' : ConcurrentStateTb :=
+              { s with threads := listSet s.threads ownerTid owner' }
+            some (.step (s', lmeta'))
+    | .waiting _ | .finished _ => none
+  | none => none
+
+/-- Unified action payload combining core `ORC11`/futex actions with thread
+spawn, join, and `std::thread::scope` lifecycle transitions. -/
+inductive ThreadLifecycleAction (Frame : Type) where
+  | core (act : ConcThreadAction)
+  | spawn (childFrames : List Frame)
+  | join (childTid : ThreadId)
+  | scopeEnter
+  | scopeSpawn (sid : ScopeId) (childFrames : List Frame)
+  | scopeExit (sid : ScopeId)
+
+/-- Scheduler step choice for the scoped thread-lifecycle machine. -/
+structure ConcLifecycleChoice (Frame : Type) where
+  tid : ThreadId
+  action : ThreadLifecycleAction Frame
+
+/-- Unified Profile v2 step attempt delegating `.core` actions to
+`tryConcStepV2` and handling spawn, join, and scope lifecycle actions. -/
+noncomputable def tryConcLifecycleStepV2 (p : Program)
+    (sc : ConcurrentStateScoped) (c : ConcLifecycleChoice FrameState) :
+    Option (StepResult ConcurrentStateScoped TerminalOut) :=
+  match c.action with
+  | .core act =>
+    match tryConcStepV2 p sc.state ⟨c.tid, act⟩ with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step s') => some (.step { sc with state := s' })
+  | .spawn childFrames =>
+    match evalThreadSpawnV2 sc.state sc.lifecycle c.tid childFrames with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .join childTid =>
+    match evalThreadJoinV2 sc.state sc.lifecycle c.tid childTid with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .scopeEnter =>
+    match evalScopeEnterV2 sc.state sc.lifecycle c.tid with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .scopeSpawn sid childFrames =>
+    match evalScopeSpawnV2 sc.state sc.lifecycle c.tid sid childFrames with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .scopeExit sid =>
+    match evalScopeExitV2 sc.state sc.lifecycle c.tid sid with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta')) =>
+      some (.step { state := s', lifecycle := lmeta' })
+
+/-- Totalized Profile v2 lifecycle small-step evaluator. -/
+noncomputable def evalConcLifecycleStepV2 (p : Program)
+    (c : ConcLifecycleChoice FrameState) (sc : ConcurrentStateScoped) :
+    StepResult ConcurrentStateScoped TerminalOut :=
+  match tryConcLifecycleStepV2 p sc c with
+  | some res => res
+  | none => .fault .unsupported
+
+/-- Single-step Profile v2 lifecycle relation over enabled choices. -/
+def ConcLifecycleStepV2 (p : Program) (sc : ConcurrentStateScoped)
+    (res : StepResult ConcurrentStateScoped TerminalOut) : Prop :=
+  ∃ c : ConcLifecycleChoice FrameState,
+    tryConcLifecycleStepV2 p sc c = some res
+
+/-- Reflexive-transitive closure of `ConcLifecycleStepV2`. -/
+inductive ConcLifecycleReachesV2 (p : Program) :
+    ConcurrentStateScoped → ConcurrentStateScoped → Prop where
+  | refl (sc : ConcurrentStateScoped) : ConcLifecycleReachesV2 p sc sc
+  | tail {sc₁ sc₂ sc₃ : ConcurrentStateScoped} :
+      ConcLifecycleReachesV2 p sc₁ sc₂ →
+      ConcLifecycleStepV2 p sc₂ (.step sc₃) →
+      ConcLifecycleReachesV2 p sc₁ sc₃
+
+/-- Unified Profile v3 Tree Borrows step attempt delegating `.core` actions
+to `tryConcStepV3Tb` and handling spawn, join, and scope lifecycle actions. -/
+noncomputable def tryConcLifecycleStepV3Tb (p : Program)
+    (progMeta : TbProgramMeta) (sc : ConcurrentStateScopedTb)
+    (c : ConcLifecycleChoice FrameTb) :
+    Option (StepResult ConcurrentStateScopedTb TerminalOut) :=
+  match c.action with
+  | .core act =>
+    match tryConcStepV3Tb p progMeta sc.state ⟨c.tid, act⟩ with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step s') => some (.step { sc with state := s' })
+  | .spawn childFrames =>
+    match evalThreadSpawnV3Tb sc.state sc.lifecycle c.tid childFrames with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .join childTid =>
+    match evalThreadJoinV3Tb sc.state sc.lifecycle c.tid childTid with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .scopeEnter =>
+    match evalScopeEnterV3Tb sc.state sc.lifecycle c.tid with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .scopeSpawn sid childFrames =>
+    match evalScopeSpawnV3Tb sc.state sc.lifecycle c.tid sid childFrames with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta', _)) =>
+      some (.step { state := s', lifecycle := lmeta' })
+  | .scopeExit sid =>
+    match evalScopeExitV3Tb sc.state sc.lifecycle c.tid sid with
+    | none => none
+    | some (.fault k) => some (.fault k)
+    | some (.done out) => some (.done out)
+    | some (.step (s', lmeta')) =>
+      some (.step { state := s', lifecycle := lmeta' })
+
+/-- Totalized Profile v3 Tree Borrows lifecycle small-step evaluator. -/
+noncomputable def evalConcLifecycleStepV3Tb (p : Program)
+    (progMeta : TbProgramMeta) (c : ConcLifecycleChoice FrameTb)
+    (sc : ConcurrentStateScopedTb) :
+    StepResult ConcurrentStateScopedTb TerminalOut :=
+  match tryConcLifecycleStepV3Tb p progMeta sc c with
+  | some res => res
+  | none => .fault .unsupported
+
+/-- Single-step Profile v3 Tree Borrows lifecycle relation over enabled
+choices. -/
+def ConcLifecycleStepV3Tb (p : Program) (progMeta : TbProgramMeta)
+    (sc : ConcurrentStateScopedTb)
+    (res : StepResult ConcurrentStateScopedTb TerminalOut) : Prop :=
+  ∃ c : ConcLifecycleChoice FrameTb,
+    tryConcLifecycleStepV3Tb p progMeta sc c = some res
+
+/-- Reflexive-transitive closure of `ConcLifecycleStepV3Tb`. -/
+inductive ConcLifecycleReachesV3Tb (p : Program) (progMeta : TbProgramMeta) :
+    ConcurrentStateScopedTb → ConcurrentStateScopedTb → Prop where
+  | refl (sc : ConcurrentStateScopedTb) :
+      ConcLifecycleReachesV3Tb p progMeta sc sc
+  | tail {sc₁ sc₂ sc₃ : ConcurrentStateScopedTb} :
+      ConcLifecycleReachesV3Tb p progMeta sc₁ sc₂ →
+      ConcLifecycleStepV3Tb p progMeta sc₂ (.step sc₃) →
+      ConcLifecycleReachesV3Tb p progMeta sc₁ sc₃
+
 end Trusted.Concurrency
 
 end
