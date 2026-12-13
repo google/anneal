@@ -29443,3 +29443,2355 @@ theorem rc11_drf_allSeqCstOrNa_cas_val_complete_run_unconditional
             (And.intro hg.2 h.2.2.2.2.2.2.2)))))))))
 
 end Anneal.MirCorrespondence.ConcRc11Sim
+
+namespace Anneal.MirCorrespondence.ConcStepV2Rc11Sim
+
+open Trusted.Correspondence.Rc11Declarative
+open Trusted.Concurrency
+open Trusted.MirAst
+open Trusted.MirSemantics
+open Anneal.MirCorrespondence.ConcRc11Sim
+
+/-!
+# Core `ConcStepV2` / `ConcReachesV2` Lifting Companion
+(`Anneal.MirCorrespondence.ConcStepV2Rc11Sim`)
+
+Companion to `Anneal.MirCorrespondence.ConcRc11Sim` lifting the declarative
+RC11-to-operational `DrfMixedCasValRun` / `DrfMixedCasGatedRun` simulation into
+genuine Profile v2 concurrent small-step executions (`ConcStepV2` /
+`ConcReachesV2`) of `Trusted.Concurrency`.
+
+## Scope and Boundaries
+
+- **Part 1 (this module):**
+  1. Core `tryConcStepV2` -> `ConcStepV2` / `ConcReachesV2` lifting and
+     single-step dispatch equations (`tryConcStepV2_atomicCoreCall_eq`,
+     `tryConcStepV2_nonAtomic_stmt_eq`, `tryConcStepV2_nonAtomic_coreCall_eq`)
+     without unfolding `evalAtomicConcCallV2` or `evalNonAtomicConcStepV2`.
+  2. Observable concurrent-state equivalence (`ConcObsEq`), transporting all
+     seven `ConcRc11Sim` invariants (`ScSimRel`, `HbSimRel`, `HbCompleteRel`,
+     `DrfMemInv`, `ValSimRel`, `NoScMixed`, `NoScFenced`), paired
+     value-preserving gated runs (`DrfMixedCasValGatedRun`), and the modular
+     `MirEventRealizer` per-event realization contract.
+  3. Multi-step `ConcReachesV2` lifting
+     (`drfMixedCasValRun_reaches_concStepV2`), complete-run theorems for
+     `Orc11Consistent` and `AllSeqCstOrNa` graphs
+     (`rc11_drf_orc11_reaches_concStepV2`,
+     `rc11_drf_allSeqCstOrNa_reaches_concStepV2`), and contrapositive
+     fault-freedom soundness corollaries
+     (`concReachesV2_faultFree_implies_rc11_safe`,
+     `concReachesV2_faultFree_implies_rc11_allSeqCstOrNa_safe`).
+- **Out of scope for Part 1:** Concrete per-`CoreCallOp` unfolding of
+  `evalAtomicConcCallV2` and `evalNonAtomicConcStepV2` to construct
+  `MirEventRealizer` instances for concrete MIR programs (staged for Part 2),
+  OS futex events (staged with `T2`), and `OracleGrade` promotion (pending full
+  coverage review).
+-/
+
+private theorem nat_eq_of_beq : ∀ {a b : Nat}, Nat.beq a b = true → a = b
+  | 0, 0, _ => rfl
+  | 0, _ + 1, h => nomatch h
+  | _ + 1, 0, h => nomatch h
+  | _ + 1, _ + 1, h => congrArg Nat.succ (nat_eq_of_beq h)
+
+private theorem nat_beq_refl : ∀ n : Nat, Nat.beq n n = true
+  | 0 => rfl
+  | n + 1 => nat_beq_refl n
+
+private theorem nat_beq_false_of_ne {a b : Nat} (h : a ≠ b) :
+    Nat.beq a b = false := by
+  cases hb : Nat.beq a b with
+  | false => rfl
+  | true => exact absurd (nat_eq_of_beq hb) h
+
+/-! ## 1. Core `ConcStepV2` / `ConcReachesV2` Lifting and Dispatch -/
+
+/-- Any accepted raw `tryConcStepV2` transition lifts directly to
+`ConcStepV2`. -/
+theorem concStepV2_of_try_step {p : Program} {s : ConcurrentState}
+    {c : ConcChoice} {res : StepResult ConcurrentState TerminalOut}
+    (htry : tryConcStepV2 p s c = some res) :
+    ConcStepV2 p s res :=
+  Exists.intro c (And.intro
+    (Or.inl (by rw [htry]; rfl))
+    (by unfold evalConcChoiceCore; rw [htry]))
+
+/-- A stuck `.active` thread with zero enabled actions fails closed to
+`ConcStepV2 p s (.fault .unsupported)`. -/
+theorem concStepV2_stuck_fault {p : Program} {s : ConcurrentState}
+    {tid : Trusted.Concurrency.ThreadId} {th : ConcThreadState}
+    (hth : listGet? s.threads tid = some th)
+    (hact : th.status = .active)
+    (hstuck : ¬ HasEnabledConcAction (tryConcStepV2 p) s tid) :
+    ConcStepV2 p s (.fault .unsupported) := by
+  refine Exists.intro (ConcChoice.mk tid .stepNormal) (And.intro ?_ ?_)
+  · exact Or.inr (Exists.intro th
+      (And.intro hth (And.intro hact (And.intro hstuck rfl))))
+  · unfold evalConcChoiceCore
+    cases h : tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) with
+    | none => rfl
+    | some r =>
+      exact False.elim (hstuck
+        (Exists.intro .stepNormal (by rw [h]; rfl)))
+
+/-- Reflexivity of `ConcReachesV2`. -/
+theorem concReachesV2_refl (p : Program) (s : ConcurrentState) :
+    ConcReachesV2 p s s :=
+  ConcReachesCore.refl s
+
+/-- Append one `ConcStepV2` transition on the right of `ConcReachesV2`. -/
+theorem concReachesV2_step_right {p : Program}
+    {s₁ s₂ s₃ : ConcurrentState}
+    (hr : ConcReachesV2 p s₁ s₂) (hs : ConcStepV2 p s₂ (.step s₃)) :
+    ConcReachesV2 p s₁ s₃ :=
+  ConcReachesCore.tail hr hs
+
+/-- Lift one `ConcStepV2` transition to a single-step `ConcReachesV2` run. -/
+theorem concReachesV2_single {p : Program} {s₁ s₂ : ConcurrentState}
+    (hs : ConcStepV2 p s₁ (.step s₂)) :
+    ConcReachesV2 p s₁ s₂ :=
+  ConcReachesCore.tail (ConcReachesCore.refl s₁) hs
+
+/-- Lift one accepted `tryConcStepV2` step directly to `ConcReachesV2`. -/
+theorem concReachesV2_of_try_step {p : Program} {s₁ s₂ : ConcurrentState}
+    {c : ConcChoice} (htry : tryConcStepV2 p s₁ c = some (.step s₂)) :
+    ConcReachesV2 p s₁ s₂ :=
+  concReachesV2_single (concStepV2_of_try_step htry)
+
+/-- Transitivity of `ConcReachesV2`. -/
+theorem concReachesV2_trans {p : Program} {s₁ s₂ : ConcurrentState}
+    (h12 : ConcReachesV2 p s₁ s₂) :
+    ∀ {s₃ : ConcurrentState},
+      ConcReachesV2 p s₂ s₃ → ConcReachesV2 p s₁ s₃
+  | _, ConcReachesCore.refl _ => h12
+  | _, ConcReachesCore.tail hrest hs =>
+    ConcReachesCore.tail (concReachesV2_trans h12 hrest) hs
+
+/-- Prepend one `ConcStepV2` transition on the left of `ConcReachesV2`. -/
+theorem concReachesV2_step_left {p : Program}
+    {s₁ s₂ s₃ : ConcurrentState}
+    (hs : ConcStepV2 p s₁ (.step s₂)) (hr : ConcReachesV2 p s₂ s₃) :
+    ConcReachesV2 p s₁ s₃ :=
+  concReachesV2_trans (concReachesV2_single hs) hr
+
+/-- One-step `tryConcStepV2` dispatch equation at an atomic `coreCall`
+terminator (keeps `evalAtomicConcCallV2` abstract). -/
+theorem tryConcStepV2_atomicCoreCall_eq {p : Program}
+    {s : ConcurrentState} {c : ConcChoice} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {op : CoreCallOp} {args : List Operand}
+    {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+    (hth : listGet? s.threads c.tid = some th)
+    (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator = .coreCall op args dst target unwind)
+    (hat : isAtomicCoreOp op = true) :
+    tryConcStepV2 p s c =
+      evalAtomicConcCallV2 c.tid body frame s th c.action op args dst target
+    := by
+  unfold tryConcStepV2
+  rw [hth]; dsimp only
+  rw [hact]; dsimp only
+  rw [hfr]; dsimp only
+  rw [hbody]; dsimp only
+  rw [hbb]; dsimp only
+  rw [hidx, nat_beq_refl, hterm]; dsimp only
+  rw [hat]; rfl
+
+/-- One-step `tryConcStepV2` dispatch equation at an in-block non-atomic
+statement (`frame.stmtIdx ≠ bb.statements.length`, keeps
+`evalNonAtomicConcStepV2` abstract). -/
+theorem tryConcStepV2_nonAtomic_stmt_eq {p : Program}
+    {s : ConcurrentState} {c : ConcChoice} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock}
+    (hth : listGet? s.threads c.tid = some th)
+    (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hne : frame.stmtIdx ≠ bb.statements.length)
+    (hactC : c.action = .stepNormal) :
+    tryConcStepV2 p s c = some (evalNonAtomicConcStepV2 p c.tid s th) := by
+  unfold tryConcStepV2
+  rw [hth]; dsimp only
+  rw [hact]; dsimp only
+  rw [hfr]; dsimp only
+  rw [hbody]; dsimp only
+  rw [hbb]; dsimp only
+  rw [nat_beq_false_of_ne hne, hactC]; rfl
+
+/-- One-step `tryConcStepV2` dispatch equation at a non-atomic `coreCall`
+terminator (`isAtomicCoreOp op = false`). -/
+theorem tryConcStepV2_nonAtomic_coreCall_eq {p : Program}
+    {s : ConcurrentState} {c : ConcChoice} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {op : CoreCallOp} {args : List Operand}
+    {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+    (hth : listGet? s.threads c.tid = some th)
+    (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator = .coreCall op args dst target unwind)
+    (hnat : isAtomicCoreOp op = false)
+    (hactC : c.action = .stepNormal) :
+    tryConcStepV2 p s c = some (evalNonAtomicConcStepV2 p c.tid s th) := by
+  unfold tryConcStepV2
+  rw [hth]; dsimp only
+  rw [hact]; dsimp only
+  rw [hfr]; dsimp only
+  rw [hbody]; dsimp only
+  rw [hbb]; dsimp only
+  rw [hidx, nat_beq_refl, hterm]; dsimp only
+  rw [hnat, hactC]; rfl
+
+/-! ## 2. `ConcObsEq` Projection Equivalence and `MirEventRealizer` -/
+
+/-- Equality on all concurrency-observable fields of `ConcThreadState`
+(`mo*`, `sHb*`, `hbClocks`, `scMixed`, `scFenced`), leaving execution frames,
+status, and thread-id metadata free to evolve independently. -/
+structure ConcThreadObsEq (th1 th2 : ConcThreadState) : Prop where
+  moCur : th1.moCur = th2.moCur
+  moAcq : th1.moAcq = th2.moAcq
+  moRel : th1.moRel = th2.moRel
+  sHbCur : th1.sHbCur = th2.sHbCur
+  sHbAcq : th1.sHbAcq = th2.sHbAcq
+  sHbRel : th1.sHbRel = th2.sHbRel
+  hbClocks : th1.hbClocks = th2.hbClocks
+  scMixed : th1.scMixed = th2.scMixed
+  scFenced : th1.scFenced = th2.scFenced
+
+theorem concThreadObsEq_refl (th : ConcThreadState) :
+    ConcThreadObsEq th th :=
+  ConcThreadObsEq.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+theorem concThreadObsEq_symm {th1 th2 : ConcThreadState}
+    (h : ConcThreadObsEq th1 th2) : ConcThreadObsEq th2 th1 :=
+  ConcThreadObsEq.mk (Eq.symm h.moCur) (Eq.symm h.moAcq) (Eq.symm h.moRel)
+    (Eq.symm h.sHbCur) (Eq.symm h.sHbAcq) (Eq.symm h.sHbRel)
+    (Eq.symm h.hbClocks) (Eq.symm h.scMixed) (Eq.symm h.scFenced)
+
+theorem concThreadObsEq_trans {th1 th2 th3 : ConcThreadState}
+    (h12 : ConcThreadObsEq th1 th2) (h23 : ConcThreadObsEq th2 th3) :
+    ConcThreadObsEq th1 th3 :=
+  ConcThreadObsEq.mk (Eq.trans h12.moCur h23.moCur)
+    (Eq.trans h12.moAcq h23.moAcq) (Eq.trans h12.moRel h23.moRel)
+    (Eq.trans h12.sHbCur h23.sHbCur) (Eq.trans h12.sHbAcq h23.sHbAcq)
+    (Eq.trans h12.sHbRel h23.sHbRel) (Eq.trans h12.hbClocks h23.hbClocks)
+    (Eq.trans h12.scMixed h23.scMixed) (Eq.trans h12.scFenced h23.scFenced)
+
+/-- Pointwise `ConcThreadObsEq` across two thread tables. -/
+inductive ThreadsObsEq :
+    List ConcThreadState → List ConcThreadState → Prop where
+  | nil : ThreadsObsEq [] []
+  | cons {a b : ConcThreadState} {xs ys : List ConcThreadState}
+      (hhead : ConcThreadObsEq a b) (htail : ThreadsObsEq xs ys) :
+      ThreadsObsEq (a :: xs) (b :: ys)
+
+theorem threadsObsEq_refl : ∀ xs : List ConcThreadState, ThreadsObsEq xs xs
+  | [] => ThreadsObsEq.nil
+  | x :: xs => ThreadsObsEq.cons (concThreadObsEq_refl x) (threadsObsEq_refl xs)
+
+theorem threadsObsEq_symm :
+    ∀ {xs ys : List ConcThreadState},
+      ThreadsObsEq xs ys → ThreadsObsEq ys xs
+  | _, _, ThreadsObsEq.nil => ThreadsObsEq.nil
+  | _, _, ThreadsObsEq.cons hh ht =>
+    ThreadsObsEq.cons (concThreadObsEq_symm hh) (threadsObsEq_symm ht)
+
+theorem threadsObsEq_trans :
+    ∀ {xs ys zs : List ConcThreadState},
+      ThreadsObsEq xs ys → ThreadsObsEq ys zs → ThreadsObsEq xs zs
+  | _, _, _, ThreadsObsEq.nil, ThreadsObsEq.nil => ThreadsObsEq.nil
+  | _, _, _, ThreadsObsEq.cons h1 t1, ThreadsObsEq.cons h2 t2 =>
+    ThreadsObsEq.cons (concThreadObsEq_trans h1 h2) (threadsObsEq_trans t1 t2)
+
+theorem threadsObsEq_listGet?_left :
+    ∀ {xs ys : List ConcThreadState} {t : Nat} {th1 : ConcThreadState},
+      ThreadsObsEq xs ys → listGet? xs t = some th1 →
+      ∃ th2, listGet? ys t = some th2 ∧ ConcThreadObsEq th1 th2
+  | _, _, _, _, ThreadsObsEq.nil, h => nomatch h
+  | _, _, 0, _, ThreadsObsEq.cons hh _, h => by
+    injection h with h; subst h
+    exact Exists.intro _ (And.intro rfl hh)
+  | _ :: _, _ :: _, _ + 1, _, ThreadsObsEq.cons _ ht, h => by
+    have ih := threadsObsEq_listGet?_left ht h
+    exact ih
+
+theorem threadsObsEq_listGet?_right {xs ys : List ConcThreadState} {t : Nat}
+    {th2 : ConcThreadState} (heq : ThreadsObsEq xs ys)
+    (h : listGet? ys t = some th2) :
+    ∃ th1, listGet? xs t = some th1 ∧ ConcThreadObsEq th1 th2 :=
+  match threadsObsEq_listGet?_left (threadsObsEq_symm heq) h with
+  | Exists.intro th1 h1 =>
+    Exists.intro th1 (And.intro h1.1 (concThreadObsEq_symm h1.2))
+
+theorem threadsObsEq_scAnyMixed :
+    ∀ {xs ys : List ConcThreadState},
+      ThreadsObsEq xs ys → scAnyMixed xs = scAnyMixed ys
+  | _, _, ThreadsObsEq.nil => rfl
+  | _, _, ThreadsObsEq.cons hh ht => by
+    have ih := threadsObsEq_scAnyMixed ht
+    unfold scAnyMixed at ih
+    unfold scAnyMixed
+    dsimp only [List.any]
+    rw [hh.scMixed, ih]
+
+theorem threadsObsEq_scAnyFenced :
+    ∀ {xs ys : List ConcThreadState},
+      ThreadsObsEq xs ys → scAnyFenced xs = scAnyFenced ys
+  | _, _, ThreadsObsEq.nil => rfl
+  | _, _, ThreadsObsEq.cons hh ht => by
+    have ih := threadsObsEq_scAnyFenced ht
+    unfold scAnyFenced at ih
+    unfold scAnyFenced
+    dsimp only [List.any]
+    rw [hh.scFenced, ih]
+
+/-- Observable concurrent-state equivalence: equates `mem`, `concExtras`,
+`sGlobalSc`, and pointwise per-thread views/clocks/`scGate` flags while
+abstracting away `callerMem`, call frames, and thread termination status. -/
+structure ConcObsEq (s1 s2 : ConcurrentState) : Prop where
+  mem : s1.mem = s2.mem
+  concExtras : s1.concExtras = s2.concExtras
+  sGlobalSc : s1.sGlobalSc = s2.sGlobalSc
+  threads : ThreadsObsEq s1.threads s2.threads
+
+theorem concObsEq_refl (s : ConcurrentState) : ConcObsEq s s :=
+  ConcObsEq.mk rfl rfl rfl (threadsObsEq_refl s.threads)
+
+theorem concObsEq_symm {s1 s2 : ConcurrentState} (h : ConcObsEq s1 s2) :
+    ConcObsEq s2 s1 :=
+  ConcObsEq.mk (Eq.symm h.mem) (Eq.symm h.concExtras) (Eq.symm h.sGlobalSc)
+    (threadsObsEq_symm h.threads)
+
+theorem concObsEq_trans {s1 s2 s3 : ConcurrentState}
+    (h12 : ConcObsEq s1 s2) (h23 : ConcObsEq s2 s3) : ConcObsEq s1 s3 :=
+  ConcObsEq.mk (Eq.trans h12.mem h23.mem)
+    (Eq.trans h12.concExtras h23.concExtras)
+    (Eq.trans h12.sGlobalSc h23.sGlobalSc)
+    (threadsObsEq_trans h12.threads h23.threads)
+
+/-- Transport `ScSimRel` across `ConcObsEq`. -/
+theorem scSimRel_of_concObsEq {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (heq : ConcObsEq s1 s2) (h : ScSimRel g emb lay done s1) :
+    ScSimRel g emb lay done s2 :=
+  ScSimRel.mk
+    (by rw [← heq.sGlobalSc]; exact h.sGlobal)
+    (fun t th2 hth2 =>
+      match threadsObsEq_listGet?_right heq.threads hth2 with
+      | Exists.intro th1 h1 =>
+        let ht1 := h.threads t th1 h1.1
+        ScThreadSim.mk
+          (by rw [← h1.2.moCur]; exact ht1.cur)
+          (by rw [← h1.2.moAcq]; exact ht1.acq)
+          (by rw [← h1.2.moRel]; exact ht1.rel)
+          (by rw [← h1.2.sHbCur]; exact ht1.sHbCur)
+          (by rw [← h1.2.sHbAcq]; exact ht1.sHbAcq)
+          (by rw [← h1.2.sHbRel]; exact ht1.sHbRel))
+    (fun l pool hp => by
+      rw [← heq.concExtras] at hp
+      exact h.pools l pool hp)
+
+/-- Transport `HbSimRel` across `ConcObsEq`. -/
+theorem hbSimRel_of_concObsEq {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (heq : ConcObsEq s1 s2) (h : HbSimRel g emb lay done s1) :
+    HbSimRel g emb lay done s2 :=
+  HbSimRel.mk
+    (fun t th2 hth2 =>
+      match threadsObsEq_listGet?_right heq.threads hth2 with
+      | Exists.intro th1 h1 =>
+        let ht1 := h.threads t th1 h1.1
+        HbThreadSim.mk
+          (by rw [← h1.2.hbClocks]; exact ht1.selfPos)
+          (by rw [← h1.2.hbClocks]; exact ht1.cur)
+          (by rw [← h1.2.hbClocks]; exact ht1.acq)
+          (by rw [← h1.2.hbClocks]; exact ht1.rel))
+    (fun l pool hp => by
+      rw [← heq.concExtras] at hp
+      exact h.pools l pool hp)
+
+/-- Transport `HbCompleteRel` across `ConcObsEq`. -/
+theorem hbCompleteRel_of_concObsEq {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (heq : ConcObsEq s1 s2) (h : HbCompleteRel g emb lay done s1) :
+    HbCompleteRel g emb lay done s2 :=
+  HbCompleteRel.mk
+    (fun t th2 hth2 =>
+      match threadsObsEq_listGet?_right heq.threads hth2 with
+      | Exists.intro th1 h1 =>
+        let ht1 := h.threads t th1 h1.1
+        HbThreadComplete.mk
+          (by rw [← h1.2.hbClocks]; exact ht1.curLe)
+          (by rw [← h1.2.hbClocks]; exact ht1.acqLe)
+          (by rw [← h1.2.hbClocks]; exact ht1.relLe)
+          (fun t' hj => by rw [← h1.2.hbClocks]; exact ht1.curComp t' hj)
+          (fun t' hj => by rw [← h1.2.hbClocks]; exact ht1.acqComp t' hj)
+          (fun t' hj => by rw [← h1.2.hbClocks]; exact ht1.relComp t' hj))
+    (fun l pool hp => by
+      rw [← heq.concExtras] at hp
+      exact h.pools l pool hp)
+
+/-- Transport `DrfMemInv` across `ConcObsEq`. -/
+theorem drfMemInv_of_concObsEq {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (heq : ConcObsEq s1 s2) (h : DrfMemInv g emb lay done s1) :
+    DrfMemInv g emb lay done s2 :=
+  DrfMemInv.mk
+    h.initDone
+    (fun e t ht =>
+      match h.slots e t ht with
+      | Exists.intro _ h1 =>
+        match threadsObsEq_listGet?_left heq.threads h1 with
+        | Exists.intro th2 h2 => Exists.intro th2 h2.1)
+    (by rw [← heq.mem]; exact h.live)
+    (fun l hl b hb1 hb2 => by
+      rw [← heq.concExtras]
+      exact h.cells l hl b hb1 hb2)
+    (fun l hl => by
+      dsimp only
+      rw [← heq.concExtras]
+      exact h.pools l hl)
+
+/-- Transport `ValSimRel` across `ConcObsEq`. -/
+theorem valSimRel_of_concObsEq {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s1 s2 : ConcurrentState} (heq : ConcObsEq s1 s2)
+    (h : ValSimRel g emb enc done s1) :
+    ValSimRel g emb enc done s2 :=
+  ValSimRel.mk
+    (fun l pool hp => by
+      rw [← heq.concExtras] at hp
+      exact h.pools l pool hp)
+    (fun l hl w hlat alloc hall => by
+      rw [← heq.mem] at hall
+      exact h.mem l hl w hlat alloc hall)
+
+/-- Transport `NoScMixed` across `ConcObsEq`. -/
+theorem noScMixed_of_concObsEq {s1 s2 : ConcurrentState}
+    (heq : ConcObsEq s1 s2) (h : NoScMixed s1) : NoScMixed s2 := by
+  unfold NoScMixed
+  rw [← threadsObsEq_scAnyMixed heq.threads]
+  exact h
+
+/-- Transport `NoScFenced` across `ConcObsEq`. -/
+theorem noScFenced_of_concObsEq {s1 s2 : ConcurrentState}
+    (heq : ConcObsEq s1 s2) (h : NoScFenced s1) : NoScFenced s2 := by
+  unfold NoScFenced
+  rw [← threadsObsEq_scAnyFenced heq.threads]
+  exact h
+
+/-- Paired multi-step run witnessing BOTH `DrfMixedCasValEvStep` (exact
+declarative-to-operational byte/value agreement) and `DrfMixedCasGatedEvStep`
+(`scGate`-guarded operational transitions) on the same intermediate states. -/
+inductive DrfMixedCasValGatedRun (plan : CasRealization) (g : ExecGraph)
+    (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay) :
+    ConcurrentState → List EventId → ConcurrentState → Prop where
+  | nil {s : ConcurrentState} :
+      DrfMixedCasValGatedRun plan g emb lay enc s [] s
+  | cons {s s' s'' : ConcurrentState} {e : EventId} {es : List EventId}
+      (hval : DrfMixedCasValEvStep plan g emb lay enc e s s')
+      (hgated : DrfMixedCasGatedEvStep plan g emb lay e s s')
+      (hrest : DrfMixedCasValGatedRun plan g emb lay enc s' es s'') :
+      DrfMixedCasValGatedRun plan g emb lay enc s (e :: es) s''
+
+theorem drfMixedCasValGatedRun_to_valRun {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      DrfMixedCasValGatedRun plan g emb lay enc s es s' →
+      DrfMixedCasValRun plan g emb lay enc s es s'
+  | _, _, _, DrfMixedCasValGatedRun.nil => DrfMixedCasValRun.nil
+  | _, _, _, DrfMixedCasValGatedRun.cons hv _ hr =>
+    DrfMixedCasValRun.cons hv (drfMixedCasValGatedRun_to_valRun hr)
+
+theorem drfMixedCasValGatedRun_to_gatedRun {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      DrfMixedCasValGatedRun plan g emb lay enc s es s' →
+      DrfMixedCasGatedRun plan g emb lay s es s'
+  | _, _, _, DrfMixedCasValGatedRun.nil => DrfMixedCasGatedRun.nil
+  | _, _, _, DrfMixedCasValGatedRun.cons _ hg hr =>
+    DrfMixedCasGatedRun.cons hg (drfMixedCasValGatedRun_to_gatedRun hr)
+
+/-- Pair every step of a `DrfMixedCasValRun` with its `DrfMixedCasGatedEvStep`
+under `ScFenceFree` and `NoScFenced`. -/
+theorem drfMixedCasValRun_to_valGated_of_scFenceFree {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} (hsff : ScFenceFree g) :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      DrfMixedCasValRun plan g emb lay enc s es s' → NoScFenced s →
+      DrfMixedCasValGatedRun plan g emb lay enc s es s' ∧ NoScFenced s'
+  | _, _, _, DrfMixedCasValRun.nil, hf =>
+    And.intro DrfMixedCasValGatedRun.nil hf
+  | _, _, _, DrfMixedCasValRun.cons hv hr, hf =>
+    let h1 := drfMixedCasStep_to_gated_of_scFenceFree hsff hf
+      (drfMixedCasValEvStep_to_casEvStep hv)
+    let h2 := drfMixedCasValRun_to_valGated_of_scFenceFree hsff hr h1.2
+    And.intro (DrfMixedCasValGatedRun.cons hv h1.1 h2.1) h2.2
+
+/-- Pair every step of a `DrfMixedCasValRun` with its `DrfMixedCasGatedEvStep`
+under `AllSeqCstOrNa` and `NoScMixed`. -/
+theorem drfMixedCasValRun_to_valGated_of_allSeqCstOrNa {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} (hall : AllSeqCstOrNa g) :
+    ∀ {s s' : ConcurrentState} {es : List EventId},
+      DrfMixedCasValRun plan g emb lay enc s es s' → NoScMixed s →
+      DrfMixedCasValGatedRun plan g emb lay enc s es s' ∧ NoScMixed s'
+  | _, _, _, DrfMixedCasValRun.nil, hm =>
+    And.intro DrfMixedCasValGatedRun.nil hm
+  | _, _, _, DrfMixedCasValRun.cons hv hr, hm =>
+    let h1 := drfMixedCasStep_to_gated_of_allSeqCstOrNa hall hm
+      (drfMixedCasValEvStep_to_casEvStep hv)
+    let h2 := drfMixedCasValRun_to_valGated_of_allSeqCstOrNa hall hr h1.2
+    And.intro (DrfMixedCasValGatedRun.cons hv h1.1 h2.1) h2.2
+
+/-- Modular per-event realization contract for lifting model-level
+`DrfMixedCasValEvStep` + `DrfMixedCasGatedEvStep` transitions into concrete
+`ConcReachesV2 p` steps under coupling relation `R`.
+
+Each step takes a coupled MIR state `sMir` (`R done sModel sMir`) and realizes
+event `e` via zero or more local MIR setup steps (`ConcReachesV2 p sMir sMid`)
+followed by one concrete `tryConcStepV2 p sMid c = some (.step sMir')` step
+restoring `R (Extend done e) sModel' sMir'`. Part 2 constructs instances
+directly from `tryConcStepV2_atomicCoreCall_eq` and
+`tryConcStepV2_nonAtomic_stmt_eq`. -/
+structure MirEventRealizer (p : Program) (g : ExecGraph)
+    (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay)
+    (plan : CasRealization)
+    (R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop) :
+    Prop where
+  step : ∀ (done : EventId → Prop) (e : EventId)
+      (sModel sModel' sMir : ConcurrentState),
+    R done sModel sMir →
+    DrfMixedCasValEvStep plan g emb lay enc e sModel sModel' →
+    DrfMixedCasGatedEvStep plan g emb lay e sModel sModel' →
+    ∃ (sMid sMir' : ConcurrentState) (c : ConcChoice),
+      ConcReachesV2 p sMir sMid ∧
+      tryConcStepV2 p sMid c = some (.step sMir') ∧
+      R (Extend done e) sModel' sMir'
+
+/-! ## 3. Complete-Run `ConcReachesV2` Lifting and Soundness Corollaries -/
+
+/-- Lift any paired `DrfMixedCasValGatedRun` into a genuine `ConcReachesV2 p`
+execution preserving coupling `R`. -/
+theorem drfMixedCasValGatedRun_reaches_concStepV2 {p : Program}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} {plan : CasRealization}
+    {R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    (hreal : MirEventRealizer p g emb lay enc plan R) :
+    ∀ {done : EventId → Prop} {sModel sModel' sMir : ConcurrentState}
+      {es : List EventId},
+      DrfMixedCasValGatedRun plan g emb lay enc sModel es sModel' →
+      R done sModel sMir →
+      ∃ sMir',
+        ConcReachesV2 p sMir sMir' ∧
+        R (ExtendAll done es) sModel' sMir'
+  | _, _, _, sMir, _, DrfMixedCasValGatedRun.nil, hR =>
+    Exists.intro sMir (And.intro (concReachesV2_refl p sMir) hR)
+  | done, _, _, sMir, _, DrfMixedCasValGatedRun.cons hv hg hrest, hR =>
+    match hreal.step done _ _ _ sMir hR hv hg with
+    | Exists.intro _ (Exists.intro _ (Exists.intro _ h1)) =>
+      let hstep := concReachesV2_step_right h1.1 (concStepV2_of_try_step h1.2.1)
+      match drfMixedCasValGatedRun_reaches_concStepV2 hreal hrest h1.2.2 with
+      | Exists.intro sMir' h2 =>
+        Exists.intro sMir' (And.intro (concReachesV2_trans hstep h2.1) h2.2)
+
+/-- Lift any `DrfMixedCasValRun` (in either the `ScFenceFree` or
+`AllSeqCstOrNa` gated regime) into a genuine `ConcReachesV2 p` execution
+preserving coupling `R`. -/
+theorem drfMixedCasValRun_reaches_concStepV2 {p : Program}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} {plan : CasRealization}
+    {R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    {done : EventId → Prop} {sModel sModel' sMir : ConcurrentState}
+    {es : List EventId}
+    (hreal : MirEventRealizer p g emb lay enc plan R)
+    (hrun : DrfMixedCasValRun plan g emb lay enc sModel es sModel')
+    (hgate : (ScFenceFree g ∧ NoScFenced sModel) ∨
+      (AllSeqCstOrNa g ∧ NoScMixed sModel))
+    (hR : R done sModel sMir) :
+    ∃ sMir',
+      ConcReachesV2 p sMir sMir' ∧
+      R (ExtendAll done es) sModel' sMir' := by
+  cases hgate with
+  | inl hf =>
+    have hvg := drfMixedCasValRun_to_valGated_of_scFenceFree hf.1 hrun hf.2
+    exact drfMixedCasValGatedRun_reaches_concStepV2 hreal hvg.1 hR
+  | inr hm =>
+    have hvg := drfMixedCasValRun_to_valGated_of_allSeqCstOrNa hm.1 hrun hm.2
+    exact drfMixedCasValGatedRun_reaches_concStepV2 hreal hvg.1 hR
+
+/-- **Complete-run `ConcReachesV2` lifting for `Orc11Consistent` mixed + CAS
+`DataRaceFree` graphs** directly from `initConcStateCore`. -/
+theorem rc11_drf_orc11_reaches_concStepV2 {p : Program} {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    (plan : CasRealization)
+    (hcons : Orc11Consistent g) (hff : FutexFree g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hreal : MirEventRealizer p g
+      (moEmbeddingOfRc11 (rc11Consistent_of_orc11 hcons)) lay enc plan R)
+    (hR0 : R (isInit g) s0 s0) :
+    let hrc := rc11Consistent_of_orc11 hcons
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      R (ExtendAll (isInit g) es) sModel sMir ∧
+      DrfMixedCasValRun plan g (moEmbeddingOfRc11 hrc) lay enc s0 es sModel ∧
+      DrfMixedCasGatedRun plan g (moEmbeddingOfRc11 hrc) lay s0 es sModel ∧
+      ScSimRel g (moEmbeddingOfRc11 hrc) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      HbSimRel g (moEmbeddingOfRc11 hrc) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hrc) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      DrfMemInv g (moEmbeddingOfRc11 hrc) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      ValSimRel g (moEmbeddingOfRc11 hrc) enc
+        (ExtendAll (isInit g) es) sModel ∧
+      NoScFenced sModel ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_orc11_mixed_cas_val_complete_run_unconditional plan hcons hff
+      hdrf hmix hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj hT with
+  | Exists.intro es (Exists.intro sModel h) =>
+    match drfMixedCasValRun_reaches_concStepV2 hreal h.1
+        (Or.inl (And.intro (fun e hscf => hcons.seqCstFree e hscf.2)
+          (noScFenced_init hinit)))
+        hR0 with
+    | Exists.intro sMir hmir =>
+      Exists.intro es (Exists.intro sModel (Exists.intro sMir
+        (And.intro hmir.1 (And.intro hmir.2 h))))
+
+/-- **Complete-run `ConcReachesV2` lifting for `AllSeqCstOrNa` mixed + CAS
+`DataRaceFree` graphs** directly from `initConcStateCore`. -/
+theorem rc11_drf_allSeqCstOrNa_reaches_concStepV2 {p : Program} {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hmix : MixedAtomicNa g) (hall : AllSeqCstOrNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hreal : MirEventRealizer p g (moEmbeddingOfRc11 hcons) lay enc plan R)
+    (hR0 : R (isInit g) s0 s0) :
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      R (ExtendAll (isInit g) es) sModel sMir ∧
+      DrfMixedCasValRun plan g (moEmbeddingOfRc11 hcons) lay enc
+        s0 es sModel ∧
+      DrfMixedCasGatedRun plan g (moEmbeddingOfRc11 hcons) lay s0 es sModel ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      HbSimRel g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      HbCompleteRel g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      DrfMemInv g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) sModel ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc
+        (ExtendAll (isInit g) es) sModel ∧
+      NoScMixed sModel ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_allSeqCstOrNa_cas_val_complete_run_unconditional plan hcons hff
+      hdrf hmix hall hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj
+      hT with
+  | Exists.intro es (Exists.intro sModel h) =>
+    match drfMixedCasValRun_reaches_concStepV2 hreal h.1
+        (Or.inr (And.intro hall (noScMixed_init hinit))) hR0 with
+    | Exists.intro sMir hmir =>
+      Exists.intro es (Exists.intro sModel (Exists.intro sMir
+        (And.intro hmir.1 (And.intro hmir.2 h))))
+
+/-- Operational safety property on `ConcReachesV2`: every state reachable from
+`s0` is fault-free (no `ConcStepV2` fault transition) and satisfies `Inv`. -/
+def ConcSafeV2 (p : Program) (s0 : ConcurrentState)
+    (Inv : ConcurrentState → Prop) : Prop :=
+  ∀ s, ConcReachesV2 p s0 s →
+    (∀ k, ¬ ConcStepV2 p s (.fault k)) ∧ Inv s
+
+/-- **Contrapositive soundness corollary (`Orc11Consistent`):** if every state
+reachable under `ConcReachesV2 p s0` is fault-free and satisfies `Inv`, then
+every realized `Orc11Consistent` + `DataRaceFree` execution completes in a
+fault-free MIR state `sMir` satisfying `Inv sMir` with exact value
+correspondence `ValSimRel`. -/
+theorem concReachesV2_faultFree_implies_rc11_safe {p : Program} {g : ExecGraph}
+    {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    {Inv : ConcurrentState → Prop}
+    (plan : CasRealization)
+    (hsafe : ConcSafeV2 p s0 Inv)
+    (hcons : Orc11Consistent g) (hff : FutexFree g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hreal : MirEventRealizer p g
+      (moEmbeddingOfRc11 (rc11Consistent_of_orc11 hcons)) lay enc plan R)
+    (hR0 : R (isInit g) s0 s0) :
+    let hrc := rc11Consistent_of_orc11 hcons
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      R (ExtendAll (isInit g) es) sModel sMir ∧
+      ValSimRel g (moEmbeddingOfRc11 hrc) enc
+        (ExtendAll (isInit g) es) sModel ∧
+      (∀ k, ¬ ConcStepV2 p sMir (.fault k)) ∧
+      Inv sMir ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_orc11_reaches_concStepV2 plan hcons hff hdrf hmix hnoAfter
+      hpreRmw hinitLocs hinit hinitVal hlive hdisj hT hreal hR0 with
+  | Exists.intro es (Exists.intro sModel (Exists.intro sMir h)) =>
+    let hs := hsafe sMir h.1
+    Exists.intro es (Exists.intro sModel (Exists.intro sMir
+      (And.intro h.1 (And.intro h.2.1 (And.intro h.2.2.2.2.2.2.2.2.1
+        (And.intro hs.1 (And.intro hs.2 h.2.2.2.2.2.2.2.2.2.2)))))))
+
+/-- **Contrapositive soundness corollary (`AllSeqCstOrNa`):** if every state
+reachable under `ConcReachesV2 p s0` is fault-free and satisfies `Inv`, then
+every realized `Rc11Consistent` + `AllSeqCstOrNa` + `DataRaceFree` execution
+completes in a fault-free MIR state `sMir` satisfying `Inv sMir` with exact
+value correspondence `ValSimRel`. -/
+theorem concReachesV2_faultFree_implies_rc11_allSeqCstOrNa_safe {p : Program}
+    {g : ExecGraph} {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {R : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    {Inv : ConcurrentState → Prop}
+    (plan : CasRealization)
+    (hsafe : ConcSafeV2 p s0 Inv)
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hmix : MixedAtomicNa g) (hall : AllSeqCstOrNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hreal : MirEventRealizer p g (moEmbeddingOfRc11 hcons) lay enc plan R)
+    (hR0 : R (isInit g) s0 s0) :
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      R (ExtendAll (isInit g) es) sModel sMir ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc
+        (ExtendAll (isInit g) es) sModel ∧
+      (∀ k, ¬ ConcStepV2 p sMir (.fault k)) ∧
+      Inv sMir ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_allSeqCstOrNa_reaches_concStepV2 plan hcons hff hdrf hmix hall
+      hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj hT hreal hR0 with
+  | Exists.intro es (Exists.intro sModel (Exists.intro sMir h)) =>
+    let hs := hsafe sMir h.1
+    Exists.intro es (Exists.intro sModel (Exists.intro sMir
+      (And.intro h.1 (And.intro h.2.1 (And.intro h.2.2.2.2.2.2.2.2.1
+        (And.intro hs.1 (And.intro hs.2 h.2.2.2.2.2.2.2.2.2.2)))))))
+
+end Anneal.MirCorrespondence.ConcStepV2Rc11Sim
+
+namespace Anneal.MirCorrespondence.ConcStepV2Rc11Ops
+
+open Trusted.Correspondence.Rc11Declarative
+open Trusted.Concurrency
+open Trusted.MirAst
+open Trusted.MirSemantics
+open Anneal.MirCorrespondence.ConcRc11Sim
+open Anneal.MirCorrespondence.ConcStepV2Rc11Sim
+
+/-- Disambiguated operational thread identifier (`Trusted.Concurrency`). -/
+abbrev OpTid := Trusted.Concurrency.ThreadId
+
+/-- Disambiguated MIR runtime value (`Trusted.MirSemantics`). -/
+abbrev MirVal := Trusted.MirSemantics.Val
+
+/-!
+# Concrete MIR `evalAtomicConcCallV2` & `evalNonAtomicConcStepV2` Lifting
+(`Anneal.MirCorrespondence.ConcStepV2Rc11Ops`)
+
+Part 2 companion to `Anneal.MirCorrespondence.ConcStepV2Rc11Sim`, unfolding
+`evalAtomicConcCallV2` and `evalNonAtomicConcStepV2` to lift concrete Profile
+v2 MIR operations into `tryConcStepV2` and `ConcStepV2` transitions aligned
+with `DrfMixedCasValEvStep` and `DrfMixedCasGatedEvStep`.
+
+## Scope and `tickThreadHb` Relationship
+
+1. **Section 1 (`finishAtomicConcStepV2`, `tickThreadHb`, `syncExtrasWithMem`,
+   and `ConcObsLe`):**
+   - Reduces `finishAtomicConcStepV2` on register/SSA destination locals
+     (`finishAtomicConcStepV2_local_eq`) and proves `getExtra` invariance under
+     `syncExtrasWithMem` for live allocations
+     (`getExtra_syncExtrasWithMem_of_findAllocation`).
+   - Characterizes the exact difference between the `ConcRc11Sim` primitives
+     (`applyFenceOrc11`, `applyAtomic{Load,Store,Rmw,Cas}Gated`,
+     `applyNa{Read,Write}Range`), which do **not** tick `hbClocks.hbCur`, and
+     the concrete MIR wrappers (`finishAtomicConcStepV2` and
+     `evalNonAtomicConcStepV2`), which apply one extra `tickThreadHb` on the
+     stepping thread (`hbGet_tickThreadHb_self`, `hbGet_tickThreadHb_other`,
+     `tickThreadHb_not_concThreadObsEq`).
+   - Defines exact single-thread tick shift (`ConcSingleTickRel`) and monotone
+     support-preserving observable order (`ConcObsLe`), transporting six of the
+     seven `ConcRc11Sim` invariants (`ScSimRel`, `HbSimRel`, `DrfMemInv`,
+     `ValSimRel`, `NoScMixed`, `NoScFenced`) across `ConcObsLe`.
+2. **Section 2 (Concrete Per-Operation `tryConcStepV2` Lifting):**
+   Unfolds `evalAtomicConcCallV2` and `evalNonAtomicConcStepV2` for
+   `.atomicFence`, `.atomicLoad`, `.atomicStore`, `.atomicSwap`,
+   `.atomicCompareExchange` / `.atomicCompareExchangeWeak`, and non-atomic
+   statements / non-atomic `coreCall`s (covering pure local steps and
+   non-atomic memory reads/writes).
+3. **Section 3 (`MirReadyStep` and `mirReadyStep_bridge`):**
+   Packages all six concrete MIR operation classes into `MirReadyStep` aligned
+   with `DrfMixedCasValEvStep` + `DrfMixedCasGatedEvStep`, proving every ready
+   MIR state executes a concrete `tryConcStepV2` / `ConcStepV2` step whose
+   post-state satisfies `ConcSingleTickRel` and `ConcObsLe` relative to the
+   model post-state.
+
+**Note on `MirEventRealizer` instantiation:** Because `finishAtomicConcStepV2`
+and `evalNonAtomicConcStepV2` apply `tickThreadHb` on every concrete MIR step,
+literal `ConcObsEq` does **not** hold across a concrete step
+(`tickThreadHb_not_concThreadObsEq`), and `HbCompleteRel`'s unit-clock bound
+(`HbClockLeOne`, `≤ 1`) is exceeded after more than one step by a thread.
+Multi-step `MirEventRealizer` instantiation for concrete MIR programs therefore
+routes through a monotone per-thread clock shift coupling (generalizing
+`ConcObsLe` to pool/cell clocks) rather than literal `ConcObsEq`.
+-/
+
+private theorem nat_eq_of_beq : ∀ {a b : Nat}, Nat.beq a b = true → a = b
+  | 0, 0, _ => rfl
+  | 0, _ + 1, h => nomatch h
+  | _ + 1, 0, h => nomatch h
+  | _ + 1, _ + 1, h => congrArg Nat.succ (nat_eq_of_beq h)
+
+private theorem nat_beq_refl : ∀ n : Nat, Nat.beq n n = true
+  | 0 => rfl
+  | n + 1 => nat_beq_refl n
+
+private theorem nat_beq_false_of_ne {a b : Nat} (h : a ≠ b) :
+    Nat.beq a b = false := by
+  cases hb : Nat.beq a b with
+  | false => rfl
+  | true => exact absurd (nat_eq_of_beq hb) h
+
+private theorem hbGet_hbSet_same :
+    ∀ (clk : HbClock) (t v : Nat), hbGet (hbSet clk t v) t = v
+  | [], 0, _ => rfl
+  | _ :: _, 0, _ => rfl
+  | [], n + 1, v => hbGet_hbSet_same [] n v
+  | _ :: xs, n + 1, v => hbGet_hbSet_same xs n v
+
+private theorem hbGet_hbSet_other :
+    ∀ (clk : HbClock) (t1 t2 v : Nat),
+      t1 ≠ t2 → hbGet (hbSet clk t1 v) t2 = hbGet clk t2
+  | [], 0, 0, _, h => absurd rfl h
+  | _ :: _, 0, 0, _, h => absurd rfl h
+  | [], 0, _ + 1, _, _ => rfl
+  | _ :: _, 0, _ + 1, _, _ => rfl
+  | [], _ + 1, 0, _, _ => rfl
+  | _ :: _, _ + 1, 0, _, _ => rfl
+  | [], n + 1, m + 1, v, h =>
+    hbGet_hbSet_other [] n m v (fun he => h (congrArg Nat.succ he))
+  | _ :: xs, n + 1, m + 1, v, h =>
+    hbGet_hbSet_other xs n m v (fun he => h (congrArg Nat.succ he))
+
+private theorem listGet?_listSet_same {α : Type} (v : α) :
+    ∀ (xs : List α) (i : Nat) (u : α),
+      listGet? xs i = some u → listGet? (listSet xs i v) i = some v
+  | [], _, _, h => nomatch h
+  | _ :: _, 0, _, _ => rfl
+  | _ :: xs, i + 1, u, h => listGet?_listSet_same v xs i u h
+
+private theorem listGet?_listSet_other {α : Type} (v : α) :
+    ∀ (xs : List α) (i j : Nat),
+      i ≠ j → listGet? (listSet xs i v) j = listGet? xs j
+  | [], _, _, _ => rfl
+  | _ :: _, 0, 0, h => absurd rfl h
+  | _ :: _, 0, _ + 1, _ => rfl
+  | _ :: _, _ + 1, 0, _ => rfl
+  | _ :: xs, i + 1, j + 1, h =>
+    listGet?_listSet_other v xs i j (fun he => h (congrArg Nat.succ he))
+
+private theorem list_find?_pred_true {α : Type} (p : α → Bool) :
+    ∀ (xs : List α) (a : α), xs.find? p = some a → p a = true
+  | [], _, h => nomatch h
+  | x :: xs, a, h => by
+    unfold List.find? at h
+    cases hpx : p x with
+    | true => rw [hpx] at h; injection h with h; subst h; exact hpx
+    | false => rw [hpx] at h; exact list_find?_pred_true p xs a h
+
+private theorem list_find?_map_pred {α β : Type} (f : α → β)
+    (p : α → Bool) (q : β → Bool) (hpq : ∀ a, q (f a) = p a) :
+    ∀ (xs : List α) (a : α),
+      xs.find? p = some a → (xs.map f).find? q = some (f a)
+  | [], _, h => nomatch h
+  | x :: xs, a, h => by
+    unfold List.find? at h
+    unfold List.map List.find?
+    rw [hpq x]
+    cases hpx : p x with
+    | true => rw [hpx] at h; injection h with h; subst h; rfl
+    | false => rw [hpx] at h; exact list_find?_map_pred f p q hpq xs a h
+
+private theorem if_false_eq {α : Type} {a b : α} :
+    (if false = true then a else b) = b := rfl
+
+private theorem if_true_eq {α : Type} {a b : α} :
+    (if true = true then a else b) = a := rfl
+
+private theorem bool_not3_false : (!true || !true || !true) = false := rfl
+
+private theorem bool_not4_false :
+    (!true || !true || !true || !true) = false := rfl
+
+private theorem findAllocation_eq_find? (aid : AllocId) :
+    ∀ xs : List Allocation,
+      findAllocation aid xs = xs.find? (fun a => Nat.beq a.allocId aid)
+  | [] => rfl
+  | a :: rest => by
+    unfold findAllocation List.find?
+    cases Nat.beq a.allocId aid with
+    | true => rfl
+    | false => exact findAllocation_eq_find? aid rest
+
+/-! ## 1. `finishAtomicConcStepV2`, `tickThreadHb`, `syncExtrasWithMem`, and
+`ConcObsLe` -/
+
+/-- Empty non-atomic access list leaves `concExtras` unchanged. -/
+theorem applyMemAccesses_nil (tid : OpTid) (hbCur : HbClock)
+    (extras : List AllocConcExtra) :
+    applyMemAccesses tid hbCur [] extras = .ok extras :=
+  rfl
+
+/-- Every `getExtra extras aid` carries `allocId = aid`. -/
+theorem getExtra_allocId (extras : List AllocConcExtra) (aid : AllocId) :
+    (getExtra extras aid).allocId = aid := by
+  unfold getExtra
+  cases hf : extras.find? (fun e => Nat.beq e.allocId aid) with
+  | none => rfl
+  | some e => exact nat_eq_of_beq (list_find?_pred_true _ extras e hf)
+
+/-- `syncExtrasWithMem` preserves `getExtra` at every allocation present in
+`m.allocations`, even when `setExtra` reorders `extras`. -/
+theorem getExtra_syncExtrasWithMem_of_findAllocation {m : MemoryState}
+    {extras : List AllocConcExtra} {aid : AllocId} {alloc : Allocation}
+    (hfind : findAllocation aid m.allocations = some alloc) :
+    getExtra (syncExtrasWithMem m extras) aid = getExtra extras aid := by
+  have h1 : m.allocations.find? (fun a => Nat.beq a.allocId aid) =
+      some alloc := by
+    rw [← findAllocation_eq_find? aid m.allocations]; exact hfind
+  have haid : alloc.allocId = aid :=
+    nat_eq_of_beq (list_find?_pred_true _ m.allocations alloc h1)
+  have hmap :
+      (m.allocations.map (fun a => getExtra extras a.allocId)).find?
+        (fun e => Nat.beq e.allocId aid) =
+      some (getExtra extras alloc.allocId) :=
+    list_find?_map_pred (fun a => getExtra extras a.allocId)
+      (fun a => Nat.beq a.allocId aid) (fun e => Nat.beq e.allocId aid)
+      (fun a => by rw [getExtra_allocId]) m.allocations alloc h1
+  change (match (syncExtrasWithMem m extras).find?
+      (fun e => Nat.beq e.allocId aid) with
+    | some e => e
+    | none => AllocConcExtra.emptyFor aid) = getExtra extras aid
+  unfold syncExtrasWithMem
+  rw [hmap, haid]
+
+/-- Reduction of `finishAtomicConcStepV2` for register/SSA destination locals
+(`argReadAccs = []`, `dstAccs = []`, unchanged `memPost`, and fixed-point
+`syncExtrasWithMem`). -/
+theorem finishAtomicConcStepV2_local_eq
+    {tid : OpTid} {body : Body} {frame frame' : FrameState}
+    {s : ConcurrentState} {th thPost : ConcThreadState}
+    {locals1 : List LocalSlot} {argReadAccs : List MemAccess}
+    {dst : Place} {target : Option BasicBlockId} {retVal : MirVal}
+    {memPost : MemoryState} {extrasPost : List AllocConcExtra}
+    {sGlobalScPost : MoView}
+    (harg : argReadAccs = [])
+    (hwrite : writeCallResultV2 body frame memPost locals1 dst retVal target =
+      .ok (frame', memPost, []))
+    (hsync : syncExtrasWithMem memPost extrasPost = extrasPost) :
+    finishAtomicConcStepV2 tid body frame s th locals1 argReadAccs dst target
+        retVal memPost extrasPost thPost sGlobalScPost =
+      .step { s with
+        mem := memPost
+        concExtras := extrasPost
+        threads := listSet s.threads tid
+          (tickThreadHb { thPost with frames := frame' :: th.frames.drop 1 })
+        sGlobalSc := sGlobalScPost } := by
+  unfold finishAtomicConcStepV2
+  rw [harg]; dsimp only [applyMemAccesses]
+  rw [hwrite]; dsimp only [applyMemAccesses]
+  rw [hsync]
+
+/-- Lift an evaluated atomic `coreCall` terminator directly to `ConcStepV2`. -/
+theorem concStepV2_of_atomicCoreCall {p : Program}
+    {s : ConcurrentState} {c : ConcChoice} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {op : CoreCallOp} {args : List Operand}
+    {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+    {res : StepResult ConcurrentState TerminalOut}
+    (hth : listGet? s.threads c.tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator = .coreCall op args dst target unwind)
+    (hat : isAtomicCoreOp op = true)
+    (heval : evalAtomicConcCallV2 c.tid body frame s th c.action op args dst
+      target = some res) :
+    ConcStepV2 p s res :=
+  concStepV2_of_try_step
+    (Eq.trans
+      (tryConcStepV2_atomicCoreCall_eq hth hact hfr hbody hbb hidx hterm hat)
+      heval)
+
+/-- `tickThreadHb` increments `th.hbClocks.hbCur` by `1` at `th.tid`. -/
+theorem hbGet_tickThreadHb_self (th : ConcThreadState) :
+    hbGet (tickThreadHb th).hbClocks.hbCur th.tid =
+      hbGet th.hbClocks.hbCur th.tid + 1 :=
+  hbGet_hbSet_same th.hbClocks.hbCur th.tid (hbGet th.hbClocks.hbCur th.tid + 1)
+
+/-- `tickThreadHb` leaves `th.hbClocks.hbCur` unchanged at all `t' ≠ th.tid`.
+-/
+theorem hbGet_tickThreadHb_other (th : ConcThreadState) {t' : OpTid}
+    (hne : th.tid ≠ t') :
+    hbGet (tickThreadHb th).hbClocks.hbCur t' =
+      hbGet th.hbClocks.hbCur t' :=
+  hbGet_hbSet_other th.hbClocks.hbCur th.tid t'
+    (hbGet th.hbClocks.hbCur th.tid + 1) hne
+
+/-- `tickThreadHb` strictly alters `hbClocks.hbCur`, so literal
+`ConcThreadObsEq` never holds between `th` and `tickThreadHb th`. -/
+theorem tickThreadHb_not_concThreadObsEq (th : ConcThreadState) :
+    ¬ ConcThreadObsEq th (tickThreadHb th) := by
+  intro heq
+  have hclk := congrArg (fun c => hbGet c.hbCur th.tid) heq.hbClocks
+  rw [hbGet_tickThreadHb_self] at hclk
+  exact Nat.ne_of_lt (Nat.lt_succ_self (hbGet th.hbClocks.hbCur th.tid)) hclk
+
+/-- Exact single-thread `+1` `hbCur` shift (equating all other views, fence
+clocks, and `scGate` flags while abstracting `frames` and `status`). -/
+structure ConcThreadObsShift (th1 th2 : ConcThreadState) : Prop where
+  moCur : th1.moCur = th2.moCur
+  moAcq : th1.moAcq = th2.moAcq
+  moRel : th1.moRel = th2.moRel
+  sHbCur : th1.sHbCur = th2.sHbCur
+  sHbAcq : th1.sHbAcq = th2.sHbAcq
+  sHbRel : th1.sHbRel = th2.sHbRel
+  hbFenceAcq : th1.hbClocks.hbFenceAcq = th2.hbClocks.hbFenceAcq
+  hbFenceRel : th1.hbClocks.hbFenceRel = th2.hbClocks.hbFenceRel
+  hbCurTick : th2.hbClocks.hbCur = hbTick th1.hbClocks.hbCur th1.tid
+  scMixed : th1.scMixed = th2.scMixed
+  scFenced : th1.scFenced = th2.scFenced
+
+theorem concThreadObsShift_tick (th : ConcThreadState)
+    (frames' : List FrameState) :
+    ConcThreadObsShift th (tickThreadHb { th with frames := frames' }) :=
+  ConcThreadObsShift.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+/-- Monotone, support-preserving observable thread order at slot `t`: equates
+`mo*`, `sHb*`, fence clocks, and `scGate` flags while allowing `hbCur` to grow
+monotonically without introducing positive entries outside `{t}` union the
+existing support of `th1.hbClocks.hbCur`. -/
+structure ConcThreadObsLe (t : OpTid) (th1 th2 : ConcThreadState) :
+    Prop where
+  moCur : th1.moCur = th2.moCur
+  moAcq : th1.moAcq = th2.moAcq
+  moRel : th1.moRel = th2.moRel
+  sHbCur : th1.sHbCur = th2.sHbCur
+  sHbAcq : th1.sHbAcq = th2.sHbAcq
+  sHbRel : th1.sHbRel = th2.sHbRel
+  hbFenceAcq : th1.hbClocks.hbFenceAcq = th2.hbClocks.hbFenceAcq
+  hbFenceRel : th1.hbClocks.hbFenceRel = th2.hbClocks.hbFenceRel
+  hbCurLe : ∀ t', hbGet th1.hbClocks.hbCur t' ≤ hbGet th2.hbClocks.hbCur t'
+  hbCurSupport : ∀ t', 0 < hbGet th2.hbClocks.hbCur t' →
+    t' = t ∨ 0 < hbGet th1.hbClocks.hbCur t'
+  scMixed : th1.scMixed = th2.scMixed
+  scFenced : th1.scFenced = th2.scFenced
+
+theorem concThreadObsLe_refl (t : OpTid) (th : ConcThreadState) :
+    ConcThreadObsLe t th th :=
+  ConcThreadObsLe.mk rfl rfl rfl rfl rfl rfl rfl rfl
+    (fun _ => Nat.le_refl _) (fun _ h => Or.inr h) rfl rfl
+
+theorem concThreadObsLe_of_obsEq {t : OpTid} {th1 th2 : ConcThreadState}
+    (h : ConcThreadObsEq th1 th2) : ConcThreadObsLe t th1 th2 :=
+  ConcThreadObsLe.mk h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq h.sHbRel
+    (congrArg ThreadClockSet.hbFenceAcq h.hbClocks)
+    (congrArg ThreadClockSet.hbFenceRel h.hbClocks)
+    (fun t' => by rw [h.hbClocks]; exact Nat.le_refl _)
+    (fun t' hp => by rw [← h.hbClocks] at hp; exact Or.inr hp)
+    h.scMixed h.scFenced
+
+theorem concThreadObsLe_trans {t : OpTid} {th1 th2 th3 : ConcThreadState}
+    (h12 : ConcThreadObsLe t th1 th2) (h23 : ConcThreadObsLe t th2 th3) :
+    ConcThreadObsLe t th1 th3 :=
+  ConcThreadObsLe.mk
+    (Eq.trans h12.moCur h23.moCur) (Eq.trans h12.moAcq h23.moAcq)
+    (Eq.trans h12.moRel h23.moRel) (Eq.trans h12.sHbCur h23.sHbCur)
+    (Eq.trans h12.sHbAcq h23.sHbAcq) (Eq.trans h12.sHbRel h23.sHbRel)
+    (Eq.trans h12.hbFenceAcq h23.hbFenceAcq)
+    (Eq.trans h12.hbFenceRel h23.hbFenceRel)
+    (fun t' => Nat.le_trans (h12.hbCurLe t') (h23.hbCurLe t'))
+    (fun t' hp =>
+      match h23.hbCurSupport t' hp with
+      | Or.inl heq => Or.inl heq
+      | Or.inr hp2 => h12.hbCurSupport t' hp2)
+    (Eq.trans h12.scMixed h23.scMixed)
+    (Eq.trans h12.scFenced h23.scFenced)
+
+theorem concThreadObsLe_of_shift {t : OpTid} {th1 th2 : ConcThreadState}
+    (htid : th1.tid = t) (h : ConcThreadObsShift th1 th2) :
+    ConcThreadObsLe t th1 th2 :=
+  ConcThreadObsLe.mk h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq h.sHbRel
+    h.hbFenceAcq h.hbFenceRel
+    (fun t' => by
+      rw [h.hbCurTick]
+      cases Nat.decEq th1.tid t' with
+      | isTrue heq =>
+        subst heq; unfold hbTick; rw [hbGet_hbSet_same]; exact Nat.le_succ _
+      | isFalse hne =>
+        unfold hbTick; rw [hbGet_hbSet_other _ _ _ _ hne]; exact Nat.le_refl _)
+    (fun t' hp => by
+      rw [h.hbCurTick] at hp
+      cases Nat.decEq th1.tid t' with
+      | isTrue heq => exact Or.inl (Eq.trans (Eq.symm heq) htid)
+      | isFalse hne =>
+        unfold hbTick at hp
+        rw [hbGet_hbSet_other _ _ _ _ hne] at hp
+        exact Or.inr hp)
+    h.scMixed h.scFenced
+
+/-- Slot-indexed pointwise `ConcThreadObsLe` across two thread tables. -/
+inductive ThreadsObsLeAt :
+    Nat → List ConcThreadState → List ConcThreadState → Prop where
+  | nil {k : Nat} : ThreadsObsLeAt k [] []
+  | cons {k : Nat} {a b : ConcThreadState} {xs ys : List ConcThreadState}
+      (hhead : ConcThreadObsLe k a b) (htail : ThreadsObsLeAt (k + 1) xs ys) :
+      ThreadsObsLeAt k (a :: xs) (b :: ys)
+
+theorem threadsObsLeAt_refl :
+    ∀ (k : Nat) (xs : List ConcThreadState), ThreadsObsLeAt k xs xs
+  | _, [] => ThreadsObsLeAt.nil
+  | k, x :: xs =>
+    ThreadsObsLeAt.cons (concThreadObsLe_refl k x)
+      (threadsObsLeAt_refl (k + 1) xs)
+
+theorem threadsObsLeAt_trans :
+    ∀ {k : Nat} {xs ys zs : List ConcThreadState},
+      ThreadsObsLeAt k xs ys → ThreadsObsLeAt k ys zs →
+      ThreadsObsLeAt k xs zs
+  | _, _, _, _, ThreadsObsLeAt.nil, ThreadsObsLeAt.nil => ThreadsObsLeAt.nil
+  | _, _, _, _, ThreadsObsLeAt.cons h1 t1, ThreadsObsLeAt.cons h2 t2 =>
+    ThreadsObsLeAt.cons (concThreadObsLe_trans h1 h2)
+      (threadsObsLeAt_trans t1 t2)
+
+theorem threadsObsLeAt_of_obsEq :
+    ∀ {k : Nat} {xs ys : List ConcThreadState},
+      ThreadsObsEq xs ys → ThreadsObsLeAt k xs ys
+  | _, _, _, ThreadsObsEq.nil => ThreadsObsLeAt.nil
+  | k, _, _, ThreadsObsEq.cons hh ht =>
+    ThreadsObsLeAt.cons (concThreadObsLe_of_obsEq hh)
+      (threadsObsLeAt_of_obsEq (k := k + 1) ht)
+
+theorem threadsObsLeAt_listGet?_left :
+    ∀ {k t : Nat} {xs ys : List ConcThreadState} {th1 : ConcThreadState},
+      ThreadsObsLeAt k xs ys → listGet? xs t = some th1 →
+      ∃ th2, listGet? ys t = some th2 ∧ ConcThreadObsLe (k + t) th1 th2
+  | _, _, _, _, _, ThreadsObsLeAt.nil, h => nomatch h
+  | k, 0, _, _, _, ThreadsObsLeAt.cons hh _, h => by
+    injection h with h; subst h; rw [Nat.add_zero]
+    exact Exists.intro _ (And.intro rfl hh)
+  | k, t + 1, _ :: _, _ :: _, _, ThreadsObsLeAt.cons _ ht, h => by
+    have ih := threadsObsLeAt_listGet?_left ht h
+    rw [Nat.succ_add k t, ← Nat.add_succ k t] at ih; exact ih
+
+theorem threadsObsLeAt_listGet?_right :
+    ∀ {k t : Nat} {xs ys : List ConcThreadState} {th2 : ConcThreadState},
+      ThreadsObsLeAt k xs ys → listGet? ys t = some th2 →
+      ∃ th1, listGet? xs t = some th1 ∧ ConcThreadObsLe (k + t) th1 th2
+  | _, _, _, _, _, ThreadsObsLeAt.nil, h => nomatch h
+  | k, 0, _, _, _, ThreadsObsLeAt.cons hh _, h => by
+    injection h with h; subst h; rw [Nat.add_zero]
+    exact Exists.intro _ (And.intro rfl hh)
+  | k, t + 1, _ :: _, _ :: _, _, ThreadsObsLeAt.cons _ ht, h => by
+    have ih := threadsObsLeAt_listGet?_right ht h
+    rw [Nat.succ_add k t, ← Nat.add_succ k t] at ih; exact ih
+
+theorem threadsObsLeAt_listSet :
+    ∀ {k i : Nat} {xs : List ConcThreadState} {a b : ConcThreadState},
+      ConcThreadObsLe (k + i) a b →
+      ThreadsObsLeAt k (listSet xs i a) (listSet xs i b)
+  | _, _, [], _, _, _ => ThreadsObsLeAt.nil
+  | k, 0, _ :: xs, _, _, hab => by
+    rw [Nat.add_zero] at hab
+    exact ThreadsObsLeAt.cons hab (threadsObsLeAt_refl (k + 1) xs)
+  | k, _ + 1, x :: xs, _, _, hab => by
+    rw [Nat.add_succ, ← Nat.succ_add] at hab
+    exact ThreadsObsLeAt.cons (concThreadObsLe_refl k x)
+      (threadsObsLeAt_listSet hab)
+
+theorem threadsObsLeAt_listSet_right :
+    ∀ {k i : Nat} {xs : List ConcThreadState} {u b : ConcThreadState},
+      listGet? xs i = some u → ConcThreadObsLe (k + i) u b →
+      ThreadsObsLeAt k xs (listSet xs i b)
+  | _, _, [], _, _, h, _ => nomatch h
+  | k, 0, _ :: xs, _, _, h, hub => by
+    injection h with h; subst h; rw [Nat.add_zero] at hub
+    exact ThreadsObsLeAt.cons hub (threadsObsLeAt_refl (k + 1) xs)
+  | k, _ + 1, x :: xs, _, _, h, hub => by
+    rw [Nat.add_succ, ← Nat.succ_add] at hub
+    exact ThreadsObsLeAt.cons (concThreadObsLe_refl k x)
+      (threadsObsLeAt_listSet_right h hub)
+
+theorem threadsObsLeAt_scAnyMixed :
+    ∀ {k : Nat} {xs ys : List ConcThreadState},
+      ThreadsObsLeAt k xs ys → scAnyMixed xs = scAnyMixed ys
+  | _, _, _, ThreadsObsLeAt.nil => rfl
+  | _, _, _, ThreadsObsLeAt.cons hh ht => by
+    have ih := threadsObsLeAt_scAnyMixed ht
+    unfold scAnyMixed at ih; unfold scAnyMixed
+    dsimp only [List.any]; rw [hh.scMixed, ih]
+
+theorem threadsObsLeAt_scAnyFenced :
+    ∀ {k : Nat} {xs ys : List ConcThreadState},
+      ThreadsObsLeAt k xs ys → scAnyFenced xs = scAnyFenced ys
+  | _, _, _, ThreadsObsLeAt.nil => rfl
+  | _, _, _, ThreadsObsLeAt.cons hh ht => by
+    have ih := threadsObsLeAt_scAnyFenced ht
+    unfold scAnyFenced at ih; unfold scAnyFenced
+    dsimp only [List.any]; rw [hh.scFenced, ih]
+
+/-- Observable concurrent-state order with exact `mem`, `concExtras`,
+`sGlobalSc`, `mo*`/`sHb*`/fence-clock/`scGate` equality and monotone
+support-preserving `hbCur`. -/
+structure ConcObsLe (s1 s2 : ConcurrentState) : Prop where
+  mem : s1.mem = s2.mem
+  concExtras : s1.concExtras = s2.concExtras
+  sGlobalSc : s1.sGlobalSc = s2.sGlobalSc
+  threads : ThreadsObsLeAt 0 s1.threads s2.threads
+
+theorem concObsLe_refl (s : ConcurrentState) : ConcObsLe s s :=
+  ConcObsLe.mk rfl rfl rfl (threadsObsLeAt_refl 0 s.threads)
+
+theorem concObsLe_trans {s1 s2 s3 : ConcurrentState}
+    (h12 : ConcObsLe s1 s2) (h23 : ConcObsLe s2 s3) : ConcObsLe s1 s3 :=
+  ConcObsLe.mk (Eq.trans h12.mem h23.mem)
+    (Eq.trans h12.concExtras h23.concExtras)
+    (Eq.trans h12.sGlobalSc h23.sGlobalSc)
+    (threadsObsLeAt_trans h12.threads h23.threads)
+
+theorem concObsLe_of_concObsEq {s1 s2 : ConcurrentState}
+    (h : ConcObsEq s1 s2) : ConcObsLe s1 s2 :=
+  ConcObsLe.mk h.mem h.concExtras h.sGlobalSc
+    (threadsObsLeAt_of_obsEq h.threads)
+
+/-- Exact single-thread tick relationship between a `ConcRc11Sim` post-state
+`sModel` and a concrete MIR post-state `sMir` produced by
+`finishAtomicConcStepV2` or `evalNonAtomicConcStepV2`. -/
+structure ConcSingleTickRel (tid : OpTid)
+    (sModel sMir : ConcurrentState) : Prop where
+  mem : sModel.mem = sMir.mem
+  concExtras : sModel.concExtras = sMir.concExtras
+  sGlobalSc : sModel.sGlobalSc = sMir.sGlobalSc
+  otherThreads : ∀ t', tid ≠ t' →
+    listGet? sMir.threads t' = listGet? sModel.threads t'
+  stepThread : ∃ th1 th2,
+    listGet? sModel.threads tid = some th1 ∧
+    listGet? sMir.threads tid = some th2 ∧
+    ConcThreadObsShift th1 th2
+
+/-- Transport `ScSimRel` across `ConcObsLe`. -/
+theorem scSimRel_of_concObsLe {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (hle : ConcObsLe s1 s2) (h : ScSimRel g emb lay done s1) :
+    ScSimRel g emb lay done s2 :=
+  ScSimRel.mk
+    (by rw [← hle.sGlobalSc]; exact h.sGlobal)
+    (fun t th2 hth2 =>
+      match threadsObsLeAt_listGet?_right hle.threads hth2 with
+      | Exists.intro th1 h1 =>
+        let ht1 := h.threads t th1 h1.1
+        ScThreadSim.mk
+          (by rw [← h1.2.moCur]; exact ht1.cur)
+          (by rw [← h1.2.moAcq]; exact ht1.acq)
+          (by rw [← h1.2.moRel]; exact ht1.rel)
+          (by rw [← h1.2.sHbCur]; exact ht1.sHbCur)
+          (by rw [← h1.2.sHbAcq]; exact ht1.sHbAcq)
+          (by rw [← h1.2.sHbRel]; exact ht1.sHbRel))
+    (fun l pool hp => by rw [← hle.concExtras] at hp; exact h.pools l pool hp)
+
+/-- Transport `HbSimRel` across `ConcObsLe`. -/
+theorem hbSimRel_of_concObsLe {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (hle : ConcObsLe s1 s2) (h : HbSimRel g emb lay done s1) :
+    HbSimRel g emb lay done s2 :=
+  HbSimRel.mk
+    (fun t th2 hth2 =>
+      match threadsObsLeAt_listGet?_right hle.threads hth2 with
+      | Exists.intro th1 h1 =>
+        let ht1 := h.threads t th1 h1.1
+        HbThreadSim.mk
+          (Nat.lt_of_lt_of_le ht1.selfPos (h1.2.hbCurLe t))
+          (fun t' hpos =>
+            match h1.2.hbCurSupport t' hpos with
+            | Or.inl heq => Or.inl (by rw [Nat.zero_add] at heq; exact heq)
+            | Or.inr hp1 => ht1.cur t' hp1)
+          (by rw [← h1.2.hbFenceAcq]; exact ht1.acq)
+          (by rw [← h1.2.hbFenceRel]; exact ht1.rel))
+    (fun l pool hp => by rw [← hle.concExtras] at hp; exact h.pools l pool hp)
+
+/-- Transport `DrfMemInv` across `ConcObsLe`. -/
+theorem drfMemInv_of_concObsLe {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {s1 s2 : ConcurrentState}
+    (hle : ConcObsLe s1 s2) (h : DrfMemInv g emb lay done s1) :
+    DrfMemInv g emb lay done s2 :=
+  DrfMemInv.mk
+    h.initDone
+    (fun e t ht =>
+      match h.slots e t ht with
+      | Exists.intro _ h1 =>
+        match threadsObsLeAt_listGet?_left hle.threads h1 with
+        | Exists.intro th2 h2 => Exists.intro th2 h2.1)
+    (by rw [← hle.mem]; exact h.live)
+    (fun l hl b hb1 hb2 => by
+      rw [← hle.concExtras]; exact h.cells l hl b hb1 hb2)
+    (fun l hl => by dsimp only; rw [← hle.concExtras]; exact h.pools l hl)
+
+/-- Transport `ValSimRel` across `ConcObsLe`. -/
+theorem valSimRel_of_concObsLe {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {s1 s2 : ConcurrentState} (hle : ConcObsLe s1 s2)
+    (h : ValSimRel g emb enc done s1) :
+    ValSimRel g emb enc done s2 :=
+  ValSimRel.mk
+    (fun l pool hp => by rw [← hle.concExtras] at hp; exact h.pools l pool hp)
+    (fun l hl w hlat alloc hall => by
+      rw [← hle.mem] at hall; exact h.mem l hl w hlat alloc hall)
+
+/-- Transport `NoScMixed` across `ConcObsLe`. -/
+theorem noScMixed_of_concObsLe {s1 s2 : ConcurrentState}
+    (hle : ConcObsLe s1 s2) (h : NoScMixed s1) : NoScMixed s2 := by
+  unfold NoScMixed; rw [← threadsObsLeAt_scAnyMixed hle.threads]; exact h
+
+/-- Transport `NoScFenced` across `ConcObsLe`. -/
+theorem noScFenced_of_concObsLe {s1 s2 : ConcurrentState}
+    (hle : ConcObsLe s1 s2) (h : NoScFenced s1) : NoScFenced s2 := by
+  unfold NoScFenced; rw [← threadsObsLeAt_scAnyFenced hle.threads]; exact h
+
+/-! ## 2. Concrete Per-Operation `tryConcStepV2` Lifting Theorems -/
+
+/-- Byte-level expected-value comparison used by `evalAtomicConcCallV2` for
+`atomicCompareExchange` and `atomicCompareExchangeWeak`. -/
+noncomputable def casBytesMatch (inner : MirTy) (expVal : MirVal)
+    (bs : List AllocByte) : Except FaultKind Bool :=
+  match decodeValV2 profileV2TargetEndian inner bs with
+  | .error k => .error k
+  | .ok none => .error .undefined
+  | .ok (some curVal) =>
+    match atomicValsEqual curVal expVal with
+    | none => .error .unsupported
+    | some matched => .ok matched
+
+/-- Strong (`isWeak = false`) or weak (`isWeak = true`) compare-exchange
+`CoreCallOp`. -/
+noncomputable def atomicCasOp : Bool → MirTy → CoreCallOp
+  | false, inner => .atomicCompareExchange inner
+  | true, inner => .atomicCompareExchangeWeak inner
+
+/-- MIR `Result<T, T>` return value produced by `evalAtomicConcCallV2` for
+compare-exchange (`Ok(curVal)` on success, `Err(curVal)` on failure). -/
+noncomputable def casResultVal (succeeded : Bool) (curVal : MirVal) : MirVal :=
+  if succeeded then .adtVal 0 (.tuple [curVal])
+  else .adtVal 1 (.tuple [curVal])
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFence` via `applyFenceOrc11`.
+-/
+theorem tryConcStepV2_atomicFence_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction}
+    {ordTy : EnumTy} {ordVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator = .coreCall .atomicFence args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (hfence : applyFenceOrc11 ord s.sGlobalSc th = .ok (th', sg'))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame s.mem locals1 dst .unit target =
+      .ok (frame', s.mem, []))
+    (hsync : syncExtrasWithMem s.mem s.concExtras = s.concExtras) :
+    tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+      some (.step { s with
+        threads := listSet s.threads tid
+          (tickThreadHb { th' with frames := frame' :: rest })
+        sGlobalSc := sg' }) := by
+  rw [tryConcStepV2_atomicCoreCall_eq (c := ConcChoice.mk tid .stepNormal)
+    hth hact hfr hbody hbb hidx hterm rfl]
+  unfold evalAtomicConcCallV2
+  rw [hargs, hdstTy]; dsimp only [MirTy.beq]
+  rw [hord]; dsimp only
+  rw [hfence]; dsimp only
+  rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicLoad inner` via
+`applyAtomicLoadGated` and `decodeValV2` (writing the decoded `retVal`). -/
+theorem tryConcStepV2_atomicLoad_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {inner argInner dstTy : MirTy}
+    {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+    {unwind : UnwindAction} {ptr : PtrVal} {aid : AllocId} {tyLay : LayoutData}
+    {ordTy : EnumTy} {ordVal retVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {bs : List AllocByte} {ex2 : List AllocConcExtra}
+    {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicLoad inner) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hatElem : isAtomicElemTyV2 inner = true)
+    (hargEq : MirTy.beq inner argInner = true)
+    (hdstEq : MirTy.beq dstTy inner = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 inner = some tyLay)
+    (hload : applyAtomicLoadGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx s th = some (.ok (bs, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian inner bs = .ok (some retVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame s.mem locals1 dst retVal target =
+      .ok (frame', s.mem, []))
+    (hsync : syncExtrasWithMem s.mem ex2 = ex2) :
+    tryConcStepV2 p s
+        (ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)) =
+      some (.step { s with
+        concExtras := ex2
+        threads := listSet s.threads tid
+          (tickThreadHb { th' with frames := frame' :: rest })
+        sGlobalSc := sg' }) := by
+  rw [tryConcStepV2_atomicCoreCall_eq
+    (c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail))
+    hth hact hfr hbody hbb hidx hterm rfl]
+  unfold evalAtomicConcCallV2
+  rw [hargs, hdstTy]; dsimp only
+  rw [hatElem, hargEq, hdstEq, bool_not3_false, if_false_eq]
+  rw [hord]; dsimp only
+  rw [href, hptr, hlay]; dsimp only
+  rw [hload]; dsimp only
+  rw [hdec]; dsimp only
+  rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicStore inner` via
+`encodeValV2` and `applyAtomicStoreGated`. -/
+theorem tryConcStepV2_atomicStore_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {inner argInner valTy : MirTy}
+    {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+    {unwind : UnwindAction} {ptr : PtrVal} {aid : AllocId} {tyLay : LayoutData}
+    {ordTy : EnumTy} {newVal ordVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {newBytes : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicStore inner) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
+            (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+    (hatElem : isAtomicElemTyV2 inner = true)
+    (hargEq : MirTy.beq inner argInner = true)
+    (hvalEq : MirTy.beq valTy inner = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 inner = some tyLay)
+    (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+    (hstore : applyAtomicStoreGated tid ord aid ptr.offsetBytes.toNat
+      tyLay.size fromTs toTs newBytes s th = some (.ok (mem2, ex2, th', sg')))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst .unit target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    tryConcStepV2 p s
+        (ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)) =
+      some (.step { s with
+        mem := mem2
+        concExtras := ex2
+        threads := listSet s.threads tid
+          (tickThreadHb { th' with frames := frame' :: rest })
+        sGlobalSc := sg' }) := by
+  rw [tryConcStepV2_atomicCoreCall_eq
+    (c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail))
+    hth hact hfr hbody hbb hidx hterm rfl]
+  unfold evalAtomicConcCallV2
+  rw [hargs, hdstTy]; dsimp only
+  have hunit : MirTy.beq .unit .unit = true := rfl
+  rw [hatElem, hargEq, hvalEq, hunit, bool_not4_false, if_false_eq]
+  rw [hord]; dsimp only
+  rw [href, hptr, hlay, henc]; dsimp only
+  rw [hstore]; dsimp only
+  rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicSwap inner` via `encodeValV2`,
+`applyAtomicRmwGated`, and `decodeValV2`. -/
+theorem tryConcStepV2_atomicSwap_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {inner argInner valTy dstTy : MirTy}
+    {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+    {unwind : UnwindAction} {ptr : PtrVal} {aid : AllocId} {tyLay : LayoutData}
+    {ordTy : EnumTy} {newVal ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {newBytes oldBs : List AllocByte}
+    {mem2 : MemoryState} {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicSwap inner) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
+            (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hatElem : isAtomicElemTyV2 inner = true)
+    (hargEq : MirTy.beq inner argInner = true)
+    (hvalEq : MirTy.beq valTy inner = true)
+    (hdstEq : MirTy.beq dstTy inner = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 inner = some tyLay)
+    (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fun _ => .ok newBytes) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    tryConcStepV2 p s
+        (ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)) =
+      some (.step { s with
+        mem := mem2
+        concExtras := ex2
+        threads := listSet s.threads tid
+          (tickThreadHb { th' with frames := frame' :: rest })
+        sGlobalSc := sg' }) := by
+  rw [tryConcStepV2_atomicCoreCall_eq
+    (c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail))
+    hth hact hfr hbody hbb hidx hterm rfl]
+  unfold evalAtomicConcCallV2
+  rw [hargs, hdstTy]; dsimp only
+  rw [hatElem, hargEq, hvalEq, hdstEq, bool_not4_false, if_false_eq]
+  rw [hord]; dsimp only
+  rw [href, hptr, hlay, henc]; dsimp only
+  rw [hrmw]; dsimp only
+  rw [hdec]; dsimp only
+  rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicCompareExchange inner` and
+`.atomicCompareExchangeWeak inner` (`atomicCasOp isWeak inner`) via
+`encodeValV2`, `applyAtomicCasGated`, and `decodeValV2`, writing
+`casResultVal succeeded curVal` (`.adtVal 0 (.tuple [curVal])` on success,
+`.adtVal 1 (.tuple [curVal])` on failure). -/
+theorem tryConcStepV2_atomicCas_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {isWeak succeeded spuriousFail : Bool}
+    {inner argInner expTy newTy : MirTy}
+    {adtLay : AdtEnumLayout} {vs : List MirTy}
+    {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+    {unwind : UnwindAction} {ptr : PtrVal} {aid : AllocId} {tyLay : LayoutData}
+    {succOrdTy failOrdTy : EnumTy}
+    {expVal newVal succVal failVal curVal : MirVal}
+    {succOrd failOrd : AtomicOrdering} {locals1 : List LocalSlot}
+    {msgIdx : Nat} {fromTs toTs : DenseTime} {newBytes oldBs : List AllocByte}
+    {mem2 : MemoryState} {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (atomicCasOp isWeak inner) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
+            (newTy, newVal), (.enum succOrdTy, succVal),
+            (.enum failOrdTy, failVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some (.adtEnum adtLay vs))
+    (hatElem : isAtomicElemTyV2 inner = true)
+    (hargEq : MirTy.beq inner argInner = true)
+    (hexpEq : MirTy.beq expTy inner = true)
+    (hnewEq : MirTy.beq newTy inner = true)
+    (hresShape : adtResultShapeV2 inner inner vs = true)
+    (hsuccOrd : decodeAtomicOrdV2 succVal = .ok succOrd)
+    (hfailOrd : decodeAtomicOrdV2 failVal = .ok failOrd)
+    (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 inner = some tyLay)
+    (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+    (hcas : applyAtomicCasGated isWeak tid succOrd failOrd aid
+      ptr.offsetBytes.toNat tyLay.size msgIdx toTs spuriousFail
+      (casBytesMatch inner expVal) newBytes s th =
+      some (.ok (succeeded, oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst
+      (casResultVal succeeded curVal) target = .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    tryConcStepV2 p s
+        (ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)) =
+      some (.step { s with
+        mem := mem2
+        concExtras := ex2
+        threads := listSet s.threads tid
+          (tickThreadHb { th' with frames := frame' :: rest })
+        sGlobalSc := sg' }) := by
+  have hat : isAtomicCoreOp (atomicCasOp isWeak inner) = true := by
+    cases isWeak with | false => rfl | true => rfl
+  rw [tryConcStepV2_atomicCoreCall_eq
+    (c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail))
+    hth hact hfr hbody hbb hidx hterm hat]
+  cases isWeak with
+  | false =>
+    unfold evalAtomicConcCallV2 atomicCasOp
+    rw [hargs, hdstTy]; dsimp only
+    have hcond : (!isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+        !MirTy.beq expTy inner || !MirTy.beq newTy inner ||
+        !(match MirTy.adtEnum adtLay vs with
+          | .adtEnum _ vs => adtResultShapeV2 inner inner vs
+          | _ => false)) = false := by
+      dsimp only; rw [hatElem, hargEq, hexpEq, hnewEq, hresShape]; rfl
+    rw [hcond, if_false_eq]
+    rw [hsuccOrd, hfailOrd]; dsimp only
+    rw [href, hptr, hlay, henc]; dsimp only
+    change (match applyAtomicCasGated false tid succOrd failOrd aid
+        ptr.offsetBytes.toNat tyLay.size msgIdx toTs spuriousFail
+        (casBytesMatch inner expVal) newBytes s th with
+      | none => none
+      | some (.error k) => some (StepResult.fault k)
+      | some (.ok (sc, bs, m2, e2, t', sg)) =>
+        match decodeValV2 profileV2TargetEndian inner bs with
+        | .error k => some (StepResult.fault k)
+        | .ok none => some (StepResult.fault .undefined)
+        | .ok (some cv) =>
+          some (finishAtomicConcStepV2 tid body frame s th locals1
+            (operandsReadAccesses body.locals frame.locals s.mem args) dst
+            target (casResultVal sc cv) m2 e2 t' sg)) = _
+    rw [hcas]; dsimp only; rw [hdec]; dsimp only
+    rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+  | true =>
+    unfold evalAtomicConcCallV2 atomicCasOp
+    rw [hargs, hdstTy]; dsimp only
+    have hcond : (!isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+        !MirTy.beq expTy inner || !MirTy.beq newTy inner ||
+        !(match MirTy.adtEnum adtLay vs with
+          | .adtEnum _ vs => adtResultShapeV2 inner inner vs
+          | _ => false)) = false := by
+      dsimp only; rw [hatElem, hargEq, hexpEq, hnewEq, hresShape]; rfl
+    rw [hcond, if_false_eq]
+    rw [hsuccOrd, hfailOrd]; dsimp only
+    rw [href, hptr, hlay, henc]; dsimp only
+    change (match applyAtomicCasGated true tid succOrd failOrd aid
+        ptr.offsetBytes.toNat tyLay.size msgIdx toTs spuriousFail
+        (casBytesMatch inner expVal) newBytes s th with
+      | none => none
+      | some (.error k) => some (StepResult.fault k)
+      | some (.ok (sc, bs, m2, e2, t', sg)) =>
+        match decodeValV2 profileV2TargetEndian inner bs with
+        | .error k => some (StepResult.fault k)
+        | .ok none => some (StepResult.fault .undefined)
+        | .ok (some cv) =>
+          some (finishAtomicConcStepV2 tid body frame s th locals1
+            (operandsReadAccesses body.locals frame.locals s.mem args) dst
+            target (casResultVal sc cv) m2 e2 t' sg)) = _
+    rw [hcas]; dsimp only; rw [hdec]; dsimp only
+    rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+
+/-- Concrete `tryConcStepV2` lifting for an in-block non-atomic MIR statement
+(`evalNonAtomicConcStepV2` via `tryConcStepV2_nonAtomic_stmt_eq`), covering
+both pure local statements (`accs = []`) and non-atomic memory reads/writes. -/
+theorem tryConcStepV2_nonAtomic_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {accs : List MemAccess} {ex1 : List AllocConcExtra}
+    {seqNext : State}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hne : frame.stmtIdx ≠ bb.statements.length)
+    (haccs : stepAccessesV2 p body frame rest s.mem = .ok accs)
+    (happly : applyMemAccesses tid th.hbClocks.hbCur accs s.concExtras =
+      .ok ex1)
+    (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+      .step seqNext)
+    (hsync : syncExtrasWithMem seqNext.mem ex1 = ex1) :
+    tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+      some (.step { s with
+        mem := seqNext.mem
+        callerMem := seqNext.callerMem
+        concExtras := ex1
+        threads := listSet s.threads tid
+          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+  rw [tryConcStepV2_nonAtomic_stmt_eq (c := ConcChoice.mk tid .stepNormal)
+    hth hact hfr hbody hbb hne rfl]
+  unfold evalNonAtomicConcStepV2
+  rw [hfr] at heval
+  rw [hfr]; dsimp only
+  rw [hbody]; dsimp only
+  rw [haccs]; dsimp only
+  rw [happly]; dsimp only
+  rw [hbb]; dsimp only
+  rw [nat_beq_false_of_ne hne, if_false_eq]; dsimp only
+  rw [heval]; dsimp only
+  rw [hsync]
+
+/-- Pure local in-block MIR statement (`accs = []`, unchanged `mem` and
+`callerMem`): advances only `frames` and ticks `th.hbClocks.hbCur`. -/
+theorem tryConcStepV2_nonAtomic_local_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {seqNext : State}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hne : frame.stmtIdx ≠ bb.statements.length)
+    (haccs : stepAccessesV2 p body frame rest s.mem = .ok [])
+    (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+      .step seqNext)
+    (hmem : seqNext.mem = s.mem) (hcm : seqNext.callerMem = s.callerMem)
+    (hsync : syncExtrasWithMem s.mem s.concExtras = s.concExtras) :
+    tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+      some (.step { s with
+        threads := listSet s.threads tid
+          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+  have hstep := tryConcStepV2_nonAtomic_step hth hact hfr hbody hbb hne haccs
+    rfl heval (by rw [hmem]; exact hsync)
+  rw [hmem, hcm] at hstep; exact hstep
+
+/-- Single non-atomic read statement lifted to `tryConcStepV2` via
+`applyNaReadRange`. -/
+theorem tryConcStepV2_nonAtomic_naRead_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {aid : AllocId} {off sz : Nat} {ex' : AllocConcExtra}
+    {seqNext : State}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hne : frame.stmtIdx ≠ bb.statements.length)
+    (haccs : stepAccessesV2 p body frame rest s.mem =
+      .ok [{ kind := .read, allocId := aid, offset := off, size := sz }])
+    (hna : applyNaReadRange tid th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok ex')
+    (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+      .step seqNext)
+    (hmem : seqNext.mem = s.mem) (hcm : seqNext.callerMem = s.callerMem)
+    (hsync : syncExtrasWithMem s.mem (setExtra s.concExtras ex') =
+      setExtra s.concExtras ex') :
+    tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+      some (.step { s with
+        concExtras := setExtra s.concExtras ex'
+        threads := listSet s.threads tid
+          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+  have happly : applyMemAccesses tid th.hbClocks.hbCur
+      [{ kind := .read, allocId := aid, offset := off, size := sz }]
+      s.concExtras = .ok (setExtra s.concExtras ex') := by
+    unfold applyMemAccesses; dsimp only; rw [hna]; rfl
+  have hstep := tryConcStepV2_nonAtomic_step hth hact hfr hbody hbb hne haccs
+    happly heval (by rw [hmem]; exact hsync)
+  rw [hmem, hcm] at hstep; exact hstep
+
+/-- Single non-atomic write statement lifted to `tryConcStepV2` via
+`applyNaWriteRange`. -/
+theorem tryConcStepV2_nonAtomic_naWrite_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {aid : AllocId} {off sz : Nat}
+    {newBytes : List AllocByte} {ex' : AllocConcExtra} {seqNext : State}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hne : frame.stmtIdx ≠ bb.statements.length)
+    (haccs : stepAccessesV2 p body frame rest s.mem =
+      .ok [{ kind := .write, allocId := aid, offset := off, size := sz }])
+    (hna : applyNaWriteRange tid th.hbClocks.hbCur off sz
+      (getExtra s.concExtras aid) = .ok ex')
+    (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+      .step seqNext)
+    (hmem : seqNext.mem = updateAllocBytes s.mem aid off newBytes)
+    (hcm : seqNext.callerMem = s.callerMem)
+    (hsync : syncExtrasWithMem (updateAllocBytes s.mem aid off newBytes)
+      (setExtra s.concExtras ex') = setExtra s.concExtras ex') :
+    tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+      some (.step { s with
+        mem := updateAllocBytes s.mem aid off newBytes
+        concExtras := setExtra s.concExtras ex'
+        threads := listSet s.threads tid
+          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+  have happly : applyMemAccesses tid th.hbClocks.hbCur
+      [{ kind := .write, allocId := aid, offset := off, size := sz }]
+      s.concExtras = .ok (setExtra s.concExtras ex') := by
+    unfold applyMemAccesses; dsimp only; rw [hna]; rfl
+  have hstep := tryConcStepV2_nonAtomic_step hth hact hfr hbody hbb hne haccs
+    happly heval (by rw [hmem]; exact hsync)
+  rw [hmem, hcm] at hstep; exact hstep
+
+/-- Concrete `tryConcStepV2` lifting for a non-atomic `coreCall` terminator
+(`isAtomicCoreOp op = false`, via `tryConcStepV2_nonAtomic_coreCall_eq`). -/
+theorem tryConcStepV2_nonAtomic_coreCall_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th : ConcThreadState}
+    {frame : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {op : CoreCallOp} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction}
+    {accs : List MemAccess} {ex1 : List AllocConcExtra} {seqNext : State}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator = .coreCall op args dst target unwind)
+    (hnat : isAtomicCoreOp op = false)
+    (haccs : stepAccessesV2 p body frame rest s.mem = .ok accs)
+    (happly : applyMemAccesses tid th.hbClocks.hbCur accs s.concExtras =
+      .ok ex1)
+    (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+      .step seqNext)
+    (hsync : syncExtrasWithMem seqNext.mem ex1 = ex1) :
+    tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+      some (.step { s with
+        mem := seqNext.mem
+        callerMem := seqNext.callerMem
+        concExtras := ex1
+        threads := listSet s.threads tid
+          (tickThreadHb { th with frames := seqNext.frames }) }) := by
+  rw [tryConcStepV2_nonAtomic_coreCall_eq (c := ConcChoice.mk tid .stepNormal)
+    hth hact hfr hbody hbb hidx hterm hnat rfl]
+  unfold evalNonAtomicConcStepV2
+  rw [hfr] at heval
+  rw [hfr]; dsimp only
+  rw [hbody]; dsimp only
+  rw [haccs]; dsimp only
+  rw [happly]; dsimp only
+  rw [hbb]; dsimp only
+  rw [hidx, nat_beq_refl, if_true_eq, hterm]; dsimp only
+  rw [heval]; dsimp only
+  rw [hsync]
+
+/-! ## 3. Concrete `MirReadyStep` Bridge Summary Theorem -/
+
+/-- Active thread `t` in `s` positioned at `(body, bb, frame, rest)` in `p`. -/
+structure MirThreadSite (p : Program) (s : ConcurrentState) (t : OpTid)
+    (th : ConcThreadState) (body : Body) (bb : BasicBlock)
+    (frame : FrameState) (rest : List FrameState) : Prop where
+  hth : listGet? s.threads t = some th
+  hact : th.status = .active
+  hfr : th.frames = frame :: rest
+  hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body
+  hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb
+
+/-- A concrete MIR thread in `s` positioned at a ready synchronizing terminator
+(`.atomicFence`, `.atomicLoad`, `.atomicStore`, `.atomicSwap`,
+`.atomicCompareExchange` / `.atomicCompareExchangeWeak`) or non-atomic
+statement matching a `DrfMixedCasValEvStep` + `DrfMixedCasGatedEvStep`
+transition `s -> sModel'` for graph event `e`. -/
+inductive MirReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
+    (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay)
+    (e : EventId) (s : ConcurrentState) : ConcurrentState → Prop where
+  | atomicFence {t : DeclTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {args : List Operand} {dst : Place}
+      {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ordTy : EnumTy} {ordVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {sg' : MoView}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th'.tid = t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator = .coreCall .atomicFence args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+        .ok ([(.enum ordTy, ordVal)], locals1, s.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (hfence : applyFenceOrc11 ord s.sGlobalSc th = .ok (th', sg'))
+      (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+      (hwrite : writeCallResultV2 body frame s.mem locals1 dst .unit target =
+        .ok (frame', s.mem, []))
+      (hsync : syncExtrasWithMem s.mem s.concExtras = s.concExtras) :
+      MirReadyStep p plan g emb lay enc e s
+        { s with threads := listSet s.threads t th', sGlobalSc := sg' }
+  | atomicLoad {t : DeclTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner dstTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {ordVal retVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {msgIdx : Nat}
+      {bs : List AllocByte} {ex2 : List AllocConcExtra} {sg' : MoView}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th'.tid = t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (.atomicLoad inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+              (.enum ordTy, ordVal)], locals1, s.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hdstEq : MirTy.beq dstTy inner = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hload : applyAtomicLoadGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx s th = some (.ok (bs, ex2, th', sg')))
+      (hag : ReadValAgrees g enc e bs)
+      (hdec : decodeValV2 profileV2TargetEndian inner bs = .ok (some retVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+      (hwrite : writeCallResultV2 body frame s.mem locals1 dst retVal target =
+        .ok (frame', s.mem, []))
+      (hsync : syncExtrasWithMem s.mem ex2 = ex2) :
+      MirReadyStep p plan g emb lay enc e s
+        { s with concExtras := ex2, threads := listSet s.threads t th',
+                 sGlobalSc := sg' }
+  | atomicStore {t : DeclTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner valTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {newVal ordVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {newBytes : List AllocByte}
+      {mem2 : MemoryState} {ex2 : List AllocConcExtra} {sg' : MoView}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th'.tid = t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (.atomicStore inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
+              (.enum ordTy, ordVal)], locals1, s.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hvalEq : MirTy.beq valTy inner = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hstore : applyAtomicStoreGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) (emb.fromTs e) (emb.ts e) newBytes s th =
+        some (.ok (mem2, ex2, th', sg')))
+      (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst .unit target =
+        .ok (frame', mem2, []))
+      (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+      MirReadyStep p plan g emb lay enc e s
+        { s with mem := mem2, concExtras := ex2,
+                 threads := listSet s.threads t th', sGlobalSc := sg' }
+  | atomicSwap {t : DeclTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner valTy dstTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {newVal ordVal curVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {msgIdx : Nat}
+      {newBytes oldBs : List AllocByte} {mem2 : MemoryState}
+      {ex2 : List AllocConcExtra} {sg' : MoView}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th'.tid = t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (.atomicSwap inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
+              (.enum ordTy, ordVal)], locals1, s.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hvalEq : MirTy.beq valTy inner = true)
+      (hdstEq : MirTy.beq dstTy inner = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hrmw : applyAtomicRmwGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx (emb.ts e) (fun _ => .ok newBytes) s th =
+        some (.ok (oldBs, mem2, ex2, th', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+        .ok (frame', mem2, []))
+      (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+      MirReadyStep p plan g emb lay enc e s
+        { s with mem := mem2, concExtras := ex2,
+                 threads := listSet s.threads t th', sGlobalSc := sg' }
+  | atomicCasSuccess {t : DeclTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner expTy newTy : MirTy}
+      {adtLay : AdtEnumLayout} {vs : List MirTy} {args : List Operand}
+      {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ptr : PtrVal} {tyLay : LayoutData} {succOrdTy failOrdTy : EnumTy}
+      {expVal newVal succVal failVal curVal : MirVal}
+      {succOrd failOrd : AtomicOrdering} {locals1 : List LocalSlot}
+      {msgIdx : Nat} {newBytes oldBs : List AllocByte} {mem2 : MemoryState}
+      {ex2 : List AllocConcExtra} {sg' : MoView}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th'.tid = t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
+              (newTy, newVal), (.enum succOrdTy, succVal),
+              (.enum failOrdTy, failVal)], locals1, s.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some (.adtEnum adtLay vs))
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hexpEq : MirTy.beq expTy inner = true)
+      (hnewEq : MirTy.beq newTy inner = true)
+      (hresShape : adtResultShapeV2 inner inner vs = true)
+      (hsuccOrd : decodeAtomicOrdV2 succVal = .ok succOrd)
+      (hfailOrd : decodeAtomicOrdV2 failVal = .ok failOrd)
+      (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hcas : applyAtomicCasGated (plan.isWeak e) t succOrd failOrd
+        (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) msgIdx (emb.ts e)
+        false (casBytesMatch inner expVal) newBytes s th =
+        some (.ok (true, oldBs, mem2, ex2, th', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst
+        (.adtVal 0 (.tuple [curVal])) target = .ok (frame', mem2, []))
+      (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+      MirReadyStep p plan g emb lay enc e s
+        { s with mem := mem2, concExtras := ex2,
+                 threads := listSet s.threads t th', sGlobalSc := sg' }
+  | atomicCasFailure {t : DeclTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner expTy newTy : MirTy}
+      {adtLay : AdtEnumLayout} {vs : List MirTy} {args : List Operand}
+      {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ptr : PtrVal} {tyLay : LayoutData} {succOrdTy failOrdTy : EnumTy}
+      {expVal newVal succVal failVal curVal : MirVal}
+      {succOrd failOrd : AtomicOrdering} {locals1 : List LocalSlot}
+      {msgIdx : Nat} {toTs : DenseTime} {newBytes oldBs : List AllocByte}
+      {ex2 : List AllocConcExtra} {sg' : MoView}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th'.tid = t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
+              (newTy, newVal), (.enum succOrdTy, succVal),
+              (.enum failOrdTy, failVal)], locals1, s.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some (.adtEnum adtLay vs))
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hexpEq : MirTy.beq expTy inner = true)
+      (hnewEq : MirTy.beq newTy inner = true)
+      (hresShape : adtResultShapeV2 inner inner vs = true)
+      (hsuccOrd : decodeAtomicOrdV2 succVal = .ok succOrd)
+      (hfailOrd : decodeAtomicOrdV2 failVal = .ok failOrd)
+      (href : refValidInMem s.mem .shared (.atomic inner) (.ptr ptr) = .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hcas : applyAtomicCasGated (plan.isWeak e) t succOrd failOrd
+        (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) msgIdx toTs
+        (plan.spuriousFail e) (casBytesMatch inner expVal) newBytes s th =
+        some (.ok (false, oldBs, s.mem, ex2, th', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+      (hwrite : writeCallResultV2 body frame s.mem locals1 dst
+        (.adtVal 1 (.tuple [curVal])) target = .ok (frame', s.mem, []))
+      (hsync : syncExtrasWithMem s.mem ex2 = ex2) :
+      MirReadyStep p plan g emb lay enc e s
+        { s with concExtras := ex2, threads := listSet s.threads t th',
+                 sGlobalSc := sg' }
+  | nonAtomicRead {t : DeclTid} {th : ConcThreadState}
+      {frame : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {ex' : AllocConcExtra} {seqNext : State}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th.tid = t)
+      (hne : frame.stmtIdx ≠ bb.statements.length)
+      (haccs : stepAccessesV2 p body frame rest s.mem =
+        .ok [{ kind := .read, allocId := (lay.addrOf l).1,
+               offset := (lay.addrOf l).2, size := lay.sizeOf l }])
+      (hna : applyNaReadRange t th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) = .ok ex')
+      (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+        .step seqNext)
+      (hmem : seqNext.mem = s.mem) (hcm : seqNext.callerMem = s.callerMem)
+      (hsync : syncExtrasWithMem s.mem (setExtra s.concExtras ex') =
+        setExtra s.concExtras ex') :
+      MirReadyStep p plan g emb lay enc e s
+        { s with concExtras := setExtra s.concExtras ex' }
+  | nonAtomicWrite {t : DeclTid} {th : ConcThreadState}
+      {frame : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {newBytes : List AllocByte}
+      {ex' : AllocConcExtra} {seqNext : State}
+      (hsite : MirThreadSite p s t th body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th.tid = t)
+      (hne : frame.stmtIdx ≠ bb.statements.length)
+      (haccs : stepAccessesV2 p body frame rest s.mem =
+        .ok [{ kind := .write, allocId := (lay.addrOf l).1,
+               offset := (lay.addrOf l).2, size := lay.sizeOf l }])
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (hna : applyNaWriteRange t th.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra s.concExtras (lay.addrOf l).1) = .ok ex')
+      (heval : evalStepV2 p (State.mk th.frames s.callerMem s.mem) =
+        .step seqNext)
+      (hmem : seqNext.mem =
+        updateAllocBytes s.mem (lay.addrOf l).1 (lay.addrOf l).2 newBytes)
+      (hcm : seqNext.callerMem = s.callerMem)
+      (hsync : syncExtrasWithMem
+        (updateAllocBytes s.mem (lay.addrOf l).1 (lay.addrOf l).2 newBytes)
+        (setExtra s.concExtras ex') = setExtra s.concExtras ex') :
+      MirReadyStep p plan g emb lay enc e s
+        { s with mem := updateAllocBytes s.mem (lay.addrOf l).1
+                          (lay.addrOf l).2 newBytes,
+                 concExtras := setExtra s.concExtras ex' }
+
+private theorem singleTick_and_obsLe_listSet {s : ConcurrentState}
+    {mem2 : MemoryState} {ex2 : List AllocConcExtra} {sg2 : MoView}
+    {t : OpTid} {th th' : ConcThreadState} {frames' : List FrameState}
+    (hth : listGet? s.threads t = some th) (htid : th'.tid = t) :
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads t th',
+                            sGlobalSc := sg2 }
+    let sMir' := { s with mem := mem2, concExtras := ex2,
+                          threads := listSet s.threads t
+                            (tickThreadHb { th' with frames := frames' }),
+                          sGlobalSc := sg2 }
+    ConcSingleTickRel t sModel' sMir' ∧ ConcObsLe sModel' sMir' := by
+  dsimp only
+  refine And.intro ?_ ?_
+  · refine ConcSingleTickRel.mk rfl rfl rfl ?_ ?_
+    · intro t' hne
+      rw [listGet?_listSet_other _ s.threads t t' hne,
+          listGet?_listSet_other _ s.threads t t' hne]
+    · exact Exists.intro th'
+        (Exists.intro (tickThreadHb { th' with frames := frames' })
+          (And.intro (listGet?_listSet_same th' s.threads t th hth)
+            (And.intro (listGet?_listSet_same _ s.threads t th hth)
+              (concThreadObsShift_tick th' frames'))))
+  · refine ConcObsLe.mk rfl rfl rfl ?_
+    exact threadsObsLeAt_listSet (k := 0) (i := t)
+      (by rw [Nat.zero_add]
+          exact concThreadObsLe_of_shift htid
+            (concThreadObsShift_tick th' frames'))
+
+private theorem singleTick_and_obsLe_na {s : ConcurrentState}
+    {mem2 : MemoryState} {ex2 : List AllocConcExtra}
+    {t : OpTid} {th : ConcThreadState} {frames' : List FrameState}
+    (hth : listGet? s.threads t = some th) (htid : th.tid = t) :
+    let sModel' := { s with mem := mem2, concExtras := ex2 }
+    let sMir' := { s with mem := mem2, concExtras := ex2,
+                          threads := listSet s.threads t
+                            (tickThreadHb { th with frames := frames' }) }
+    ConcSingleTickRel t sModel' sMir' ∧ ConcObsLe sModel' sMir' := by
+  dsimp only
+  refine And.intro ?_ ?_
+  · refine ConcSingleTickRel.mk rfl rfl rfl ?_ ?_
+    · intro t' hne; exact listGet?_listSet_other _ s.threads t t' hne
+    · exact Exists.intro th
+        (Exists.intro (tickThreadHb { th with frames := frames' })
+          (And.intro hth
+            (And.intro (listGet?_listSet_same _ s.threads t th hth)
+              (concThreadObsShift_tick th frames'))))
+  · refine ConcObsLe.mk rfl rfl rfl ?_
+    exact threadsObsLeAt_listSet_right (k := 0) (i := t) hth
+      (by rw [Nat.zero_add]
+          exact concThreadObsLe_of_shift htid
+            (concThreadObsShift_tick th frames'))
+
+/-- **Concrete `MirStepBridge` summary theorem:** every ready MIR atomic
+terminator (`.atomicFence`, `.atomicLoad`, `.atomicStore`, `.atomicSwap`,
+`.atomicCompareExchange` / `.atomicCompareExchangeWeak`) or non-atomic
+read/write statement executes a concrete `tryConcStepV2` and `ConcStepV2` step
+whose post-state `sMir'` satisfies exact single-thread `hbCur` tick shift
+(`ConcSingleTickRel`) and monotone observable order (`ConcObsLe`) relative to
+the `ConcRc11Sim` post-state `sModel'`. -/
+theorem mirReadyStep_bridge {p : Program} {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {s sModel' : ConcurrentState}
+    (hready : MirReadyStep p plan g emb lay enc e s sModel') :
+    ∃ (c : ConcChoice) (sMir' : ConcurrentState),
+      tryConcStepV2 p s c = some (.step sMir') ∧
+      ConcStepV2 p s (.step sMir') ∧
+      ConcSingleTickRel c.tid sModel' sMir' ∧
+      ConcObsLe sModel' sMir' := by
+  cases hready with
+  | atomicFence hsite _ htid hidx hterm hargs hdstTy hord hfence hargAccs
+      hwrite hsync =>
+    have htry := tryConcStepV2_atomicFence_step hsite.hth hsite.hact hsite.hfr
+      hsite.hbody hsite.hbb hidx hterm hargs hdstTy hord hfence hargAccs hwrite
+      hsync
+    exact Exists.intro (ConcChoice.mk _ .stepNormal)
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_listSet hsite.hth htid))))
+  | atomicLoad hsite _ htid hidx hterm hargs hdstTy hatElem hargEq hdstEq hord
+      href hptr hoff hlay hsz hload _ hdec hargAccs hwrite hsync =>
+    rw [← hoff, ← hsz] at hload
+    have htry := tryConcStepV2_atomicLoad_step
+      (fromTs := .bot) (toTs := .bot) (spuriousFail := false)
+      hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+      hdstTy hatElem hargEq hdstEq hord href hptr hlay hload hdec hargAccs
+      hwrite hsync
+    exact Exists.intro (ConcChoice.mk _ (.atomicSelect _ .bot .bot false))
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_listSet hsite.hth htid))))
+  | atomicStore hsite _ htid hidx hterm hargs hdstTy hatElem hargEq hvalEq hord
+      href hptr hoff hlay hsz _ henc hstore hargAccs hwrite hsync =>
+    rw [← hoff, ← hsz] at hstore
+    have htry := tryConcStepV2_atomicStore_step
+      (msgIdx := 0) (spuriousFail := false)
+      hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+      hdstTy hatElem hargEq hvalEq hord href hptr hlay henc hstore hargAccs
+      hwrite hsync
+    exact Exists.intro
+      (ConcChoice.mk _ (.atomicSelect 0 (emb.fromTs e) (emb.ts e) false))
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_listSet hsite.hth htid))))
+  | atomicSwap hsite _ htid hidx hterm hargs hdstTy hatElem hargEq hvalEq
+      hdstEq hord href hptr hoff hlay hsz _ henc hrmw _ hdec hargAccs hwrite
+      hsync =>
+    rw [← hoff, ← hsz] at hrmw
+    have htry := tryConcStepV2_atomicSwap_step
+      (fromTs := .bot) (spuriousFail := false)
+      hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+      hdstTy hatElem hargEq hvalEq hdstEq hord href hptr hlay henc hrmw hdec
+      hargAccs hwrite hsync
+    exact Exists.intro
+      (ConcChoice.mk _ (.atomicSelect _ .bot (emb.ts e) false))
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_listSet hsite.hth htid))))
+  | atomicCasSuccess hsite _ htid hidx hterm hargs hdstTy hatElem hargEq hexpEq
+      hnewEq hresShape hsuccOrd hfailOrd href hptr hoff hlay hsz _ henc hcas _
+      hdec hargAccs hwrite hsync =>
+    rw [← hoff, ← hsz] at hcas
+    have htry := tryConcStepV2_atomicCas_step (fromTs := .bot)
+      hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+      hdstTy hatElem hargEq hexpEq hnewEq hresShape hsuccOrd hfailOrd href hptr
+      hlay henc hcas hdec hargAccs hwrite hsync
+    exact Exists.intro
+      (ConcChoice.mk _ (.atomicSelect _ .bot (emb.ts e) false))
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_listSet hsite.hth htid))))
+  | atomicCasFailure hsite _ htid hidx hterm hargs hdstTy hatElem hargEq hexpEq
+      hnewEq hresShape hsuccOrd hfailOrd href hptr hoff hlay hsz henc hcas _
+      hdec hargAccs hwrite hsync =>
+    rw [← hoff, ← hsz] at hcas
+    have htry := tryConcStepV2_atomicCas_step (fromTs := .bot)
+      hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+      hdstTy hatElem hargEq hexpEq hnewEq hresShape hsuccOrd hfailOrd href hptr
+      hlay henc hcas hdec hargAccs hwrite hsync
+    exact Exists.intro
+      (ConcChoice.mk _ (.atomicSelect _ .bot _ (plan.spuriousFail e)))
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_listSet hsite.hth htid))))
+  | nonAtomicRead hsite _ htid hne haccs hna heval hmem hcm hsync =>
+    have htry := tryConcStepV2_nonAtomic_naRead_step hsite.hth hsite.hact
+      hsite.hfr hsite.hbody hsite.hbb hne haccs hna heval hmem hcm hsync
+    exact Exists.intro (ConcChoice.mk _ .stepNormal)
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_na hsite.hth htid))))
+  | nonAtomicWrite hsite _ htid hne haccs _ hna heval hmem hcm hsync =>
+    have htry := tryConcStepV2_nonAtomic_naWrite_step hsite.hth hsite.hact
+      hsite.hfr hsite.hbody hsite.hbb hne haccs hna heval hmem hcm hsync
+    exact Exists.intro (ConcChoice.mk _ .stepNormal)
+      (Exists.intro _ (And.intro htry
+        (And.intro (concStepV2_of_try_step htry)
+          (singleTick_and_obsLe_na hsite.hth htid))))
+
+end Anneal.MirCorrespondence.ConcStepV2Rc11Ops
