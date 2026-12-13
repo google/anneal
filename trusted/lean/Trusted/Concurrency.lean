@@ -522,10 +522,11 @@ structure ConcThreadState where
   status : ConcThreadStatus
   scMixed : Bool
   scFenced : Bool
-  -- FIXME(WM-D2): Evaluate a more nuanced TCB architecture that splits out
-  -- "definition-only" spec vocabulary (standardized spec predicates and
-  -- purely derived ghost bookkeeping that never alter operational transitions
-  -- or UB) from the core operational-semantics soundness TCB.
+  -- Settled WM-D2 Ring-0 boundary: `waitEpisodeDepth` is definition-only
+  -- ghost bookkeeping for standardized claim vocabulary; operational
+  -- transitions and UB checks never branch on it (witnessed by
+  -- `waitEpisodeDepth_non_interference` in
+  -- `Anneal.WeakMem.VisConeContractProof`).
   waitEpisodeDepth : Option Nat
 
 /-- Core multi-thread weak-memory state combining Profile v2 `MemoryState`
@@ -2671,10 +2672,12 @@ def ConcStepOutside
   ∃ c : ConcChoice, ¬ c.tid ∈ tids ∧ ValidConcChoice tryStep s c ∧
     evalConcChoiceCore tryStep c s = res
 
--- FIXME(WM-D2): Evaluate a more nuanced TCB architecture that splits out
--- "definition-only" spec vocabulary (standardized spec predicates and
--- purely derived ghost bookkeeping that never alter operational transitions
--- or UB) from the core operational-semantics soundness TCB.
+-- Settled WM-D2 Ring-0 boundary: definition-only spec vocabulary
+-- (`waitEpisodeDepth`, `IsDeadlockedSubsystem*`, `VisCone`, and
+-- `ConcurrentFnContract`) lives in Ring-0 purely as standardized claim
+-- vocabulary with zero effect on operational transitions or UB (witnessed by
+-- `waitEpisodeDepth_non_interference` in
+-- `Anneal.WeakMem.VisConeContractProof`).
 
 /-- Progress deadlock: `tids` is non-empty and, however the threads outside
 `tids` run from `s`, every thread of `tids` stays blocked in `futex_wait`.
@@ -5387,6 +5390,183 @@ noncomputable def evalPoisonOnDropV3Tb (s : ConcurrentStateTb)
           some (.step (s', tls, true))
       else
         some (.step (s, tls, false))
+
+/-! ## 13. Definition-Only Spec Vocabulary: `VisCone` & `ConcurrentFnContract`
+
+Purely additive Ring-0 definition-only claim vocabulary (`T3d`) with zero
+operational effect on step transitions or UB (settling the `WM-D2` boundary):
+
+1. **`VisCone` encapsulated type invariants:** privacy-cone framing for safe
+   Rust wrappers such as `Mutex<T>`, `nonpoison::Mutex<T>`, `OnceLock<T>`,
+   `RwLock<T>`, and `Arc<T>`. Distinguishes module-private fields
+   (`VisFieldRange`) owned by `ownerModule` from safe-client-accessible regions
+   so external safe code cannot directly touch encapsulated state and API steps
+   (including `mem::forget(guard)` + `get_mut()` hazards) must preserve
+   `cone.inv` at boundaries.
+2. **Open-world rely/guarantee `ConcurrentFnContract`:** lifts closed-world
+   `ConcurrentClientClaim` harnesses to open-world modular library contracts
+   carrying `pre`, `rely`, `guar`, `postNormal`, and `postUnwind` (supporting
+   `-Cpanic=unwind` poisoning contracts) plus frame preservation across
+   arbitrary concurrent environments (`OpenWorldModularSound`,
+   `ConcurrentLibClaim`). -/
+
+/-- Module/crate visibility identifier for `VisCone` privacy-cone framing. -/
+abbrev VisModuleId := Nat
+
+/-- Encapsulated byte range `[offset, offset + size)` inside allocation
+`allocId` owned by module `ownerModule`. -/
+structure VisFieldRange where
+  allocId : AllocId
+  offset : Nat
+  size : Nat
+  ownerModule : VisModuleId
+
+/-- Whether two `VisFieldRange`s live in the same allocation and have
+overlapping non-empty byte intervals `[offset, offset + size)`. -/
+noncomputable def visRangeOverlaps (a b : VisFieldRange) : Bool :=
+  Nat.beq a.allocId b.allocId &&
+    rangeOverlaps a.offset a.size b.offset b.size
+
+/-- Encapsulated type-invariant privacy cone owned by `ownerModule`: external
+safe clients (`callerMod ≠ ownerModule`) may not directly read or write bytes
+in `encapsulated`, while methods of `ownerModule` preserve `inv` across API
+boundaries. -/
+structure VisCone where
+  ownerModule : VisModuleId
+  encapsulated : List VisFieldRange
+  inv : ConcurrentState → Prop
+
+/-- Whether memory access `acc` performed by module `callerMod` respects
+`cone`: accesses inside `cone.ownerModule` are permitted (subject to `inv`
+preservation), whereas external modules may not overlap any range in
+`cone.encapsulated`. -/
+noncomputable def accessRespectsVisCone (callerMod : VisModuleId)
+    (cone : VisCone) (acc : MemAccess) : Bool :=
+  if Nat.beq callerMod cone.ownerModule then true
+  else !(cone.encapsulated.any (fun r =>
+    Nat.beq r.allocId acc.allocId &&
+      rangeOverlaps r.offset r.size acc.offset acc.size))
+
+/-- Whether every memory access in `accs` performed by `callerMod` respects
+`cone`. -/
+noncomputable def accessesRespectVisCone (callerMod : VisModuleId)
+    (cone : VisCone) (accs : List MemAccess) : Bool :=
+  accs.all (accessRespectsVisCone callerMod cone)
+
+/-- Every transition in `stepRel` preserves `cone.inv`. -/
+def VisConePreservedByStep
+    (stepRel : ConcurrentState → ConcurrentState → Prop)
+    (cone : VisCone) : Prop :=
+  ∀ s s', cone.inv s → stepRel s s' → cone.inv s'
+
+/-- `cone.inv` is stable across every environment transition in `envRel`. -/
+def VisConeStableAcrossEnv
+    (envRel : ConcurrentState → ConcurrentState → Prop)
+    (cone : VisCone) : Prop :=
+  ∀ s s', cone.inv s → envRel s s' → cone.inv s'
+
+/-- Every encapsulated `VisCone` invariant in `cones` holds at state `s`. -/
+def AllVisConesHold (cones : List VisCone) (s : ConcurrentState) : Prop :=
+  ∀ cone, cone ∈ cones → cone.inv s
+
+/-- Open-world rely/guarantee function contract over `ConcurrentState`,
+carrying encapsulated `VisCone` invariants, permitted environment transitions
+(`rely`), guaranteed thread transitions (`guar`), and separate normal vs.
+unwind postconditions (`postNormal`, `postUnwind`) for `-Cpanic=unwind`
+poisoning specifications. -/
+structure ConcurrentFnContract where
+  ownerModule : VisModuleId
+  cones : List VisCone
+  pre : ConcurrentState → ThreadId → Prop
+  rely : ThreadId → ConcurrentState → ConcurrentState → Prop
+  guar : ThreadId → ConcurrentState → ConcurrentState → Prop
+  postNormal : ConcurrentState → ThreadId → Prop
+  postUnwind : ConcurrentState → ThreadId → Prop
+
+/-- State predicate `P` is closed (stable) under environment transitions in
+`rely`. -/
+def RelyClosed (rely : ConcurrentState → ConcurrentState → Prop)
+    (P : ConcurrentState → Prop) : Prop :=
+  ∀ s s', P s → rely s s' → P s'
+
+/-- Well-formedness of open-world contract `c` on thread `tid`: `c.rely tid`
+is reflexive and transitive, and `pre`, `postNormal`, `postUnwind`, plus every
+`cone.inv` for `cone ∈ c.cones` are `RelyClosed (c.rely tid)`. -/
+def ContractWellFormed (c : ConcurrentFnContract) (tid : ThreadId) : Prop :=
+  (∀ s, c.rely tid s s) ∧
+  (∀ s₁ s₂ s₃,
+    c.rely tid s₁ s₂ → c.rely tid s₂ s₃ → c.rely tid s₁ s₃) ∧
+  RelyClosed (c.rely tid) (fun s => c.pre s tid) ∧
+  RelyClosed (c.rely tid) (fun s => c.postNormal s tid) ∧
+  RelyClosed (c.rely tid) (fun s => c.postUnwind s tid) ∧
+  (∀ cone, cone ∈ c.cones → RelyClosed (c.rely tid) cone.inv)
+
+/-- If thread `tid` has finished in `s'`, its terminal outcome satisfies
+`postNormal` on `.returned _` or `postUnwind` on `.unwound _`, failing closed
+on `.aborted _`. Active and waiting threads impose no terminal check yet. -/
+def ConcurrentThreadOutcomeMatches (c : ConcurrentFnContract)
+    (tid : ThreadId) (s' : ConcurrentState) : Prop :=
+  match listGet? s'.threads tid with
+  | some th' =>
+    match th'.status with
+    | .finished (.returned _) => c.postNormal s' tid
+    | .finished (.unwound _) => c.postUnwind s' tid
+    | .finished (.aborted _) => False
+    | .active | .waiting _ => True
+  | none => True
+
+/-- Every enabled single step of `tid` from `s` under `stepTid` either steps
+to `s'` satisfying `c.guar tid s s'`, preserving every `cone.inv` in
+`c.cones`, and matching `postNormal`/`postUnwind` if `tid` finished; or
+terminates directly with `.done (.returned _)` into `postNormal` or
+`.done (.unwound _)` into `postUnwind`. Never faults (fail-closed on both
+`.fault .undefined` and `.fault .unsupported`) and fails closed on `.aborted`.
+-/
+def ConcurrentStepSafeUnderContract
+    (stepTid : ThreadId → ConcurrentState →
+      StepResult ConcurrentState TerminalOut → Prop)
+    (c : ConcurrentFnContract) (tid : ThreadId)
+    (s : ConcurrentState) : Prop :=
+  ∀ res, stepTid tid s res →
+    match res with
+    | .step s' =>
+      c.guar tid s s' ∧
+      AllVisConesHold c.cones s' ∧
+      ConcurrentThreadOutcomeMatches c tid s'
+    | .done (.returned _) => c.postNormal s tid
+    | .done (.unwound _) => c.postUnwind s tid
+    | .done (.aborted _) => False
+    | .fault _ => False
+
+/-- Mutual rely/guarantee compatibility between two open-world contracts `c1`
+(on `tid1`) and `c2` (on `tid2`): each contract's guaranteed transitions are
+admitted by the other's rely relation. -/
+def OpenWorldModularSound (c1 c2 : ConcurrentFnContract)
+    (tid1 tid2 : ThreadId) : Prop :=
+  (∀ s s', c1.guar tid1 s s' → c2.rely tid2 s s') ∧
+  (∀ s s', c2.guar tid2 s s' → c1.rely tid1 s s')
+
+/-- Single-step concurrent Profile v2 relation (`ConcStepV2 p`) restricted to
+scheduler choices for thread `tid`. -/
+def ConcStepV2ForTid (p : Program) (tid : ThreadId) (s : ConcurrentState)
+    (res : StepResult ConcurrentState TerminalOut) : Prop :=
+  ∃ act : ConcThreadAction,
+    ValidConcChoice (tryConcStepV2 p) s ⟨tid, act⟩ ∧
+    evalConcStepV2 p ⟨tid, act⟩ s = res
+
+/-- Open-world modular library contract claim linking `ConcurrentFnContract`
+to `ConcStepV2 p`: `c` is well-formed on `tid`, and every step taken by `tid`
+from any state satisfying `c.pre s tid` and all encapsulated `VisCone`
+invariants satisfies `ConcurrentStepSafeUnderContract` over
+`ConcStepV2ForTid p` (preserving `c.guar tid` and all `cone.inv`, matching
+terminal postconditions, and never faulting). -/
+def ConcurrentLibClaim (p : Program) (c : ConcurrentFnContract)
+    (tid : ThreadId) : Prop :=
+  ContractWellFormed c tid ∧
+  ∀ s : ConcurrentState,
+    c.pre s tid →
+    AllVisConesHold c.cones s →
+    ConcurrentStepSafeUnderContract (ConcStepV2ForTid p) c tid s
 
 end Trusted.Concurrency
 
