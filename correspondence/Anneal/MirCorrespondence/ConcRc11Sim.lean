@@ -31795,3 +31795,4675 @@ theorem mirReadyStep_bridge {p : Program} {plan : CasRealization}
           (singleTick_and_obsLe_na hsite.hth htid))))
 
 end Anneal.MirCorrespondence.ConcStepV2Rc11Ops
+
+namespace Anneal.MirCorrespondence.ConcStepV2Rc11FetchAndClock
+
+open Trusted.Correspondence.Rc11Declarative
+open Trusted.Concurrency
+open Trusted.MirAst
+open Trusted.MirSemantics
+open Anneal.MirCorrespondence.ConcRc11Sim
+open Anneal.MirCorrespondence.ConcStepV2Rc11Sim
+open Anneal.MirCorrespondence.ConcStepV2Rc11Ops
+
+/-!
+# Atomic Fetch-RMW Lifting and Multi-Step `tickThreadHb` Clock Closure
+(`Anneal.MirCorrespondence.ConcStepV2Rc11FetchAndClock`)
+
+Part 3 companion to `ConcStepV2Rc11Sim` and `ConcStepV2Rc11Ops`, completing:
+1. **Section 1 (All 7 `atomicFetch*` RMW ops + `atomicCompilerFence`):**
+   - Uniform `evalAtomicFetchRmwConc_step` unfolding `evalAtomicFetchRmwConc`
+     once for arbitrary `rmwOp : AtomicRmwBinOp`.
+   - Concrete `tryConcStepV2` / `ConcStepV2` / `ConcSingleTickRel` /
+     `ConcObsLe` lifting theorems for all 7 fetch-RMW arms
+     (`.atomicFetch{Add,Sub,And,Or,Xor,Max,Min}`) and `.atomicCompilerFence`,
+     covering every `isAtomicCoreOp` arm in `evalAtomicConcCallV2`.
+2. **Section 2 (Multi-Step `tickThreadHb` Clock-Shift Closure):**
+   - `ConcClockBridge sModel sMir` equates `mem`, `sGlobalSc`, `MoView`s,
+     `scGate` flags, `moHighWater`, pool message timestamps/bytes/`relMoView`/
+     `sRel`, and cell frames while allowing `hbClocks`, `relHbClock`, and cell
+     clocks to advance monotonically under `tickThreadHb`.
+   - Proves reflexivity, transitivity, preservation under pure-local MIR steps
+     and `.atomicCompilerFence`, and unconditional transport of `ScSimRel`,
+     `ValSimRel`, `NoScMixed`, `NoScFenced`, and `ReadValAgrees`.
+   - Introduces an explicit per-thread monotone clock map
+     `ClockScaleMono f` with cell-clock sandwich `CellClockOrderCompat f` to
+     preserve `hbPairLe` / `hbLe` race checks honestly across extra ticks,
+     proving single-step compatibility for `applyFenceOrc11`,
+     `applyNa{Read,Write}Range`, `applyAtomic{Read,Write}Range`, and
+     `applyAtomic{Load,Store,Rmw,Cas}Gated`.
+3. **Section 3 (Concrete `MirEventRealizer` and Complete-Run Theorems):**
+   - Packages `MirLocalSetupStep` (pure-local statements + compiler fences) and
+     `MirFullReadyStep` (all synchronizing `isAtomicCoreOp` arms + non-atomic
+     reads/writes), constructs a concrete `MirEventRealizer` under
+     `ConcClockBridge`, and instantiates `rc11_drf_orc11_reaches_concStepV2`,
+     `rc11_drf_allSeqCstOrNa_reaches_concStepV2`, and their fault-freedom
+     soundness corollaries with `ValSimRel` and `ScSimRel` directly on the
+     concrete MIR final state `sMir`.
+-/
+
+/-! ## Private Arithmetic, List, and `HbClock` Primitives -/
+
+private theorem nat_eq_of_beq : ∀ {a b : Nat}, Nat.beq a b = true → a = b
+  | 0, 0, _ => rfl
+  | 0, _ + 1, h => nomatch h
+  | _ + 1, 0, h => nomatch h
+  | _ + 1, _ + 1, h => congrArg Nat.succ (nat_eq_of_beq h)
+
+private theorem nat_beq_refl : ∀ n : Nat, Nat.beq n n = true
+  | 0 => rfl
+  | n + 1 => nat_beq_refl n
+
+private theorem nat_beq_false_of_ne {a b : Nat} (h : a ≠ b) :
+    Nat.beq a b = false := by
+  cases hb : Nat.beq a b with
+  | false => rfl
+  | true => exact absurd (nat_eq_of_beq hb) h
+
+private theorem nat_le_of_ble : ∀ {a b : Nat}, Nat.ble a b = true → a ≤ b
+  | 0, _, _ => Nat.zero_le _
+  | _ + 1, 0, h => nomatch h
+  | _ + 1, _ + 1, h => Nat.succ_le_succ (nat_le_of_ble h)
+
+private theorem nat_ble_of_le : ∀ {a b : Nat}, a ≤ b → Nat.ble a b = true
+  | 0, _, _ => rfl
+  | _ + 1, 0, h => nomatch h
+  | a + 1, b + 1, h =>
+    nat_ble_of_le (a := a) (b := b) (Nat.le_of_succ_le_succ h)
+
+private theorem if_false_eq {α : Type} {a b : α} :
+    (if false = true then a else b) = b := rfl
+
+private theorem if_true_eq {α : Type} {a b : α} :
+    (if true = true then a else b) = a := rfl
+
+private theorem if_not_true_eq {α : Type} {a b : α} :
+    (if (!true) = true then a else b) = b := rfl
+
+private theorem ite_of_pos {p : Prop} {inst : Decidable p} {α : Type}
+    {a b : α} (h : p) : @ite α p inst a b = a := by
+  cases inst with
+  | isTrue _ => rfl
+  | isFalse hn => exact False.elim (hn h)
+
+private theorem ite_of_neg {p : Prop} {inst : Decidable p} {α : Type}
+    {a b : α} (h : ¬ p) : @ite α p inst a b = b := by
+  cases inst with
+  | isTrue hp => exact False.elim (h hp)
+  | isFalse _ => rfl
+
+private theorem bool_not3_false : (!true || !true || !true) = false := rfl
+
+private theorem bool_and_elim {a b : Bool} (h : (a && b) = true) :
+    a = true ∧ b = true := by
+  cases a with
+  | false => exact nomatch h
+  | true => exact And.intro rfl h
+
+private theorem hbGet_nil (t : Nat) : hbGet [] t = 0 := by
+  cases t with | zero => rfl | succ _ => rfl
+
+private theorem hbGet_hbSet_same :
+    ∀ (clk : HbClock) (t v : Nat), hbGet (hbSet clk t v) t = v
+  | [], 0, _ => rfl
+  | _ :: _, 0, _ => rfl
+  | [], n + 1, v => hbGet_hbSet_same [] n v
+  | _ :: xs, n + 1, v => hbGet_hbSet_same xs n v
+
+private theorem hbGet_hbSet_other :
+    ∀ (clk : HbClock) (t1 t2 v : Nat),
+      t1 ≠ t2 → hbGet (hbSet clk t1 v) t2 = hbGet clk t2
+  | [], 0, 0, _, h => absurd rfl h
+  | _ :: _, 0, 0, _, h => absurd rfl h
+  | [], 0, _ + 1, _, _ => rfl
+  | _ :: _, 0, _ + 1, _, _ => rfl
+  | [], _ + 1, 0, _, _ => rfl
+  | _ :: _, _ + 1, 0, _, _ => rfl
+  | [], n + 1, m + 1, v, h =>
+    hbGet_hbSet_other [] n m v (fun he => h (congrArg Nat.succ he))
+  | _ :: xs, n + 1, m + 1, v, h =>
+    hbGet_hbSet_other xs n m v (fun he => h (congrArg Nat.succ he))
+
+private theorem nat_max_mono {a1 a2 b1 b2 : Nat}
+    (ha : a1 ≤ a2) (hb : b1 ≤ b2) : Nat.max a1 b1 ≤ Nat.max a2 b2 := by
+  change (if a1 ≤ b1 then b1 else a1) ≤ (if a2 ≤ b2 then b2 else a2)
+  cases Nat.decLe a1 b1 with
+  | isTrue h1 =>
+    rw [ite_of_pos h1]
+    cases Nat.decLe a2 b2 with
+    | isTrue h2 => rw [ite_of_pos h2]; exact hb
+    | isFalse h2 =>
+      rw [ite_of_neg h2]
+      exact Nat.le_trans hb (Nat.le_of_lt (Nat.gt_of_not_le h2))
+  | isFalse h1 =>
+    rw [ite_of_neg h1]
+    cases Nat.decLe a2 b2 with
+    | isTrue h2 => rw [ite_of_pos h2]; exact Nat.le_trans ha h2
+    | isFalse h2 => rw [ite_of_neg h2]; exact ha
+
+private theorem forall_of_hbLe :
+    ∀ {c1 c2 : HbClock}, hbLe c1 c2 = true →
+      ∀ t, hbGet c1 t ≤ hbGet c2 t
+  | [], _, _, t => by rw [hbGet_nil]; exact Nat.zero_le _
+  | x :: xs, [], h, t => by
+    unfold hbLe hbLeAux at h
+    have hp := bool_and_elim h
+    have hx : x = 0 := nat_eq_of_beq hp.1
+    cases t with
+    | zero => rw [hx]; exact Nat.le_refl 0
+    | succ t' => exact forall_of_hbLe hp.2 t'
+  | x :: xs, y :: ys, h, t => by
+    unfold hbLe hbLeAux at h
+    have hp := bool_and_elim h
+    cases t with
+    | zero => exact nat_le_of_ble hp.1
+    | succ t' => exact forall_of_hbLe hp.2 t'
+
+private theorem le_of_hbPairLe {p : OpTid × Nat} {hbCur : HbClock}
+    (h : hbPairLe p hbCur = true) : p.2 ≤ hbGet hbCur p.1 :=
+  nat_le_of_ble h
+
+private theorem listGet?_listSet_same {α : Type} (v : α) :
+    ∀ (xs : List α) (i : Nat) (u : α),
+      listGet? xs i = some u → listGet? (listSet xs i v) i = some v
+  | [], _, _, h => nomatch h
+  | _ :: _, 0, _, _ => rfl
+  | _ :: xs, i + 1, u, h => listGet?_listSet_same v xs i u h
+
+private theorem listGet?_listSet_other {α : Type} (v : α) :
+    ∀ (xs : List α) (i j : Nat),
+      i ≠ j → listGet? (listSet xs i v) j = listGet? xs j
+  | [], _, _, _ => rfl
+  | _ :: _, 0, 0, h => absurd rfl h
+  | _ :: _, 0, _ + 1, _ => rfl
+  | _ :: _, _ + 1, 0, _ => rfl
+  | _ :: xs, i + 1, j + 1, h =>
+    listGet?_listSet_other v xs i j (fun he => h (congrArg Nat.succ he))
+
+private theorem list_find?_filter_other {α : Type} (p q : α → Bool) :
+    ∀ (xs : List α), (∀ a, p a = true → q a = true) →
+      (xs.filter q).find? p = xs.find? p
+  | [], _ => rfl
+  | x :: xs, hpq => by
+    unfold List.filter
+    cases hqx : q x with
+    | true =>
+      dsimp only; unfold List.find?
+      cases hpx : p x with
+      | true => rfl
+      | false => exact list_find?_filter_other p q xs hpq
+    | false =>
+      dsimp only
+      have hpx : p x = false := by
+        cases h : p x with
+        | false => rfl
+        | true => exact Bool.noConfusion (Eq.trans (Eq.symm hqx) (hpq x h))
+      rw [list_find?_filter_other p q xs hpq]
+      change xs.find? p = match p x with | true => some x | false => xs.find? p
+      rw [hpx]
+
+private theorem singleTick_and_obsLe_listSet_local {s : ConcurrentState}
+    {mem2 : MemoryState} {ex2 : List AllocConcExtra} {sg2 : MoView}
+    {t : OpTid} {th th' : ConcThreadState} {frames' : List FrameState}
+    (hth : listGet? s.threads t = some th) (htid : th'.tid = t) :
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads t th',
+                            sGlobalSc := sg2 }
+    let sMir' := { s with mem := mem2, concExtras := ex2,
+                          threads := listSet s.threads t
+                            (tickThreadHb { th' with frames := frames' }),
+                          sGlobalSc := sg2 }
+    ConcSingleTickRel t sModel' sMir' ∧ ConcObsLe sModel' sMir' := by
+  dsimp only
+  refine And.intro ?_ ?_
+  · refine ConcSingleTickRel.mk rfl rfl rfl ?_ ?_
+    · intro t' hne
+      rw [listGet?_listSet_other _ s.threads t t' hne,
+          listGet?_listSet_other _ s.threads t t' hne]
+    · exact Exists.intro th'
+        (Exists.intro (tickThreadHb { th' with frames := frames' })
+          (And.intro (listGet?_listSet_same th' s.threads t th hth)
+            (And.intro (listGet?_listSet_same _ s.threads t th hth)
+              (concThreadObsShift_tick th' frames'))))
+  · refine ConcObsLe.mk rfl rfl rfl ?_
+    exact threadsObsLeAt_listSet (k := 0) (i := t)
+      (by rw [Nat.zero_add]
+          exact concThreadObsLe_of_shift htid
+            (concThreadObsShift_tick th' frames'))
+
+/-! ## 1. Uniform `evalAtomicFetchRmwConc`, All 7 `atomicFetch*`, and
+`atomicCompilerFence` -/
+
+/-- Byte-level next-value computation matching `evalAtomicFetchRmwConc`. -/
+noncomputable def fetchRmwComputeNext (rmwOp : AtomicRmwBinOp) (w : IntWidth)
+    (sgn : Bool) (rhsSv : ScalarVal) (bs : List AllocByte) :
+    Except FaultKind (List AllocByte) :=
+  match decodeValV2 profileV2TargetEndian (.int w sgn) bs with
+  | .error k => .error k
+  | .ok none => .error .undefined
+  | .ok (some (.scalar curSv)) =>
+    match evalAtomicRmwIntVal rmwOp w sgn curSv rhsSv with
+    | .error k => .error k
+    | .ok nextSv =>
+      encodeValV2 profileV2TargetEndian (.int w sgn) (.scalar nextSv)
+  | .ok (some _) => .error .undefined
+
+/-- Map an `AtomicRmwBinOp` to the corresponding `CoreCallOp.atomicFetch*`. -/
+noncomputable def atomicFetchOp : AtomicRmwBinOp → MirTy → CoreCallOp
+  | .add, inner => .atomicFetchAdd inner
+  | .sub, inner => .atomicFetchSub inner
+  | .bitAnd, inner => .atomicFetchAnd inner
+  | .bitOr, inner => .atomicFetchOr inner
+  | .bitXor, inner => .atomicFetchXor inner
+  | .max, inner => .atomicFetchMax inner
+  | .min, inner => .atomicFetchMin inner
+
+theorem isAtomicCoreOp_atomicFetchOp (rmwOp : AtomicRmwBinOp) (inner : MirTy) :
+    isAtomicCoreOp (atomicFetchOp rmwOp inner) = true := by
+  cases rmwOp with
+  | add | sub | bitAnd | bitOr | bitXor | max | min => rfl
+
+/-- Uniform reduction of `evalAtomicFetchRmwConc` for an arbitrary
+`rmwOp : AtomicRmwBinOp` via `applyAtomicRmwGated`, `decodeValV2`, and
+`finishAtomicConcStepV2_local_eq`. -/
+theorem evalAtomicFetchRmwConc_step {rmwOp : AtomicRmwBinOp}
+    {tid : OpTid} {body : Body} {frame frame' : FrameState}
+    {rest : List FrameState} {s : ConcurrentState} {th th' : ConcThreadState}
+    {locals1 : List LocalSlot} {argReadAccs : List MemAccess}
+    {dst : Place} {target : Option BasicBlockId}
+    {w : IntWidth} {sgn : Bool} {argInner rhsTy dstTy : MirTy}
+    {ptr : PtrVal} {aid : AllocId} {tyLay : LayoutData}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {msgIdx : Nat} {fromTs toTs : DenseTime} {spuriousFail : Bool}
+    {oldBs : List AllocByte} {mem2 : MemoryState} {ex2 : List AllocConcExtra}
+    {sg' : MoView}
+    (hfr : th.frames = frame :: rest)
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext rmwOp w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : argReadAccs = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    evalAtomicFetchRmwConc rmwOp tid body frame s th
+        (.atomicSelect msgIdx fromTs toTs spuriousFail) locals1 s.mem
+        argReadAccs dst target (.int w sgn) argInner ptr rhsTy (.scalar rhsSv)
+        ordVal =
+      some (.step { s with
+        mem := mem2
+        concExtras := ex2
+        threads := listSet s.threads tid
+          (tickThreadHb { th' with frames := frame' :: rest })
+        sGlobalSc := sg' }) := by
+  unfold evalAtomicFetchRmwConc
+  rw [hdstTy]; dsimp only
+  rw [hargEq, hrhsEq, hdstEq, bool_not3_false, if_false_eq]
+  rw [hord]; dsimp only
+  rw [href, hptr, hlay]; dsimp only
+  change (match applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat
+      tyLay.size msgIdx toTs (fetchRmwComputeNext rmwOp w sgn rhsSv) s th with
+    | none => none
+    | some (.error k) => some (StepResult.fault k)
+    | some (.ok (obs, m2, e2, t', sg)) =>
+      match decodeValV2 profileV2TargetEndian (.int w sgn) obs with
+      | .error k => some (StepResult.fault k)
+      | .ok none => some (StepResult.fault .undefined)
+      | .ok (some cv) =>
+        some (finishAtomicConcStepV2 tid body frame s th locals1 argReadAccs
+          dst target cv m2 e2 t' sg)) = _
+  rw [hrmw]; dsimp only
+  rw [hdec]; dsimp only
+  rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+
+/-- Uniform concrete `tryConcStepV2` lifting for any
+`atomicFetchOp rmwOp (.int w sgn)` terminator, producing `tryConcStepV2`,
+`ConcStepV2`, `ConcSingleTickRel`, and `ConcObsLe`. -/
+theorem tryConcStepV2_atomicFetchOp_step {p : Program} {rmwOp : AtomicRmwBinOp}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (atomicFetchOp rmwOp (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext rmwOp w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2
+      concExtras := ex2
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest })
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' := by
+  dsimp only
+  have htry :
+      tryConcStepV2 p s
+          (ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)) =
+        some (.step { s with
+          mem := mem2
+          concExtras := ex2
+          threads := listSet s.threads tid
+            (tickThreadHb { th' with frames := frame' :: rest })
+          sGlobalSc := sg' }) := by
+    rw [tryConcStepV2_atomicCoreCall_eq
+      (c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail))
+      hth hact hfr hbody hbb hidx hterm
+      (isAtomicCoreOp_atomicFetchOp rmwOp (.int w sgn))]
+    cases rmwOp with
+    | add | sub | bitAnd | bitOr | bitXor | max | min =>
+      unfold evalAtomicConcCallV2 atomicFetchOp
+      rw [hargs, hdstTy]; dsimp only
+      exact evalAtomicFetchRmwConc_step hfr hdstTy hargEq hrhsEq hdstEq hord
+        href hptr hlay hrmw hdec hargAccs hwrite hsync
+  exact And.intro htry
+    (And.intro (concStepV2_of_try_step htry)
+      (singleTick_and_obsLe_listSet_local hth htid))
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchAdd`. -/
+theorem tryConcStepV2_atomicFetchAdd_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchAdd (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .add w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .add) hth hact hfr htid hbody hbb
+    hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw hdec
+    hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchSub`. -/
+theorem tryConcStepV2_atomicFetchSub_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchSub (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .sub w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .sub) hth hact hfr htid hbody hbb
+    hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw hdec
+    hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchAnd`. -/
+theorem tryConcStepV2_atomicFetchAnd_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchAnd (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .bitAnd w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .bitAnd) hth hact hfr htid hbody
+    hbb hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw
+    hdec hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchOr`. -/
+theorem tryConcStepV2_atomicFetchOr_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchOr (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .bitOr w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .bitOr) hth hact hfr htid hbody
+    hbb hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw
+    hdec hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchXor`. -/
+theorem tryConcStepV2_atomicFetchXor_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchXor (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .bitXor w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .bitXor) hth hact hfr htid hbody
+    hbb hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw
+    hdec hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchMax`. -/
+theorem tryConcStepV2_atomicFetchMax_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchMax (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .max w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .max) hth hact hfr htid hbody hbb
+    hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw hdec
+    hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicFetchMin`. -/
+theorem tryConcStepV2_atomicFetchMin_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {w : IntWidth} {sgn : Bool}
+    {argInner rhsTy dstTy : MirTy} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction} {ptr : PtrVal}
+    {aid : AllocId} {tyLay : LayoutData} {ordTy : EnumTy}
+    {rhsSv : ScalarVal} {ordVal curVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot} {msgIdx : Nat} {fromTs toTs : DenseTime}
+    {spuriousFail : Bool} {oldBs : List AllocByte} {mem2 : MemoryState}
+    {ex2 : List AllocConcExtra} {sg' : MoView}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall (.atomicFetchMin (.int w sgn)) args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+            (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+    (hargEq : MirTy.beq (.int w sgn) argInner = true)
+    (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+    (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (href : refValidInMem s.mem .shared (.atomic (.int w sgn)) (.ptr ptr) =
+      .ok ())
+    (hptr : ptr.allocId = some aid)
+    (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+    (hrmw : applyAtomicRmwGated tid ord aid ptr.offsetBytes.toNat tyLay.size
+      msgIdx toTs (fetchRmwComputeNext .min w sgn rhsSv) s th =
+      some (.ok (oldBs, mem2, ex2, th', sg')))
+    (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+      .ok (some curVal))
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+      .ok (frame', mem2, []))
+    (hsync : syncExtrasWithMem mem2 ex2 = ex2) :
+    let c := ConcChoice.mk tid (.atomicSelect msgIdx fromTs toTs spuriousFail)
+    let sModel' := { s with mem := mem2, concExtras := ex2,
+                            threads := listSet s.threads tid th',
+                            sGlobalSc := sg' }
+    let sMir' := { s with
+      mem := mem2, concExtras := ex2,
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }),
+      sGlobalSc := sg' }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' :=
+  tryConcStepV2_atomicFetchOp_step (rmwOp := .min) hth hact hfr htid hbody hbb
+    hidx hterm hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hrmw hdec
+    hargAccs hwrite hsync
+
+/-- Concrete `tryConcStepV2` lifting for `.atomicCompilerFence` via
+`applyCompilerFenceOrc11`. -/
+theorem tryConcStepV2_atomicCompilerFence_step {p : Program}
+    {s : ConcurrentState} {tid : OpTid} {th th' : ConcThreadState}
+    {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+    {bb : BasicBlock} {args : List Operand} {dst : Place}
+    {target : Option BasicBlockId} {unwind : UnwindAction}
+    {ordTy : EnumTy} {ordVal : MirVal} {ord : AtomicOrdering}
+    {locals1 : List LocalSlot}
+    (hth : listGet? s.threads tid = some th) (hact : th.status = .active)
+    (hfr : th.frames = frame :: rest) (htid : th'.tid = tid)
+    (hbody : Trusted.MirSemantics.getElem? p.bodies frame.defId = some body)
+    (hbb : Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx =
+      some bb)
+    (hidx : frame.stmtIdx = bb.statements.length)
+    (hterm : bb.terminator =
+      .coreCall .atomicCompilerFence args dst target unwind)
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
+      .ok ([(.enum ordTy, ordVal)], locals1, s.mem))
+    (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+    (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+    (hfence : applyCompilerFenceOrc11 ord th = .ok th')
+    (hargAccs : operandsReadAccesses body.locals frame.locals s.mem args = [])
+    (hwrite : writeCallResultV2 body frame s.mem locals1 dst .unit target =
+      .ok (frame', s.mem, []))
+    (hsync : syncExtrasWithMem s.mem s.concExtras = s.concExtras) :
+    let c := ConcChoice.mk tid .stepNormal
+    let sModel' := { s with threads := listSet s.threads tid th' }
+    let sMir' := { s with
+      threads := listSet s.threads tid
+        (tickThreadHb { th' with frames := frame' :: rest }) }
+    tryConcStepV2 p s c = some (.step sMir') ∧
+    ConcStepV2 p s (.step sMir') ∧
+    ConcSingleTickRel c.tid sModel' sMir' ∧
+    ConcObsLe sModel' sMir' := by
+  dsimp only
+  have htry :
+      tryConcStepV2 p s (ConcChoice.mk tid .stepNormal) =
+        some (.step { s with
+          threads := listSet s.threads tid
+            (tickThreadHb { th' with frames := frame' :: rest }) }) := by
+    rw [tryConcStepV2_atomicCoreCall_eq (c := ConcChoice.mk tid .stepNormal)
+      hth hact hfr hbody hbb hidx hterm rfl]
+    unfold evalAtomicConcCallV2
+    rw [hargs, hdstTy]; dsimp only [MirTy.beq]
+    rw [hord]; dsimp only
+    rw [hfence]; dsimp only
+    rw [finishAtomicConcStepV2_local_eq hargAccs hwrite hsync, hfr]; rfl
+  exact And.intro htry
+    (And.intro (concStepV2_of_try_step htry)
+      (singleTick_and_obsLe_listSet_local hth htid))
+
+/-! ## 2. Multi-Step `tickThreadHb` Clock-Shift Closure (`ConcClockBridge`) -/
+
+/-- Pointwise order on happens-before vector clocks. -/
+def HbClockLe (c1 c2 : HbClock) : Prop :=
+  ∀ t', hbGet c1 t' ≤ hbGet c2 t'
+
+theorem hbClockLe_refl (c : HbClock) : HbClockLe c c :=
+  fun _ => Nat.le_refl _
+
+theorem hbClockLe_trans {c1 c2 c3 : HbClock}
+    (h12 : HbClockLe c1 c2) (h23 : HbClockLe c2 c3) : HbClockLe c1 c3 :=
+  fun t' => Nat.le_trans (h12 t') (h23 t')
+
+private theorem nat_max_zero_left (n : Nat) : Nat.max 0 n = n := by
+  change (if 0 ≤ n then n else 0) = n
+  exact ite_of_pos (Nat.zero_le n)
+
+private theorem nat_max_zero_right (n : Nat) : Nat.max n 0 = n := by
+  change (if n ≤ 0 then 0 else n) = n
+  cases n with
+  | zero => exact ite_of_pos (Nat.le_refl 0)
+  | succ k => exact ite_of_neg (fun h => nomatch h)
+
+private theorem hbGet_hbJoin_eq :
+    ∀ (a b : HbClock) (t : Nat),
+      hbGet (hbJoin a b) t = Nat.max (hbGet a t) (hbGet b t)
+  | [], b, t => by
+    unfold hbJoin; rw [hbGet_nil, nat_max_zero_left]
+  | a :: as, [], t => by
+    unfold hbJoin; rw [hbGet_nil, nat_max_zero_right]
+  | _ :: _, _ :: _, 0 => rfl
+  | _ :: as, _ :: bs, t + 1 => hbGet_hbJoin_eq as bs t
+
+theorem hbClockLe_join {a1 a2 b1 b2 : HbClock}
+    (h1 : HbClockLe a1 a2) (h2 : HbClockLe b1 b2) :
+    HbClockLe (hbJoin a1 b1) (hbJoin a2 b2) := by
+  intro t'
+  rw [hbGet_hbJoin_eq, hbGet_hbJoin_eq]
+  exact nat_max_mono (h1 t') (h2 t')
+
+theorem hbClockLe_set {c1 c2 : HbClock} {t v1 v2 : Nat}
+    (hc : HbClockLe c1 c2) (hv : v1 ≤ v2) :
+    HbClockLe (hbSet c1 t v1) (hbSet c2 t v2) := by
+  intro t'
+  cases Nat.decEq t t' with
+  | isTrue heq =>
+    subst heq; rw [hbGet_hbSet_same, hbGet_hbSet_same]; exact hv
+  | isFalse hne =>
+    rw [hbGet_hbSet_other _ _ _ _ hne, hbGet_hbSet_other _ _ _ _ hne]
+    exact hc t'
+
+theorem hbClockLe_tick_right {c1 c2 : HbClock} {t : OpTid}
+    (hc : HbClockLe c1 c2) : HbClockLe c1 (hbTick c2 t) := by
+  intro t'
+  unfold hbTick
+  cases Nat.decEq t t' with
+  | isTrue heq =>
+    subst heq; rw [hbGet_hbSet_same]; exact Nat.le_trans (hc t) (Nat.le_succ _)
+  | isFalse hne =>
+    rw [hbGet_hbSet_other _ _ _ _ hne]; exact hc t'
+
+/-- Atomic message coupling: identical timestamps, payload bytes, `relMoView`,
+and `sRel`, with monotonically shifted `relHbClock`. -/
+structure MsgClockRel (m1 m2 : AtomicMsgInterval) : Prop where
+  fromTs : m1.fromTs = m2.fromTs
+  toTs : m1.toTs = m2.toTs
+  bytes : m1.bytes = m2.bytes
+  relMoView : m1.relMoView = m2.relMoView
+  sRel : m1.sRel = m2.sRel
+  relHb : HbClockLe m1.relHbClock m2.relHbClock
+
+theorem msgClockRel_refl (m : AtomicMsgInterval) : MsgClockRel m m :=
+  MsgClockRel.mk rfl rfl rfl rfl rfl (hbClockLe_refl _)
+
+theorem msgClockRel_trans {m1 m2 m3 : AtomicMsgInterval}
+    (h12 : MsgClockRel m1 m2) (h23 : MsgClockRel m2 m3) :
+    MsgClockRel m1 m3 :=
+  MsgClockRel.mk (Eq.trans h12.fromTs h23.fromTs)
+    (Eq.trans h12.toTs h23.toTs) (Eq.trans h12.bytes h23.bytes)
+    (Eq.trans h12.relMoView h23.relMoView) (Eq.trans h12.sRel h23.sRel)
+    (hbClockLe_trans h12.relHb h23.relHb)
+
+/-- Pointwise `MsgClockRel` over message lists. -/
+inductive MsgsClockRel :
+    List AtomicMsgInterval → List AtomicMsgInterval → Prop where
+  | nil : MsgsClockRel [] []
+  | cons {a b : AtomicMsgInterval} {xs ys : List AtomicMsgInterval}
+      (hh : MsgClockRel a b) (ht : MsgsClockRel xs ys) :
+      MsgsClockRel (a :: xs) (b :: ys)
+
+theorem msgsClockRel_refl : ∀ xs : List AtomicMsgInterval, MsgsClockRel xs xs
+  | [] => MsgsClockRel.nil
+  | x :: xs => MsgsClockRel.cons (msgClockRel_refl x) (msgsClockRel_refl xs)
+
+theorem msgsClockRel_trans :
+    ∀ {xs ys zs : List AtomicMsgInterval},
+      MsgsClockRel xs ys → MsgsClockRel ys zs → MsgsClockRel xs zs
+  | _, _, _, MsgsClockRel.nil, MsgsClockRel.nil => MsgsClockRel.nil
+  | _, _, _, MsgsClockRel.cons h1 t1, MsgsClockRel.cons h2 t2 =>
+    MsgsClockRel.cons (msgClockRel_trans h1 h2) (msgsClockRel_trans t1 t2)
+
+theorem msgsClockRel_listGet?_left :
+    ∀ {xs ys : List AtomicMsgInterval} {i : Nat} {m1 : AtomicMsgInterval},
+      MsgsClockRel xs ys → listGet? xs i = some m1 →
+      ∃ m2, listGet? ys i = some m2 ∧ MsgClockRel m1 m2
+  | _, _, _, _, MsgsClockRel.nil, h => nomatch h
+  | _, _, 0, _, MsgsClockRel.cons hh _, h => by
+    injection h with h; subst h; exact Exists.intro _ (And.intro rfl hh)
+  | _ :: xs, _ :: ys, _ + 1, _, MsgsClockRel.cons _ ht, h =>
+    msgsClockRel_listGet?_left (xs := xs) (ys := ys) ht h
+
+theorem msgsClockRel_disjointFromPool (fromTs toTs : DenseTime) :
+    ∀ {xs ys : List AtomicMsgInterval},
+      MsgsClockRel xs ys →
+      disjointFromPool fromTs toTs xs = disjointFromPool fromTs toTs ys
+  | _, _, MsgsClockRel.nil => rfl
+  | _, _, MsgsClockRel.cons hh ht => by
+    have ih := msgsClockRel_disjointFromPool fromTs toTs ht
+    unfold disjointFromPool at ih; unfold disjointFromPool
+    dsimp only [List.all]; rw [hh.fromTs, hh.toTs, ih]
+
+theorem msgsClockRel_maxPoolToTs :
+    ∀ {xs ys : List AtomicMsgInterval},
+      MsgsClockRel xs ys → maxPoolToTs xs = maxPoolToTs ys
+  | _, _, MsgsClockRel.nil => rfl
+  | _, _, MsgsClockRel.cons hh ht => by
+    unfold maxPoolToTs; rw [hh.toTs, msgsClockRel_maxPoolToTs ht]
+
+theorem msgsClockRel_append_single {a b : AtomicMsgInterval}
+    (hab : MsgClockRel a b) :
+    ∀ {xs ys : List AtomicMsgInterval},
+      MsgsClockRel xs ys → MsgsClockRel (xs ++ [a]) (ys ++ [b])
+  | _, _, MsgsClockRel.nil => MsgsClockRel.cons hab MsgsClockRel.nil
+  | _, _, MsgsClockRel.cons hh ht =>
+    MsgsClockRel.cons hh (msgsClockRel_append_single hab ht)
+
+theorem msgsClockRel_poolAll {P : AtomicMsgInterval → Prop}
+    (hP : ∀ m1 m2, MsgClockRel m1 m2 → P m1 → P m2) :
+    ∀ {xs ys : List AtomicMsgInterval},
+      MsgsClockRel xs ys → PoolAll P xs → PoolAll P ys
+  | _, _, MsgsClockRel.nil, _ => True.intro
+  | _, _, MsgsClockRel.cons hh ht, hp =>
+    And.intro (hP _ _ hh hp.1) (msgsClockRel_poolAll hP ht hp.2)
+
+/-- Atomic pool coupling: identical `(off, size)` and `MsgsClockRel`. -/
+structure PoolClockRel (p1 p2 : AtomicPoolEntry) : Prop where
+  off : p1.off = p2.off
+  size : p1.size = p2.size
+  msgs : MsgsClockRel p1.msgs p2.msgs
+
+theorem poolClockRel_refl (p : AtomicPoolEntry) : PoolClockRel p p :=
+  PoolClockRel.mk rfl rfl (msgsClockRel_refl _)
+
+theorem poolClockRel_trans {p1 p2 p3 : AtomicPoolEntry}
+    (h12 : PoolClockRel p1 p2) (h23 : PoolClockRel p2 p3) :
+    PoolClockRel p1 p3 :=
+  PoolClockRel.mk (Eq.trans h12.off h23.off) (Eq.trans h12.size h23.size)
+    (msgsClockRel_trans h12.msgs h23.msgs)
+
+/-- Pointwise `PoolClockRel` over pool lists. -/
+inductive PoolsClockRel :
+    List AtomicPoolEntry → List AtomicPoolEntry → Prop where
+  | nil : PoolsClockRel [] []
+  | cons {a b : AtomicPoolEntry} {xs ys : List AtomicPoolEntry}
+      (hh : PoolClockRel a b) (ht : PoolsClockRel xs ys) :
+      PoolsClockRel (a :: xs) (b :: ys)
+
+theorem poolsClockRel_refl : ∀ xs : List AtomicPoolEntry, PoolsClockRel xs xs
+  | [] => PoolsClockRel.nil
+  | x :: xs => PoolsClockRel.cons (poolClockRel_refl x) (poolsClockRel_refl xs)
+
+theorem poolsClockRel_trans :
+    ∀ {xs ys zs : List AtomicPoolEntry},
+      PoolsClockRel xs ys → PoolsClockRel ys zs → PoolsClockRel xs zs
+  | _, _, _, PoolsClockRel.nil, PoolsClockRel.nil => PoolsClockRel.nil
+  | _, _, _, PoolsClockRel.cons h1 t1, PoolsClockRel.cons h2 t2 =>
+    PoolsClockRel.cons (poolClockRel_trans h1 h2) (poolsClockRel_trans t1 t2)
+
+theorem poolsClockRel_filter (pred : Nat → Nat → Bool) :
+    ∀ {xs ys : List AtomicPoolEntry},
+      PoolsClockRel xs ys →
+      PoolsClockRel
+        (xs.filter (fun p => pred p.off p.size))
+        (ys.filter (fun p => pred p.off p.size))
+  | _, _, PoolsClockRel.nil => PoolsClockRel.nil
+  | _, _, PoolsClockRel.cons hh ht => by
+    unfold List.filter
+    rw [hh.off, hh.size]
+    cases pred _ _ with
+    | true =>
+      dsimp only
+      exact PoolsClockRel.cons hh (poolsClockRel_filter pred ht)
+    | false =>
+      dsimp only
+      exact poolsClockRel_filter pred ht
+
+theorem poolsClockRel_find? (pred : Nat → Nat → Bool) :
+    ∀ {xs ys : List AtomicPoolEntry},
+      PoolsClockRel xs ys →
+      (xs.find? (fun p => pred p.off p.size) = none ∧
+        ys.find? (fun p => pred p.off p.size) = none) ∨
+      (∃ p1 p2, xs.find? (fun p => pred p.off p.size) = some p1 ∧
+        ys.find? (fun p => pred p.off p.size) = some p2 ∧
+        PoolClockRel p1 p2)
+  | _, _, PoolsClockRel.nil => Or.inl (And.intro rfl rfl)
+  | _, _, PoolsClockRel.cons hh ht => by
+    unfold List.find?
+    rw [hh.off, hh.size]
+    cases pred _ _ with
+    | true => exact Or.inr (Exists.intro _ (Exists.intro _
+        (And.intro rfl (And.intro rfl hh))))
+    | false => exact poolsClockRel_find? pred ht
+
+/-- Atomic per-byte frame coupling: identical framing metadata (`byteSize`,
+`wordBase`) with monotonically shifted `readVec` and `writeVec`. -/
+def AtomicOpsClockRel : Option AtomicOpsMeta → Option AtomicOpsMeta → Prop
+  | none, none => True
+  | some ao1, some ao2 =>
+    ao1.byteSize = ao2.byteSize ∧ ao1.wordBase = ao2.wordBase ∧
+    HbClockLe ao1.readVec ao2.readVec ∧ HbClockLe ao1.writeVec ao2.writeVec
+  | _, _ => False
+
+theorem atomicOpsClockRel_refl :
+    ∀ o : Option AtomicOpsMeta, AtomicOpsClockRel o o
+  | none => True.intro
+  | some _ => And.intro rfl (And.intro rfl
+      (And.intro (hbClockLe_refl _) (hbClockLe_refl _)))
+
+theorem atomicOpsClockRel_trans :
+    ∀ {o1 o2 o3 : Option AtomicOpsMeta},
+      AtomicOpsClockRel o1 o2 → AtomicOpsClockRel o2 o3 →
+      AtomicOpsClockRel o1 o3
+  | none, none, none, _, _ => True.intro
+  | some _, some _, some _, h12, h23 =>
+    And.intro (Eq.trans h12.1 h23.1)
+      (And.intro (Eq.trans h12.2.1 h23.2.1)
+        (And.intro (hbClockLe_trans h12.2.2.1 h23.2.2.1)
+          (hbClockLe_trans h12.2.2.2 h23.2.2.2)))
+  | none, some _, _, h, _ => False.elim h
+  | some _, none, _, h, _ => False.elim h
+  | none, none, some _, _, h => False.elim h
+  | some _, some _, none, _, h => False.elim h
+
+/-- Per-byte race-clock coupling preserving frame structure and writer `tid`. -/
+structure CellClockRel (c1 c2 : MemoryCellClocks) : Prop where
+  naWriteTid : c1.naWrite.1 = c2.naWrite.1
+  naWriteTs : c1.naWrite.2 ≤ c2.naWrite.2
+  naRead : HbClockLe c1.naRead c2.naRead
+  atomicOps : AtomicOpsClockRel c1.atomicOps c2.atomicOps
+
+theorem cellClockRel_refl (c : MemoryCellClocks) : CellClockRel c c :=
+  CellClockRel.mk rfl (Nat.le_refl _) (hbClockLe_refl _)
+    (atomicOpsClockRel_refl _)
+
+theorem cellClockRel_trans {c1 c2 c3 : MemoryCellClocks}
+    (h12 : CellClockRel c1 c2) (h23 : CellClockRel c2 c3) :
+    CellClockRel c1 c3 :=
+  CellClockRel.mk (Eq.trans h12.naWriteTid h23.naWriteTid)
+    (Nat.le_trans h12.naWriteTs h23.naWriteTs)
+    (hbClockLe_trans h12.naRead h23.naRead)
+    (atomicOpsClockRel_trans h12.atomicOps h23.atomicOps)
+
+/-- Per-allocation concurrency shadow coupling: identical `allocId` and
+`moHighWater`, `PoolsClockRel` on `atomicPools`, and pointwise `CellClockRel`
+across all byte offsets. -/
+structure ExtraClockRel (e1 e2 : AllocConcExtra) : Prop where
+  allocId : e1.allocId = e2.allocId
+  moHighWater : e1.moHighWater = e2.moHighWater
+  pools : PoolsClockRel e1.atomicPools e2.atomicPools
+  cells : ∀ b, CellClockRel (getCellClock e1 b) (getCellClock e2 b)
+
+theorem extraClockRel_refl (e : AllocConcExtra) : ExtraClockRel e e :=
+  ExtraClockRel.mk rfl rfl (poolsClockRel_refl _)
+    (fun _ => cellClockRel_refl _)
+
+theorem extraClockRel_trans {e1 e2 e3 : AllocConcExtra}
+    (h12 : ExtraClockRel e1 e2) (h23 : ExtraClockRel e2 e3) :
+    ExtraClockRel e1 e3 :=
+  ExtraClockRel.mk (Eq.trans h12.allocId h23.allocId)
+    (Eq.trans h12.moHighWater h23.moHighWater)
+    (poolsClockRel_trans h12.pools h23.pools)
+    (fun b => cellClockRel_trans (h12.cells b) (h23.cells b))
+
+private theorem getCellClock_setCellClock_same (ex : AllocConcExtra) (b : Nat)
+    (c : MemoryCellClocks) :
+    getCellClock (setCellClock ex b c) b = c := by
+  unfold getCellClock setCellClock List.find?
+  rw [nat_beq_refl]
+
+private theorem getCellClock_setCellClock_other (ex : AllocConcExtra)
+    {b b' : Nat} (c : MemoryCellClocks) (hne : b ≠ b') :
+    getCellClock (setCellClock ex b c) b' = getCellClock ex b' := by
+  unfold getCellClock setCellClock
+  change (match
+      (match Nat.beq b b' with
+       | true => some (b, c)
+       | false =>
+         (ex.cellClocks.filter
+           (fun (p : Nat × MemoryCellClocks) => !Nat.beq p.1 b)).find?
+           (fun (p : Nat × MemoryCellClocks) => Nat.beq p.1 b')) with
+    | some (_, cl) => cl | none => ex.initCell) = _
+  rw [nat_beq_false_of_ne hne]
+  rw [list_find?_filter_other
+    (fun (p : Nat × MemoryCellClocks) => Nat.beq p.1 b')
+    (fun (p : Nat × MemoryCellClocks) => !Nat.beq p.1 b) ex.cellClocks
+    (fun p hp => by
+      have hp' := nat_eq_of_beq hp
+      rw [hp', nat_beq_false_of_ne (fun he => hne (Eq.symm he))]; rfl)]
+  rfl
+
+theorem extraClockRel_setCellClock {e1 e2 : AllocConcExtra} {b : Nat}
+    {c1 c2 : MemoryCellClocks} (he : ExtraClockRel e1 e2)
+    (hc : CellClockRel c1 c2) :
+    ExtraClockRel (setCellClock e1 b c1) (setCellClock e2 b c2) := by
+  refine ExtraClockRel.mk he.allocId he.moHighWater he.pools (fun b' => ?_)
+  cases Nat.decEq b b' with
+  | isTrue heq =>
+    subst heq
+    rw [getCellClock_setCellClock_same, getCellClock_setCellClock_same]
+    exact hc
+  | isFalse hne =>
+    rw [getCellClock_setCellClock_other _ _ hne,
+        getCellClock_setCellClock_other _ _ hne]
+    exact he.cells b'
+
+theorem extraClockRel_removeOverlappingPools {e1 e2 : AllocConcExtra}
+    {off sz : Nat} (he : ExtraClockRel e1 e2) :
+    ExtraClockRel (removeOverlappingPools e1 off sz)
+      (removeOverlappingPools e2 off sz) :=
+  ExtraClockRel.mk he.allocId he.moHighWater
+    (poolsClockRel_filter (fun o s => !rangeOverlaps o s off sz) he.pools)
+    he.cells
+
+theorem extraClockRel_setPool {e1 e2 : AllocConcExtra}
+    {p1 p2 : AtomicPoolEntry} (he : ExtraClockRel e1 e2)
+    (hp : PoolClockRel p1 p2) :
+    ExtraClockRel (setPool e1 p1) (setPool e2 p2) := by
+  refine ExtraClockRel.mk he.allocId he.moHighWater ?_ he.cells
+  unfold setPool
+  rw [← hp.off, ← hp.size]
+  exact PoolsClockRel.cons hp
+    (poolsClockRel_filter (fun o s => !(Nat.beq o p1.off && Nat.beq s p1.size))
+      he.pools)
+
+private theorem getHighWater_eq_of_moHw {e1 e2 : AllocConcExtra}
+    (h : e1.moHighWater = e2.moHighWater) (b : Nat) :
+    getHighWater e1 b = getHighWater e2 b := by
+  unfold getHighWater; rw [h]
+
+private theorem maxHighWaterRange_eq_of_moHw {e1 e2 : AllocConcExtra}
+    (h : e1.moHighWater = e2.moHighWater) :
+    ∀ (off sz : Nat),
+      maxHighWaterRange e1 off sz = maxHighWaterRange e2 off sz
+  | _, 0 => rfl
+  | off, n + 1 => by
+    unfold maxHighWaterRange
+    rw [getHighWater_eq_of_moHw h off,
+        maxHighWaterRange_eq_of_moHw h (off + 1) n]
+
+theorem extraClockRel_bumpHighWaterRange {off sz : Nat} {ts : DenseTime} :
+    ∀ {e1 e2 : AllocConcExtra}, ExtraClockRel e1 e2 →
+      ExtraClockRel (bumpHighWaterRange e1 off sz ts)
+        (bumpHighWaterRange e2 off sz ts) := by
+  induction sz generalizing off with
+  | zero => intro _ _ he; exact he
+  | succ n ih =>
+    intro e1 e2 he
+    unfold bumpHighWaterRange
+    refine ih (ExtraClockRel.mk he.allocId ?_ he.pools he.cells)
+    unfold bumpHighWaterByte
+    rw [getHighWater_eq_of_moHw he.moHighWater off, he.moHighWater]
+
+theorem extraClockRel_ensureSeededPool (alloc : Allocation)
+    {e1 e2 : AllocConcExtra} {off sz : Nat} (he : ExtraClockRel e1 e2) :
+    ExtraClockRel (ensureSeededPool alloc e1 off sz).1
+      (ensureSeededPool alloc e2 off sz).1 ∧
+    PoolClockRel (ensureSeededPool alloc e1 off sz).2
+      (ensureSeededPool alloc e2 off sz).2 := by
+  unfold ensureSeededPool findPool
+  cases poolsClockRel_find? (fun o s => Nat.beq o off && Nat.beq s sz) he.pools
+    with
+  | inl hnone =>
+    rw [hnone.1, hnone.2]; dsimp only
+    rw [maxHighWaterRange_eq_of_moHw he.moHighWater off sz]
+    exact And.intro
+      (extraClockRel_bumpHighWaterRange
+        (extraClockRel_setPool he (poolClockRel_refl _)))
+      (poolClockRel_refl _)
+  | inr hsome =>
+    cases hsome with
+    | intro p1 hp =>
+      cases hp with
+      | intro p2 hp =>
+        rw [hp.1, hp.2.1]; dsimp only
+        exact And.intro he hp.2.2
+
+theorem extraClockRel_prepareAtomicPool (alloc : Allocation)
+    {e1 e2 : AllocConcExtra} {reframed : Bool} {off sz : Nat}
+    (he : ExtraClockRel e1 e2) :
+    ExtraClockRel (prepareAtomicPool alloc e1 reframed off sz).1
+      (prepareAtomicPool alloc e2 reframed off sz).1 ∧
+    PoolClockRel (prepareAtomicPool alloc e1 reframed off sz).2
+      (prepareAtomicPool alloc e2 reframed off sz).2 := by
+  unfold prepareAtomicPool
+  cases reframed with
+  | false => exact extraClockRel_ensureSeededPool alloc he
+  | true =>
+    exact extraClockRel_ensureSeededPool alloc
+      (extraClockRel_removeOverlappingPools he)
+
+theorem extraClockRel_appendAtomicMsg {aid off sz : Nat}
+    {m1 m2 : AtomicMsgInterval} {mem : MemoryState} {e1 e2 : AllocConcExtra}
+    {p1 p2 : AtomicPoolEntry} (hm : MsgClockRel m1 m2)
+    (he : ExtraClockRel e1 e2) (hp : PoolClockRel p1 p2) :
+    (appendAtomicMsg aid off sz m1 mem e1 p1).1 =
+      (appendAtomicMsg aid off sz m2 mem e2 p2).1 ∧
+    ExtraClockRel (appendAtomicMsg aid off sz m1 mem e1 p1).2
+      (appendAtomicMsg aid off sz m2 mem e2 p2).2 := by
+  unfold appendAtomicMsg
+  refine And.intro ?_ ?_
+  · dsimp only
+    rw [msgsClockRel_maxPoolToTs hp.msgs, hm.toTs, hm.bytes]
+  · dsimp only
+    rw [← hm.toTs]
+    exact extraClockRel_bumpHighWaterRange
+      (extraClockRel_setPool he
+        (PoolClockRel.mk
+          (p1 := { p1 with msgs := p1.msgs ++ [m1] })
+          (p2 := { p2 with msgs := p2.msgs ++ [m2] })
+          hp.off hp.size
+          (msgsClockRel_append_single hm hp.msgs)))
+
+/-- Pointwise `ExtraClockRel` over `concExtras` tables via `getExtra`. -/
+def ExtrasClockRel (xs1 xs2 : List AllocConcExtra) : Prop :=
+  ∀ aid, ExtraClockRel (getExtra xs1 aid) (getExtra xs2 aid)
+
+theorem extrasClockRel_refl (xs : List AllocConcExtra) :
+    ExtrasClockRel xs xs :=
+  fun _ => extraClockRel_refl _
+
+theorem extrasClockRel_trans {xs1 xs2 xs3 : List AllocConcExtra}
+    (h12 : ExtrasClockRel xs1 xs2) (h23 : ExtrasClockRel xs2 xs3) :
+    ExtrasClockRel xs1 xs3 :=
+  fun aid => extraClockRel_trans (h12 aid) (h23 aid)
+
+private theorem getExtra_setExtra_same (xs : List AllocConcExtra)
+    (ex : AllocConcExtra) :
+    getExtra (setExtra xs ex) ex.allocId = ex := by
+  unfold getExtra setExtra List.find?
+  rw [nat_beq_refl]
+
+private theorem getExtra_setExtra_other (xs : List AllocConcExtra)
+    (ex : AllocConcExtra) {aid : AllocId} (hne : ex.allocId ≠ aid) :
+    getExtra (setExtra xs ex) aid = getExtra xs aid := by
+  unfold getExtra setExtra
+  change (match
+      (match Nat.beq ex.allocId aid with
+       | true => some ex
+       | false => (xs.filter (fun e => !Nat.beq e.allocId ex.allocId)).find?
+           (fun e => Nat.beq e.allocId aid)) with
+    | some e => e | none => AllocConcExtra.emptyFor aid) = _
+  rw [nat_beq_false_of_ne hne]
+  rw [list_find?_filter_other (fun e => Nat.beq e.allocId aid)
+    (fun e => !Nat.beq e.allocId ex.allocId) xs
+    (fun e he => by
+      have he' := nat_eq_of_beq he
+      rw [he', nat_beq_false_of_ne (fun h => hne (Eq.symm h))]; rfl)]
+  rfl
+
+theorem extrasClockRel_setExtra {xs1 xs2 : List AllocConcExtra}
+    {e1 e2 : AllocConcExtra} (hxs : ExtrasClockRel xs1 xs2)
+    (he : ExtraClockRel e1 e2) :
+    ExtrasClockRel (setExtra xs1 e1) (setExtra xs2 e2) := by
+  intro aid
+  cases Nat.decEq e1.allocId aid with
+  | isTrue heq =>
+    have heq2 : e2.allocId = aid := Eq.trans (Eq.symm he.allocId) heq
+    rw [← heq, getExtra_setExtra_same, heq, ← heq2, getExtra_setExtra_same]
+    exact he
+  | isFalse hne =>
+    have hne2 : e2.allocId ≠ aid := fun h => hne (Eq.trans he.allocId h)
+    rw [getExtra_setExtra_other xs1 e1 hne,
+        getExtra_setExtra_other xs2 e2 hne2]
+    exact hxs aid
+
+private theorem find?_map_getExtra_none (xs : List AllocConcExtra)
+    (aid : AllocId) :
+    ∀ (allocs : List Allocation),
+      findAllocation aid allocs = none →
+      (allocs.map (fun a => getExtra xs a.allocId)).find?
+        (fun e => Nat.beq e.allocId aid) = none
+  | [], _ => rfl
+  | a :: rest, h => by
+    unfold findAllocation at h
+    unfold List.map List.find?
+    rw [ConcStepV2Rc11Ops.getExtra_allocId]
+    cases hb : Nat.beq a.allocId aid with
+    | true => rw [hb] at h; exact nomatch h
+    | false => rw [hb] at h; exact find?_map_getExtra_none xs aid rest h
+
+theorem extrasClockRel_syncExtrasWithMem (m : MemoryState)
+    {xs1 xs2 : List AllocConcExtra} (hxs : ExtrasClockRel xs1 xs2) :
+    ExtrasClockRel (syncExtrasWithMem m xs1) (syncExtrasWithMem m xs2) := by
+  intro aid
+  cases hf : findAllocation aid m.allocations with
+  | some alloc =>
+    rw [getExtra_syncExtrasWithMem_of_findAllocation hf,
+        getExtra_syncExtrasWithMem_of_findAllocation hf]
+    exact hxs aid
+  | none =>
+    unfold getExtra syncExtrasWithMem
+    rw [find?_map_getExtra_none xs1 aid m.allocations hf,
+        find?_map_getExtra_none xs2 aid m.allocations hf]
+    exact extraClockRel_refl _
+
+/-- Per-thread clock-shift coupling: equates `tid`, all `MoView`s, and `scGate`
+flags while allowing `hbCur`, `hbFenceAcq`, and `hbFenceRel` to grow
+monotonically. -/
+structure ThreadClockRel (th1 th2 : ConcThreadState) : Prop where
+  tid : th1.tid = th2.tid
+  moCur : th1.moCur = th2.moCur
+  moAcq : th1.moAcq = th2.moAcq
+  moRel : th1.moRel = th2.moRel
+  sHbCur : th1.sHbCur = th2.sHbCur
+  sHbAcq : th1.sHbAcq = th2.sHbAcq
+  sHbRel : th1.sHbRel = th2.sHbRel
+  scMixed : th1.scMixed = th2.scMixed
+  scFenced : th1.scFenced = th2.scFenced
+  hbCur : HbClockLe th1.hbClocks.hbCur th2.hbClocks.hbCur
+  hbAcq : HbClockLe th1.hbClocks.hbFenceAcq th2.hbClocks.hbFenceAcq
+  hbRel : HbClockLe th1.hbClocks.hbFenceRel th2.hbClocks.hbFenceRel
+
+theorem threadClockRel_refl (th : ConcThreadState) : ThreadClockRel th th :=
+  ThreadClockRel.mk rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    (hbClockLe_refl _) (hbClockLe_refl _) (hbClockLe_refl _)
+
+theorem threadClockRel_trans {th1 th2 th3 : ConcThreadState}
+    (h12 : ThreadClockRel th1 th2) (h23 : ThreadClockRel th2 th3) :
+    ThreadClockRel th1 th3 :=
+  ThreadClockRel.mk (Eq.trans h12.tid h23.tid)
+    (Eq.trans h12.moCur h23.moCur) (Eq.trans h12.moAcq h23.moAcq)
+    (Eq.trans h12.moRel h23.moRel) (Eq.trans h12.sHbCur h23.sHbCur)
+    (Eq.trans h12.sHbAcq h23.sHbAcq) (Eq.trans h12.sHbRel h23.sHbRel)
+    (Eq.trans h12.scMixed h23.scMixed) (Eq.trans h12.scFenced h23.scFenced)
+    (hbClockLe_trans h12.hbCur h23.hbCur)
+    (hbClockLe_trans h12.hbAcq h23.hbAcq)
+    (hbClockLe_trans h12.hbRel h23.hbRel)
+
+theorem threadClockRel_tick_right {th1 th2 : ConcThreadState}
+    (h : ThreadClockRel th1 th2) (frames' : List FrameState) :
+    ThreadClockRel th1 (tickThreadHb { th2 with frames := frames' }) :=
+  ThreadClockRel.mk h.tid h.moCur h.moAcq h.moRel h.sHbCur h.sHbAcq h.sHbRel
+    h.scMixed h.scFenced (hbClockLe_tick_right h.hbCur) h.hbAcq h.hbRel
+
+/-- Pointwise `ThreadClockRel` across two thread tables. -/
+inductive ThreadsClockRel :
+    List ConcThreadState → List ConcThreadState → Prop where
+  | nil : ThreadsClockRel [] []
+  | cons {a b : ConcThreadState} {xs ys : List ConcThreadState}
+      (hh : ThreadClockRel a b) (ht : ThreadsClockRel xs ys) :
+      ThreadsClockRel (a :: xs) (b :: ys)
+
+theorem threadsClockRel_refl :
+    ∀ xs : List ConcThreadState, ThreadsClockRel xs xs
+  | [] => ThreadsClockRel.nil
+  | x :: xs =>
+    ThreadsClockRel.cons (threadClockRel_refl x) (threadsClockRel_refl xs)
+
+theorem threadsClockRel_trans :
+    ∀ {xs ys zs : List ConcThreadState},
+      ThreadsClockRel xs ys → ThreadsClockRel ys zs → ThreadsClockRel xs zs
+  | _, _, _, ThreadsClockRel.nil, ThreadsClockRel.nil => ThreadsClockRel.nil
+  | _, _, _, ThreadsClockRel.cons h1 t1, ThreadsClockRel.cons h2 t2 =>
+    ThreadsClockRel.cons (threadClockRel_trans h1 h2)
+      (threadsClockRel_trans t1 t2)
+
+theorem threadsClockRel_listGet?_left :
+    ∀ {xs ys : List ConcThreadState} {t : Nat} {th1 : ConcThreadState},
+      ThreadsClockRel xs ys → listGet? xs t = some th1 →
+      ∃ th2, listGet? ys t = some th2 ∧ ThreadClockRel th1 th2
+  | _, _, _, _, ThreadsClockRel.nil, h => nomatch h
+  | _, _, 0, _, ThreadsClockRel.cons hh _, h => by
+    injection h with h; subst h; exact Exists.intro _ (And.intro rfl hh)
+  | _ :: xs, _ :: ys, _ + 1, _, ThreadsClockRel.cons _ ht, h =>
+    threadsClockRel_listGet?_left (xs := xs) (ys := ys) ht h
+
+theorem threadsClockRel_listGet?_right :
+    ∀ {xs ys : List ConcThreadState} {t : Nat} {th2 : ConcThreadState},
+      ThreadsClockRel xs ys → listGet? ys t = some th2 →
+      ∃ th1, listGet? xs t = some th1 ∧ ThreadClockRel th1 th2
+  | _, _, _, _, ThreadsClockRel.nil, h => nomatch h
+  | _, _, 0, _, ThreadsClockRel.cons hh _, h => by
+    injection h with h; subst h; exact Exists.intro _ (And.intro rfl hh)
+  | _ :: xs, _ :: ys, _ + 1, _, ThreadsClockRel.cons _ ht, h =>
+    threadsClockRel_listGet?_right (xs := xs) (ys := ys) ht h
+
+theorem threadsClockRel_listSet :
+    ∀ {xs ys : List ConcThreadState} {i : Nat} {a b : ConcThreadState},
+      ThreadsClockRel xs ys → ThreadClockRel a b →
+      ThreadsClockRel (listSet xs i a) (listSet ys i b)
+  | _, _, _, _, _, ThreadsClockRel.nil, _ => ThreadsClockRel.nil
+  | _, _, 0, _, _, ThreadsClockRel.cons _ ht, hab =>
+    ThreadsClockRel.cons hab ht
+  | _, _, _ + 1, _, _, ThreadsClockRel.cons hh ht, hab =>
+    ThreadsClockRel.cons hh (threadsClockRel_listSet ht hab)
+
+theorem threadsClockRel_listSet_right :
+    ∀ {xs ys : List ConcThreadState} {i : Nat} {u b : ConcThreadState},
+      ThreadsClockRel xs ys → listGet? ys i = some u →
+      (∀ a, ThreadClockRel a u → ThreadClockRel a b) →
+      ThreadsClockRel xs (listSet ys i b)
+  | _, _, _, _, _, ThreadsClockRel.nil, h, _ => nomatch h
+  | _, _, 0, _, _, ThreadsClockRel.cons hh ht, h, hstep => by
+    injection h with h; subst h
+    exact ThreadsClockRel.cons (hstep _ hh) ht
+  | _, _, _ + 1, _, _, ThreadsClockRel.cons hh ht, h, hstep =>
+    ThreadsClockRel.cons hh (threadsClockRel_listSet_right ht h hstep)
+
+theorem threadsClockRel_scAnyMixed :
+    ∀ {xs ys : List ConcThreadState},
+      ThreadsClockRel xs ys → scAnyMixed xs = scAnyMixed ys
+  | _, _, ThreadsClockRel.nil => rfl
+  | _, _, ThreadsClockRel.cons hh ht => by
+    have ih := threadsClockRel_scAnyMixed ht
+    unfold scAnyMixed at ih; unfold scAnyMixed
+    dsimp only [List.any]; rw [hh.scMixed, ih]
+
+theorem threadsClockRel_scAnyFenced :
+    ∀ {xs ys : List ConcThreadState},
+      ThreadsClockRel xs ys → scAnyFenced xs = scAnyFenced ys
+  | _, _, ThreadsClockRel.nil => rfl
+  | _, _, ThreadsClockRel.cons hh ht => by
+    have ih := threadsClockRel_scAnyFenced ht
+    unfold scAnyFenced at ih; unfold scAnyFenced
+    dsimp only [List.any]; rw [hh.scFenced, ih]
+
+/-- Multi-step monotone clock-shift simulation bridge between a `ConcRc11Sim`
+model state `sModel` and a concrete Profile v2 MIR state `sMir`. -/
+structure ConcClockBridge (sModel sMir : ConcurrentState) : Prop where
+  mem : sModel.mem = sMir.mem
+  sGlobalSc : sModel.sGlobalSc = sMir.sGlobalSc
+  extras : ExtrasClockRel sModel.concExtras sMir.concExtras
+  threads : ThreadsClockRel sModel.threads sMir.threads
+
+theorem concClockBridge_refl (s : ConcurrentState) : ConcClockBridge s s :=
+  ConcClockBridge.mk rfl rfl (extrasClockRel_refl _) (threadsClockRel_refl _)
+
+theorem concClockBridge_trans {s1 s2 s3 : ConcurrentState}
+    (h12 : ConcClockBridge s1 s2) (h23 : ConcClockBridge s2 s3) :
+    ConcClockBridge s1 s3 :=
+  ConcClockBridge.mk (Eq.trans h12.mem h23.mem)
+    (Eq.trans h12.sGlobalSc h23.sGlobalSc)
+    (extrasClockRel_trans h12.extras h23.extras)
+    (threadsClockRel_trans h12.threads h23.threads)
+
+/-- Pure-local MIR step (`evalNonAtomicConcStepV2` with `accs = []`, unchanged
+`mem`) preserves `ConcClockBridge`. -/
+theorem concClockBridge_tick_thread {sModel sMir : ConcurrentState}
+    {tid : OpTid} {th : ConcThreadState} {frames' : List FrameState}
+    {cm' : CallerMemory}
+    (hbr : ConcClockBridge sModel sMir)
+    (hth : listGet? sMir.threads tid = some th) :
+    ConcClockBridge sModel
+      { sMir with
+        callerMem := cm'
+        threads := listSet sMir.threads tid
+          (tickThreadHb { th with frames := frames' }) } :=
+  ConcClockBridge.mk hbr.mem hbr.sGlobalSc hbr.extras
+    (threadsClockRel_listSet_right hbr.threads hth
+      (fun _ ha => threadClockRel_tick_right ha frames'))
+
+/-- Transport `ScSimRel` across `ConcClockBridge`. -/
+theorem scSimRel_of_concClockBridge {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {done : EventId → Prop} {sModel sMir : ConcurrentState}
+    (hbr : ConcClockBridge sModel sMir)
+    (h : ScSimRel g emb lay done sModel) :
+    ScSimRel g emb lay done sMir :=
+  ScSimRel.mk
+    (by rw [← hbr.sGlobalSc]; exact h.sGlobal)
+    (fun t th2 hth2 =>
+      match threadsClockRel_listGet?_right hbr.threads hth2 with
+      | Exists.intro th1 h1 =>
+        let ht1 := h.threads t th1 h1.1
+        ScThreadSim.mk
+          (by rw [← h1.2.moCur]; exact ht1.cur)
+          (by rw [← h1.2.moAcq]; exact ht1.acq)
+          (by rw [← h1.2.moRel]; exact ht1.rel)
+          (by rw [← h1.2.sHbCur]; exact ht1.sHbCur)
+          (by rw [← h1.2.sHbAcq]; exact ht1.sHbAcq)
+          (by rw [← h1.2.sHbRel]; exact ht1.sHbRel))
+    (fun l pool2 hp2 => by
+      have hex := hbr.extras (lay.addrOf l).1
+      unfold findPool at hp2
+      cases poolsClockRel_find?
+          (fun o s => Nat.beq o (lay.addrOf l).2 && Nat.beq s (lay.sizeOf l))
+          hex.pools with
+      | inl hnone =>
+        exact nomatch (Eq.trans (Eq.symm hp2) hnone.2)
+      | inr hsome =>
+        cases hsome with
+        | intro p1 hp =>
+          cases hp with
+          | intro p2 hp =>
+            have hpeq : some p2 = some pool2 := Eq.trans (Eq.symm hp.2.1) hp2
+            injection hpeq with hpeq; subst hpeq
+            have hp1 : PoolAll (ScMsgSim g emb lay done l) p1.msgs :=
+              h.pools l p1 hp.1
+            exact msgsClockRel_poolAll
+              (fun m1 m2 hm hsc =>
+                match hsc with
+                | Exists.intro w hw =>
+                  Exists.intro w (And.intro hw.1 (And.intro hw.2.1
+                    (And.intro (Eq.trans (Eq.symm hm.fromTs) hw.2.2.1)
+                      (And.intro (Eq.trans (Eq.symm hm.toTs) hw.2.2.2.1)
+                        (And.intro
+                          (by rw [← hm.relMoView]; exact hw.2.2.2.2.1)
+                          (by rw [← hm.sRel]; exact hw.2.2.2.2.2)))))))
+              hp.2.2.msgs hp1)
+
+/-- Transport `ValSimRel` across `ConcClockBridge`. -/
+theorem valSimRel_of_concClockBridge {g : ExecGraph} {emb : MoEmbedding g}
+    {lay : ConcLayout} {enc : ValEnc lay} {done : EventId → Prop}
+    {sModel sMir : ConcurrentState} (hbr : ConcClockBridge sModel sMir)
+    (h : ValSimRel g emb enc done sModel) :
+    ValSimRel g emb enc done sMir :=
+  ValSimRel.mk
+    (fun l pool2 hp2 => by
+      have hex := hbr.extras (lay.addrOf l).1
+      unfold findPool at hp2
+      cases poolsClockRel_find?
+          (fun o s => Nat.beq o (lay.addrOf l).2 && Nat.beq s (lay.sizeOf l))
+          hex.pools with
+      | inl hnone =>
+        exact nomatch (Eq.trans (Eq.symm hp2) hnone.2)
+      | inr hsome =>
+        cases hsome with
+        | intro p1 hp =>
+          cases hp with
+          | intro p2 hp =>
+            have hpeq : some p2 = some pool2 := Eq.trans (Eq.symm hp.2.1) hp2
+            injection hpeq with hpeq; subst hpeq
+            have hp1 : PoolAll (PoolMsgValSim g emb enc done l) p1.msgs :=
+              h.pools l p1 hp.1
+            exact msgsClockRel_poolAll
+              (fun m1 m2 hm hv =>
+                match hv with
+                | Exists.intro w hw =>
+                  Exists.intro w (And.intro hw.1 (And.intro hw.2.1
+                    (And.intro (Eq.trans (Eq.symm hm.toTs) hw.2.2.1)
+                      (by rw [← hm.bytes]; exact hw.2.2.2)))))
+              hp.2.2.msgs hp1)
+    (fun l hl w hlat alloc hall => by
+      rw [← hbr.mem] at hall; exact h.mem l hl w hlat alloc hall)
+
+/-- Transport `NoScMixed` across `ConcClockBridge`. -/
+theorem noScMixed_of_concClockBridge {sModel sMir : ConcurrentState}
+    (hbr : ConcClockBridge sModel sMir) (h : NoScMixed sModel) :
+    NoScMixed sMir := by
+  unfold NoScMixed; rw [← threadsClockRel_scAnyMixed hbr.threads]; exact h
+
+/-- Transport `NoScFenced` across `ConcClockBridge`. -/
+theorem noScFenced_of_concClockBridge {sModel sMir : ConcurrentState}
+    (hbr : ConcClockBridge sModel sMir) (h : NoScFenced sModel) :
+    NoScFenced sMir := by
+  unfold NoScFenced; rw [← threadsClockRel_scAnyFenced hbr.threads]; exact h
+
+/-- Transport `ReadValAgrees` across `MsgClockRel` (identical payload bytes).
+-/
+theorem readValAgrees_of_msgClockRel {g : ExecGraph} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {m1 m2 : AtomicMsgInterval}
+    (hm : MsgClockRel m1 m2) (hag : ReadValAgrees g enc e m1.bytes) :
+    ReadValAgrees g enc e m2.bytes := by
+  rw [← hm.bytes]; exact hag
+
+/-! ### Per-Thread Monotone Clock Map & Single-Step Race-Check Compatibility -/
+
+/-- Per-thread monotone clock scaling map `f : OpTid → Nat → Nat` witnessing
+order-preservation of happens-before race checks (`hbPairLe` / `hbLe`) under
+extra `tickThreadHb` increments. -/
+structure ClockScaleMono (f : OpTid → Nat → Nat) : Prop where
+  mono : ∀ t a b, a ≤ b → f t a ≤ f t b
+
+/-- Order-preserving clock sandwich on cell pair `(c1, c2)` relative to thread
+clocks `(hb1, hb2)`: every `sMir` cell timestamp is bounded above by
+`f t' (sModel_cell[t'])`, every stepping-thread `sMir` `hbCur` entry is bounded
+below by `f t' (sModel_hbCur[t'])`, and on mixed-size frames negative
+`hbLe ao.readVec hbCur` checks are preserved. -/
+structure CellClockOrderCompat (f : OpTid → Nat → Nat) (hb1 hb2 : HbClock)
+    (c1 c2 : MemoryCellClocks) : Prop where
+  naWriteUpper : c2.naWrite.2 ≤ f c1.naWrite.1 c1.naWrite.2
+  naReadUpper : ∀ t', hbGet c2.naRead t' ≤ f t' (hbGet c1.naRead t')
+  atomicUpper : ∀ ao1 ao2,
+    c1.atomicOps = some ao1 → c2.atomicOps = some ao2 →
+    (∀ t', hbGet ao2.readVec t' ≤ f t' (hbGet ao1.readVec t')) ∧
+    (∀ t', hbGet ao2.writeVec t' ≤ f t' (hbGet ao1.writeVec t'))
+  hbLower : ∀ t', f t' (hbGet hb1 t') ≤ hbGet hb2 t'
+  readFalsePres : ∀ ao1 ao2,
+    c1.atomicOps = some ao1 → c2.atomicOps = some ao2 →
+    hbLe ao1.readVec hb1 = false → hbLe ao2.readVec hb2 = false
+
+/-- Negative `hbLe` preservation follows automatically from `HbClockLeOne` on
+`sModel` plus zero-support preservation (`hb1[t'] = 0 → hb2[t'] = 0`). -/
+theorem hbLe_false_pres_of_leOne_zeroPres {c1 c2 hb1 hb2 : HbClock}
+    (hle1 : HbClockLeOne c1) (hc : HbClockLe c1 c2)
+    (hz : ∀ t', hbGet hb1 t' = 0 → hbGet hb2 t' = 0)
+    (hf : hbLe c1 hb1 = false) : hbLe c2 hb2 = false := by
+  cases h2 : hbLe c2 hb2 with
+  | false => rfl
+  | true =>
+    have hfor2 := forall_of_hbLe h2
+    have hfor1 : ∀ t', hbGet c1 t' ≤ hbGet hb1 t' := by
+      intro t'
+      cases hc1 : hbGet c1 t' with
+      | zero => exact Nat.zero_le _
+      | succ k =>
+        have hk : k = 0 := by
+          have h1 := hle1 t'; rw [hc1] at h1
+          exact Nat.le_zero.mp (Nat.le_of_succ_le_succ h1)
+        subst hk
+        cases hh1 : hbGet hb1 t' with
+        | zero =>
+          have hh2 : hbGet hb2 t' = 0 := hz t' hh1
+          have hge : 1 ≤ hbGet c2 t' := by
+            have hct := hc t'; rw [hc1] at hct; exact hct
+          have hle : hbGet c2 t' ≤ 0 := by rw [← hh2]; exact hfor2 t'
+          exact nomatch (Nat.le_trans hge hle)
+        | succ _ => exact Nat.succ_le_succ (Nat.zero_le _)
+    exact Bool.noConfusion (Eq.trans (Eq.symm hf) (hbLe_of_forall c1 hb1 hfor1))
+
+private theorem hbPairLe_transfer {f : OpTid → Nat → Nat}
+    {p1 p2 : OpTid × Nat} {hb1 hb2 : HbClock}
+    (hf : ClockScaleMono f) (htid : p1.1 = p2.1)
+    (hup : p2.2 ≤ f p1.1 p1.2)
+    (hlo : f p1.1 (hbGet hb1 p1.1) ≤ hbGet hb2 p1.1)
+    (h1 : hbPairLe p1 hb1 = true) : hbPairLe p2 hb2 = true := by
+  have hle := le_of_hbPairLe h1
+  have h2 : p2.2 ≤ hbGet hb2 p2.1 := by
+    rw [← htid]
+    exact Nat.le_trans hup (Nat.le_trans (hf.mono p1.1 _ _ hle) hlo)
+  exact hbPairLe_of_le h2
+
+private theorem hbLe_transfer {f : OpTid → Nat → Nat}
+    {c1 c2 hb1 hb2 : HbClock} (hf : ClockScaleMono f)
+    (hup : ∀ t', hbGet c2 t' ≤ f t' (hbGet c1 t'))
+    (hlo : ∀ t', f t' (hbGet hb1 t') ≤ hbGet hb2 t')
+    (h1 : hbLe c1 hb1 = true) : hbLe c2 hb2 = true :=
+  hbLe_of_forall c2 hb2 (fun t' =>
+    Nat.le_trans (hup t')
+      (Nat.le_trans (hf.mono t' _ _ (forall_of_hbLe h1 t')) (hlo t')))
+
+private theorem hbLe_hbSet_transfer {f : OpTid → Nat → Nat} {tid : OpTid}
+    {c1 c2 hb1 hb2 : HbClock} (hf : ClockScaleMono f)
+    (hup : ∀ t', hbGet c2 t' ≤ f t' (hbGet c1 t'))
+    (hlo : ∀ t', f t' (hbGet hb1 t') ≤ hbGet hb2 t')
+    (h1 : hbLe (hbSet c1 tid (hbGet hb1 tid)) hb1 = true) :
+    hbLe (hbSet c2 tid (hbGet hb2 tid)) hb2 = true := by
+  refine hbLe_of_forall _ _ (fun t' => ?_)
+  cases Nat.decEq tid t' with
+  | isTrue heq => subst heq; rw [hbGet_hbSet_same]; exact Nat.le_refl _
+  | isFalse hne =>
+    rw [hbGet_hbSet_other _ _ _ _ hne]
+    have h1t := forall_of_hbLe h1 t'
+    rw [hbGet_hbSet_other _ _ _ _ hne] at h1t
+    exact Nat.le_trans (hup t') (Nat.le_trans (hf.mono t' _ _ h1t) (hlo t'))
+
+/-- One-way per-cell race-check transfer (`sModel` passes -> `sMir` passes)
+used by write passes (`applyNaWriteRange`, `applyAtomicWriteRange`). -/
+structure CellWriteCompat (hb1 hb2 : HbClock)
+    (c1 c2 : MemoryCellClocks) : Prop where
+  naWrite : hbPairLe c1.naWrite hb1 = true → hbPairLe c2.naWrite hb2 = true
+  naRead : hbLe c1.naRead hb1 = true → hbLe c2.naRead hb2 = true
+  atomicWrite : ∀ ao1 ao2,
+    c1.atomicOps = some ao1 → c2.atomicOps = some ao2 →
+    hbLe ao1.writeVec hb1 = true → hbLe ao2.writeVec hb2 = true
+  atomicReadTrue : ∀ ao1 ao2,
+    c1.atomicOps = some ao1 → c2.atomicOps = some ao2 →
+    hbLe ao1.readVec hb1 = true → hbLe ao2.readVec hb2 = true
+
+/-- Direct per-cell race-check compatibility between `(c1, hb1)` and
+`(c2, hb2)`: every race check passing on `sModel` also passes on `sMir`, and
+`hbLe ao.readVec hbCur` agrees on atomic frames. -/
+structure CellClockCompat (hb1 hb2 : HbClock)
+    (c1 c2 : MemoryCellClocks) : Prop where
+  naWrite : hbPairLe c1.naWrite hb1 = true → hbPairLe c2.naWrite hb2 = true
+  naRead : hbLe c1.naRead hb1 = true → hbLe c2.naRead hb2 = true
+  atomicWrite : ∀ ao1 ao2,
+    c1.atomicOps = some ao1 → c2.atomicOps = some ao2 →
+    hbLe ao1.writeVec hb1 = true → hbLe ao2.writeVec hb2 = true
+  atomicRead : ∀ ao1 ao2,
+    c1.atomicOps = some ao1 → c2.atomicOps = some ao2 →
+    hbLe ao1.readVec hb1 = hbLe ao2.readVec hb2
+
+/-- Any per-thread monotone clock scaling map `f` witnessing
+`CellClockOrderCompat f` establishes `CellClockCompat`. -/
+theorem cellClockCompat_of_scaleMap {f : OpTid → Nat → Nat}
+    {hb1 hb2 : HbClock} {c1 c2 : MemoryCellClocks}
+    (hf : ClockScaleMono f) (hc : CellClockRel c1 c2)
+    (hco : CellClockOrderCompat f hb1 hb2 c1 c2) :
+    CellClockCompat hb1 hb2 c1 c2 := by
+  refine CellClockCompat.mk
+    (fun h => hbPairLe_transfer hf hc.naWriteTid hco.naWriteUpper
+      (hco.hbLower _) h)
+    (fun h => hbLe_transfer hf hco.naReadUpper hco.hbLower h)
+    (fun ao1 ao2 h1 h2 hw =>
+      hbLe_transfer hf (hco.atomicUpper ao1 ao2 h1 h2).2 hco.hbLower hw)
+    (fun ao1 ao2 h1 h2 => ?_)
+  cases hr1 : hbLe ao1.readVec hb1 with
+  | true =>
+    exact Eq.symm
+      (hbLe_transfer hf (hco.atomicUpper ao1 ao2 h1 h2).1 hco.hbLower hr1)
+  | false =>
+    exact Eq.symm (hco.readFalsePres ao1 ao2 h1 h2 hr1)
+
+/-- Byte-range one-way write-pass compatibility over `[off .. off + sz)`. -/
+def RangeWriteCompat (off sz : Nat) (hb1 hb2 : HbClock)
+    (e1 e2 : AllocConcExtra) : Prop :=
+  ∀ b, off ≤ b → b < off + sz →
+    CellWriteCompat hb1 hb2 (getCellClock e1 b) (getCellClock e2 b)
+
+/-- Byte-range direct race-check compatibility over `[off .. off + sz)`. -/
+def RangeCellCompat (off sz : Nat) (hb1 hb2 : HbClock)
+    (e1 e2 : AllocConcExtra) : Prop :=
+  ∀ b, off ≤ b → b < off + sz →
+    CellClockCompat hb1 hb2 (getCellClock e1 b) (getCellClock e2 b)
+
+/-- Byte-range clock-order compatibility over `[off .. off + sz)`. -/
+def RangeClockCompat (f : OpTid → Nat → Nat) (off sz : Nat)
+    (hb1 hb2 : HbClock) (e1 e2 : AllocConcExtra) : Prop :=
+  ∀ b, off ≤ b → b < off + sz →
+    CellClockOrderCompat f hb1 hb2 (getCellClock e1 b) (getCellClock e2 b)
+
+theorem rangeCellCompat_of_scaleMap {f : OpTid → Nat → Nat} {off sz : Nat}
+    {hb1 hb2 : HbClock} {e1 e2 : AllocConcExtra}
+    (hf : ClockScaleMono f) (he : ExtraClockRel e1 e2)
+    (hrc : RangeClockCompat f off sz hb1 hb2 e1 e2) :
+    RangeCellCompat off sz hb1 hb2 e1 e2 :=
+  fun b hlo hhi =>
+    cellClockCompat_of_scaleMap hf (he.cells b) (hrc b hlo hhi)
+
+theorem rangeWriteCompat_of_scaleMap {f : OpTid → Nat → Nat} {off sz : Nat}
+    {hb1 hb2 : HbClock} {e1 e2 : AllocConcExtra}
+    (hf : ClockScaleMono f) (he : ExtraClockRel e1 e2)
+    (hrc : RangeClockCompat f off sz hb1 hb2 e1 e2) :
+    RangeWriteCompat off sz hb1 hb2 e1 e2 :=
+  fun b hlo hhi =>
+    let hc := cellClockCompat_of_scaleMap hf (he.cells b) (hrc b hlo hhi)
+    CellWriteCompat.mk hc.naWrite hc.naRead hc.atomicWrite
+      (fun ao1 ao2 h1 h2 hr => by
+        rw [← hc.atomicRead ao1 ao2 h1 h2]; exact hr)
+
+private theorem rangeClockCompat_step_tail {f : OpTid → Nat → Nat}
+    {off n : Nat} {hb1 hb2 : HbClock} {e1 e2 : AllocConcExtra}
+    {c1 c2 : MemoryCellClocks}
+    (hr : RangeClockCompat f off (n + 1) hb1 hb2 e1 e2) :
+    RangeClockCompat f (off + 1) n hb1 hb2
+      (setCellClock e1 off c1) (setCellClock e2 off c2) := by
+  intro b hlo hhi
+  have hne : off ≠ b := Nat.ne_of_lt hlo
+  rw [getCellClock_setCellClock_other _ _ hne,
+      getCellClock_setCellClock_other _ _ hne]
+  exact hr b (Nat.le_of_lt hlo)
+    (by rw [Nat.succ_add, ← Nat.add_succ] at hhi; exact hhi)
+
+private theorem rangeWriteCompat_step_tail {off n : Nat}
+    {hb1 hb2 : HbClock} {e1 e2 : AllocConcExtra} {c1 c2 : MemoryCellClocks}
+    (hr : RangeWriteCompat off (n + 1) hb1 hb2 e1 e2) :
+    RangeWriteCompat (off + 1) n hb1 hb2
+      (setCellClock e1 off c1) (setCellClock e2 off c2) := by
+  intro b hlo hhi
+  have hne : off ≠ b := Nat.ne_of_lt hlo
+  rw [getCellClock_setCellClock_other _ _ hne,
+      getCellClock_setCellClock_other _ _ hne]
+  exact hr b (Nat.le_of_lt hlo)
+    (by rw [Nat.succ_add, ← Nat.add_succ] at hhi; exact hhi)
+
+private theorem getCellClock_bumpHighWaterRange (b : Nat) :
+    ∀ (sz off : Nat) (ex : AllocConcExtra) (ts : DenseTime),
+      getCellClock (bumpHighWaterRange ex off sz ts) b = getCellClock ex b
+  | 0, _, _, _ => rfl
+  | n + 1, off, ex, ts => by
+    unfold bumpHighWaterRange
+    rw [getCellClock_bumpHighWaterRange b n (off + 1)]; rfl
+
+private theorem getCellClock_prepareAtomicPool (alloc : Allocation)
+    (ex : AllocConcExtra) (refr : Bool) (off sz b : Nat) :
+    getCellClock (prepareAtomicPool alloc ex refr off sz).1 b =
+      getCellClock ex b := by
+  unfold prepareAtomicPool ensureSeededPool
+  cases refr with
+  | false =>
+    rw [if_false_eq]
+    cases findPool ex off sz with
+    | some _ => rfl
+    | none => exact getCellClock_bumpHighWaterRange b sz off _ _
+  | true =>
+    rw [if_true_eq]
+    cases findPool (removeOverlappingPools ex off sz) off sz with
+    | some _ => rfl
+    | none => exact getCellClock_bumpHighWaterRange b sz off _ _
+
+private theorem rangeCellCompat_step_tail {off n : Nat}
+    {hb1 hb2 : HbClock} {e1 e2 : AllocConcExtra} {c1 c2 : MemoryCellClocks}
+    (hr : RangeCellCompat off (n + 1) hb1 hb2 e1 e2) :
+    RangeCellCompat (off + 1) n hb1 hb2
+      (setCellClock e1 off c1) (setCellClock e2 off c2) := by
+  intro b hlo hhi
+  have hne : off ≠ b := Nat.ne_of_lt hlo
+  rw [getCellClock_setCellClock_other _ _ hne,
+      getCellClock_setCellClock_other _ _ hne]
+  exact hr b (Nat.le_of_lt hlo)
+    (by rw [Nat.succ_add, ← Nat.add_succ] at hhi; exact hhi)
+
+private theorem hbLe_hbSet_self (c hb : HbClock) (tid : OpTid) :
+    hbLe c hb = true → hbLe (hbSet c tid (hbGet hb tid)) hb = true := by
+  intro h
+  refine hbLe_of_forall _ _ (fun t' => ?_)
+  cases Nat.decEq tid t' with
+  | isTrue heq => subst heq; rw [hbGet_hbSet_same]; exact Nat.le_refl _
+  | isFalse hne => rw [hbGet_hbSet_other _ _ _ _ hne]; exact forall_of_hbLe h t'
+
+private theorem hbLe_hbSet_self_nil (hb : HbClock) (tid : OpTid) :
+    hbLe (hbSet [] tid (hbGet hb tid)) hb = true :=
+  hbLe_hbSet_self [] hb tid rfl
+
+private theorem applyNaReadLoop_clockCompat {tid : OpTid}
+    {hb1 hb2 : HbClock} {off sz : Nat} {e1 e2 e1' : AllocConcExtra}
+    (hhb : HbClockLe hb1 hb2) (he : ExtraClockRel e1 e2)
+    (hcc : RangeCellCompat off sz hb1 hb2 e1 e2)
+    (h1 : natLoop (fun b ex =>
+      let cell := getCellClock ex b
+      let atomicWriteOk := match cell.atomicOps with
+        | none => true | some ao => hbLe ao.writeVec hb1
+      if !hbPairLe cell.naWrite hb1 || !atomicWriteOk then .error .undefined
+      else .ok (setCellClock ex b
+        { cell with naRead := hbSet cell.naRead tid (hbGet hb1 tid) }))
+      off sz e1 = .ok e1') :
+    ∃ e2', natLoop (fun b ex =>
+      let cell := getCellClock ex b
+      let atomicWriteOk := match cell.atomicOps with
+        | none => true | some ao => hbLe ao.writeVec hb2
+      if !hbPairLe cell.naWrite hb2 || !atomicWriteOk then .error .undefined
+      else .ok (setCellClock ex b
+        { cell with naRead := hbSet cell.naRead tid (hbGet hb2 tid) }))
+      off sz e2 = .ok e2' ∧ ExtraClockRel e1' e2' := by
+  induction sz generalizing off e1 e2 with
+  | zero =>
+    injection h1 with h1; subst h1
+    exact Exists.intro e2 (And.intro rfl he)
+  | succ n ih =>
+    unfold natLoop at h1; unfold natLoop
+    dsimp only at h1; dsimp only
+    have hc := he.cells off
+    have hco := hcc off (Nat.le_refl off)
+      (Nat.lt_of_lt_of_le (Nat.lt_succ_self off)
+        (Nat.add_le_add_left (Nat.succ_le_succ (Nat.zero_le n)) off))
+    cases hpw1 : hbPairLe (getCellClock e1 off).naWrite hb1 with
+    | false => rw [hpw1] at h1; exact nomatch h1
+    | true =>
+      rw [hpw1] at h1
+      rw [hco.naWrite hpw1]
+      cases hao1 : (getCellClock e1 off).atomicOps with
+      | none =>
+        cases hao2 : (getCellClock e2 off).atomicOps with
+        | some _ =>
+          have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+        | none =>
+          rw [hao1] at h1; dsimp only at h1; dsimp only
+          have hc' : CellClockRel
+              { naWrite := (getCellClock e1 off).naWrite,
+                naRead := hbSet (getCellClock e1 off).naRead tid
+                  (hbGet hb1 tid),
+                atomicOps := none }
+              { naWrite := (getCellClock e2 off).naWrite,
+                naRead := hbSet (getCellClock e2 off).naRead tid
+                  (hbGet hb2 tid),
+                atomicOps := none } :=
+            CellClockRel.mk hc.naWriteTid hc.naWriteTs
+              (hbClockLe_set hc.naRead (hhb tid)) True.intro
+          exact ih (extraClockRel_setCellClock he hc')
+            (rangeCellCompat_step_tail hcc) h1
+      | some ao1 =>
+        cases hao2 : (getCellClock e2 off).atomicOps with
+        | none =>
+          have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+        | some ao2 =>
+          have ha := hc.atomicOps; rw [hao1, hao2] at ha
+          rw [hao1] at h1; dsimp only at h1; dsimp only
+          cases haw1 : hbLe ao1.writeVec hb1 with
+          | false =>
+            have hcond : (!true || !hbLe ao1.writeVec hb1) = true := by
+              rw [haw1]; rfl
+            rw [hcond, if_true_eq] at h1; exact nomatch h1
+          | true =>
+            have hcond1 : (!true || !hbLe ao1.writeVec hb1) = false := by
+              rw [haw1]; rfl
+            have hcond2 : (!true || !hbLe ao2.writeVec hb2) = false := by
+              rw [hco.atomicWrite ao1 ao2 hao1 hao2 haw1]; rfl
+            rw [hcond1, if_false_eq] at h1
+            rw [hcond2, if_false_eq]
+            have hc' : CellClockRel
+                { naWrite := (getCellClock e1 off).naWrite,
+                  naRead := hbSet (getCellClock e1 off).naRead tid
+                    (hbGet hb1 tid),
+                  atomicOps := some ao1 }
+                { naWrite := (getCellClock e2 off).naWrite,
+                  naRead := hbSet (getCellClock e2 off).naRead tid
+                    (hbGet hb2 tid),
+                  atomicOps := some ao2 } :=
+              CellClockRel.mk hc.naWriteTid hc.naWriteTs
+                (hbClockLe_set hc.naRead (hhb tid)) ha
+            exact ih (extraClockRel_setCellClock he hc')
+              (rangeCellCompat_step_tail hcc) h1
+
+/-- Single-step compatibility for `applyNaReadRange`. -/
+theorem applyNaReadRange_clockCompat {f : OpTid → Nat → Nat} {tid : OpTid}
+    {hb1 hb2 : HbClock} {off sz : Nat} {e1 e2 e1' : AllocConcExtra}
+    (hf : ClockScaleMono f) (hhb : HbClockLe hb1 hb2) (he : ExtraClockRel e1 e2)
+    (hrc : RangeClockCompat f off sz hb1 hb2 e1 e2)
+    (h1 : applyNaReadRange tid hb1 off sz e1 = .ok e1') :
+    ∃ e2', applyNaReadRange tid hb2 off sz e2 = .ok e2' ∧
+      ExtraClockRel e1' e2' :=
+  applyNaReadLoop_clockCompat hhb he
+    (rangeCellCompat_of_scaleMap hf he hrc) h1
+
+private theorem applyNaWriteLoop_clockCompat {tid : OpTid}
+    {hb1 hb2 : HbClock} {off sz : Nat} {e1 e2 e1' : AllocConcExtra}
+    (hhb : HbClockLe hb1 hb2) (he : ExtraClockRel e1 e2)
+    (hcc : RangeCellCompat off sz hb1 hb2 e1 e2)
+    (h1 : natLoop (fun b ex =>
+      let cell := getCellClock ex b
+      let atomicOk := match cell.atomicOps with
+        | none => true | some ao => hbLe ao.writeVec hb1 && hbLe ao.readVec hb1
+      if !hbPairLe cell.naWrite hb1 || !hbLe cell.naRead hb1 || !atomicOk then
+        .error .undefined
+      else .ok (setCellClock ex b
+        { naWrite := (tid, hbGet hb1 tid), naRead := [], atomicOps := none }))
+      off sz e1 = .ok e1') :
+    ∃ e2', natLoop (fun b ex =>
+      let cell := getCellClock ex b
+      let atomicOk := match cell.atomicOps with
+        | none => true | some ao => hbLe ao.writeVec hb2 && hbLe ao.readVec hb2
+      if !hbPairLe cell.naWrite hb2 || !hbLe cell.naRead hb2 || !atomicOk then
+        .error .undefined
+      else .ok (setCellClock ex b
+        { naWrite := (tid, hbGet hb2 tid), naRead := [], atomicOps := none }))
+      off sz e2 = .ok e2' ∧ ExtraClockRel e1' e2' := by
+  induction sz generalizing off e1 e2 with
+  | zero =>
+    injection h1 with h1; subst h1
+    exact Exists.intro e2 (And.intro rfl he)
+  | succ n ih =>
+    unfold natLoop at h1; unfold natLoop
+    dsimp only at h1; dsimp only
+    have hc := he.cells off
+    have hco := hcc off (Nat.le_refl off)
+      (Nat.lt_of_lt_of_le (Nat.lt_succ_self off)
+        (Nat.add_le_add_left (Nat.succ_le_succ (Nat.zero_le n)) off))
+    cases hpw1 : hbPairLe (getCellClock e1 off).naWrite hb1 with
+    | false => rw [hpw1] at h1; exact nomatch h1
+    | true =>
+      rw [hpw1] at h1
+      cases hnr1 : hbLe (getCellClock e1 off).naRead hb1 with
+      | false => rw [hnr1] at h1; exact nomatch h1
+      | true =>
+        rw [hnr1] at h1
+        rw [hco.naWrite hpw1, hco.naRead hnr1]
+        have hfresh : CellClockRel
+            { naWrite := (tid, hbGet hb1 tid), naRead := [], atomicOps := none }
+            { naWrite := (tid, hbGet hb2 tid), naRead := [], atomicOps := none }
+            :=
+          CellClockRel.mk rfl (hhb tid) (hbClockLe_refl _) True.intro
+        cases hao1 : (getCellClock e1 off).atomicOps with
+        | none =>
+          cases hao2 : (getCellClock e2 off).atomicOps with
+          | some _ =>
+            have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+          | none =>
+            rw [hao1] at h1; dsimp only at h1; dsimp only
+            exact ih (extraClockRel_setCellClock he hfresh)
+              (rangeCellCompat_step_tail hcc) h1
+        | some ao1 =>
+          cases hao2 : (getCellClock e2 off).atomicOps with
+          | none =>
+            have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+          | some ao2 =>
+            rw [hao1] at h1; dsimp only at h1; dsimp only
+            cases haw1 : (hbLe ao1.writeVec hb1 && hbLe ao1.readVec hb1) with
+            | false =>
+              have hcond :
+                  (!true || !true ||
+                    !(hbLe ao1.writeVec hb1 && hbLe ao1.readVec hb1)) = true :=
+                by rw [haw1]; rfl
+              rw [hcond, if_true_eq] at h1; exact nomatch h1
+            | true =>
+              have hwr := bool_and_elim haw1
+              have hcond1 :
+                  (!true || !true ||
+                    !(hbLe ao1.writeVec hb1 && hbLe ao1.readVec hb1)) = false :=
+                by rw [haw1]; rfl
+              have hcond2 :
+                  (!true || !true ||
+                    !(hbLe ao2.writeVec hb2 && hbLe ao2.readVec hb2)) = false :=
+                by rw [hco.atomicWrite ao1 ao2 hao1 hao2 hwr.1,
+                       ← hco.atomicRead ao1 ao2 hao1 hao2, hwr.2]; rfl
+              rw [hcond1, if_false_eq] at h1
+              rw [hcond2, if_false_eq]
+              exact ih (extraClockRel_setCellClock he hfresh)
+                (rangeCellCompat_step_tail hcc) h1
+
+/-- Single-step compatibility for `applyNaWriteRange`. -/
+theorem applyNaWriteRange_clockCompat {f : OpTid → Nat → Nat} {tid : OpTid}
+    {hb1 hb2 : HbClock} {off sz : Nat} {e1 e2 e1' : AllocConcExtra}
+    (hf : ClockScaleMono f) (hhb : HbClockLe hb1 hb2) (he : ExtraClockRel e1 e2)
+    (hrc : RangeClockCompat f off sz hb1 hb2 e1 e2)
+    (h1 : applyNaWriteRange tid hb1 off sz e1 = .ok e1') :
+    ∃ e2', applyNaWriteRange tid hb2 off sz e2 = .ok e2' ∧
+      ExtraClockRel e1' e2' := by
+  have hcc := rangeCellCompat_of_scaleMap hf he hrc
+  unfold applyNaWriteRange at h1; unfold applyNaWriteRange
+  change (match natLoop (fun b ex =>
+      let cell := getCellClock ex b
+      let atomicOk := match cell.atomicOps with
+        | none => true | some ao => hbLe ao.writeVec hb1 && hbLe ao.readVec hb1
+      if !hbPairLe cell.naWrite hb1 || !hbLe cell.naRead hb1 || !atomicOk then
+        .error .undefined
+      else .ok (setCellClock ex b
+        { naWrite := (tid, hbGet hb1 tid), naRead := [], atomicOps := none }))
+      off sz e1 with
+    | Except.error k => Except.error k
+    | Except.ok ex' => Except.ok (removeOverlappingPools ex' off sz))
+    = Except.ok e1' at h1
+  cases hloop : natLoop (fun b ex =>
+      let cell := getCellClock ex b
+      let atomicOk := match cell.atomicOps with
+        | none => true | some ao => hbLe ao.writeVec hb1 && hbLe ao.readVec hb1
+      if !hbPairLe cell.naWrite hb1 || !hbLe cell.naRead hb1 || !atomicOk then
+        .error .undefined
+      else .ok (setCellClock ex b
+        { naWrite := (tid, hbGet hb1 tid), naRead := [], atomicOps := none }))
+      off sz e1 with
+  | error _ => rw [hloop] at h1; exact nomatch h1
+  | ok ex1m =>
+    rw [hloop] at h1; injection h1 with h1; subst h1
+    cases applyNaWriteLoop_clockCompat hhb he hcc hloop with
+    | intro ex2m hm =>
+      change ∃ e2', (match natLoop (fun b ex =>
+          let cell := getCellClock ex b
+          let atomicOk := match cell.atomicOps with
+            | none => true
+            | some ao => hbLe ao.writeVec hb2 && hbLe ao.readVec hb2
+          if !hbPairLe cell.naWrite hb2 || !hbLe cell.naRead hb2 || !atomicOk
+          then .error .undefined
+          else .ok (setCellClock ex b
+            { naWrite := (tid, hbGet hb2 tid), naRead := [],
+              atomicOps := none }))
+          off sz e2 with
+        | Except.error k => Except.error k
+        | Except.ok ex' => Except.ok (removeOverlappingPools ex' off sz))
+        = Except.ok e2' ∧
+        ExtraClockRel (removeOverlappingPools ex1m off sz) e2'
+      rw [hm.1]
+      exact Exists.intro (removeOverlappingPools ex2m off sz)
+        (And.intro rfl (extraClockRel_removeOverlappingPools hm.2))
+
+private theorem sameAtomicFrame_eq_of_rel {ao1 ao2 : AtomicOpsMeta}
+    {off sz : Nat} (hbs : ao1.byteSize = ao2.byteSize)
+    (hwb : ao1.wordBase = ao2.wordBase) :
+    sameAtomicFrame ao1 off sz = sameAtomicFrame ao2 off sz := by
+  unfold sameAtomicFrame; rw [hbs, hwb]
+
+private theorem applyAtomicReadLoop_clockCompat {f : OpTid → Nat → Nat}
+    {tid : OpTid} {hb1 hb2 : HbClock} {wOff wSz : Nat} :
+    ∀ {off sz : Nat} {e1 e2 e1' : AllocConcExtra} {r0 r1 : Bool},
+      ClockScaleMono f → HbClockLe hb1 hb2 → ExtraClockRel e1 e2 →
+      RangeClockCompat f off sz hb1 hb2 e1 e2 →
+      natLoop (fun b (p : AllocConcExtra × Bool) =>
+        let ex := p.1; let reframed := p.2
+        let cell := getCellClock ex b
+        if !hbPairLe cell.naWrite hb1 then .error .undefined
+        else
+          let selfVec := hbSet [] tid (hbGet hb1 tid)
+          let freshAo : AtomicOpsMeta :=
+            { readVec := selfVec, writeVec := [], byteSize := some wSz,
+              wordBase := wOff }
+          match cell.atomicOps with
+          | none =>
+            .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+              reframed)
+          | some ao =>
+            if sameAtomicFrame ao wOff wSz then
+              let ao' :=
+                { ao with readVec := hbSet ao.readVec tid (hbGet hb1 tid) }
+              .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                reframed)
+            else if hbLe ao.writeVec hb1 && hbLe ao.readVec hb1 then
+              .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+                true)
+            else if hbLe ao.writeVec hb1 then
+              let ao' := { ao with
+                readVec := hbSet ao.readVec tid (hbGet hb1 tid),
+                byteSize := none }
+              .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                reframed)
+            else .error .undefined)
+        off sz (e1, r0) = .ok (e1', r1) →
+      ∃ e2', natLoop (fun b (p : AllocConcExtra × Bool) =>
+        let ex := p.1; let reframed := p.2
+        let cell := getCellClock ex b
+        if !hbPairLe cell.naWrite hb2 then .error .undefined
+        else
+          let selfVec := hbSet [] tid (hbGet hb2 tid)
+          let freshAo : AtomicOpsMeta :=
+            { readVec := selfVec, writeVec := [], byteSize := some wSz,
+              wordBase := wOff }
+          match cell.atomicOps with
+          | none =>
+            .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+              reframed)
+          | some ao =>
+            if sameAtomicFrame ao wOff wSz then
+              let ao' :=
+                { ao with readVec := hbSet ao.readVec tid (hbGet hb2 tid) }
+              .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                reframed)
+            else if hbLe ao.writeVec hb2 && hbLe ao.readVec hb2 then
+              .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+                true)
+            else if hbLe ao.writeVec hb2 then
+              let ao' := { ao with
+                readVec := hbSet ao.readVec tid (hbGet hb2 tid),
+                byteSize := none }
+              .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                reframed)
+            else .error .undefined)
+        off sz (e2, r0) = .ok (e2', r1) ∧ ExtraClockRel e1' e2' ∧
+        RangeWriteCompat off sz hb1 hb2 e1' e2'
+  | _, 0, _, e2, _, _, _, _, _, he, _, h1 => by
+    injection h1 with h1; injection h1 with he1 hr1; subst he1; subst hr1
+    exact Exists.intro e2 (And.intro rfl (And.intro he
+      (fun _ hlo hhi => False.elim
+        (Nat.lt_irrefl _ (Nat.lt_of_le_of_lt hlo hhi)))))
+  | off, n + 1, e1, e2, e1', r0, r1, hf, hhb, he, hrc, h1 => by
+    unfold natLoop at h1; unfold natLoop
+    dsimp only at h1; dsimp only
+    have hc := he.cells off
+    have hco0 := hrc off (Nat.le_refl off)
+      (Nat.lt_of_lt_of_le (Nat.lt_succ_self off)
+        (Nat.add_le_add_left (Nat.succ_le_succ (Nat.zero_le n)) off))
+    have hco := cellClockCompat_of_scaleMap hf hc hco0
+    cases hpw1 : hbPairLe (getCellClock e1 off).naWrite hb1 with
+    | false => rw [hpw1] at h1; exact nomatch h1
+    | true =>
+      rw [hpw1] at h1
+      rw [hco.naWrite hpw1]
+      have hself : HbClockLe (hbSet [] tid (hbGet hb1 tid))
+          (hbSet [] tid (hbGet hb2 tid)) :=
+        hbClockLe_set (hbClockLe_refl []) (hhb tid)
+      have hfinish : ∀ (ao1' ao2' : AtomicOpsMeta) (rNext : Bool),
+          AtomicOpsClockRel (some ao1') (some ao2') →
+          CellWriteCompat hb1 hb2
+            { getCellClock e1 off with atomicOps := some ao1' }
+            { getCellClock e2 off with atomicOps := some ao2' } →
+          natLoop (fun b (p : AllocConcExtra × Bool) =>
+            let ex := p.1; let reframed := p.2
+            let cell := getCellClock ex b
+            if !hbPairLe cell.naWrite hb1 then .error .undefined
+            else
+              let selfVec := hbSet [] tid (hbGet hb1 tid)
+              let freshAo : AtomicOpsMeta :=
+                { readVec := selfVec, writeVec := [], byteSize := some wSz,
+                  wordBase := wOff }
+              match cell.atomicOps with
+              | none =>
+                .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+                  reframed)
+              | some ao =>
+                if sameAtomicFrame ao wOff wSz then
+                  let ao' :=
+                    { ao with readVec := hbSet ao.readVec tid (hbGet hb1 tid) }
+                  .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                    reframed)
+                else if hbLe ao.writeVec hb1 && hbLe ao.readVec hb1 then
+                  .ok (setCellClock ex b
+                    { cell with atomicOps := some freshAo }, true)
+                else if hbLe ao.writeVec hb1 then
+                  let ao' := { ao with
+                    readVec := hbSet ao.readVec tid (hbGet hb1 tid),
+                    byteSize := none }
+                  .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                    reframed)
+                else .error .undefined)
+            (off + 1) n
+            (setCellClock e1 off
+              { getCellClock e1 off with atomicOps := some ao1' }, rNext) =
+            .ok (e1', r1) →
+          ∃ e2', natLoop (fun b (p : AllocConcExtra × Bool) =>
+            let ex := p.1; let reframed := p.2
+            let cell := getCellClock ex b
+            if !hbPairLe cell.naWrite hb2 then .error .undefined
+            else
+              let selfVec := hbSet [] tid (hbGet hb2 tid)
+              let freshAo : AtomicOpsMeta :=
+                { readVec := selfVec, writeVec := [], byteSize := some wSz,
+                  wordBase := wOff }
+              match cell.atomicOps with
+              | none =>
+                .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+                  reframed)
+              | some ao =>
+                if sameAtomicFrame ao wOff wSz then
+                  let ao' :=
+                    { ao with readVec := hbSet ao.readVec tid (hbGet hb2 tid) }
+                  .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                    reframed)
+                else if hbLe ao.writeVec hb2 && hbLe ao.readVec hb2 then
+                  .ok (setCellClock ex b
+                    { cell with atomicOps := some freshAo }, true)
+                else if hbLe ao.writeVec hb2 then
+                  let ao' := { ao with
+                    readVec := hbSet ao.readVec tid (hbGet hb2 tid),
+                    byteSize := none }
+                  .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                    reframed)
+                else .error .undefined)
+            (off + 1) n
+            (setCellClock e2 off
+              { getCellClock e2 off with atomicOps := some ao2' }, rNext) =
+            .ok (e2', r1) ∧ ExtraClockRel e1' e2' ∧
+            RangeWriteCompat off (n + 1) hb1 hb2 e1' e2' := by
+        intro ao1' ao2' rNext ha' hco' hnext
+        have hc' : CellClockRel
+            { getCellClock e1 off with atomicOps := some ao1' }
+            { getCellClock e2 off with atomicOps := some ao2' } :=
+          CellClockRel.mk hc.naWriteTid hc.naWriteTs hc.naRead ha'
+        cases applyAtomicReadLoop_clockCompat hf hhb
+            (extraClockRel_setCellClock he hc')
+            (rangeClockCompat_step_tail hrc) hnext with
+        | intro e2' h2 =>
+          refine Exists.intro e2' (And.intro h2.1 (And.intro h2.2.1 ?_))
+          intro b hlo hhi
+          cases Nat.decEq off b with
+          | isTrue heq =>
+            subst heq
+            have hpres : ∀ (k o : Nat) (x x' : AllocConcExtra) (ra rb : Bool)
+                (hb : HbClock),
+                off < o →
+                natLoop (fun j (p : AllocConcExtra × Bool) =>
+                  let ex := p.1; let refr := p.2
+                  let cell := getCellClock ex j
+                  if !hbPairLe cell.naWrite hb then .error .undefined
+                  else
+                    let selfVec := hbSet [] tid (hbGet hb tid)
+                    let freshAo : AtomicOpsMeta :=
+                      { readVec := selfVec, writeVec := [],
+                        byteSize := some wSz, wordBase := wOff }
+                    match cell.atomicOps with
+                    | none =>
+                      .ok (setCellClock ex j
+                        { cell with atomicOps := some freshAo }, refr)
+                    | some ao =>
+                      if sameAtomicFrame ao wOff wSz then
+                        let rv := hbSet ao.readVec tid (hbGet hb tid)
+                        let ao' : AtomicOpsMeta := { ao with readVec := rv }
+                        .ok (setCellClock ex j
+                          { cell with atomicOps := some ao' }, refr)
+                      else if hbLe ao.writeVec hb && hbLe ao.readVec hb then
+                        .ok (setCellClock ex j
+                          { cell with atomicOps := some freshAo }, true)
+                      else if hbLe ao.writeVec hb then
+                        let rv := hbSet ao.readVec tid (hbGet hb tid)
+                        let ao' : AtomicOpsMeta :=
+                          { ao with readVec := rv, byteSize := none }
+                        .ok (setCellClock ex j
+                          { cell with atomicOps := some ao' }, refr)
+                      else .error .undefined)
+                  o k (x, ra) = .ok (x', rb) →
+                getCellClock x' off = getCellClock x off := by
+              intro k
+              induction k with
+              | zero =>
+                intro _ _ _ _ _ _ _ hl
+                injection hl with hl; injection hl with hx _; subst hx; rfl
+              | succ m ihm =>
+                intro o x x' ra rb hb hlt hl
+                unfold natLoop at hl; dsimp only at hl
+                have hne : o ≠ off := Nat.ne_of_gt hlt
+                cases hpw : hbPairLe (getCellClock x o).naWrite hb with
+                | false => rw [hpw] at hl; exact nomatch hl
+                | true =>
+                  rw [hpw, if_not_true_eq] at hl
+                  cases hao : (getCellClock x o).atomicOps with
+                  | none =>
+                    rw [hao] at hl; dsimp only at hl
+                    rw [ihm (o + 1) _ x' ra rb hb
+                      (Nat.lt_trans hlt (Nat.lt_succ_self o)) hl]
+                    exact getCellClock_setCellClock_other x _ hne
+                  | some ao =>
+                    rw [hao] at hl; dsimp only at hl
+                    cases hsf : sameAtomicFrame ao wOff wSz with
+                    | true =>
+                      rw [hsf, if_true_eq] at hl
+                      rw [ihm (o + 1) _ x' ra rb hb
+                        (Nat.lt_trans hlt (Nat.lt_succ_self o)) hl]
+                      exact getCellClock_setCellClock_other x _ hne
+                    | false =>
+                      rw [hsf, if_false_eq] at hl
+                      cases hwr : (hbLe ao.writeVec hb && hbLe ao.readVec hb)
+                        with
+                      | true =>
+                        rw [hwr, if_true_eq] at hl
+                        rw [ihm (o + 1) _ x' true rb hb
+                          (Nat.lt_trans hlt (Nat.lt_succ_self o)) hl]
+                        exact getCellClock_setCellClock_other x _ hne
+                      | false =>
+                        rw [hwr, if_false_eq] at hl
+                        cases hw : hbLe ao.writeVec hb with
+                        | true =>
+                          rw [hw, if_true_eq] at hl
+                          rw [ihm (o + 1) _ x' ra rb hb
+                            (Nat.lt_trans hlt (Nat.lt_succ_self o)) hl]
+                          exact getCellClock_setCellClock_other x _ hne
+                        | false => rw [hw] at hl; exact nomatch hl
+            have h1o := hpres n (off + 1) _ e1' rNext r1 hb1
+              (Nat.lt_succ_self off) hnext
+            have h2o := hpres n (off + 1) _ e2' rNext r1 hb2
+              (Nat.lt_succ_self off) h2.1
+            rw [getCellClock_setCellClock_same] at h1o
+            rw [getCellClock_setCellClock_same] at h2o
+            rw [h1o, h2o]; exact hco'
+          | isFalse hne =>
+            exact h2.2.2 b (Nat.succ_le_of_lt (Nat.lt_of_le_of_ne hlo hne))
+              (by rw [Nat.succ_add, ← Nat.add_succ]; exact hhi)
+      let fresh1 : AtomicOpsMeta :=
+        { readVec := hbSet [] tid (hbGet hb1 tid), writeVec := [],
+          byteSize := some wSz, wordBase := wOff }
+      let fresh2 : AtomicOpsMeta :=
+        { readVec := hbSet [] tid (hbGet hb2 tid), writeVec := [],
+          byteSize := some wSz, wordBase := wOff }
+      have hfreshCompat : CellWriteCompat hb1 hb2
+          { getCellClock e1 off with atomicOps := some fresh1 }
+          { getCellClock e2 off with atomicOps := some fresh2 } :=
+        CellWriteCompat.mk hco.naWrite hco.naRead
+          (fun _ _ h1' h2' _ => by
+            injection h1' with h1'; injection h2' with h2'
+            subst h1'; subst h2'; rfl)
+          (fun _ _ h1' h2' _ => by
+            injection h1' with h1'; injection h2' with h2'
+            subst h1'; subst h2'; exact hbLe_hbSet_self_nil hb2 tid)
+      cases hao1 : (getCellClock e1 off).atomicOps with
+      | none =>
+        cases hao2 : (getCellClock e2 off).atomicOps with
+        | some _ =>
+          have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+        | none =>
+          rw [hao1] at h1; dsimp only at h1; dsimp only
+          exact hfinish fresh1 fresh2 r0
+            (And.intro rfl
+              (And.intro rfl (And.intro hself (hbClockLe_refl []))))
+            hfreshCompat h1
+      | some ao1 =>
+        cases hao2 : (getCellClock e2 off).atomicOps with
+        | none =>
+          have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+        | some ao2 =>
+          have ha := hc.atomicOps; rw [hao1, hao2] at ha
+          have hup := hco0.atomicUpper ao1 ao2 hao1 hao2
+          rw [hao1] at h1; dsimp only at h1; dsimp only
+          have hsfEq := sameAtomicFrame_eq_of_rel ha.1 ha.2.1
+            (off := wOff) (sz := wSz)
+          rw [← hsfEq]
+          let mkSet1 (bs : Option Nat) : AtomicOpsMeta :=
+            { ao1 with readVec := hbSet ao1.readVec tid (hbGet hb1 tid),
+                       byteSize := bs }
+          let mkSet2 (bs : Option Nat) : AtomicOpsMeta :=
+            { ao2 with readVec := hbSet ao2.readVec tid (hbGet hb2 tid),
+                       byteSize := bs }
+          have hmkSetCompat : ∀ (bs1 bs2 : Option Nat),
+              CellWriteCompat hb1 hb2
+                { getCellClock e1 off with atomicOps := some (mkSet1 bs1) }
+                { getCellClock e2 off with atomicOps := some (mkSet2 bs2) } :=
+            by
+            intro bs1 bs2
+            exact CellWriteCompat.mk hco.naWrite hco.naRead
+              (fun _ _ h1' h2' hw => by
+                injection h1' with h1'; injection h2' with h2'
+                subst h1'; subst h2'
+                exact hco.atomicWrite ao1 ao2 hao1 hao2 hw)
+              (fun _ _ h1' h2' hr => by
+                injection h1' with h1'; injection h2' with h2'
+                subst h1'; subst h2'
+                exact hbLe_hbSet_transfer hf hup.1 hco0.hbLower hr)
+          cases hsf : sameAtomicFrame ao1 wOff wSz with
+          | true =>
+            rw [hsf, if_true_eq] at h1; rw [if_true_eq]
+            exact hfinish (mkSet1 ao1.byteSize) (mkSet2 ao2.byteSize) r0
+              (And.intro ha.1 (And.intro ha.2.1
+                (And.intro (hbClockLe_set ha.2.2.1 (hhb tid)) ha.2.2.2)))
+              (hmkSetCompat ao1.byteSize ao2.byteSize) h1
+          | false =>
+            rw [hsf, if_false_eq] at h1; rw [if_false_eq]
+            cases hwr1 : (hbLe ao1.writeVec hb1 && hbLe ao1.readVec hb1) with
+            | true =>
+              rw [hwr1, if_true_eq] at h1
+              have hwr := bool_and_elim hwr1
+              rw [hco.atomicWrite ao1 ao2 hao1 hao2 hwr.1,
+                  ← hco.atomicRead ao1 ao2 hao1 hao2, hwr.2]
+              exact hfinish fresh1 fresh2 true
+                (And.intro rfl (And.intro rfl
+                  (And.intro hself (hbClockLe_refl []))))
+                hfreshCompat h1
+            | false =>
+              rw [hwr1, if_false_eq] at h1
+              cases hw1 : hbLe ao1.writeVec hb1 with
+              | false => rw [hw1] at h1; exact nomatch h1
+              | true =>
+                rw [hw1, if_true_eq] at h1
+                have hr1f : hbLe ao1.readVec hb1 = false := by
+                  rw [hw1] at hwr1; exact hwr1
+                rw [hco.atomicWrite ao1 ao2 hao1 hao2 hw1,
+                    ← hco.atomicRead ao1 ao2 hao1 hao2, hr1f]
+                exact hfinish (mkSet1 none) (mkSet2 none) r0
+                  (And.intro rfl (And.intro ha.2.1
+                    (And.intro (hbClockLe_set ha.2.2.1 (hhb tid)) ha.2.2.2)))
+                  (hmkSetCompat none none) h1
+
+/-- Single-step compatibility for `applyAtomicReadRange` (returning the exact
+same `reframed : Bool`). -/
+theorem applyAtomicReadRange_clockCompat {f : OpTid → Nat → Nat}
+    {tid : OpTid} {hb1 hb2 : HbClock} {off sz : Nat}
+    {e1 e2 e1' : AllocConcExtra} {reframed : Bool}
+    (hf : ClockScaleMono f) (hhb : HbClockLe hb1 hb2) (he : ExtraClockRel e1 e2)
+    (hrc : RangeClockCompat f off sz hb1 hb2 e1 e2)
+    (h1 : applyAtomicReadRange tid hb1 off sz e1 = .ok (e1', reframed)) :
+    ∃ e2', applyAtomicReadRange tid hb2 off sz e2 = .ok (e2', reframed) ∧
+      ExtraClockRel e1' e2' := by
+  unfold applyAtomicReadRange at h1; unfold applyAtomicReadRange
+  cases applyAtomicReadLoop_clockCompat hf hhb he hrc h1 with
+  | intro e2' h2 => exact Exists.intro e2' (And.intro h2.1 h2.2.1)
+
+private theorem applyAtomicWriteLoop_clockCompat
+    {tid : OpTid} {isRmw : Bool} {hb1 hb2 : HbClock} {wOff wSz : Nat} :
+    ∀ {off sz : Nat} {e1 e2 e1' : AllocConcExtra} {r0 r1 : Bool},
+      HbClockLe hb1 hb2 → ExtraClockRel e1 e2 →
+      RangeWriteCompat off sz hb1 hb2 e1 e2 →
+      natLoop (fun b (p : AllocConcExtra × Bool) =>
+        let ex := p.1; let reframed := p.2
+        let cell := getCellClock ex b
+        if !hbPairLe cell.naWrite hb1 || !hbLe cell.naRead hb1 then
+          .error .undefined
+        else
+          let selfVec := hbSet [] tid (hbGet hb1 tid)
+          let freshAo : AtomicOpsMeta :=
+            { readVec := if isRmw then selfVec else [], writeVec := selfVec,
+              byteSize := some wSz, wordBase := wOff }
+          match cell.atomicOps with
+          | none =>
+            .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+              reframed)
+          | some ao =>
+            if sameAtomicFrame ao wOff wSz then
+              let ao' := { ao with
+                readVec := if isRmw then hbSet ao.readVec tid (hbGet hb1 tid)
+                  else ao.readVec,
+                writeVec := hbSet ao.writeVec tid (hbGet hb1 tid) }
+              .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                reframed)
+            else if hbLe ao.writeVec hb1 && hbLe ao.readVec hb1 then
+              .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+                true)
+            else .error .undefined)
+        off sz (e1, r0) = .ok (e1', r1) →
+      ∃ e2', natLoop (fun b (p : AllocConcExtra × Bool) =>
+        let ex := p.1; let reframed := p.2
+        let cell := getCellClock ex b
+        if !hbPairLe cell.naWrite hb2 || !hbLe cell.naRead hb2 then
+          .error .undefined
+        else
+          let selfVec := hbSet [] tid (hbGet hb2 tid)
+          let freshAo : AtomicOpsMeta :=
+            { readVec := if isRmw then selfVec else [], writeVec := selfVec,
+              byteSize := some wSz, wordBase := wOff }
+          match cell.atomicOps with
+          | none =>
+            .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+              reframed)
+          | some ao =>
+            if sameAtomicFrame ao wOff wSz then
+              let ao' := { ao with
+                readVec := if isRmw then hbSet ao.readVec tid (hbGet hb2 tid)
+                  else ao.readVec,
+                writeVec := hbSet ao.writeVec tid (hbGet hb2 tid) }
+              .ok (setCellClock ex b { cell with atomicOps := some ao' },
+                reframed)
+            else if hbLe ao.writeVec hb2 && hbLe ao.readVec hb2 then
+              .ok (setCellClock ex b { cell with atomicOps := some freshAo },
+                true)
+            else .error .undefined)
+        off sz (e2, r0) = .ok (e2', r1) ∧ ExtraClockRel e1' e2'
+  | _, 0, _, e2, _, _, _, _, he, _, h1 => by
+    injection h1 with h1; injection h1 with he1 hr1; subst he1; subst hr1
+    exact Exists.intro e2 (And.intro rfl he)
+  | off, n + 1, e1, e2, _, r0, _, hhb, he, hwc, h1 => by
+    unfold natLoop at h1; unfold natLoop
+    dsimp only at h1; dsimp only
+    have hc := he.cells off
+    have hco := hwc off (Nat.le_refl off)
+      (Nat.lt_of_lt_of_le (Nat.lt_succ_self off)
+        (Nat.add_le_add_left (Nat.succ_le_succ (Nat.zero_le n)) off))
+    cases hpw1 : hbPairLe (getCellClock e1 off).naWrite hb1 with
+    | false => rw [hpw1] at h1; exact nomatch h1
+    | true =>
+      rw [hpw1] at h1
+      cases hnr1 : hbLe (getCellClock e1 off).naRead hb1 with
+      | false => rw [hnr1] at h1; exact nomatch h1
+      | true =>
+        rw [hnr1] at h1
+        rw [hco.naWrite hpw1, hco.naRead hnr1]
+        have hself : HbClockLe (hbSet [] tid (hbGet hb1 tid))
+            (hbSet [] tid (hbGet hb2 tid)) :=
+          hbClockLe_set (hbClockLe_refl []) (hhb tid)
+        have hfreshR : HbClockLe
+            (if isRmw = true then hbSet [] tid (hbGet hb1 tid) else [])
+            (if isRmw = true then hbSet [] tid (hbGet hb2 tid) else []) := by
+          cases isRmw with
+          | false => exact hbClockLe_refl []
+          | true => exact hself
+        have hfreshCell : CellClockRel
+            { getCellClock e1 off with
+              atomicOps := some
+                { readVec := if isRmw = true then
+                    hbSet [] tid (hbGet hb1 tid) else [],
+                  writeVec := hbSet [] tid (hbGet hb1 tid),
+                  byteSize := some wSz, wordBase := wOff } }
+            { getCellClock e2 off with
+              atomicOps := some
+                { readVec := if isRmw = true then
+                    hbSet [] tid (hbGet hb2 tid) else [],
+                  writeVec := hbSet [] tid (hbGet hb2 tid),
+                  byteSize := some wSz, wordBase := wOff } } :=
+          CellClockRel.mk hc.naWriteTid hc.naWriteTs hc.naRead
+            (And.intro rfl (And.intro rfl (And.intro hfreshR hself)))
+        cases hao1 : (getCellClock e1 off).atomicOps with
+        | none =>
+          cases hao2 : (getCellClock e2 off).atomicOps with
+          | some _ =>
+            have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+          | none =>
+            rw [hao1] at h1; dsimp only at h1; dsimp only
+            exact applyAtomicWriteLoop_clockCompat hhb
+              (extraClockRel_setCellClock he hfreshCell)
+              (rangeWriteCompat_step_tail hwc) h1
+        | some ao1 =>
+          cases hao2 : (getCellClock e2 off).atomicOps with
+          | none =>
+            have ha := hc.atomicOps; rw [hao1, hao2] at ha; exact False.elim ha
+          | some ao2 =>
+            have ha := hc.atomicOps; rw [hao1, hao2] at ha
+            rw [hao1] at h1; dsimp only at h1; dsimp only
+            have hsfEq := sameAtomicFrame_eq_of_rel ha.1 ha.2.1
+              (off := wOff) (sz := wSz)
+            rw [← hsfEq]
+            cases hsf : sameAtomicFrame ao1 wOff wSz with
+            | true =>
+              rw [hsf] at h1
+              have hrVec : HbClockLe
+                  (if isRmw = true then hbSet ao1.readVec tid (hbGet hb1 tid)
+                    else ao1.readVec)
+                  (if isRmw = true then hbSet ao2.readVec tid (hbGet hb2 tid)
+                    else ao2.readVec) := by
+                cases isRmw with
+                | false => exact ha.2.2.1
+                | true => exact hbClockLe_set ha.2.2.1 (hhb tid)
+              have hc' : CellClockRel
+                  { getCellClock e1 off with
+                    atomicOps := some
+                      { ao1 with
+                        readVec := if isRmw = true then
+                          hbSet ao1.readVec tid (hbGet hb1 tid)
+                          else ao1.readVec,
+                        writeVec := hbSet ao1.writeVec tid (hbGet hb1 tid) } }
+                  { getCellClock e2 off with
+                    atomicOps := some
+                      { ao2 with
+                        readVec := if isRmw = true then
+                          hbSet ao2.readVec tid (hbGet hb2 tid)
+                          else ao2.readVec,
+                        writeVec := hbSet ao2.writeVec tid (hbGet hb2 tid) } }
+                  :=
+                CellClockRel.mk hc.naWriteTid hc.naWriteTs hc.naRead
+                  (And.intro ha.1 (And.intro ha.2.1
+                    (And.intro hrVec (hbClockLe_set ha.2.2.2 (hhb tid)))))
+              exact applyAtomicWriteLoop_clockCompat hhb
+                (extraClockRel_setCellClock he hc')
+                (rangeWriteCompat_step_tail hwc) h1
+            | false =>
+              rw [hsf] at h1
+              cases hwr1 : (hbLe ao1.writeVec hb1 && hbLe ao1.readVec hb1) with
+              | false => rw [hwr1] at h1; exact nomatch h1
+              | true =>
+                rw [hwr1, if_true_eq] at h1
+                have hwr := bool_and_elim hwr1
+                rw [hco.atomicWrite ao1 ao2 hao1 hao2 hwr.1,
+                    hco.atomicReadTrue ao1 ao2 hao1 hao2 hwr.2]
+                exact applyAtomicWriteLoop_clockCompat hhb
+                  (extraClockRel_setCellClock he hfreshCell)
+                  (rangeWriteCompat_step_tail hwc) h1
+
+/-- Single-step compatibility for `applyAtomicWriteRange` (returning the exact
+same `reframed : Bool`). -/
+theorem applyAtomicWriteRange_clockCompat {f : OpTid → Nat → Nat}
+    {tid : OpTid} {isRmw : Bool} {hb1 hb2 : HbClock} {off sz : Nat}
+    {e1 e2 e1' : AllocConcExtra} {reframed : Bool}
+    (hf : ClockScaleMono f) (hhb : HbClockLe hb1 hb2) (he : ExtraClockRel e1 e2)
+    (hrc : RangeClockCompat f off sz hb1 hb2 e1 e2)
+    (h1 : applyAtomicWriteRange tid isRmw hb1 off sz e1 =
+      .ok (e1', reframed)) :
+    ∃ e2', applyAtomicWriteRange tid isRmw hb2 off sz e2 =
+      .ok (e2', reframed) ∧ ExtraClockRel e1' e2' :=
+  applyAtomicWriteLoop_clockCompat hhb he
+    (rangeWriteCompat_of_scaleMap hf he hrc) h1
+
+/-- Unconditional single-step compatibility for `applyFenceOrc11` (identical
+`sGlobalSc'` and restored `ThreadClockRel`, no clock scale needed). -/
+theorem applyFenceOrc11_clockCompat {ord : AtomicOrdering} {sg sg' : MoView}
+    {th1 th2 th1' : ConcThreadState} (hth : ThreadClockRel th1 th2)
+    (h1 : applyFenceOrc11 ord sg th1 = .ok (th1', sg')) :
+    ∃ th2', applyFenceOrc11 ord sg th2 = .ok (th2', sg') ∧
+      ThreadClockRel th1' th2' := by
+  unfold applyFenceOrc11 at h1; unfold applyFenceOrc11
+  cases ord with
+  | relaxed => exact nomatch h1
+  | acquire =>
+    injection h1 with h1; injection h1 with ht1 hsg; subst ht1; subst hsg
+    refine Exists.intro _ (And.intro rfl ?_)
+    exact ThreadClockRel.mk hth.tid
+      (by rw [hth.moCur, hth.moAcq]) hth.moAcq hth.moRel
+      (by rw [hth.sHbCur, hth.sHbAcq]) hth.sHbAcq hth.sHbRel
+      hth.scMixed hth.scFenced (hbClockLe_join hth.hbCur hth.hbAcq)
+      hth.hbAcq hth.hbRel
+  | release =>
+    injection h1 with h1; injection h1 with ht1 hsg; subst ht1; subst hsg
+    refine Exists.intro _ (And.intro rfl ?_)
+    exact ThreadClockRel.mk hth.tid hth.moCur hth.moAcq hth.moCur
+      hth.sHbCur hth.sHbAcq hth.sHbCur hth.scMixed hth.scFenced
+      hth.hbCur hth.hbAcq hth.hbCur
+  | acqRel =>
+    injection h1 with h1; injection h1 with ht1 hsg; subst ht1; subst hsg
+    refine Exists.intro _ (And.intro rfl ?_)
+    exact ThreadClockRel.mk hth.tid
+      (by rw [hth.moCur, hth.moAcq]) hth.moAcq (by rw [hth.moCur, hth.moAcq])
+      (by rw [hth.sHbCur, hth.sHbAcq]) hth.sHbAcq
+      (by rw [hth.sHbCur, hth.sHbAcq]) hth.scMixed hth.scFenced
+      (hbClockLe_join hth.hbCur hth.hbAcq) hth.hbAcq
+      (hbClockLe_join hth.hbCur hth.hbAcq)
+  | seqCst =>
+    injection h1 with h1; injection h1 with ht1 hsg; subst ht1; subst hsg
+    dsimp only
+    rw [hth.moCur, hth.moAcq, hth.sHbCur, hth.sHbAcq, hth.scFenced]
+    refine Exists.intro _ (And.intro rfl ?_)
+    exact ThreadClockRel.mk hth.tid rfl rfl rfl rfl rfl rfl
+      hth.scMixed rfl (hbClockLe_join hth.hbCur hth.hbAcq) hth.hbAcq
+      (hbClockLe_join hth.hbCur hth.hbAcq)
+
+private theorem applyLoadViewUpdate_clockCompat (ord : AtomicOrdering)
+    (addr : AllocAddr) {m1 m2 : AtomicMsgInterval} (sg : MoView)
+    {th1 th2 : ConcThreadState} (hm : MsgClockRel m1 m2)
+    (hth : ThreadClockRel th1 th2) :
+    (applyLoadViewUpdate ord addr m1 sg th1).2 =
+      (applyLoadViewUpdate ord addr m2 sg th2).2 ∧
+    ThreadClockRel (applyLoadViewUpdate ord addr m1 sg th1).1
+      (applyLoadViewUpdate ord addr m2 sg th2).1 := by
+  unfold applyLoadViewUpdate; dsimp only
+  refine And.intro (by rw [hm.toTs]) ?_
+  refine ThreadClockRel.mk hth.tid ?_
+    (by rw [hth.moAcq, hm.relMoView]) hth.moRel ?_
+    (by rw [hth.sHbAcq, hm.sRel]) hth.sHbRel
+    (by rw [hth.scMixed]) hth.scFenced ?_
+    (hbClockLe_join hth.hbAcq hm.relHb) hth.hbRel
+  · cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .seqCst
+      with
+    | true => rw [if_true_eq, if_true_eq, hth.moCur, hm.toTs, hm.relMoView]
+    | false => rw [if_false_eq, if_false_eq, hth.moCur, hm.toTs]
+  · cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .seqCst
+      with
+    | true =>
+      rw [if_true_eq, if_true_eq]
+      cases AtomicOrdering.beq ord .seqCst with
+      | true => rw [if_true_eq, if_true_eq, hth.sHbCur, hm.sRel, hm.toTs]
+      | false => rw [if_false_eq, if_false_eq, hth.sHbCur, hm.sRel]
+    | false =>
+      rw [if_false_eq, if_false_eq]
+      cases AtomicOrdering.beq ord .seqCst with
+      | true => rw [if_true_eq, if_true_eq, hth.sHbCur, hm.toTs]
+      | false => rw [if_false_eq, if_false_eq]; exact hth.sHbCur
+  · cases AtomicOrdering.beq ord .acquire || AtomicOrdering.beq ord .seqCst
+      with
+    | true =>
+      rw [if_true_eq, if_true_eq]; exact hbClockLe_join hth.hbCur hm.relHb
+    | false => rw [if_false_eq, if_false_eq]; exact hth.hbCur
+
+private theorem commitAtomicStoreMsg_clockCompat (ord : AtomicOrdering)
+    (aid off sz : Nat) (fromTs toTs : DenseTime) (newBytes : List AllocByte)
+    (mem : MemoryState) {e1 e2 : AllocConcExtra} {p1 p2 : AtomicPoolEntry}
+    (sg : MoView) {th1 th2 : ConcThreadState}
+    (he : ExtraClockRel e1 e2) (hp : PoolClockRel p1 p2)
+    (hth : ThreadClockRel th1 th2) :
+    let r1 := commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem e1
+      p1 sg th1
+    let r2 := commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes mem e2
+      p2 sg th2
+    r1.1 = r2.1 ∧ ExtraClockRel r1.2.1 r2.2.1 ∧
+    ThreadClockRel r1.2.2.1 r2.2.2.1 ∧ r1.2.2.2 = r2.2.2.2 := by
+  unfold commitAtomicStoreMsg
+  cases ord with
+  | relaxed | acquire | acqRel =>
+    dsimp only
+    have hm : MsgClockRel
+        { fromTs := fromTs, toTs := toTs, bytes := newBytes,
+          relMoView := th1.moRel, relHbClock := th1.hbClocks.hbFenceRel,
+          sRel := th1.sHbRel }
+        { fromTs := fromTs, toTs := toTs, bytes := newBytes,
+          relMoView := th2.moRel, relHbClock := th2.hbClocks.hbFenceRel,
+          sRel := th2.sHbRel } :=
+      MsgClockRel.mk rfl rfl rfl hth.moRel hth.sHbRel hth.hbRel
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hm he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur]) hth.moAcq hth.moRel
+        hth.sHbCur hth.sHbAcq hth.sHbRel (by rw [hth.scMixed]) hth.scFenced
+        hth.hbCur hth.hbAcq hth.hbRel) rfl))
+  | release =>
+    dsimp only
+    have hm : MsgClockRel
+        { fromTs := fromTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewSet th1.moCur (aid, off) toTs,
+          relHbClock := th1.hbClocks.hbCur, sRel := th1.sHbCur }
+        { fromTs := fromTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewSet th2.moCur (aid, off) toTs,
+          relHbClock := th2.hbClocks.hbCur, sRel := th2.sHbCur } :=
+      MsgClockRel.mk rfl rfl rfl (by rw [hth.moCur]) hth.sHbCur hth.hbCur
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hm he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur]) hth.moAcq hth.moRel
+        hth.sHbCur hth.sHbAcq hth.sHbRel (by rw [hth.scMixed]) hth.scFenced
+        hth.hbCur hth.hbAcq hth.hbRel) rfl))
+  | seqCst =>
+    dsimp only
+    have hm : MsgClockRel
+        { fromTs := fromTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewSet th1.moCur (aid, off) toTs,
+          relHbClock := th1.hbClocks.hbCur,
+          sRel := moViewSet
+            (moViewJoin th1.sHbCur (moViewSet sg (aid, off) toTs))
+            (aid, off) toTs }
+        { fromTs := fromTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewSet th2.moCur (aid, off) toTs,
+          relHbClock := th2.hbClocks.hbCur,
+          sRel := moViewSet
+            (moViewJoin th2.sHbCur (moViewSet sg (aid, off) toTs))
+            (aid, off) toTs } :=
+      MsgClockRel.mk rfl rfl rfl (by rw [hth.moCur]) (by rw [hth.sHbCur])
+        hth.hbCur
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hm he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur]) hth.moAcq hth.moRel
+        (by rw [hth.sHbCur]) hth.sHbAcq hth.sHbRel (by rw [hth.scMixed])
+        hth.scFenced hth.hbCur hth.hbAcq hth.hbRel) rfl))
+
+private theorem commitAtomicRmwMsg_clockCompat (ord : AtomicOrdering)
+    (aid off sz : Nat) (toTs : DenseTime) {m1 m2 : AtomicMsgInterval}
+    (newBytes : List AllocByte) (mem : MemoryState)
+    {e1 e2 : AllocConcExtra} {p1 p2 : AtomicPoolEntry} (sg : MoView)
+    {th1 th2 : ConcThreadState} (hm0 : MsgClockRel m1 m2)
+    (he : ExtraClockRel e1 e2) (hp : PoolClockRel p1 p2)
+    (hth : ThreadClockRel th1 th2) :
+    let r1 := commitAtomicRmwMsg ord aid off sz toTs m1 newBytes mem e1 p1
+      sg th1
+    let r2 := commitAtomicRmwMsg ord aid off sz toTs m2 newBytes mem e2 p2
+      sg th2
+    r1.1 = r2.1 ∧ ExtraClockRel r1.2.1 r2.2.1 ∧
+    ThreadClockRel r1.2.2.1 r2.2.2.1 ∧ r1.2.2.2 = r2.2.2.2 := by
+  unfold commitAtomicRmwMsg
+  cases ord with
+  | relaxed =>
+    dsimp only
+    have hmNew : MsgClockRel
+        { fromTs := m1.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m1.relMoView th1.moRel,
+          relHbClock := hbJoin m1.relHbClock th1.hbClocks.hbFenceRel,
+          sRel := moViewJoin m1.sRel th1.sHbRel }
+        { fromTs := m2.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m2.relMoView th2.moRel,
+          relHbClock := hbJoin m2.relHbClock th2.hbClocks.hbFenceRel,
+          sRel := moViewJoin m2.sRel th2.sHbRel } :=
+      MsgClockRel.mk hm0.toTs rfl rfl (by rw [hm0.relMoView, hth.moRel])
+        (by rw [hm0.sRel, hth.sHbRel]) (hbClockLe_join hm0.relHb hth.hbRel)
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hmNew he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur, hm0.relMoView])
+        (by rw [hth.moAcq, hm0.relMoView]) hth.moRel hth.sHbCur
+        (by rw [hth.sHbAcq, hm0.sRel]) hth.sHbRel (by rw [hth.scMixed])
+        hth.scFenced hth.hbCur (hbClockLe_join hth.hbAcq hm0.relHb) hth.hbRel)
+      rfl))
+  | acquire =>
+    dsimp only
+    have hmNew : MsgClockRel
+        { fromTs := m1.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m1.relMoView th1.moRel,
+          relHbClock := hbJoin m1.relHbClock th1.hbClocks.hbFenceRel,
+          sRel := moViewJoin m1.sRel th1.sHbRel }
+        { fromTs := m2.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m2.relMoView th2.moRel,
+          relHbClock := hbJoin m2.relHbClock th2.hbClocks.hbFenceRel,
+          sRel := moViewJoin m2.sRel th2.sHbRel } :=
+      MsgClockRel.mk hm0.toTs rfl rfl (by rw [hm0.relMoView, hth.moRel])
+        (by rw [hm0.sRel, hth.sHbRel]) (hbClockLe_join hm0.relHb hth.hbRel)
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hmNew he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur, hm0.relMoView])
+        (by rw [hth.moAcq, hm0.relMoView]) hth.moRel
+        (by rw [hth.sHbCur, hm0.sRel]) (by rw [hth.sHbAcq, hm0.sRel])
+        hth.sHbRel (by rw [hth.scMixed]) hth.scFenced
+        (hbClockLe_join hth.hbCur hm0.relHb)
+        (hbClockLe_join hth.hbAcq hm0.relHb) hth.hbRel) rfl))
+  | release =>
+    dsimp only
+    have hmNew : MsgClockRel
+        { fromTs := m1.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m1.relMoView
+            (moViewSet th1.moCur (aid, off) toTs),
+          relHbClock := hbJoin m1.relHbClock th1.hbClocks.hbCur,
+          sRel := moViewJoin m1.sRel th1.sHbCur }
+        { fromTs := m2.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m2.relMoView
+            (moViewSet th2.moCur (aid, off) toTs),
+          relHbClock := hbJoin m2.relHbClock th2.hbClocks.hbCur,
+          sRel := moViewJoin m2.sRel th2.sHbCur } :=
+      MsgClockRel.mk hm0.toTs rfl rfl (by rw [hm0.relMoView, hth.moCur])
+        (by rw [hm0.sRel, hth.sHbCur]) (hbClockLe_join hm0.relHb hth.hbCur)
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hmNew he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur, hm0.relMoView])
+        (by rw [hth.moAcq, hm0.relMoView]) hth.moRel hth.sHbCur
+        (by rw [hth.sHbAcq, hm0.sRel]) hth.sHbRel (by rw [hth.scMixed])
+        hth.scFenced hth.hbCur (hbClockLe_join hth.hbAcq hm0.relHb) hth.hbRel)
+      rfl))
+  | acqRel =>
+    dsimp only
+    have hmNew : MsgClockRel
+        { fromTs := m1.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m1.relMoView
+            (moViewSet (moViewJoin th1.moCur m1.relMoView) (aid, off) toTs),
+          relHbClock := hbJoin m1.relHbClock
+            (hbJoin th1.hbClocks.hbCur m1.relHbClock),
+          sRel := moViewJoin m1.sRel (moViewJoin th1.sHbCur m1.sRel) }
+        { fromTs := m2.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m2.relMoView
+            (moViewSet (moViewJoin th2.moCur m2.relMoView) (aid, off) toTs),
+          relHbClock := hbJoin m2.relHbClock
+            (hbJoin th2.hbClocks.hbCur m2.relHbClock),
+          sRel := moViewJoin m2.sRel (moViewJoin th2.sHbCur m2.sRel) } :=
+      MsgClockRel.mk hm0.toTs rfl rfl (by rw [hm0.relMoView, hth.moCur])
+        (by rw [hm0.sRel, hth.sHbCur])
+        (hbClockLe_join hm0.relHb (hbClockLe_join hth.hbCur hm0.relHb))
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hmNew he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur, hm0.relMoView])
+        (by rw [hth.moAcq, hm0.relMoView]) hth.moRel
+        (by rw [hth.sHbCur, hm0.sRel]) (by rw [hth.sHbAcq, hm0.sRel])
+        hth.sHbRel (by rw [hth.scMixed]) hth.scFenced
+        (hbClockLe_join hth.hbCur hm0.relHb)
+        (hbClockLe_join hth.hbAcq hm0.relHb) hth.hbRel) rfl))
+  | seqCst =>
+    dsimp only
+    have hmNew : MsgClockRel
+        { fromTs := m1.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m1.relMoView
+            (moViewSet (moViewJoin th1.moCur m1.relMoView) (aid, off) toTs),
+          relHbClock := hbJoin m1.relHbClock
+            (hbJoin th1.hbClocks.hbCur m1.relHbClock),
+          sRel := moViewJoin m1.sRel
+            (moViewSet (moViewJoin (moViewJoin th1.sHbCur m1.sRel)
+              (moViewSet sg (aid, off) toTs)) (aid, off) toTs) }
+        { fromTs := m2.toTs, toTs := toTs, bytes := newBytes,
+          relMoView := moViewJoin m2.relMoView
+            (moViewSet (moViewJoin th2.moCur m2.relMoView) (aid, off) toTs),
+          relHbClock := hbJoin m2.relHbClock
+            (hbJoin th2.hbClocks.hbCur m2.relHbClock),
+          sRel := moViewJoin m2.sRel
+            (moViewSet (moViewJoin (moViewJoin th2.sHbCur m2.sRel)
+              (moViewSet sg (aid, off) toTs)) (aid, off) toTs) } :=
+      MsgClockRel.mk hm0.toTs rfl rfl (by rw [hm0.relMoView, hth.moCur])
+        (by rw [hm0.sRel, hth.sHbCur])
+        (hbClockLe_join hm0.relHb (hbClockLe_join hth.hbCur hm0.relHb))
+    have happ := extraClockRel_appendAtomicMsg (aid := aid) (off := off)
+      (sz := sz) (mem := mem) hmNew he hp
+    exact And.intro happ.1 (And.intro happ.2 (And.intro
+      (ThreadClockRel.mk hth.tid (by rw [hth.moCur, hm0.relMoView])
+        (by rw [hth.moAcq, hm0.relMoView]) hth.moRel
+        (by rw [hth.sHbCur, hm0.sRel]) (by rw [hth.sHbAcq, hm0.sRel])
+        hth.sHbRel (by rw [hth.scMixed]) hth.scFenced
+        (hbClockLe_join hth.hbCur hm0.relHb)
+        (hbClockLe_join hth.hbAcq hm0.relHb) hth.hbRel) rfl))
+
+private theorem scGate_ok_transfer {α β : Type} {m1 m2 f1 f2 : Bool}
+    {core1 dem1 : Option (Except FaultKind α)}
+    {core2 dem2 : Option (Except FaultKind β)} {a1 : α} {a2 : β}
+    (hm : m1 = m2) (hf : f1 = f2)
+    (h1 : scGate m1 f1 core1 dem1 = some (.ok a1))
+    (hcore : core1 = some (.ok a1) → core2 = some (.ok a2)) :
+    scGate m2 f2 core2 dem2 = some (.ok a2) := by
+  unfold scGate at h1; unfold scGate
+  rw [← hm, ← hf]
+  cases hmf : (m1 && f1) with
+  | true => rw [hmf] at h1; exact nomatch h1
+  | false =>
+    rw [hmf] at h1
+    cases hc1 : core1 with
+    | none =>
+      rw [hc1] at h1
+      cases hmd : (m1 && dem1.isSome) with
+      | true => rw [hmd] at h1; exact nomatch h1
+      | false => rw [hmd] at h1; exact nomatch h1
+    | some r =>
+      rw [hc1] at h1
+      cases r with
+      | error _ => exact nomatch h1
+      | ok v =>
+        injection h1 with h1; injection h1 with h1; subst h1
+        rw [hcore hc1]; rfl
+
+private theorem applyAtomicLoadOrc11_valid_eq (tid : OpTid)
+    (ord : AtomicOrdering) (aid off sz msgIdx : Nat)
+    (s : ConcurrentState) (th : ConcThreadState)
+    (h1 : ord ≠ .release) (h2 : ord ≠ .acqRel) :
+    applyAtomicLoadOrc11 tid ord aid off sz msgIdx s th =
+      match lookupLiveAllocRange s.mem aid off sz with
+      | none => some (.error .undefined)
+      | some alloc =>
+        match applyAtomicReadRange tid th.hbClocks.hbCur off sz
+            (getExtra s.concExtras aid) with
+        | .error k => some (.error k)
+        | .ok (ex1, reframed) =>
+          let (ex2, pool) := prepareAtomicPool alloc ex1 reframed off sz
+          match listGet? pool.msgs msgIdx with
+          | none => none
+          | some msg =>
+            let scOk :=
+              if AtomicOrdering.beq ord .seqCst then
+                DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                  DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs
+              else true
+            if !DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs || !scOk
+            then none
+            else
+              let (th', sGlobalSc') :=
+                applyLoadViewUpdate ord (aid, off) msg s.sGlobalSc th
+              some (.ok (msg.bytes,
+                setExtra s.concExtras (bumpHighWaterRange ex2 off sz msg.toTs),
+                th', sGlobalSc')) := by
+  cases ord with
+  | release => exact absurd rfl h1
+  | acqRel => exact absurd rfl h2
+  | relaxed | acquire | seqCst => rfl
+
+private theorem applyAtomicStoreOrc11_valid_eq (tid : OpTid)
+    (ord : AtomicOrdering) (aid off sz : Nat) (fromTs toTs : DenseTime)
+    (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState)
+    (h1 : ord ≠ .acquire) (h2 : ord ≠ .acqRel) :
+    applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes s th =
+      if !Nat.beq newBytes.length sz then some (.error .unsupported)
+      else match lookupLiveAllocRange s.mem aid off sz with
+      | none => some (.error .undefined)
+      | some alloc =>
+        match applyAtomicWriteRange tid false th.hbClocks.hbCur off sz
+            (getExtra s.concExtras aid) with
+        | .error k => some (.error k)
+        | .ok (ex1, reframed) =>
+          let (ex2, pool) := prepareAtomicPool alloc ex1 reframed off sz
+          let scOk :=
+            if AtomicOrdering.beq ord .seqCst then
+              DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+            else true
+          if !DenseTime.lt fromTs toTs ||
+             !DenseTime.lt (moViewGet th.moCur (aid, off)) toTs ||
+             !disjointFromPool fromTs toTs pool.msgs || !scOk then none
+          else
+            let (mem', ex3, th', sGlobalSc') :=
+              commitAtomicStoreMsg ord aid off sz fromTs toTs newBytes s.mem
+                ex2 pool s.sGlobalSc th
+            some (.ok (mem', setExtra s.concExtras ex3, th', sGlobalSc')) := by
+  cases ord with
+  | acquire => exact absurd rfl h1
+  | acqRel => exact absurd rfl h2
+  | relaxed | release | seqCst => rfl
+
+private theorem applyAtomicCasOrc11_valid_eq (isWeak : Bool) (tid : OpTid)
+    (succOrd failOrd : AtomicOrdering) (aid off sz msgIdx : Nat)
+    (toTs : DenseTime) (spuriousFail : Bool)
+    (bytesMatch : List AllocByte → Except FaultKind Bool)
+    (newBytes : List AllocByte) (s : ConcurrentState) (th : ConcThreadState)
+    (h1 : failOrd ≠ .release) (h2 : failOrd ≠ .acqRel) :
+    applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz msgIdx toTs
+        spuriousFail bytesMatch newBytes s th =
+      if !Nat.beq newBytes.length sz then some (.error .unsupported)
+      else if !isWeak && spuriousFail then none
+      else match lookupLiveAllocRange s.mem aid off sz with
+      | none => some (.error .undefined)
+      | some alloc =>
+        let ex0 := getExtra s.concExtras aid
+        match applyAtomicReadRange tid th.hbClocks.hbCur off sz ex0 with
+        | .error k => some (.error k)
+        | .ok (ex1r, reframedR) =>
+          let (ex2r, pool) := prepareAtomicPool alloc ex1r reframedR off sz
+          match listGet? pool.msgs msgIdx with
+          | none => none
+          | some msg =>
+            if !DenseTime.le (moViewGet th.moCur (aid, off)) msg.toTs then none
+            else match bytesMatch msg.bytes with
+            | .error k => some (.error k)
+            | .ok matched =>
+              if matched && !spuriousFail then
+                let scSuccOk :=
+                  if AtomicOrdering.beq succOrd .seqCst then
+                    DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                      DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs &&
+                      DenseTime.lt (moViewGet s.sGlobalSc (aid, off)) toTs
+                  else true
+                if !scSuccOk then none
+                else match applyAtomicWriteRange tid true th.hbClocks.hbCur
+                    off sz ex2r with
+                | .error k => some (.error k)
+                | .ok (ex1w, reframedW) =>
+                  let (ex2w, poolW) :=
+                    prepareAtomicPool alloc ex1w reframedW off sz
+                  if !DenseTime.lt msg.toTs toTs ||
+                     !disjointFromPool msg.toTs toTs poolW.msgs then none
+                  else
+                    let (mem', ex3, th', sGlobalSc') :=
+                      commitAtomicRmwMsg succOrd aid off sz toTs msg newBytes
+                        s.mem ex2w poolW s.sGlobalSc th
+                    some (.ok (true, msg.bytes, mem',
+                      setExtra s.concExtras ex3, th', sGlobalSc'))
+              else
+                let scFailOk :=
+                  if AtomicOrdering.beq failOrd .seqCst then
+                    DenseTime.le (moViewGet s.sGlobalSc (aid, off)) msg.toTs &&
+                      DenseTime.le (moViewGet th.sHbCur (aid, off)) msg.toTs
+                  else true
+                if !scFailOk then none
+                else
+                  let (th', sGlobalSc') :=
+                    applyLoadViewUpdate failOrd (aid, off) msg s.sGlobalSc th
+                  some (.ok (false, msg.bytes, s.mem,
+                    setExtra s.concExtras
+                      (bumpHighWaterRange ex2r off sz msg.toTs),
+                    th', sGlobalSc')) := by
+  cases failOrd with
+  | release => exact absurd rfl h1
+  | acqRel => exact absurd rfl h2
+  | relaxed | acquire | seqCst => rfl
+
+/-- Single-step compatibility for `applyAtomicLoadGated` across
+`ConcClockBridge` (producing identical read bytes `bs` and `sg'`). -/
+theorem applyAtomicLoadGated_clockCompat {f : OpTid → Nat → Nat}
+    {tid : OpTid} {ord : AtomicOrdering} {aid off sz msgIdx : Nat}
+    {s1 s2 : ConcurrentState} {th1 th2 th1' : ConcThreadState}
+    {bs : List AllocByte} {ex1' : List AllocConcExtra} {sg' : MoView}
+    (hbr : ConcClockBridge s1 s2) (hth : ThreadClockRel th1 th2)
+    (hf : ClockScaleMono f)
+    (hrc : RangeClockCompat f off sz th1.hbClocks.hbCur th2.hbClocks.hbCur
+      (getExtra s1.concExtras aid) (getExtra s2.concExtras aid))
+    (h1 : applyAtomicLoadGated tid ord aid off sz msgIdx s1 th1 =
+      some (.ok (bs, ex1', th1', sg'))) :
+    ∃ ex2' th2',
+      applyAtomicLoadGated tid ord aid off sz msgIdx s2 th2 =
+        some (.ok (bs, ex2', th2', sg')) ∧
+      ExtrasClockRel ex1' ex2' ∧ ThreadClockRel th1' th2' := by
+  have hm : (scAnyMixed s1.threads || th1.scMixed ||
+      !AtomicOrdering.beq ord .seqCst) =
+      (scAnyMixed s2.threads || th2.scMixed ||
+      !AtomicOrdering.beq ord .seqCst) := by
+    rw [threadsClockRel_scAnyMixed hbr.threads, hth.scMixed]
+  have hfe : (scAnyFenced s1.threads || th1.scFenced) =
+      (scAnyFenced s2.threads || th2.scFenced) := by
+    rw [threadsClockRel_scAnyFenced hbr.threads, hth.scFenced]
+  have hcore1 : applyAtomicLoadOrc11 tid ord aid off sz msgIdx s1 th1 =
+      some (.ok (bs, ex1', th1', sg')) :=
+    (applyAtomicLoadGated_fail_closed tid ord aid off sz msgIdx s1 th1).2.2.2.1
+      _ h1
+  have hrel : ord ≠ .release :=
+    fun h => by rw [h] at hcore1; exact nomatch hcore1
+  have har : ord ≠ .acqRel :=
+    fun h => by rw [h] at hcore1; exact nomatch hcore1
+  rw [applyAtomicLoadOrc11_valid_eq tid ord aid off sz msgIdx s1 th1 hrel har]
+    at hcore1
+  cases hall : lookupLiveAllocRange s1.mem aid off sz with
+  | none => rw [hall] at hcore1; exact nomatch hcore1
+  | some alloc =>
+    rw [hall] at hcore1; dsimp only at hcore1
+    cases hr1 : applyAtomicReadRange tid th1.hbClocks.hbCur off sz
+        (getExtra s1.concExtras aid) with
+    | error _ => rw [hr1] at hcore1; exact nomatch hcore1
+    | ok p1 =>
+      rw [hr1] at hcore1
+      cases p1 with
+      | mk e1r refr =>
+        dsimp only at hcore1
+        cases applyAtomicReadRange_clockCompat hf hth.hbCur
+            (hbr.extras aid) hrc hr1 with
+        | intro e2r hr2 =>
+          have hprep := extraClockRel_prepareAtomicPool alloc hr2.2
+            (reframed := refr) (off := off) (sz := sz)
+          cases hpr1 : prepareAtomicPool alloc e1r refr off sz with
+          | mk e1p pool1 =>
+            cases hpr2 : prepareAtomicPool alloc e2r refr off sz with
+            | mk e2p pool2 =>
+              rw [hpr1] at hcore1; rw [hpr1, hpr2] at hprep
+              dsimp only at hcore1; dsimp only at hprep
+              cases hm1 : listGet? pool1.msgs msgIdx with
+              | none => rw [hm1] at hcore1; exact nomatch hcore1
+              | some m1 =>
+                rw [hm1] at hcore1; dsimp only at hcore1
+                cases msgsClockRel_listGet?_left hprep.2.msgs hm1 with
+                | intro m2 hm2 =>
+                  cases hchk :
+                      (!DenseTime.le (moViewGet th1.moCur (aid, off)) m1.toTs
+                        || !(if AtomicOrdering.beq ord .seqCst = true then
+                          DenseTime.le (moViewGet s1.sGlobalSc (aid, off))
+                            m1.toTs &&
+                          DenseTime.le (moViewGet th1.sHbCur (aid, off))
+                            m1.toTs
+                        else true)) with
+                  | true => rw [hchk] at hcore1; exact nomatch hcore1
+                  | false =>
+                    rw [hchk, if_false_eq] at hcore1
+                    injection hcore1 with hcore1; injection hcore1 with hcore1
+                    injection hcore1 with hbs hcore1
+                    injection hcore1 with hex1 hcore1
+                    injection hcore1 with hth1' hsg'
+                    subst hbs; subst hex1; subst hth1'; subst hsg'
+                    have hupd := applyLoadViewUpdate_clockCompat ord
+                      (aid, off) s1.sGlobalSc hm2.2 hth
+                    refine Exists.intro
+                      (setExtra s2.concExtras
+                        (bumpHighWaterRange e2p off sz m2.toTs))
+                      (Exists.intro
+                        (applyLoadViewUpdate ord (aid, off) m2 s2.sGlobalSc
+                          th2).1
+                        (And.intro ?_ (And.intro ?_ ?_)))
+                    · refine scGate_ok_transfer hm hfe h1 (fun _ => ?_)
+                      rw [applyAtomicLoadOrc11_valid_eq tid ord aid off sz
+                        msgIdx s2 th2 hrel har]
+                      rw [← hbr.mem, hall]; dsimp only
+                      rw [hr2.1]; dsimp only
+                      rw [hpr2]; dsimp only
+                      rw [hm2.1]; dsimp only
+                      rw [← hth.moCur, ← hbr.sGlobalSc, ← hth.sHbCur,
+                          ← hm2.2.toTs, hchk, if_false_eq]
+                      rw [← hm2.2.bytes, ← hupd.1]
+                    · rw [← hm2.2.toTs]
+                      exact extrasClockRel_setExtra hbr.extras
+                        (extraClockRel_bumpHighWaterRange hprep.1)
+                    · rw [← hbr.sGlobalSc]; exact hupd.2
+
+/-- Single-step compatibility for `applyAtomicStoreGated` across
+`ConcClockBridge` (producing identical `mem'` and `sg'`). -/
+theorem applyAtomicStoreGated_clockCompat {f : OpTid → Nat → Nat}
+    {tid : OpTid} {ord : AtomicOrdering} {aid off sz : Nat}
+    {fromTs toTs : DenseTime} {newBytes : List AllocByte}
+    {s1 s2 : ConcurrentState} {th1 th2 th1' : ConcThreadState}
+    {mem' : MemoryState} {ex1' : List AllocConcExtra} {sg' : MoView}
+    (hbr : ConcClockBridge s1 s2) (hth : ThreadClockRel th1 th2)
+    (hf : ClockScaleMono f)
+    (hrc : RangeClockCompat f off sz th1.hbClocks.hbCur th2.hbClocks.hbCur
+      (getExtra s1.concExtras aid) (getExtra s2.concExtras aid))
+    (h1 : applyAtomicStoreGated tid ord aid off sz fromTs toTs newBytes
+        s1 th1 = some (.ok (mem', ex1', th1', sg'))) :
+    ∃ ex2' th2',
+      applyAtomicStoreGated tid ord aid off sz fromTs toTs newBytes
+        s2 th2 = some (.ok (mem', ex2', th2', sg')) ∧
+      ExtrasClockRel ex1' ex2' ∧ ThreadClockRel th1' th2' := by
+  have hm : (scAnyMixed s1.threads || th1.scMixed ||
+      !AtomicOrdering.beq ord .seqCst) =
+      (scAnyMixed s2.threads || th2.scMixed ||
+      !AtomicOrdering.beq ord .seqCst) := by
+    rw [threadsClockRel_scAnyMixed hbr.threads, hth.scMixed]
+  have hfe : (scAnyFenced s1.threads || th1.scFenced) =
+      (scAnyFenced s2.threads || th2.scFenced) := by
+    rw [threadsClockRel_scAnyFenced hbr.threads, hth.scFenced]
+  have hcore1 : applyAtomicStoreOrc11 tid ord aid off sz fromTs toTs newBytes
+      s1 th1 = some (.ok (mem', ex1', th1', sg')) :=
+    (applyAtomicStoreGated_fail_closed tid ord aid off sz fromTs toTs newBytes
+      s1 th1).2.2.2.1 _ h1
+  have hacq : ord ≠ .acquire :=
+    fun h => by rw [h] at hcore1; exact nomatch hcore1
+  have har : ord ≠ .acqRel :=
+    fun h => by rw [h] at hcore1; exact nomatch hcore1
+  rw [applyAtomicStoreOrc11_valid_eq tid ord aid off sz fromTs toTs newBytes
+    s1 th1 hacq har] at hcore1
+  cases hlen : (!Nat.beq newBytes.length sz) with
+  | true => rw [hlen] at hcore1; exact nomatch hcore1
+  | false =>
+    rw [hlen, if_false_eq] at hcore1
+    cases hall : lookupLiveAllocRange s1.mem aid off sz with
+    | none => rw [hall] at hcore1; exact nomatch hcore1
+    | some alloc =>
+      rw [hall] at hcore1; dsimp only at hcore1
+      cases hw1 : applyAtomicWriteRange tid false th1.hbClocks.hbCur off sz
+          (getExtra s1.concExtras aid) with
+      | error _ => rw [hw1] at hcore1; exact nomatch hcore1
+      | ok p1 =>
+        rw [hw1] at hcore1
+        cases p1 with
+        | mk e1w refr =>
+          dsimp only at hcore1
+          cases applyAtomicWriteRange_clockCompat hf hth.hbCur
+              (hbr.extras aid) hrc hw1 with
+          | intro e2w hw2 =>
+            have hprep := extraClockRel_prepareAtomicPool alloc hw2.2
+              (reframed := refr) (off := off) (sz := sz)
+            cases hpr1 : prepareAtomicPool alloc e1w refr off sz with
+            | mk e1p pool1 =>
+              cases hpr2 : prepareAtomicPool alloc e2w refr off sz with
+              | mk e2p pool2 =>
+                rw [hpr1] at hcore1; rw [hpr1, hpr2] at hprep
+                dsimp only at hcore1; dsimp only at hprep
+                cases hchk : (!DenseTime.lt fromTs toTs ||
+                    !DenseTime.lt (moViewGet th1.moCur (aid, off)) toTs ||
+                    !disjointFromPool fromTs toTs pool1.msgs ||
+                    !(if AtomicOrdering.beq ord .seqCst = true then
+                      DenseTime.lt (moViewGet s1.sGlobalSc (aid, off)) toTs
+                    else true)) with
+                | true => rw [hchk] at hcore1; exact nomatch hcore1
+                | false =>
+                  rw [hchk, if_false_eq] at hcore1
+                  injection hcore1 with hcore1; injection hcore1 with hcore1
+                  injection hcore1 with hmem' hcore1
+                  injection hcore1 with hex1' hcore1
+                  injection hcore1 with hth1' hsg'
+                  subst hmem'; subst hex1'; subst hth1'; subst hsg'
+                  have hcm := commitAtomicStoreMsg_clockCompat ord aid off sz
+                    fromTs toTs newBytes s1.mem s1.sGlobalSc hprep.1 hprep.2
+                    hth
+                  refine Exists.intro
+                    (setExtra s2.concExtras
+                      (commitAtomicStoreMsg ord aid off sz fromTs toTs
+                        newBytes s2.mem e2p pool2 s2.sGlobalSc th2).2.1)
+                    (Exists.intro
+                      (commitAtomicStoreMsg ord aid off sz fromTs toTs
+                        newBytes s2.mem e2p pool2 s2.sGlobalSc th2).2.2.1
+                      (And.intro ?_ (And.intro ?_ ?_)))
+                  · refine scGate_ok_transfer hm hfe h1 (fun _ => ?_)
+                    rw [applyAtomicStoreOrc11_valid_eq tid ord aid off sz
+                      fromTs toTs newBytes s2 th2 hacq har]
+                    rw [hlen, if_false_eq, ← hbr.mem, hall]; dsimp only
+                    rw [hw2.1]; dsimp only
+                    rw [hpr2]; dsimp only
+                    rw [← hth.moCur, ← hbr.sGlobalSc,
+                        ← msgsClockRel_disjointFromPool fromTs toTs
+                          hprep.2.msgs,
+                        hchk, if_false_eq]
+                    rw [← hcm.1, ← hcm.2.2.2]
+                  · rw [← hbr.mem, ← hbr.sGlobalSc]
+                    exact extrasClockRel_setExtra hbr.extras hcm.2.1
+                  · rw [← hbr.mem, ← hbr.sGlobalSc]; exact hcm.2.2.1
+
+/-- Single-step compatibility for `applyAtomicRmwGated` across `ConcClockBridge`
+(covers `.atomicSwap` and all 7 `.atomicFetch*` RMW ops with identical `oldBs`,
+`mem'`, and `sg'`). -/
+theorem applyAtomicRmwGated_clockCompat {f : OpTid → Nat → Nat}
+    {tid : OpTid} {ord : AtomicOrdering} {aid off sz msgIdx : Nat}
+    {toTs : DenseTime}
+    {computeNext : List AllocByte → Except FaultKind (List AllocByte)}
+    {s1 s2 : ConcurrentState} {th1 th2 th1' : ConcThreadState}
+    {oldBs : List AllocByte} {mem' : MemoryState}
+    {ex1' : List AllocConcExtra} {sg' : MoView}
+    (hbr : ConcClockBridge s1 s2) (hth : ThreadClockRel th1 th2)
+    (hf : ClockScaleMono f)
+    (hrc : RangeClockCompat f off sz th1.hbClocks.hbCur th2.hbClocks.hbCur
+      (getExtra s1.concExtras aid) (getExtra s2.concExtras aid))
+    (h1 : applyAtomicRmwGated tid ord aid off sz msgIdx toTs computeNext
+        s1 th1 = some (.ok (oldBs, mem', ex1', th1', sg'))) :
+    ∃ ex2' th2',
+      applyAtomicRmwGated tid ord aid off sz msgIdx toTs computeNext
+        s2 th2 = some (.ok (oldBs, mem', ex2', th2', sg')) ∧
+      ExtrasClockRel ex1' ex2' ∧ ThreadClockRel th1' th2' := by
+  have hm : (scAnyMixed s1.threads || th1.scMixed ||
+      !AtomicOrdering.beq ord .seqCst) =
+      (scAnyMixed s2.threads || th2.scMixed ||
+      !AtomicOrdering.beq ord .seqCst) := by
+    rw [threadsClockRel_scAnyMixed hbr.threads, hth.scMixed]
+  have hfe : (scAnyFenced s1.threads || th1.scFenced) =
+      (scAnyFenced s2.threads || th2.scFenced) := by
+    rw [threadsClockRel_scAnyFenced hbr.threads, hth.scFenced]
+  have hcore1 : applyAtomicRmwOrc11 tid ord aid off sz msgIdx toTs computeNext
+      s1 th1 = some (.ok (oldBs, mem', ex1', th1', sg')) :=
+    (applyAtomicRmwGated_fail_closed tid ord aid off sz msgIdx toTs computeNext
+      s1 th1).2.2.2.1 _ h1
+  unfold applyAtomicRmwOrc11 at hcore1
+  cases hall : lookupLiveAllocRange s1.mem aid off sz with
+  | none => rw [hall] at hcore1; exact nomatch hcore1
+  | some alloc =>
+    rw [hall] at hcore1; dsimp only at hcore1
+    cases hw1 : applyAtomicWriteRange tid true th1.hbClocks.hbCur off sz
+        (getExtra s1.concExtras aid) with
+    | error _ => rw [hw1] at hcore1; exact nomatch hcore1
+    | ok p1 =>
+      rw [hw1] at hcore1
+      cases p1 with
+      | mk e1w refr =>
+        dsimp only at hcore1
+        cases applyAtomicWriteRange_clockCompat hf hth.hbCur
+            (hbr.extras aid) hrc hw1 with
+        | intro e2w hw2 =>
+          have hprep := extraClockRel_prepareAtomicPool alloc hw2.2
+            (reframed := refr) (off := off) (sz := sz)
+          cases hpr1 : prepareAtomicPool alloc e1w refr off sz with
+          | mk e1p pool1 =>
+            cases hpr2 : prepareAtomicPool alloc e2w refr off sz with
+            | mk e2p pool2 =>
+              rw [hpr1] at hcore1; rw [hpr1, hpr2] at hprep
+              dsimp only at hcore1; dsimp only at hprep
+              cases hm1 : listGet? pool1.msgs msgIdx with
+              | none => rw [hm1] at hcore1; exact nomatch hcore1
+              | some m1 =>
+                rw [hm1] at hcore1; dsimp only at hcore1
+                cases msgsClockRel_listGet?_left hprep.2.msgs hm1 with
+                | intro m2 hm2 =>
+                  cases hchk : (!DenseTime.le (moViewGet th1.moCur (aid, off))
+                      m1.toTs || !DenseTime.lt m1.toTs toTs ||
+                      !disjointFromPool m1.toTs toTs pool1.msgs ||
+                      !(if AtomicOrdering.beq ord .seqCst = true then
+                        DenseTime.le (moViewGet s1.sGlobalSc (aid, off))
+                          m1.toTs &&
+                        DenseTime.le (moViewGet th1.sHbCur (aid, off))
+                          m1.toTs &&
+                        DenseTime.lt (moViewGet s1.sGlobalSc (aid, off)) toTs
+                      else true)) with
+                  | true => rw [hchk] at hcore1; exact nomatch hcore1
+                  | false =>
+                    rw [hchk, if_false_eq] at hcore1
+                    cases hcn : computeNext m1.bytes with
+                    | error _ => rw [hcn] at hcore1; exact nomatch hcore1
+                    | ok newBytes =>
+                      rw [hcn] at hcore1; dsimp only at hcore1
+                      cases hlen : (!Nat.beq newBytes.length sz) with
+                      | true => rw [hlen] at hcore1; exact nomatch hcore1
+                      | false =>
+                        rw [hlen, if_false_eq] at hcore1
+                        injection hcore1 with hcore1
+                        injection hcore1 with hcore1
+                        injection hcore1 with hobs hcore1
+                        injection hcore1 with hmem' hcore1
+                        injection hcore1 with hex1' hcore1
+                        injection hcore1 with hth1' hsg'
+                        subst hobs; subst hmem'; subst hex1'
+                        subst hth1'; subst hsg'
+                        have hcm := commitAtomicRmwMsg_clockCompat ord aid off
+                          sz toTs newBytes s1.mem s1.sGlobalSc hm2.2 hprep.1
+                          hprep.2 hth
+                        refine Exists.intro
+                          (setExtra s2.concExtras
+                            (commitAtomicRmwMsg ord aid off sz toTs m2 newBytes
+                              s2.mem e2p pool2 s2.sGlobalSc th2).2.1)
+                          (Exists.intro
+                            (commitAtomicRmwMsg ord aid off sz toTs m2 newBytes
+                              s2.mem e2p pool2 s2.sGlobalSc th2).2.2.1
+                            (And.intro ?_ (And.intro ?_ ?_)))
+                        · refine scGate_ok_transfer hm hfe h1 (fun _ => ?_)
+                          unfold applyAtomicRmwOrc11
+                          rw [← hbr.mem, hall]; dsimp only
+                          rw [hw2.1]; dsimp only
+                          rw [hpr2]; dsimp only
+                          rw [hm2.1]; dsimp only
+                          rw [← hth.moCur, ← hbr.sGlobalSc, ← hth.sHbCur,
+                              ← hm2.2.toTs,
+                              ← msgsClockRel_disjointFromPool m1.toTs toTs
+                                hprep.2.msgs,
+                              hchk, if_false_eq, ← hm2.2.bytes, hcn]
+                          dsimp only; rw [hlen, if_false_eq]
+                          rw [← hcm.1, ← hcm.2.2.2]
+                        · rw [← hbr.mem, ← hbr.sGlobalSc]
+                          exact extrasClockRel_setExtra hbr.extras hcm.2.1
+                        · rw [← hbr.mem, ← hbr.sGlobalSc]; exact hcm.2.2.1
+
+/-- Single-step compatibility for `applyAtomicCasGated` across `ConcClockBridge`
+(both success and failure branches, with identical `succeeded`, `oldBs`,
+`mem'`, and `sg'`). -/
+theorem applyAtomicCasGated_clockCompat {f : OpTid → Nat → Nat}
+    {isWeak : Bool} {tid : OpTid} {succOrd failOrd : AtomicOrdering}
+    {aid off sz msgIdx : Nat} {toTs : DenseTime} {spuriousFail : Bool}
+    {bytesMatch : List AllocByte → Except FaultKind Bool}
+    {newBytes : List AllocByte} {s1 s2 : ConcurrentState}
+    {th1 th2 th1' : ConcThreadState} {succeeded : Bool}
+    {oldBs : List AllocByte} {mem' : MemoryState}
+    {ex1' : List AllocConcExtra} {sg' : MoView}
+    (hbr : ConcClockBridge s1 s2) (hth : ThreadClockRel th1 th2)
+    (hf : ClockScaleMono f)
+    (hrc : RangeClockCompat f off sz th1.hbClocks.hbCur th2.hbClocks.hbCur
+      (getExtra s1.concExtras aid) (getExtra s2.concExtras aid))
+    (h1 : applyAtomicCasGated isWeak tid succOrd failOrd aid off sz msgIdx toTs
+        spuriousFail bytesMatch newBytes s1 th1 =
+      some (.ok (succeeded, oldBs, mem', ex1', th1', sg'))) :
+    ∃ ex2' th2',
+      applyAtomicCasGated isWeak tid succOrd failOrd aid off sz msgIdx toTs
+        spuriousFail bytesMatch newBytes s2 th2 =
+      some (.ok (succeeded, oldBs, mem', ex2', th2', sg')) ∧
+      ExtrasClockRel ex1' ex2' ∧ ThreadClockRel th1' th2' := by
+  have hm : (scAnyMixed s1.threads || th1.scMixed ||
+      !(AtomicOrdering.beq succOrd .seqCst &&
+        AtomicOrdering.beq failOrd .seqCst)) =
+      (scAnyMixed s2.threads || th2.scMixed ||
+      !(AtomicOrdering.beq succOrd .seqCst &&
+        AtomicOrdering.beq failOrd .seqCst)) := by
+    rw [threadsClockRel_scAnyMixed hbr.threads, hth.scMixed]
+  have hfe : (scAnyFenced s1.threads || th1.scFenced) =
+      (scAnyFenced s2.threads || th2.scFenced) := by
+    rw [threadsClockRel_scAnyFenced hbr.threads, hth.scFenced]
+  have hcore1 : applyAtomicCasOrc11 isWeak tid succOrd failOrd aid off sz
+      msgIdx toTs spuriousFail bytesMatch newBytes s1 th1 =
+      some (.ok (succeeded, oldBs, mem', ex1', th1', sg')) :=
+    (applyAtomicCasGated_fail_closed isWeak tid succOrd failOrd aid off sz
+      msgIdx toTs spuriousFail bytesMatch newBytes s1 th1).2.2.2.1 _ h1
+  have hrel : failOrd ≠ .release :=
+    fun h => by rw [h] at hcore1; exact nomatch hcore1
+  have har : failOrd ≠ .acqRel :=
+    fun h => by rw [h] at hcore1; exact nomatch hcore1
+  rw [applyAtomicCasOrc11_valid_eq isWeak tid succOrd failOrd aid off sz
+    msgIdx toTs spuriousFail bytesMatch newBytes s1 th1 hrel har] at hcore1
+  cases hlen : (!Nat.beq newBytes.length sz) with
+    | true => rw [hlen] at hcore1; exact nomatch hcore1
+    | false =>
+      rw [hlen, if_false_eq] at hcore1
+      cases hw : (!isWeak && spuriousFail) with
+      | true => rw [hw] at hcore1; exact nomatch hcore1
+      | false =>
+        rw [hw, if_false_eq] at hcore1
+        cases hall : lookupLiveAllocRange s1.mem aid off sz with
+        | none => rw [hall] at hcore1; exact nomatch hcore1
+        | some alloc =>
+          rw [hall] at hcore1; dsimp only at hcore1
+          cases hr1 : applyAtomicReadRange tid th1.hbClocks.hbCur off sz
+              (getExtra s1.concExtras aid) with
+          | error _ => rw [hr1] at hcore1; exact nomatch hcore1
+          | ok pr1 =>
+            rw [hr1] at hcore1
+            cases pr1 with
+            | mk e1r refrR =>
+              dsimp only at hcore1
+              cases applyAtomicReadLoop_clockCompat hf hth.hbCur
+                  (hbr.extras aid) hrc hr1 with
+              | intro e2r hr2 =>
+                have hprepR := extraClockRel_prepareAtomicPool alloc hr2.2.1
+                  (reframed := refrR) (off := off) (sz := sz)
+                cases hpr1 : prepareAtomicPool alloc e1r refrR off sz with
+                | mk e1pr pool1 =>
+                  cases hpr2 : prepareAtomicPool alloc e2r refrR off sz with
+                  | mk e2pr pool2 =>
+                    rw [hpr1] at hcore1; rw [hpr1, hpr2] at hprepR
+                    dsimp only at hcore1; dsimp only at hprepR
+                    cases hm1 : listGet? pool1.msgs msgIdx with
+                    | none => rw [hm1] at hcore1; exact nomatch hcore1
+                    | some m1 =>
+                      rw [hm1] at hcore1; dsimp only at hcore1
+                      cases msgsClockRel_listGet?_left hprepR.2.msgs hm1 with
+                      | intro m2 hm2 =>
+                        cases hmo : (!DenseTime.le
+                            (moViewGet th1.moCur (aid, off)) m1.toTs) with
+                        | true => rw [hmo] at hcore1; exact nomatch hcore1
+                        | false =>
+                          rw [hmo, if_false_eq] at hcore1
+                          cases hbm : bytesMatch m1.bytes with
+                          | error _ => rw [hbm] at hcore1; exact nomatch hcore1
+                          | ok matched =>
+                            rw [hbm] at hcore1; dsimp only at hcore1
+                            cases hbrch : (matched && !spuriousFail) with
+                            | true =>
+                              rw [hbrch, if_true_eq] at hcore1
+                              cases hsc : (!(if AtomicOrdering.beq succOrd
+                                  .seqCst = true then
+                                DenseTime.le
+                                  (moViewGet s1.sGlobalSc (aid, off)) m1.toTs &&
+                                DenseTime.le
+                                  (moViewGet th1.sHbCur (aid, off)) m1.toTs &&
+                                DenseTime.lt
+                                  (moViewGet s1.sGlobalSc (aid, off)) toTs
+                              else true)) with
+                              | true => rw [hsc] at hcore1; exact nomatch hcore1
+                              | false =>
+                                rw [hsc, if_false_eq] at hcore1
+                                cases hwr1 : applyAtomicWriteRange tid true
+                                    th1.hbClocks.hbCur off sz e1pr with
+                                | error _ =>
+                                  rw [hwr1] at hcore1; exact nomatch hcore1
+                                | ok pw1 =>
+                                  rw [hwr1] at hcore1
+                                  cases pw1 with
+                                  | mk e1w refrW =>
+                                    dsimp only at hcore1
+                                    have hwcPr : RangeWriteCompat off sz
+                                        th1.hbClocks.hbCur th2.hbClocks.hbCur
+                                        e1pr e2pr := by
+                                      intro b hlo hhi
+                                      have h1c := getCellClock_prepareAtomicPool
+                                        alloc e1r refrR off sz b
+                                      have h2c := getCellClock_prepareAtomicPool
+                                        alloc e2r refrR off sz b
+                                      rw [hpr1] at h1c; rw [hpr2] at h2c
+                                      dsimp only at h1c; dsimp only at h2c
+                                      rw [h1c, h2c]
+                                      exact hr2.2.2 b hlo hhi
+                                    cases applyAtomicWriteLoop_clockCompat
+                                        hth.hbCur hprepR.1 hwcPr hwr1 with
+                                    | intro e2w hwr2 =>
+                                      have hprepW :=
+                                        extraClockRel_prepareAtomicPool alloc
+                                          hwr2.2 (reframed := refrW)
+                                          (off := off) (sz := sz)
+                                      cases hpw1 : prepareAtomicPool alloc e1w
+                                          refrW off sz with
+                                      | mk e1pw poolW1 =>
+                                        cases hpw2 : prepareAtomicPool alloc e2w
+                                            refrW off sz with
+                                        | mk e2pw poolW2 =>
+                                          rw [hpw1] at hcore1
+                                          rw [hpw1, hpw2] at hprepW
+                                          dsimp only at hcore1
+                                          dsimp only at hprepW
+                                          cases hdj : (!DenseTime.lt m1.toTs
+                                              toTs ||
+                                              !disjointFromPool m1.toTs toTs
+                                                poolW1.msgs) with
+                                          | true =>
+                                            rw [hdj] at hcore1
+                                            exact nomatch hcore1
+                                          | false =>
+                                            rw [hdj, if_false_eq] at hcore1
+                                            injection hcore1 with hcore1
+                                            injection hcore1 with hcore1
+                                            injection hcore1 with hsuc hcore1
+                                            injection hcore1 with hobs hcore1
+                                            injection hcore1 with hmem' hcore1
+                                            injection hcore1 with hex1' hcore1
+                                            injection hcore1 with hth1' hsg'
+                                            subst hsuc; subst hobs; subst hmem'
+                                            subst hex1'; subst hth1'; subst hsg'
+                                            have hcm :=
+                                              commitAtomicRmwMsg_clockCompat
+                                                succOrd aid off sz toTs newBytes
+                                                s1.mem s1.sGlobalSc hm2.2
+                                                hprepW.1 hprepW.2 hth
+                                            refine Exists.intro
+                                              (setExtra s2.concExtras
+                                                (commitAtomicRmwMsg succOrd aid
+                                                  off sz toTs m2 newBytes s2.mem
+                                                  e2pw poolW2 s2.sGlobalSc
+                                                  th2).2.1)
+                                              (Exists.intro
+                                                (commitAtomicRmwMsg succOrd aid
+                                                  off sz toTs m2 newBytes s2.mem
+                                                  e2pw poolW2 s2.sGlobalSc
+                                                  th2).2.2.1
+                                                (And.intro ?_
+                                                  (And.intro ?_ ?_)))
+                                            · refine scGate_ok_transfer hm hfe
+                                                h1 (fun _ => ?_)
+                                              have hr2Eq :
+                                                  applyAtomicReadRange tid
+                                                    th2.hbClocks.hbCur off sz
+                                                    (getExtra s2.concExtras aid)
+                                                    = .ok (e2r, refrR) := hr2.1
+                                              have hw2Eq :
+                                                  applyAtomicWriteRange tid true
+                                                    th2.hbClocks.hbCur off sz
+                                                    e2pr = .ok (e2w, refrW) :=
+                                                hwr2.1
+                                              rw [applyAtomicCasOrc11_valid_eq
+                                                isWeak tid succOrd failOrd aid
+                                                off sz msgIdx toTs spuriousFail
+                                                bytesMatch newBytes s2 th2
+                                                hrel har]
+                                              rw [hlen, if_false_eq, hw]
+                                              rw [if_false_eq]
+                                              rw [← hbr.mem, hall]
+                                              dsimp only; rw [hr2Eq]; dsimp only
+                                              rw [hpr2]; dsimp only; rw [hm2.1]
+                                              dsimp only
+                                              rw [← hth.moCur, ← hm2.2.toTs,
+                                                  hmo, if_false_eq,
+                                                  ← hm2.2.bytes, hbm]
+                                              dsimp only
+                                              rw [hbrch, if_true_eq]
+                                              rw [← hbr.sGlobalSc]
+                                              rw [← hth.sHbCur]
+                                              rw [hsc, if_false_eq, hw2Eq]
+                                              dsimp only; rw [hpw2]; dsimp only
+                                              have hdjEq :=
+                                                msgsClockRel_disjointFromPool
+                                                  m1.toTs toTs hprepW.2.msgs
+                                              rw [← hdjEq, hdj, if_false_eq]
+                                              rw [← hcm.1, ← hcm.2.2.2]
+                                            · rw [← hbr.mem]
+                                              rw [← hbr.sGlobalSc]
+                                              exact extrasClockRel_setExtra
+                                                hbr.extras hcm.2.1
+                                            · rw [← hbr.mem]
+                                              rw [← hbr.sGlobalSc]
+                                              exact hcm.2.2.1
+                            | false =>
+                              rw [hbrch, if_false_eq] at hcore1
+                              cases hsc : (!(if AtomicOrdering.beq failOrd
+                                  .seqCst = true then
+                                DenseTime.le
+                                  (moViewGet s1.sGlobalSc (aid, off)) m1.toTs &&
+                                DenseTime.le
+                                  (moViewGet th1.sHbCur (aid, off)) m1.toTs
+                              else true)) with
+                              | true => rw [hsc] at hcore1; exact nomatch hcore1
+                              | false =>
+                                rw [hsc, if_false_eq] at hcore1
+                                injection hcore1 with hcore1
+                                injection hcore1 with hcore1
+                                injection hcore1 with hsuc hcore1
+                                injection hcore1 with hobs hcore1
+                                injection hcore1 with hmem' hcore1
+                                injection hcore1 with hex1' hcore1
+                                injection hcore1 with hth1' hsg'
+                                subst hsuc; subst hobs; subst hmem'
+                                subst hex1'; subst hth1'; subst hsg'
+                                have hupd := applyLoadViewUpdate_clockCompat
+                                  failOrd (aid, off) s1.sGlobalSc hm2.2 hth
+                                refine Exists.intro
+                                  (setExtra s2.concExtras
+                                    (bumpHighWaterRange e2pr off sz m2.toTs))
+                                  (Exists.intro
+                                    (applyLoadViewUpdate failOrd (aid, off) m2
+                                      s2.sGlobalSc th2).1
+                                    (And.intro ?_ (And.intro ?_ ?_)))
+                                · refine scGate_ok_transfer hm hfe h1
+                                    (fun _ => ?_)
+                                  have hr2Eq :
+                                      applyAtomicReadRange tid
+                                        th2.hbClocks.hbCur off sz
+                                        (getExtra s2.concExtras aid) =
+                                        .ok (e2r, refrR) := hr2.1
+                                  rw [applyAtomicCasOrc11_valid_eq isWeak tid
+                                    succOrd failOrd aid off sz msgIdx toTs
+                                    spuriousFail bytesMatch newBytes s2 th2
+                                    hrel har]
+                                  rw [hlen, if_false_eq, hw, if_false_eq,
+                                      ← hbr.mem, hall]
+                                  dsimp only; rw [hr2Eq]; dsimp only
+                                  rw [hpr2]; dsimp only; rw [hm2.1]; dsimp only
+                                  rw [← hth.moCur, ← hm2.2.toTs, hmo,
+                                      if_false_eq, ← hm2.2.bytes, hbm]
+                                  dsimp only; rw [hbrch, if_false_eq]
+                                  rw [← hbr.sGlobalSc, ← hth.sHbCur, hsc,
+                                      if_false_eq, ← hupd.1]
+                                · rw [← hm2.2.toTs]
+                                  exact extrasClockRel_setExtra hbr.extras
+                                    (extraClockRel_bumpHighWaterRange hprepR.1)
+                                · rw [← hbr.sGlobalSc]; exact hupd.2
+
+/-! ## 3. Concrete `MirFullReadyStep`, `MirEventRealizer`, and Complete-Run
+Theorems -/
+
+/-- Pure-local MIR setup step (in-block statement with `accs = []` and unchanged
+`mem`, or `.atomicCompilerFence`) advancing `sMir` without altering `sModel`.
+-/
+inductive MirLocalSetupStep (p : Program) (sMir : ConcurrentState) :
+    ConcurrentState → Prop where
+  | pureLocal {tid : OpTid} {th : ConcThreadState}
+      {frame : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {seqNext : State}
+      (hsite : MirThreadSite p sMir tid th body bb frame rest)
+      (hne : frame.stmtIdx ≠ bb.statements.length)
+      (haccs : stepAccessesV2 p body frame rest sMir.mem = .ok [])
+      (heval : evalStepV2 p (State.mk th.frames sMir.callerMem sMir.mem) =
+        .step seqNext)
+      (hmem : seqNext.mem = sMir.mem) (hcm : seqNext.callerMem = sMir.callerMem)
+      (hsync : syncExtrasWithMem sMir.mem sMir.concExtras = sMir.concExtras) :
+      MirLocalSetupStep p sMir
+        { sMir with
+          threads := listSet sMir.threads tid
+            (tickThreadHb { th with frames := seqNext.frames }) }
+  | compilerFence {tid : OpTid} {th th' : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {args : List Operand} {dst : Place}
+      {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ordTy : EnumTy} {ordVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot}
+      (hsite : MirThreadSite p sMir tid th body bb frame rest)
+      (htid : th'.tid = tid)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall .atomicCompilerFence args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.enum ordTy, ordVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (hfence : applyCompilerFenceOrc11 ord th = .ok th')
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame sMir.mem locals1 dst .unit target =
+        .ok (frame', sMir.mem, []))
+      (hsync : syncExtrasWithMem sMir.mem sMir.concExtras = sMir.concExtras) :
+      MirLocalSetupStep p sMir
+        { sMir with
+          threads := listSet sMir.threads tid
+            (tickThreadHb { th' with frames := frame' :: rest }) }
+
+private theorem applyCompilerFenceOrc11_eq {ord : AtomicOrdering}
+    {th th' : ConcThreadState}
+    (h : applyCompilerFenceOrc11 ord th = .ok th') : th' = th := by
+  unfold applyCompilerFenceOrc11 at h
+  cases ord with
+  | relaxed => exact nomatch h
+  | acquire | release | acqRel | seqCst =>
+    injection h with h; exact Eq.symm h
+
+/-- Every `MirLocalSetupStep` executes a concrete `ConcStepV2` step and
+preserves `ConcClockBridge sModel sMir`. -/
+theorem mirLocalSetupStep_preserves {p : Program}
+    {sModel sMir sMir' : ConcurrentState}
+    (hbr : ConcClockBridge sModel sMir)
+    (hloc : MirLocalSetupStep p sMir sMir') :
+    ConcStepV2 p sMir (.step sMir') ∧ ConcClockBridge sModel sMir' := by
+  cases hloc with
+  | pureLocal hsite hne haccs heval hmem hcm hsync =>
+    have htry := tryConcStepV2_nonAtomic_local_step hsite.hth hsite.hact
+      hsite.hfr hsite.hbody hsite.hbb hne haccs heval hmem hcm hsync
+    exact And.intro (concStepV2_of_try_step htry)
+      (concClockBridge_tick_thread (cm' := sMir.callerMem) hbr hsite.hth)
+  | compilerFence hsite htid hidx hterm hargs hdstTy hord hfence hargAccs
+      hwrite hsync =>
+    have heq := applyCompilerFenceOrc11_eq hfence
+    have hstep := tryConcStepV2_atomicCompilerFence_step hsite.hth hsite.hact
+      hsite.hfr htid hsite.hbody hsite.hbb hidx hterm hargs hdstTy hord hfence
+      hargAccs hwrite hsync
+    refine And.intro hstep.2.1 ?_
+    rw [heq]
+    exact concClockBridge_tick_thread (cm' := sMir.callerMem) hbr hsite.hth
+
+/-- Reflexive-transitive closure of `MirLocalSetupStep`. -/
+inductive MirLocalSetupRun (p : Program) :
+    ConcurrentState → ConcurrentState → Prop where
+  | refl {s : ConcurrentState} : MirLocalSetupRun p s s
+  | tail {s1 s2 s3 : ConcurrentState}
+      (h12 : MirLocalSetupRun p s1 s2) (h23 : MirLocalSetupStep p s2 s3) :
+      MirLocalSetupRun p s1 s3
+
+theorem mirLocalSetupRun_preserves {p : Program}
+    {sModel sMir sMid : ConcurrentState}
+    (hbr : ConcClockBridge sModel sMir)
+    (hrun : MirLocalSetupRun p sMir sMid) :
+    ConcReachesV2 p sMir sMid ∧ ConcClockBridge sModel sMid := by
+  induction hrun with
+  | refl => exact And.intro (concReachesV2_refl p sMir) hbr
+  | tail _ hstep ih =>
+    have h2 := mirLocalSetupStep_preserves ih.2 hstep
+    exact And.intro (concReachesV2_step_right ih.1 h2.1) h2.2
+
+/-- A concrete MIR state `sMir` (coupled via `ConcClockBridge sModel sMir`)
+positioned to execute a synchronizing atomic terminator (`.atomicFence`,
+`.atomicLoad`, `.atomicStore`, `.atomicSwap`, all 7 `.atomicFetch*` via
+`rmwOp : AtomicRmwBinOp`, `.atomicCompareExchange` /
+`.atomicCompareExchangeWeak`) or non-atomic read/write statement matching the
+model transition `sModel → sModel'` for graph event `e`. -/
+inductive MirFullReadyStep (p : Program) (plan : CasRealization) (g : ExecGraph)
+    (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay)
+    (e : EventId) (sModel : ConcurrentState) :
+    ConcurrentState → ConcurrentState → Prop where
+  | atomicFence {t : DeclTid} {th1 th1' th2 : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {args : List Operand} {dst : Place}
+      {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ordTy : EnumTy} {ordVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {sg' : MoView} {sMir : ConcurrentState}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t)
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator = .coreCall .atomicFence args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.enum ordTy, ordVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (hfence : applyFenceOrc11 ord sModel.sGlobalSc th1 = .ok (th1', sg'))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame sMir.mem locals1 dst .unit target =
+        .ok (frame', sMir.mem, []))
+      (hsync : syncExtrasWithMem sMir.mem sMir.concExtras = sMir.concExtras) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | atomicLoad {t : DeclTid} {th1 th1' th2 : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner dstTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {ordVal retVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {msgIdx : Nat} {bs : List AllocByte}
+      {ex1' : List AllocConcExtra} {sg' : MoView} {sMir : ConcurrentState}
+      {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (.atomicLoad inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+              (.enum ordTy, ordVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hdstEq : MirTy.beq dstTy inner = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem sMir.mem .shared (.atomic inner) (.ptr ptr) =
+        .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hload : applyAtomicLoadGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx sModel th1 = some (.ok (bs, ex1', th1', sg')))
+      (hag : ReadValAgrees g enc e bs)
+      (hdec : decodeValV2 profileV2TargetEndian inner bs = .ok (some retVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame sMir.mem locals1 dst retVal
+        target = .ok (frame', sMir.mem, []))
+      (hsync : ∀ ex2, ExtrasClockRel ex1' ex2 →
+        syncExtrasWithMem sMir.mem ex2 = ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with concExtras := ex1',
+                      threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | atomicStore {t : DeclTid} {th1 th1' th2 : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner valTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {newVal ordVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {newBytes : List AllocByte}
+      {mem2 : MemoryState} {ex1' : List AllocConcExtra} {sg' : MoView}
+      {sMir : ConcurrentState} {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (.atomicStore inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
+              (.enum ordTy, ordVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some .unit)
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hvalEq : MirTy.beq valTy inner = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem sMir.mem .shared (.atomic inner) (.ptr ptr) =
+        .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hstore : applyAtomicStoreGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) (emb.fromTs e) (emb.ts e) newBytes sModel th1 =
+        some (.ok (mem2, ex1', th1', sg')))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst .unit target =
+        .ok (frame', mem2, []))
+      (hsync : ∀ ex2, ExtrasClockRel ex1' ex2 →
+        syncExtrasWithMem mem2 ex2 = ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with mem := mem2, concExtras := ex1',
+                      threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | atomicSwap {t : DeclTid} {th1 th1' th2 : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner valTy dstTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {newVal ordVal curVal : MirVal} {ord : AtomicOrdering}
+      {locals1 : List LocalSlot} {msgIdx : Nat}
+      {newBytes oldBs : List AllocByte} {mem2 : MemoryState}
+      {ex1' : List AllocConcExtra} {sg' : MoView} {sMir : ConcurrentState}
+      {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (.atomicSwap inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
+              (.enum ordTy, ordVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hvalEq : MirTy.beq valTy inner = true)
+      (hdstEq : MirTy.beq dstTy inner = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem sMir.mem .shared (.atomic inner) (.ptr ptr) =
+        .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hrmw : applyAtomicRmwGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx (emb.ts e) (fun _ => .ok newBytes) sModel th1 =
+        some (.ok (oldBs, mem2, ex1', th1', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+        .ok (frame', mem2, []))
+      (hsync : ∀ ex2, ExtrasClockRel ex1' ex2 →
+        syncExtrasWithMem mem2 ex2 = ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with mem := mem2, concExtras := ex1',
+                      threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | atomicFetch {rmwOp : AtomicRmwBinOp} {t : DeclTid}
+      {th1 th1' th2 : ConcThreadState} {frame frame' : FrameState}
+      {rest : List FrameState} {body : Body} {bb : BasicBlock} {l : Location}
+      {w : IntWidth} {sgn : Bool} {argInner rhsTy dstTy : MirTy}
+      {args : List Operand} {dst : Place} {target : Option BasicBlockId}
+      {unwind : UnwindAction} {ptr : PtrVal} {tyLay : LayoutData}
+      {ordTy : EnumTy} {rhsSv : ScalarVal} {ordVal curVal : MirVal}
+      {ord : AtomicOrdering} {locals1 : List LocalSlot} {msgIdx : Nat}
+      {oldBs : List AllocByte} {mem2 : MemoryState}
+      {ex1' : List AllocConcExtra} {sg' : MoView} {sMir : ConcurrentState}
+      {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (htid : th1'.tid = t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (atomicFetchOp rmwOp (.int w sgn)) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
+              (rhsTy, .scalar rhsSv), (.enum ordTy, ordVal)], locals1,
+              sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some dstTy)
+      (hargEq : MirTy.beq (.int w sgn) argInner = true)
+      (hrhsEq : MirTy.beq rhsTy (.int w sgn) = true)
+      (hdstEq : MirTy.beq dstTy (.int w sgn) = true)
+      (hord : decodeAtomicOrdV2 ordVal = .ok ord)
+      (href : refValidInMem sMir.mem .shared (.atomic (.int w sgn))
+        (.ptr ptr) = .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 (.int w sgn) = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hrmw : applyAtomicRmwGated t ord (lay.addrOf l).1 (lay.addrOf l).2
+        (lay.sizeOf l) msgIdx (emb.ts e)
+        (fetchRmwComputeNext rmwOp w sgn rhsSv) sModel th1 =
+        some (.ok (oldBs, mem2, ex1', th1', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian (.int w sgn) oldBs =
+        .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst curVal target =
+        .ok (frame', mem2, []))
+      (hsync : ∀ ex2, ExtrasClockRel ex1' ex2 →
+        syncExtrasWithMem mem2 ex2 = ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with mem := mem2, concExtras := ex1',
+                      threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | atomicCasSuccess {t : DeclTid} {th1 th1' th2 : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner expTy newTy : MirTy}
+      {adtLay : AdtEnumLayout} {vs : List MirTy} {args : List Operand}
+      {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ptr : PtrVal} {tyLay : LayoutData} {succOrdTy failOrdTy : EnumTy}
+      {expVal newVal succVal failVal curVal : MirVal}
+      {succOrd failOrd : AtomicOrdering} {locals1 : List LocalSlot}
+      {msgIdx : Nat} {newBytes oldBs : List AllocByte} {mem2 : MemoryState}
+      {ex1' : List AllocConcExtra} {sg' : MoView} {sMir : ConcurrentState}
+      {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
+              (newTy, newVal), (.enum succOrdTy, succVal),
+              (.enum failOrdTy, failVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some (.adtEnum adtLay vs))
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hexpEq : MirTy.beq expTy inner = true)
+      (hnewEq : MirTy.beq newTy inner = true)
+      (hresShape : adtResultShapeV2 inner inner vs = true)
+      (hsuccOrd : decodeAtomicOrdV2 succVal = .ok succOrd)
+      (hfailOrd : decodeAtomicOrdV2 failVal = .ok failOrd)
+      (href : refValidInMem sMir.mem .shared (.atomic inner) (.ptr ptr) =
+        .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hcas : applyAtomicCasGated (plan.isWeak e) t succOrd failOrd
+        (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) msgIdx (emb.ts e)
+        false (casBytesMatch inner expVal) newBytes sModel th1 =
+        some (.ok (true, oldBs, mem2, ex1', th1', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame mem2 locals1 dst
+        (.adtVal 0 (.tuple [curVal])) target = .ok (frame', mem2, []))
+      (hsync : ∀ ex2, ExtrasClockRel ex1' ex2 →
+        syncExtrasWithMem mem2 ex2 = ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with mem := mem2, concExtras := ex1',
+                      threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | atomicCasFailure {t : DeclTid} {th1 th1' th2 : ConcThreadState}
+      {frame frame' : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {inner argInner expTy newTy : MirTy}
+      {adtLay : AdtEnumLayout} {vs : List MirTy} {args : List Operand}
+      {dst : Place} {target : Option BasicBlockId} {unwind : UnwindAction}
+      {ptr : PtrVal} {tyLay : LayoutData} {succOrdTy failOrdTy : EnumTy}
+      {expVal newVal succVal failVal curVal : MirVal}
+      {succOrd failOrd : AtomicOrdering} {locals1 : List LocalSlot}
+      {msgIdx : Nat} {toTs : DenseTime} {newBytes oldBs : List AllocByte}
+      {ex1' : List AllocConcExtra} {sg' : MoView} {sMir : ConcurrentState}
+      {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hidx : frame.stmtIdx = bb.statements.length)
+      (hterm : bb.terminator =
+        .coreCall (atomicCasOp (plan.isWeak e) inner) args dst target unwind)
+      (hargs : evalArgOperandsV2 body.locals frame.locals sMir.mem args =
+        .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
+              (newTy, newVal), (.enum succOrdTy, succVal),
+              (.enum failOrdTy, failVal)], locals1, sMir.mem))
+      (hdstTy : placeStaticTyV2 body.locals dst = some (.adtEnum adtLay vs))
+      (hatElem : isAtomicElemTyV2 inner = true)
+      (hargEq : MirTy.beq inner argInner = true)
+      (hexpEq : MirTy.beq expTy inner = true)
+      (hnewEq : MirTy.beq newTy inner = true)
+      (hresShape : adtResultShapeV2 inner inner vs = true)
+      (hsuccOrd : decodeAtomicOrdV2 succVal = .ok succOrd)
+      (hfailOrd : decodeAtomicOrdV2 failVal = .ok failOrd)
+      (href : refValidInMem sMir.mem .shared (.atomic inner) (.ptr ptr) =
+        .ok ())
+      (hptr : ptr.allocId = some (lay.addrOf l).1)
+      (hoff : ptr.offsetBytes.toNat = (lay.addrOf l).2)
+      (hlay : layoutOfTyV2 inner = some tyLay)
+      (hsz : tyLay.size = lay.sizeOf l)
+      (henc : encodeValV2 profileV2TargetEndian inner newVal = .ok newBytes)
+      (hcas : applyAtomicCasGated (plan.isWeak e) t succOrd failOrd
+        (lay.addrOf l).1 (lay.addrOf l).2 (lay.sizeOf l) msgIdx toTs
+        (plan.spuriousFail e) (casBytesMatch inner expVal) newBytes sModel th1 =
+        some (.ok (false, oldBs, sModel.mem, ex1', th1', sg')))
+      (hag : ReadValAgrees g enc e oldBs)
+      (hdec : decodeValV2 profileV2TargetEndian inner oldBs = .ok (some curVal))
+      (hargAccs : operandsReadAccesses body.locals frame.locals sMir.mem args =
+        [])
+      (hwrite : writeCallResultV2 body frame sMir.mem locals1 dst
+        (.adtVal 1 (.tuple [curVal])) target = .ok (frame', sMir.mem, []))
+      (hsync : ∀ ex2, ExtrasClockRel ex1' ex2 →
+        syncExtrasWithMem sMir.mem ex2 = ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with concExtras := ex1',
+                      threads := listSet sModel.threads t th1',
+                      sGlobalSc := sg' }
+        sMir
+  | nonAtomicRead {t : DeclTid} {th1 th2 : ConcThreadState}
+      {frame : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {ex1' : AllocConcExtra} {seqNext : State}
+      {sMir : ConcurrentState} {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hne : frame.stmtIdx ≠ bb.statements.length)
+      (haccs : stepAccessesV2 p body frame rest sMir.mem =
+        .ok [{ kind := .read, allocId := (lay.addrOf l).1,
+               offset := (lay.addrOf l).2, size := lay.sizeOf l }])
+      (hna : applyNaReadRange t th1.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra sModel.concExtras (lay.addrOf l).1) =
+        .ok ex1')
+      (heval : evalStepV2 p (State.mk th2.frames sMir.callerMem sMir.mem) =
+        .step seqNext)
+      (hmem : seqNext.mem = sMir.mem) (hcm : seqNext.callerMem = sMir.callerMem)
+      (hsync : ∀ ex2, ExtraClockRel ex1' ex2 →
+        syncExtrasWithMem sMir.mem (setExtra sMir.concExtras ex2) =
+          setExtra sMir.concExtras ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with concExtras := setExtra sModel.concExtras ex1' }
+        sMir
+  | nonAtomicWrite {t : DeclTid} {th1 th2 : ConcThreadState}
+      {frame : FrameState} {rest : List FrameState} {body : Body}
+      {bb : BasicBlock} {l : Location} {newBytes : List AllocByte}
+      {ex1' : AllocConcExtra} {seqNext : State} {sMir : ConcurrentState}
+      {f : OpTid → Nat → Nat}
+      (hbr : ConcClockBridge sModel sMir)
+      (hth1 : listGet? sModel.threads t = some th1)
+      (hsite : MirThreadSite p sMir t th2 body bb frame rest)
+      (hthr : ThreadOf g e t) (hf : ClockScaleMono f)
+      (hrc : RangeClockCompat f (lay.addrOf l).2 (lay.sizeOf l)
+        th1.hbClocks.hbCur th2.hbClocks.hbCur
+        (getExtra sModel.concExtras (lay.addrOf l).1)
+        (getExtra sMir.concExtras (lay.addrOf l).1))
+      (hne : frame.stmtIdx ≠ bb.statements.length)
+      (haccs : stepAccessesV2 p body frame rest sMir.mem =
+        .ok [{ kind := .write, allocId := (lay.addrOf l).1,
+               offset := (lay.addrOf l).2, size := lay.sizeOf l }])
+      (hwb : eventWriteBytes g enc e = some newBytes)
+      (hna : applyNaWriteRange t th1.hbClocks.hbCur (lay.addrOf l).2
+        (lay.sizeOf l) (getExtra sModel.concExtras (lay.addrOf l).1) =
+        .ok ex1')
+      (heval : evalStepV2 p (State.mk th2.frames sMir.callerMem sMir.mem) =
+        .step seqNext)
+      (hmem : seqNext.mem =
+        updateAllocBytes sMir.mem (lay.addrOf l).1 (lay.addrOf l).2 newBytes)
+      (hcm : seqNext.callerMem = sMir.callerMem)
+      (hsync : ∀ ex2, ExtraClockRel ex1' ex2 →
+        syncExtrasWithMem
+          (updateAllocBytes sMir.mem (lay.addrOf l).1 (lay.addrOf l).2 newBytes)
+          (setExtra sMir.concExtras ex2) =
+          setExtra sMir.concExtras ex2) :
+      MirFullReadyStep p plan g emb lay enc e sModel
+        { sModel with
+          mem := updateAllocBytes sModel.mem (lay.addrOf l).1
+            (lay.addrOf l).2 newBytes,
+          concExtras := setExtra sModel.concExtras ex1' }
+        sMir
+
+private theorem threadClockRel_at_slot {sModel sMir : ConcurrentState}
+    {t : OpTid} {th1 th2 : ConcThreadState}
+    (hbr : ConcClockBridge sModel sMir)
+    (h1 : listGet? sModel.threads t = some th1)
+    (h2 : listGet? sMir.threads t = some th2) :
+    ThreadClockRel th1 th2 := by
+  cases threadsClockRel_listGet?_left hbr.threads h1 with
+  | intro th2' h2' =>
+    have heq : some th2' = some th2 := Eq.trans (Eq.symm h2'.1) h2
+    injection heq with heq; subst heq; exact h2'.2
+
+/-- **Full-coverage clock-bridge step theorem:** every `MirFullReadyStep`
+executes a concrete `tryConcStepV2` and `ConcStepV2` step from `sMir` to `sMir'`
+and restores `ConcClockBridge sModel' sMir'`. -/
+theorem mirFullReadyStep_bridge {p : Program} {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout}
+    {enc : ValEnc lay} {e : EventId} {sModel sModel' sMir : ConcurrentState}
+    (hready : MirFullReadyStep p plan g emb lay enc e sModel sModel' sMir) :
+    ∃ (c : ConcChoice) (sMir' : ConcurrentState),
+      tryConcStepV2 p sMir c = some (.step sMir') ∧
+      ConcStepV2 p sMir (.step sMir') ∧
+      ConcClockBridge sModel' sMir' := by
+  cases hready with
+  | atomicFence hbr hth1 hsite _ hidx hterm hargs hdstTy hord hfence hargAccs
+      hwrite hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    rw [hbr.sGlobalSc] at hfence
+    cases applyFenceOrc11_clockCompat hthRel hfence with
+    | intro th2' hf2 =>
+      have htry := tryConcStepV2_atomicFence_step hsite.hth hsite.hact hsite.hfr
+        hsite.hbody hsite.hbb hidx hterm hargs hdstTy hord hf2.1 hargAccs hwrite
+        hsync
+      exact Exists.intro (ConcChoice.mk _ .stepNormal) (Exists.intro _
+        (And.intro htry (And.intro (concStepV2_of_try_step htry)
+          (ConcClockBridge.mk hbr.mem rfl hbr.extras
+            (threadsClockRel_listSet hbr.threads
+              (threadClockRel_tick_right hf2.2 _))))))
+  | atomicLoad hbr hth1 hsite _ hf hrc hidx hterm hargs hdstTy hatElem hargEq
+      hdstEq hord href hptr hoff hlay hsz hload _ hdec hargAccs hwrite hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyAtomicLoadGated_clockCompat hbr hthRel hf hrc hload with
+    | intro ex2' hl1 =>
+      cases hl1 with
+      | intro th2' hl2 =>
+        have hl2' := hl2.1
+        rw [← hoff, ← hsz] at hl2'
+        have htry := tryConcStepV2_atomicLoad_step
+          (fromTs := .bot) (toTs := .bot) (spuriousFail := false)
+          hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+          hdstTy hatElem hargEq hdstEq hord href hptr hlay hl2' hdec hargAccs
+          hwrite (hsync ex2' hl2.2.1)
+        exact Exists.intro (ConcChoice.mk _ (.atomicSelect _ .bot .bot false))
+          (Exists.intro _ (And.intro htry
+            (And.intro (concStepV2_of_try_step htry)
+              (ConcClockBridge.mk hbr.mem rfl hl2.2.1
+                (threadsClockRel_listSet hbr.threads
+                  (threadClockRel_tick_right hl2.2.2 _))))))
+  | atomicStore hbr hth1 hsite _ hf hrc hidx hterm hargs hdstTy hatElem hargEq
+      hvalEq hord href hptr hoff hlay hsz _ henc hstore hargAccs hwrite hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyAtomicStoreGated_clockCompat hbr hthRel hf hrc hstore with
+    | intro ex2' hs1 =>
+      cases hs1 with
+      | intro th2' hs2 =>
+        have hs2' := hs2.1
+        rw [← hoff, ← hsz] at hs2'
+        have htry := tryConcStepV2_atomicStore_step
+          (msgIdx := 0) (spuriousFail := false)
+          hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+          hdstTy hatElem hargEq hvalEq hord href hptr hlay henc hs2' hargAccs
+          hwrite (hsync ex2' hs2.2.1)
+        exact Exists.intro
+          (ConcChoice.mk _ (.atomicSelect 0 (emb.fromTs e) (emb.ts e) false))
+          (Exists.intro _ (And.intro htry
+            (And.intro (concStepV2_of_try_step htry)
+              (ConcClockBridge.mk rfl rfl hs2.2.1
+                (threadsClockRel_listSet hbr.threads
+                  (threadClockRel_tick_right hs2.2.2 _))))))
+  | atomicSwap hbr hth1 hsite _ hf hrc hidx hterm hargs hdstTy hatElem hargEq
+      hvalEq hdstEq hord href hptr hoff hlay hsz _ henc hrmw _ hdec hargAccs
+      hwrite hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyAtomicRmwGated_clockCompat hbr hthRel hf hrc hrmw with
+    | intro ex2' hr1 =>
+      cases hr1 with
+      | intro th2' hr2 =>
+        have hr2' := hr2.1
+        rw [← hoff, ← hsz] at hr2'
+        have htry := tryConcStepV2_atomicSwap_step
+          (fromTs := .bot) (spuriousFail := false)
+          hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+          hdstTy hatElem hargEq hvalEq hdstEq hord href hptr hlay henc hr2' hdec
+          hargAccs hwrite (hsync ex2' hr2.2.1)
+        exact Exists.intro
+          (ConcChoice.mk _ (.atomicSelect _ .bot (emb.ts e) false))
+          (Exists.intro _ (And.intro htry
+            (And.intro (concStepV2_of_try_step htry)
+              (ConcClockBridge.mk rfl rfl hr2.2.1
+                (threadsClockRel_listSet hbr.threads
+                  (threadClockRel_tick_right hr2.2.2 _))))))
+  | atomicFetch hbr hth1 hsite _ htid hf hrc hidx hterm hargs hdstTy hargEq
+      hrhsEq hdstEq hord href hptr hoff hlay hsz hrmw _ hdec hargAccs hwrite
+      hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyAtomicRmwGated_clockCompat hbr hthRel hf hrc hrmw with
+    | intro ex2' hr1 =>
+      cases hr1 with
+      | intro th2' hr2 =>
+        have hr2' := hr2.1
+        rw [← hoff, ← hsz] at hr2'
+        have htid2 : th2'.tid = _ := Eq.trans (Eq.symm hr2.2.2.tid) htid
+        have hstep := tryConcStepV2_atomicFetchOp_step
+          (fromTs := .bot) (spuriousFail := false)
+          hsite.hth hsite.hact hsite.hfr htid2 hsite.hbody hsite.hbb hidx hterm
+          hargs hdstTy hargEq hrhsEq hdstEq hord href hptr hlay hr2' hdec
+          hargAccs hwrite (hsync ex2' hr2.2.1)
+        exact Exists.intro
+          (ConcChoice.mk _ (.atomicSelect _ .bot (emb.ts e) false))
+          (Exists.intro _ (And.intro hstep.1 (And.intro hstep.2.1
+            (ConcClockBridge.mk rfl rfl hr2.2.1
+              (threadsClockRel_listSet hbr.threads
+                (threadClockRel_tick_right hr2.2.2 _))))))
+  | atomicCasSuccess hbr hth1 hsite _ hf hrc hidx hterm hargs hdstTy hatElem
+      hargEq hexpEq hnewEq hresShape hsuccOrd hfailOrd href hptr hoff hlay hsz
+      _ henc hcas _ hdec hargAccs hwrite hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyAtomicCasGated_clockCompat hbr hthRel hf hrc hcas with
+    | intro ex2' hc1 =>
+      cases hc1 with
+      | intro th2' hc2 =>
+        have hc2' := hc2.1
+        rw [← hoff, ← hsz] at hc2'
+        have htry := tryConcStepV2_atomicCas_step (fromTs := .bot)
+          hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+          hdstTy hatElem hargEq hexpEq hnewEq hresShape hsuccOrd hfailOrd href
+          hptr hlay henc hc2' hdec hargAccs hwrite (hsync ex2' hc2.2.1)
+        exact Exists.intro
+          (ConcChoice.mk _ (.atomicSelect _ .bot (emb.ts e) false))
+          (Exists.intro _ (And.intro htry
+            (And.intro (concStepV2_of_try_step htry)
+              (ConcClockBridge.mk rfl rfl hc2.2.1
+                (threadsClockRel_listSet hbr.threads
+                  (threadClockRel_tick_right hc2.2.2 _))))))
+  | atomicCasFailure hbr hth1 hsite _ hf hrc hidx hterm hargs hdstTy hatElem
+      hargEq hexpEq hnewEq hresShape hsuccOrd hfailOrd href hptr hoff hlay hsz
+      henc hcas _ hdec hargAccs hwrite hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyAtomicCasGated_clockCompat hbr hthRel hf hrc hcas with
+    | intro ex2' hc1 =>
+      cases hc1 with
+      | intro th2' hc2 =>
+        have hc2' := hc2.1
+        rw [hbr.mem, ← hoff, ← hsz] at hc2'
+        have htry := tryConcStepV2_atomicCas_step (fromTs := .bot)
+          hsite.hth hsite.hact hsite.hfr hsite.hbody hsite.hbb hidx hterm hargs
+          hdstTy hatElem hargEq hexpEq hnewEq hresShape hsuccOrd hfailOrd href
+          hptr hlay henc hc2' hdec hargAccs hwrite (hsync ex2' hc2.2.1)
+        exact Exists.intro
+          (ConcChoice.mk _ (.atomicSelect _ .bot _ (plan.spuriousFail e)))
+          (Exists.intro _ (And.intro htry
+            (And.intro (concStepV2_of_try_step htry)
+              (ConcClockBridge.mk hbr.mem rfl hc2.2.1
+                (threadsClockRel_listSet hbr.threads
+                  (threadClockRel_tick_right hc2.2.2 _))))))
+  | nonAtomicRead hbr hth1 hsite _ hf hrc hne haccs hna heval hmem hcm hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyNaReadRange_clockCompat hf hthRel.hbCur
+        (hbr.extras _) hrc hna with
+    | intro ex2' hna2 =>
+      have htry := tryConcStepV2_nonAtomic_naRead_step hsite.hth hsite.hact
+        hsite.hfr hsite.hbody hsite.hbb hne haccs hna2.1 heval hmem hcm
+        (hsync ex2' hna2.2)
+      exact Exists.intro (ConcChoice.mk _ .stepNormal) (Exists.intro _
+        (And.intro htry (And.intro (concStepV2_of_try_step htry)
+          (ConcClockBridge.mk hbr.mem hbr.sGlobalSc
+            (extrasClockRel_setExtra hbr.extras hna2.2)
+            (threadsClockRel_listSet_right hbr.threads hsite.hth
+              (fun _ ha => threadClockRel_tick_right ha _))))))
+  | nonAtomicWrite hbr hth1 hsite _ hf hrc hne haccs _ hna heval hmem hcm
+      hsync =>
+    have hthRel := threadClockRel_at_slot hbr hth1 hsite.hth
+    cases applyNaWriteRange_clockCompat hf hthRel.hbCur
+        (hbr.extras _) hrc hna with
+    | intro ex2' hna2 =>
+      have htry := tryConcStepV2_nonAtomic_naWrite_step hsite.hth hsite.hact
+        hsite.hfr hsite.hbody hsite.hbb hne haccs hna2.1 heval hmem hcm
+        (hsync ex2' hna2.2)
+      exact Exists.intro (ConcChoice.mk _ .stepNormal) (Exists.intro _
+        (And.intro htry (And.intro (concStepV2_of_try_step htry)
+          (ConcClockBridge.mk (by rw [hbr.mem]) hbr.sGlobalSc
+            (extrasClockRel_setExtra hbr.extras hna2.2)
+            (threadsClockRel_listSet_right hbr.threads hsite.hth
+              (fun _ ha => threadClockRel_tick_right ha _))))))
+
+/-- Concrete MIR program realization schedule: for every coupled step
+`sModel → sModel'` (with extra program-control invariant `P`), the MIR program
+executes a finite `MirLocalSetupRun` to a ready state `sMid` satisfying
+`MirFullReadyStep` and preserving `P` on the resulting concrete post-state. -/
+structure MirProgramSchedule (p : Program) (plan : CasRealization)
+    (g : ExecGraph) (emb : MoEmbedding g) (lay : ConcLayout) (enc : ValEnc lay)
+    (P : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop) :
+    Prop where
+  advance : ∀ (done : EventId → Prop) (e : EventId)
+      (sModel sModel' sMir : ConcurrentState),
+    ConcClockBridge sModel sMir →
+    P done sModel sMir →
+    DrfMixedCasValEvStep plan g emb lay enc e sModel sModel' →
+    DrfMixedCasGatedEvStep plan g emb lay e sModel sModel' →
+    ∃ sMid,
+      MirLocalSetupRun p sMir sMid ∧
+      MirFullReadyStep p plan g emb lay enc e sModel sModel' sMid ∧
+      (∀ c sMir',
+        tryConcStepV2 p sMid c = some (.step sMir') →
+        ConcClockBridge sModel' sMir' →
+        P (Extend done e) sModel' sMir')
+
+/-- Construct a concrete `MirEventRealizer` directly from `MirProgramSchedule`
+with coupling `ConcClockBridge sModel sMir` and `P done sModel sMir`. -/
+theorem mirEventRealizer_of_fullReady {p : Program} {plan : CasRealization}
+    {g : ExecGraph} {emb : MoEmbedding g} {lay : ConcLayout} {enc : ValEnc lay}
+    {P : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    (hsched : MirProgramSchedule p plan g emb lay enc P) :
+    MirEventRealizer p g emb lay enc plan
+      (fun done sModel sMir =>
+        ConcClockBridge sModel sMir ∧ P done sModel sMir) := by
+  refine MirEventRealizer.mk (fun done e sModel sModel' sMir hR hv hg => ?_)
+  cases hsched.advance done e sModel sModel' sMir hR.1 hR.2 hv hg with
+  | intro sMid hm =>
+    have hloc := mirLocalSetupRun_preserves hR.1 hm.1
+    cases mirFullReadyStep_bridge hm.2.1 with
+    | intro c hst1 =>
+      cases hst1 with
+      | intro sMir' hst =>
+        exact Exists.intro sMid (Exists.intro sMir' (Exists.intro c
+          (And.intro hloc.1 (And.intro hst.1
+            (And.intro hst.2.2 (hm.2.2 c sMir' hst.1 hst.2.2))))))
+
+/-- **End-to-end complete-run `ConcReachesV2` theorem (`Orc11Consistent`)**
+instantiating `rc11_drf_orc11_reaches_concStepV2` via `MirFullReadyStep` and
+transporting `ScSimRel`, `ValSimRel`, and `NoScFenced` onto `sMir`. -/
+theorem rc11_drf_orc11_reaches_concStepV2_clockBridge {p : Program}
+    {g : ExecGraph} {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {P : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    (plan : CasRealization)
+    (hcons : Orc11Consistent g) (hff : FutexFree g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hsched : MirProgramSchedule p plan g
+      (moEmbeddingOfRc11 (rc11Consistent_of_orc11 hcons)) lay enc P)
+    (hP0 : P (isInit g) s0 s0) :
+    let hrc := rc11Consistent_of_orc11 hcons
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      ConcClockBridge sModel sMir ∧
+      P (ExtendAll (isInit g) es) sModel sMir ∧
+      ScSimRel g (moEmbeddingOfRc11 hrc) lay
+        (ExtendAll (isInit g) es) sMir ∧
+      ValSimRel g (moEmbeddingOfRc11 hrc) enc
+        (ExtendAll (isInit g) es) sMir ∧
+      NoScFenced sMir ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_orc11_reaches_concStepV2 plan hcons hff hdrf hmix hnoAfter
+      hpreRmw hinitLocs hinit hinitVal hlive hdisj hT
+      (mirEventRealizer_of_fullReady hsched)
+      (And.intro (concClockBridge_refl s0) hP0) with
+  | Exists.intro es (Exists.intro sModel (Exists.intro sMir h)) =>
+    Exists.intro es (Exists.intro sModel (Exists.intro sMir
+      (And.intro h.1
+        (And.intro h.2.1.1
+          (And.intro h.2.1.2
+            (And.intro (scSimRel_of_concClockBridge h.2.1.1 h.2.2.2.2.1)
+              (And.intro
+                (valSimRel_of_concClockBridge h.2.1.1 h.2.2.2.2.2.2.2.2.1)
+                (And.intro
+                  (noScFenced_of_concClockBridge h.2.1.1 h.2.2.2.2.2.2.2.2.2.1)
+                  h.2.2.2.2.2.2.2.2.2.2))))))))
+
+/-- **End-to-end complete-run `ConcReachesV2` theorem (`AllSeqCstOrNa`)**
+instantiating `rc11_drf_allSeqCstOrNa_reaches_concStepV2` via `MirFullReadyStep`
+and transporting `ScSimRel`, `ValSimRel`, and `NoScMixed` onto `sMir`. -/
+theorem rc11_drf_allSeqCstOrNa_reaches_concStepV2_clockBridge {p : Program}
+    {g : ExecGraph} {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {P : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    (plan : CasRealization)
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hmix : MixedAtomicNa g) (hall : AllSeqCstOrNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hsched : MirProgramSchedule p plan g (moEmbeddingOfRc11 hcons) lay enc P)
+    (hP0 : P (isInit g) s0 s0) :
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      ConcClockBridge sModel sMir ∧
+      P (ExtendAll (isInit g) es) sModel sMir ∧
+      ScSimRel g (moEmbeddingOfRc11 hcons) lay
+        (ExtendAll (isInit g) es) sMir ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc
+        (ExtendAll (isInit g) es) sMir ∧
+      NoScMixed sMir ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match rc11_drf_allSeqCstOrNa_reaches_concStepV2 plan hcons hff hdrf hmix hall
+      hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj hT
+      (mirEventRealizer_of_fullReady hsched)
+      (And.intro (concClockBridge_refl s0) hP0) with
+  | Exists.intro es (Exists.intro sModel (Exists.intro sMir h)) =>
+    Exists.intro es (Exists.intro sModel (Exists.intro sMir
+      (And.intro h.1
+        (And.intro h.2.1.1
+          (And.intro h.2.1.2
+            (And.intro (scSimRel_of_concClockBridge h.2.1.1 h.2.2.2.2.1)
+              (And.intro
+                (valSimRel_of_concClockBridge h.2.1.1 h.2.2.2.2.2.2.2.2.1)
+                (And.intro
+                  (noScMixed_of_concClockBridge h.2.1.1 h.2.2.2.2.2.2.2.2.2.1)
+                  h.2.2.2.2.2.2.2.2.2.2))))))))
+
+/-- **End-to-end fault-freedom soundness corollary (`Orc11Consistent`)**
+instantiating `concReachesV2_faultFree_implies_rc11_safe` with `ValSimRel`
+directly on the concrete MIR state `sMir`. -/
+theorem concReachesV2_faultFree_implies_rc11_safe_clockBridge {p : Program}
+    {g : ExecGraph} {lay : ConcLayout} {enc : ValEnc lay} {cm : CallerMemory}
+    {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {P : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    {Inv : ConcurrentState → Prop}
+    (plan : CasRealization) (hsafe : ConcSafeV2 p s0 Inv)
+    (hcons : Orc11Consistent g) (hff : FutexFree g)
+    (hdrf : DataRaceFree g) (hmix : MixedAtomicNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hsched : MirProgramSchedule p plan g
+      (moEmbeddingOfRc11 (rc11Consistent_of_orc11 hcons)) lay enc P)
+    (hP0 : P (isInit g) s0 s0) :
+    let hrc := rc11Consistent_of_orc11 hcons
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      ConcClockBridge sModel sMir ∧
+      ValSimRel g (moEmbeddingOfRc11 hrc) enc
+        (ExtendAll (isInit g) es) sMir ∧
+      (∀ k, ¬ ConcStepV2 p sMir (.fault k)) ∧
+      Inv sMir ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match concReachesV2_faultFree_implies_rc11_safe plan hsafe hcons hff hdrf hmix
+      hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj hT
+      (mirEventRealizer_of_fullReady hsched)
+      (And.intro (concClockBridge_refl s0) hP0) with
+  | Exists.intro es (Exists.intro sModel (Exists.intro sMir h)) =>
+    Exists.intro es (Exists.intro sModel (Exists.intro sMir
+      (And.intro h.1
+        (And.intro h.2.1.1
+          (And.intro (valSimRel_of_concClockBridge h.2.1.1 h.2.2.1)
+            h.2.2.2)))))
+
+/-- **End-to-end fault-freedom soundness corollary (`AllSeqCstOrNa`)**
+instantiating `concReachesV2_faultFree_implies_rc11_allSeqCstOrNa_safe` with
+`ValSimRel` directly on the concrete MIR state `sMir`. -/
+theorem concReachesV2_faultFree_implies_rc11_allSeqCstOrNa_safe_clockBridge
+    {p : Program} {g : ExecGraph} {lay : ConcLayout} {enc : ValEnc lay}
+    {cm : CallerMemory} {frames : List (List FrameState)} {s0 : ConcurrentState}
+    {P : (EventId → Prop) → ConcurrentState → ConcurrentState → Prop}
+    {Inv : ConcurrentState → Prop}
+    (plan : CasRealization) (hsafe : ConcSafeV2 p s0 Inv)
+    (hcons : Rc11Consistent g) (hff : FutexFree g) (hdrf : DataRaceFree g)
+    (hmix : MixedAtomicNa g) (hall : AllSeqCstOrNa g)
+    (hnoAfter : NoAtomicAfterNaWrite g) (hpreRmw : PreStepNaToRmw g)
+    (hinitLocs : HasInitPerLoc g)
+    (hinit : initConcStateCore cm frames = .ok s0)
+    (hinitVal : InitCallerValAgrees g lay enc cm)
+    (hlive : LiveCallerLayout g lay cm) (hdisj : DisjointLayout lay)
+    (hT : ∀ e t, ThreadOf g e t → t < frames.length)
+    (hsched : MirProgramSchedule p plan g (moEmbeddingOfRc11 hcons) lay enc P)
+    (hP0 : P (isInit g) s0 s0) :
+    ∃ es sModel sMir,
+      ConcReachesV2 p s0 sMir ∧
+      ConcClockBridge sModel sMir ∧
+      ValSimRel g (moEmbeddingOfRc11 hcons) enc
+        (ExtendAll (isInit g) es) sMir ∧
+      (∀ k, ¬ ConcStepV2 p sMir (.fault k)) ∧
+      Inv sMir ∧
+      ∀ e t, ThreadOf g e t → ExtendAll (isInit g) es e :=
+  match concReachesV2_faultFree_implies_rc11_allSeqCstOrNa_safe plan hsafe hcons
+      hff hdrf hmix hall hnoAfter hpreRmw hinitLocs hinit hinitVal hlive hdisj
+      hT (mirEventRealizer_of_fullReady hsched)
+      (And.intro (concClockBridge_refl s0) hP0) with
+  | Exists.intro es (Exists.intro sModel (Exists.intro sMir h)) =>
+    Exists.intro es (Exists.intro sModel (Exists.intro sMir
+      (And.intro h.1
+        (And.intro h.2.1.1
+          (And.intro (valSimRel_of_concClockBridge h.2.1.1 h.2.2.1)
+            h.2.2.2)))))
+
+end Anneal.MirCorrespondence.ConcStepV2Rc11FetchAndClock
