@@ -15,8 +15,10 @@
 //! `docs/trust/elaborator-containment-design.md` Section 3 for the threat model
 //! and empirical rationale.
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::{
