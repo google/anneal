@@ -29,9 +29,9 @@ env:
   # Immutable SHA-256 digests of pinned `anneal-ci` static musl release
   # archives.
   # Updated solely by owner-reviewed promotion commits.
-  ANNEAL_CI_RELEASE_TAG: ci-engine-17bc6931ce5d
-  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "a2e6d74f97edc10460a23dcf0b7b843423f7a0155f2fa500223a3f8e44bb5bdd"
-  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "8598050673b0fc3eaf688e60be38896f6d1efcdc02b569e4c0ef8b04291772e2"
+  ANNEAL_CI_RELEASE_TAG: ci-engine-e3cd0a28817f
+  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "b703cf5d0e73a90b2c532ea900cdb92b708930221c77032f9b2912e87e10b0f8"
+  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "750816d2e82eb4a3d804261dacad4bedfb69f8d9a631345f566f8c486c88f073"
 
 jobs:
   plan:
@@ -431,12 +431,20 @@ jobs:
             --source-dir "${GITHUB_WORKSPACE}" \
             --backend rootfs \
             --bwrap "${RUNNER_TEMP}/bwrap" \
-            --out "${RUNNER_TEMP}/ws-bundle"
+            --out "${RUNNER_TEMP}/ws-bundle" \
+            --base-cache-out "${RUNNER_TEMP}/ws-base-caches"
       - name: Upload workspace bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ws-bundle
           path: ${{ runner.temp }}/ws-bundle
+          retention-days: 1
+      - name: Upload Tier-3 workspace base caches
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ws-base-caches
+          path: ${{ runner.temp }}/ws-base-caches
+          if-no-files-found: ignore
           retention-days: 1
 
   publish-ws-caches:
@@ -446,8 +454,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read # Download pinned anneal-ci release archive (checkout-free)
-      id-token: write # Mint Fulcio OIDC certificate for signing Tier-2 Claim::Cache
-      packages: write # Push signed Tier-2 exact-key workspace caches to GHCR
+      id-token: write # Mint Fulcio OIDC certificate for signing Tier-2/3 Claim::Cache
+      packages: write # Push signed Tier-2 and Tier-3 workspace caches to GHCR
     steps:
       - name: Download plan bundle artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -459,7 +467,13 @@ jobs:
         with:
           name: ws-bundle
           path: ${{ runner.temp }}/ws-bundle
-      - name: Sign and publish Tier-2 exact-key caches
+      - name: Download Tier-3 workspace base caches
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ws-base-caches
+          path: ${{ runner.temp }}/ws-base-caches
+      - name: Sign and publish Tier-2 and Tier-3 workspace caches
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
@@ -469,6 +483,7 @@ jobs:
           TARGET_ARCH: x86_64
         run: |
           set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ws-base-caches"
           gh release download "${RELEASE_TAG}" \
             --repo "${REPO_SLUG}" \
             --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
@@ -480,7 +495,8 @@ jobs:
           "${RUNNER_TEMP}/anneal-ci" publish-ws-caches \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
             --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
-            --bundle "${RUNNER_TEMP}/ws-bundle"
+            --bundle "${RUNNER_TEMP}/ws-bundle" \
+            --tier3-dir "${RUNNER_TEMP}/ws-base-caches"
 
   stage2-independent:
     name: "anneal-ci: ${{ matrix.label }}"

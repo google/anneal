@@ -29,9 +29,9 @@ env:
   # Immutable SHA-256 digests of pinned `anneal-ci` static musl release
   # archives.
   # Updated solely by owner-reviewed promotion commits.
-  ANNEAL_CI_RELEASE_TAG: ci-engine-17bc6931ce5d
-  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "a2e6d74f97edc10460a23dcf0b7b843423f7a0155f2fa500223a3f8e44bb5bdd"
-  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "8598050673b0fc3eaf688e60be38896f6d1efcdc02b569e4c0ef8b04291772e2"
+  ANNEAL_CI_RELEASE_TAG: ci-engine-e3cd0a28817f
+  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "b703cf5d0e73a90b2c532ea900cdb92b708930221c77032f9b2912e87e10b0f8"
+  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "750816d2e82eb4a3d804261dacad4bedfb69f8d9a631345f566f8c486c88f073"
 
 jobs:
   plan:
