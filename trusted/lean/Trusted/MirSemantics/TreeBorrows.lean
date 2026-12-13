@@ -886,6 +886,101 @@ def miriExitCallFrame (mem : MemoryState) (st : MiriTbState) (frameId : Nat) : M
     | .err partialSt err => .err partialSt err
     | .ok releasedSt => .ok (miriEndCall releasedSt frameId)
 
+/-! ### Synthetic Tree Borrows Memory Access Extraction (`T3a`)
+
+Pure, tactic-free extraction of the synthetic non-`.cell` memory accesses
+performed by Tree Borrows `FnEntry` reborrows (`miriRunInsideParentAccesses`)
+and `FnExit` protector releases (`miriExitCallFrame`), so concurrent weak-memory
+data-race checking updates `MemoryCellClocks` for protector reads and writes
+while emitting `[]` on `.cell` (`UnsafeCell` / `Atomic`) ranges. -/
+
+/-- Synthetic memory access emitted by a Tree Borrows reborrow or protector
+release over `[offset, offset + size)` of `allocId`. -/
+structure TbMemAccess where
+  allocId : AllocId
+  offset : Nat
+  size : Nat
+  kind : MiriAccessKind
+
+/-- Synthetic non-`.cell` parent accesses performed across `spans` on a
+reborrow (mirroring `miriRunInsideParentAccesses`): `.cell` spans emit `[]`,
+`.unique` spans emit `.write`, and frozen/reserved spans emit `.read`. -/
+def tbInsideParentAccesses (allocId : AllocId) :
+    List MiriPreparedSpan → List TbMemAccess
+  | [] => []
+  | sp :: rest =>
+    let here : List TbMemAccess :=
+      if Nat.beq sp.size 0 then []
+      else match miriAssociatedAccess sp.perm with
+        | none => []
+        | some pKind =>
+          [{ allocId := allocId, offset := sp.absOff,
+             size := sp.size, kind := pKind }]
+    here ++ tbInsideParentAccesses allocId rest
+
+/-- Synthetic non-`.cell` parent accesses performed by `miriReborrowTagRanged`
+for a single pointer reborrow (empty when `miriShouldRetag = false`, when
+`size = 0`, or on `.cell` spans). -/
+def tbReborrowTagRangedAccesses (frameIdOpt : Option Nat) (allocId : AllocId)
+    (newTag : Nat) (refKind : MiriRefKind) (isBox : Bool)
+    (mode : MiriRetagMode) (implicitWrites : Bool) (facts : MiriTypeFacts)
+    (off size : Nat) : List TbMemAccess :=
+  if !miriShouldRetag refKind isBox mode facts || Nat.beq size 0 then []
+  else
+    let isProtected := miriIsProtectedOpt frameIdOpt
+    if !miriModeMatchesProt mode isProtected then []
+    else
+      let effImplicitWrites := isProtected && implicitWrites
+      match miriNormalizeFreezeSpans size facts with
+      | none => []
+      | some normSpans =>
+        match miriPrepareInsideSpans off newTag refKind isProtected
+            effImplicitWrites normSpans with
+        | .error _ => []
+        | .ok prepSpans => tbInsideParentAccesses allocId prepSpans
+
+/-- Synthetic non-`.cell` accesses performed by `miriReleaseOneProtector` for
+`(allocId, tag)` across all accessed segments of `allocId` (`.cell` segments
+always emit `[]`). -/
+def tbReleaseOneProtectorAccesses (st : MiriTbState) (allocId : AllocId)
+    (tag : Nat) : List TbMemAccess :=
+  match miriFindAllocTree? allocId st.allocTrees with
+  | none => []
+  | some atree =>
+    match miriFindTopoNode? tag atree.tree with
+    | none => []
+    | some _ =>
+      atree.segments.foldl (fun acc seg =>
+        match miriFindTagEntry? tag seg.entries with
+        | none => acc
+        | some e =>
+          match miriAssociatedAccess e.loc.perm with
+          | none => acc
+          | some rKind =>
+            if e.loc.accessed && !Nat.beq seg.size 0 then
+              acc ++ [{ allocId := allocId, offset := seg.offset,
+                        size := seg.size, kind := rKind }]
+            else acc) []
+
+/-- Synthetic non-`.cell` accesses performed by `miriReleaseTagListForward`
+over live allocations in `tags`. -/
+def tbReleaseTagListAccesses (mem : MemoryState) (st : MiriTbState)
+    (tags : List (AllocId × Nat)) : List TbMemAccess :=
+  tags.foldl (fun acc pair =>
+    match miriFindAllocation pair.1 mem.allocations with
+    | none => acc
+    | some a =>
+      if a.live then acc ++ tbReleaseOneProtectorAccesses st pair.1 pair.2
+      else acc) []
+
+/-- Synthetic non-`.cell` accesses performed by `miriExitCallFrame` when
+releasing `frameId`'s `FnEntry` protectors (`FnExit`). -/
+def tbExitCallFrameAccesses (mem : MemoryState) (st : MiriTbState)
+    (frameId : Nat) : List TbMemAccess :=
+  match miriFindFrame? frameId st.frames with
+  | none => []
+  | some frame => tbReleaseTagListAccesses mem st frame.protectedTags
+
 end Trusted.MirSemantics
 
 end

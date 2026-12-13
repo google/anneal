@@ -2735,6 +2735,1593 @@ def DeadlockFree
 def DeadlockFreeV2 (p : Program) (s₀ : ConcurrentState) : Prop :=
   DeadlockFree (tryConcStepV2 p) s₀
 
+/-! ## 10. Concurrent Tree Borrows Machine (`T3a`)
+
+Purely additive unification of weak-memory `ORC11` + `Op-SC2'` + `futex`
+execution with Profile v3 Tree Borrows (`StateTb`, `FrameTb`, `MiriTbState`),
+enforcing happens-before data-race checks on both normal MIR memory accesses
+and synthetic Tree Borrows `FnEntry` reborrow / `FnExit` protector-release
+accesses (`tbInsideParentAccesses`, `tbExitCallFrameAccesses`) while emitting
+zero synthetic accesses on `.cell` (`UnsafeCell` / `Atomic`) ranges. -/
+
+/-- Per-thread state for the concurrent Tree Borrows machine (`T3a`). -/
+structure ConcThreadStateTb where
+  tid : ThreadId
+  frames : List FrameTb
+  moCur : MoView
+  moAcq : MoView
+  moRel : MoView
+  sHbCur : MoView
+  sHbAcq : MoView
+  sHbRel : MoView
+  hbClocks : ThreadClockSet
+  status : ConcThreadStatus
+  scMixed : Bool
+  scFenced : Bool
+  waitEpisodeDepth : Option Nat
+
+/-- Multi-thread weak-memory + Tree Borrows machine state (`T3a`). -/
+structure ConcurrentStateTb where
+  mem : MemoryState
+  callerMem : CallerMemory
+  tbState : MiriTbState
+  nextFrameId : Nat
+  nextTag : Nat
+  memTags : List MemPtrTag
+  allocRootTags : List (AllocId × Nat)
+  exposedTags : List (AllocId × Nat)
+  concExtras : List AllocConcExtra
+  threads : List ConcThreadStateTb
+  sGlobalSc : MoView
+  futexTable : List (AllocAddr × FutexSlot)
+
+/-- Initialize one active `ConcThreadStateTb` with `frames`. -/
+noncomputable def initConcThreadStateTb (tid : ThreadId)
+    (frames : List FrameTb) : ConcThreadStateTb :=
+  { tid := tid, frames := frames, moCur := [], moAcq := [], moRel := []
+    sHbCur := [], sHbAcq := [], sHbRel := []
+    hbClocks := initThreadClockSet tid, status := .active
+    scMixed := false, scFenced := false, waitEpisodeDepth := none }
+
+/-- Advance thread `th`'s own `hbCur` clock entry by `1`. -/
+noncomputable def tickThreadHbTb (th : ConcThreadStateTb) :
+    ConcThreadStateTb :=
+  { th with
+    hbClocks := { th.hbClocks with
+      hbCur := hbTick th.hbClocks.hbCur th.tid } }
+
+/-- Clear `waitEpisodeDepth` once `th.frames` is shallower than its depth. -/
+noncomputable def settleWaitEpisodeTb (th : ConcThreadStateTb) :
+    ConcThreadStateTb :=
+  match th.waitEpisodeDepth with
+  | none => th
+  | some d =>
+    if Nat.blt th.frames.length d then { th with waitEpisodeDepth := none }
+    else th
+
+/-- Project `ConcThreadStateTb` to `ConcThreadState` for reusing `ORC11` /
+`Op-SC2'` / `FutexSlot` clock helpers. -/
+noncomputable def ConcThreadStateTb.toV2 (th : ConcThreadStateTb) :
+    ConcThreadState :=
+  { tid := th.tid
+    frames := th.frames.map (fun f => f.frame)
+    moCur := th.moCur, moAcq := th.moAcq, moRel := th.moRel
+    sHbCur := th.sHbCur, sHbAcq := th.sHbAcq, sHbRel := th.sHbRel
+    hbClocks := th.hbClocks, status := th.status
+    scMixed := th.scMixed, scFenced := th.scFenced
+    waitEpisodeDepth := th.waitEpisodeDepth }
+
+/-- Project `ConcurrentStateTb` to `ConcurrentState` for reusing `ORC11` /
+`Op-SC2'` / `scGate` transition primitives. -/
+noncomputable def ConcurrentStateTb.toV2 (s : ConcurrentStateTb) :
+    ConcurrentState :=
+  { mem := s.mem
+    callerMem := s.callerMem
+    concExtras := s.concExtras
+    threads := s.threads.map ConcThreadStateTb.toV2
+    sGlobalSc := s.sGlobalSc
+    futexTable := s.futexTable }
+
+/-- Copy updated views, clocks, status, and gate flags from `thV2` into
+`th` while setting `frames`. -/
+noncomputable def ConcThreadStateTb.withV2Views (th : ConcThreadStateTb)
+    (thV2 : ConcThreadState) (frames : List FrameTb) : ConcThreadStateTb :=
+  { th with
+    frames := frames
+    moCur := thV2.moCur, moAcq := thV2.moAcq, moRel := thV2.moRel
+    sHbCur := thV2.sHbCur, sHbAcq := thV2.sHbAcq, sHbRel := thV2.sHbRel
+    hbClocks := thV2.hbClocks, status := thV2.status
+    scMixed := thV2.scMixed, scFenced := thV2.scFenced
+    waitEpisodeDepth := thV2.waitEpisodeDepth }
+
+/-- Project thread `th`'s sequential `StateTb` view from `s`. -/
+noncomputable def ConcurrentStateTb.toStateTb (s : ConcurrentStateTb)
+    (th : ConcThreadStateTb) : StateTb :=
+  { frames := th.frames
+    nextFrameId := s.nextFrameId
+    nextTag := s.nextTag
+    tbState := s.tbState
+    memTags := s.memTags
+    allocRootTags := s.allocRootTags
+    callerMem := s.callerMem
+    mem := s.mem
+    exposedTags := s.exposedTags }
+
+/-- Map one `TbMemAccess` to a non-atomic `MemAccess`. -/
+noncomputable def tbAccessToMemAccess (a : TbMemAccess) : MemAccess :=
+  { kind := match a.kind with | .read => .read | .write => .write
+    allocId := a.allocId
+    offset := a.offset
+    size := a.size }
+
+/-- Map a list of Tree Borrows synthetic accesses to `MemAccess` entries. -/
+noncomputable def tbAccessesToMemAccesses :
+    List TbMemAccess → List MemAccess
+  | [] => []
+  | a :: rest => tbAccessToMemAccess a :: tbAccessesToMemAccesses rest
+
+/-- Check weak-memory data-race freedom for Tree Borrows synthetic accesses
+`tbAccs` under thread `tid`'s happens-before clock `hbCur` and record them
+into `concExtras`, failing closed with `.error .undefined` on any race. -/
+noncomputable def checkAndApplyTbAccesses (tid : ThreadId)
+    (hbCur : HbClock) (tbAccs : List TbMemAccess)
+    (extras : List AllocConcExtra) :
+    Except FaultKind (List AllocConcExtra) :=
+  applyMemAccesses tid hbCur (tbAccessesToMemAccesses tbAccs) extras
+
+mutual
+  /-- Synthetic non-`.cell` parent accesses emitted by `tbReborrowValCore`
+  over `(val, ty)` under `mode`, `implicitWrites`, and `facts`. -/
+  noncomputable def tbReborrowValAccessesCore (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode)
+      (implicitWrites : Bool) (val : Val) (ty : MirTy)
+      (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) :
+      List TbMemAccess :=
+    if !tyHasRefV2 ty then []
+    else
+      match val, ty with
+      | .ptr p, .ref reqMut pt | .slicePtr p _, .ref reqMut pt =>
+        let lenOpt :=
+          match val with
+          | .slicePtr _ len => Option.some len.toNat
+          | _ => Option.none
+        match p.allocId, tbPointeeSize pt lenOpt ptSizeOpt with
+        | Option.some aid, Option.some sz =>
+          let rk :=
+            if Mutability.beq reqMut .mut then MiriRefKind.mutable
+            else MiriRefKind.shared
+          tbReborrowTagRangedAccesses frameIdOpt aid 0 rk false mode
+            implicitWrites facts p.offsetBytes.toNat sz
+        | _, _ => []
+      | .dynPtr p vtId, .ref reqMut (.dynTrait traitId) =>
+        match p.allocId, tbDynPointeeSize vtables traitId vtId with
+        | Option.some aid, Option.some vtSz =>
+          let rk :=
+            if Mutability.beq reqMut .mut then MiriRefKind.mutable
+            else MiriRefKind.shared
+          let effFacts := tbDynRetagFacts reqMut (.dynTrait traitId) facts
+          tbReborrowTagRangedAccesses frameIdOpt aid 0 rk false mode
+            implicitWrites effFacts p.offsetBytes.toNat vtSz
+        | _, _ => []
+      | .boxPtr p optLen, .box pt =>
+        match p.allocId,
+              tbPointeeSize pt (optLen.map UInt64.toNat) ptSizeOpt with
+        | Option.some aid, Option.some sz =>
+          tbReborrowTagRangedAccesses frameIdOpt aid 0 .mutable true mode
+            implicitWrites facts p.offsetBytes.toNat sz
+        | _, _ => []
+      | .optionVal (Option.some iv), .option inner =>
+        tbReborrowValAccessesCore vtables sff frameIdOpt mode
+          implicitWrites iv inner facts Option.none
+      | .tuple vs, .tuple ts =>
+        tbReborrowValAccessesList vtables sff frameIdOpt mode
+          implicitWrites vs ts facts
+      | .tuple vs, .struct_ lay ts =>
+        tbReborrowStructFieldAccesses vtables sff frameIdOpt mode
+          implicitWrites lay.id 0 vs ts
+      | .tuple vs, .recAdt id defn =>
+        match unfoldRecV2 id defn with
+        | .struct_ lay ts =>
+          tbReborrowStructFieldAccesses vtables sff frameIdOpt mode
+            implicitWrites lay.id 0 vs ts
+        | _ => []
+      | .array vs, .array elem _ =>
+        tbReborrowValAccessesArray vtables sff frameIdOpt mode
+          implicitWrites vs elem facts
+      | .adtVal vi pv, .adtEnum _ variants =>
+        match Trusted.MirSemantics.getElem? variants vi with
+        | Option.some vTy =>
+          tbReborrowValAccessesCore vtables sff frameIdOpt mode
+            implicitWrites pv vTy facts Option.none
+        | Option.none => []
+      | .adtVal vi pv, .recAdt id defn =>
+        match unfoldRecV2 id defn with
+        | .adtEnum _ variants =>
+          match Trusted.MirSemantics.getElem? variants vi with
+          | Option.some vTy =>
+            tbReborrowValAccessesCore vtables sff frameIdOpt mode
+              implicitWrites pv vTy facts Option.none
+          | Option.none => []
+        | _ => []
+      | _, _ => []
+
+  noncomputable def tbReborrowValAccessesList (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode)
+      (implicitWrites : Bool) :
+      List Val → List MirTy → MiriTypeFacts → List TbMemAccess
+    | v :: vs, t :: ts, facts =>
+      tbReborrowValAccessesCore vtables sff frameIdOpt mode
+        implicitWrites v t facts Option.none ++
+      tbReborrowValAccessesList vtables sff frameIdOpt mode
+        implicitWrites vs ts facts
+    | _, _, _ => []
+
+  noncomputable def tbReborrowStructFieldAccesses
+      (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode)
+      (implicitWrites : Bool) (structId : Nat) :
+      Nat → List Val → List MirTy → List TbMemAccess
+    | idx, v :: vs, t :: ts =>
+      let fFacts := lookupStructFieldFacts structId idx sff
+      tbReborrowValAccessesCore vtables sff frameIdOpt mode
+        implicitWrites v t fFacts Option.none ++
+      tbReborrowStructFieldAccesses vtables sff frameIdOpt mode
+        implicitWrites structId (idx + 1) vs ts
+    | _, _, _ => []
+
+  noncomputable def tbReborrowValAccessesArray (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode)
+      (implicitWrites : Bool) :
+      List Val → MirTy → MiriTypeFacts → List TbMemAccess
+    | v :: vs, elem, facts =>
+      tbReborrowValAccessesCore vtables sff frameIdOpt mode
+        implicitWrites v elem facts Option.none ++
+      tbReborrowValAccessesArray vtables sff frameIdOpt mode
+        implicitWrites vs elem facts
+    | [], _, _ => []
+end
+
+/-- Synthetic non-`.cell` parent accesses emitted by `tbReborrowVal`. -/
+noncomputable def tbReborrowValAccesses (vtables : List VTableDesc)
+    (sff : List ((Nat × Nat) × MiriTypeFacts)) (frameIdOpt : Option Nat)
+    (mode : MiriRetagMode) (implicitWrites : Bool) (ty : MirTy) (val : Val)
+    (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) : List TbMemAccess :=
+  if !tyHasRefV2 ty then []
+  else
+    tbReborrowValAccessesCore vtables sff frameIdOpt mode implicitWrites
+      val ty facts ptSizeOpt
+
+/-- Synthetic non-`.cell` `FnEntry` accesses across callee parameters
+`[1..=argCount]` (mirroring `tbRetagParamsLoop`). -/
+noncomputable def tbRetagParamsAccesses (vtables : List VTableDesc)
+    (tmeta : TbTypeMeta) :
+    Nat → List MirTy → List Val → List TbMemAccess
+  | idx, ty :: tys, v :: vs =>
+    tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
+      .fnEntry tmeta.implicitWrites ty v
+      (lookupLocalFacts idx tmeta.localFacts)
+      (lookupPointeeSize idx tmeta.pointeeSizes) ++
+    tbRetagParamsAccesses vtables tmeta (idx + 1) tys vs
+  | _, _, _ => []
+
+/-- Collect normal deallocation and TB `FnExit` accesses across caller frames
+skipped by `.continue_` during stack unwind (`propagateUnwindTb`). -/
+noncomputable def tbPropagateUnwindAccesses (p : Program)
+    (mem : MemoryState) (tb : MiriTbState) :
+    List FrameTb → List MemAccess × List TbMemAccess
+  | [] => ([], [])
+  | caller :: rest =>
+    match activeFrameBody p caller.frame with
+    | none => ([], [])
+    | some cBody =>
+      match Trusted.MirSemantics.getElem? cBody.basicBlocks
+          caller.frame.blockIdx with
+      | none => ([], [])
+      | some cBb =>
+        if !Nat.beq caller.frame.stmtIdx cBb.statements.length then ([], [])
+        else
+          match cBb.terminator with
+          | .call _ _ _ _ .continue_ | .callNe _ _ _ _ .continue_
+          | .vtableCall _ _ _ _ _ .continue_
+          | .callIndirect _ _ _ _ _ .continue_ =>
+            let normHere := deallocateFrameAccesses mem caller.frame.locals
+            let tbHere := tbExitCallFrameAccesses mem tb caller.frameId
+            let (normRest, tbRest) :=
+              tbPropagateUnwindAccesses p mem tb rest
+            (normHere ++ normRest, tbHere ++ tbRest)
+          | _ => ([], [])
+
+/-- Normal and TB synthetic accesses for non-atomic `Rvalue` evaluation
+under `TbTypeMeta` (using TB-aware operand and raw-pointer reborrow
+resolution). -/
+noncomputable def rvalueAccessesTb (vtables : List VTableDesc)
+    (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
+    (bodyLocals : List MirTy) (locals : List LocalSlot)
+    (lTags : List TbTagVal) (st : StateTb) (dstTy : MirTy) (rv : Rvalue) :
+    List MemAccess × List TbMemAccess :=
+  let mem := st.mem
+  let dstFacts :=
+    match dstIdOpt with
+    | Option.some id => lookupLocalFacts id tmeta.localFacts
+    | Option.none => { isFreeze := true }
+  let dstPtSize :=
+    match dstIdOpt with
+    | Option.some id => lookupPointeeSize id tmeta.pointeeSizes
+    | Option.none => Option.none
+  match rv with
+  | .use op => (operandReadAccesses bodyLocals locals mem op, [])
+  | .useRetag op =>
+    let baseReads := operandReadAccesses bodyLocals locals mem op
+    let tbAccs :=
+      if !tmeta.retagSafeUse then []
+      else
+        match evalOperandToSlotTb bodyLocals locals lTags st op with
+        | .ok (ty, Option.some v, _, _, _, _) =>
+          tbReborrowValAccesses vtables tmeta.structFieldFacts Option.none
+            .default_ false ty v dstFacts dstPtSize
+        | _ => []
+    (baseReads, tbAccs)
+  | .binaryOp _ lhs rhs =>
+    (operandReadAccesses bodyLocals locals mem lhs ++
+      operandReadAccesses bodyLocals locals mem rhs, [])
+  | .unaryOp _ op => (operandReadAccesses bodyLocals locals mem op, [])
+  | .cast .unsize op castTy | .cast .boxAsRef op castTy =>
+    let baseReads := operandReadAccesses bodyLocals locals mem op
+    let tbAccs :=
+      match evalOperandToSlotTb bodyLocals locals lTags st op with
+      | .ok (_, Option.some v, _, _, _, _) =>
+        tbReborrowValAccesses vtables tmeta.structFieldFacts Option.none
+          .default_ false castTy v dstFacts dstPtSize
+      | _ => []
+    (baseReads, tbAccs)
+  | .cast _ op _ | .reifyFnPtr _ op _ =>
+    (operandReadAccesses bodyLocals locals mem op, [])
+  | .discriminant p => (placeReadAccesses bodyLocals locals mem p, [])
+  | .ref reqMut p =>
+    let baseReads :=
+      match p.projection with
+      | .deref :: _ =>
+        localSlotReadAccess bodyLocals locals p.localId ++
+          indexProjReadAccesses bodyLocals locals p.projection
+      | projs => indexProjReadAccesses bodyLocals locals projs
+    let refDstId := dstIdOpt.getD 0
+    let tbAccs :=
+      match p.projection with
+      | [] =>
+        match Trusted.MirSemantics.getElem? locals p.localId with
+        | some (.indirect _) =>
+          match evalRefRvalueTb tmeta refDstId bodyLocals locals lTags st
+              dstTy reqMut p vtables with
+          | .ok (v, _, _, _, _) =>
+            tbReborrowValAccesses vtables tmeta.structFieldFacts
+              Option.none .default_ false dstTy v dstFacts dstPtSize
+          | .error _ => []
+        | _ => []
+      | _ =>
+        match evalRefRvalueTb tmeta refDstId bodyLocals locals lTags st
+            dstTy reqMut p vtables with
+        | .ok (v, _, _, _, _) =>
+          tbReborrowValAccesses vtables tmeta.structFieldFacts Option.none
+            .default_ false dstTy v dstFacts dstPtSize
+        | .error _ => []
+    (baseReads, tbAccs)
+  | .addressOf _ p | .fakeAddressOf p =>
+    (match p.projection with
+     | .deref :: _ =>
+       localSlotReadAccess bodyLocals locals p.localId ++
+         indexProjReadAccesses bodyLocals locals p.projection
+     | projs => indexProjReadAccesses bodyLocals locals projs, [])
+  | .aggregateTuple fs | .aggregateArray _ fs | .aggregateStruct _ fs
+  | .aggregateAdtEnum _ _ fs =>
+    (operandsReadAccesses bodyLocals locals mem fs, [])
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op =>
+    (operandReadAccesses bodyLocals locals mem op, [])
+  | .aggregateRange _ s e | .aggregateRawPtr _ _ s e =>
+    (operandReadAccesses bodyLocals locals mem s ++
+      operandReadAccesses bodyLocals locals mem e, [])
+  | .aggregateOption _ _ (some op) =>
+    (operandReadAccesses bodyLocals locals mem op, [])
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported =>
+    ([], [])
+
+/-- Normal and TB transient-protector accesses for non-atomic `CoreCallOp`s
+under `MirProfileV3Tb`. -/
+noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
+    (tmeta : TbTypeMeta) (mem : MemoryState) (op : CoreCallOp)
+    (args : List Operand) (argVals : List (MirTy × Val)) :
+    Except FaultKind (List MemAccess × List TbMemAccess) :=
+  let recvFacts :=
+    match tbCoreRecvFacts tmeta args argVals with
+    | .ok rf => rf
+    | .error _ => { isFreeze := true }
+  let sliceRetag (reqMut : Mutability) (pt : MirTy) (inVal : Val)
+      (impW : Bool) : List TbMemAccess :=
+    tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
+      .fnEntry impW (.ref reqMut pt) inVal recvFacts Option.none
+  match op, argVals with
+  | .memSizeOfVal ty, [(.ref .shared _, argVal)]
+  | .memAlignOfVal ty, [(.ref .shared _, argVal)] =>
+    .ok ([], sliceRetag .shared ty argVal tmeta.implicitWrites)
+  | .sliceSplitAt reqMut elem, [(.ref _ (.slice _), argVal), _] =>
+    .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+  | .sliceLen, [(.ref _ pt, argVal)]
+  | .sliceAsPtr _, [(.ref .shared pt, argVal)]
+  | .sliceIsEmpty _, [(.ref _ pt, argVal)] =>
+    .ok ([], sliceRetag .shared pt argVal tmeta.implicitWrites)
+  | .sliceLen, [(.rawPtr _ (.slice _), _)] => .ok ([], [])
+  | .sliceAsMutPtr elem, [(.ref .mut (.slice _), argVal)] =>
+    .ok ([], sliceRetag .mut (.slice elem) argVal false)
+  | .sliceGetUncheckedRangeTo, [(.ref inMut pt, argVal), _]
+  | .sliceGetUncheckedRangeFrom, [(.ref inMut pt, argVal), _]
+  | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _]
+  | .sliceGetUncheckedIndex, [(.ref inMut pt, argVal), _] =>
+    .ok ([], sliceRetag inMut pt argVal tmeta.implicitWrites)
+  | .sliceIndexRange reqMut elem, [(.ref _ (.slice _), argVal), _]
+  | .sliceIndexRangeFrom reqMut elem, [(.ref _ (.slice _), argVal), _] =>
+    .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+  | .sliceFromRawParts _, _ | .sliceFromRawPartsMut _, _
+  | .cellNew _, _ | .cellIntoInner _, _ => .ok ([], [])
+  | .unsafeCellGet _, [(.ref .shared wrapperTy, argVal)]
+  | .cellAsPtr _, [(.ref .shared wrapperTy, argVal)] =>
+    .ok ([], sliceRetag .shared wrapperTy argVal tmeta.implicitWrites)
+  | .unsafeCellGetMut _, [(.ref .mut wrapperTy, argVal)]
+  | .cellGetMut _, [(.ref .mut wrapperTy, argVal)] =>
+    .ok ([], sliceRetag .mut wrapperTy argVal tmeta.implicitWrites)
+  | .cellGet inner, [(.ref .shared wrapperTy, .ptr p)] =>
+    let tbA := sliceRetag .shared wrapperTy (.ptr p) tmeta.implicitWrites
+    match p.allocId, layoutOfTyV2 inner with
+    | some aid, some lay =>
+      .ok ([{ kind := .read, allocId := aid,
+              offset := p.offsetBytes.toNat, size := lay.size }], tbA)
+    | _, _ => .ok ([], tbA)
+  | .cellSet inner, [(.ref .shared wrapperTy, .ptr p), _]
+  | .cellReplace inner, [(.ref .shared wrapperTy, .ptr p), _] =>
+    let tbA := sliceRetag .shared wrapperTy (.ptr p) tmeta.implicitWrites
+    match p.allocId, layoutOfTyV2 inner with
+    | some aid, some lay =>
+      .ok ([{ kind := .read, allocId := aid,
+              offset := p.offsetBytes.toNat, size := lay.size },
+            { kind := .write, allocId := aid,
+              offset := p.offsetBytes.toNat, size := lay.size }], tbA)
+    | _, _ => .ok ([], tbA)
+  | .ptrCopyNonoverlapping _ elem,
+      [(.rawPtr _ _, .ptr srcP), (.rawPtr .mut _, .ptr dstP),
+       (.int .isize false, .scalar countSv)] =>
+    match layoutOfTyV2 elem with
+    | none => .error .unsupported
+    | some lay =>
+      let tot := (truncateBits .isize countSv.bits).toNat * lay.size
+      if Nat.beq tot 0 then .ok ([], [])
+      else
+        let rA := match srcP.allocId with
+          | some aid => [{ kind := .read, allocId := aid,
+                           offset := srcP.offsetBytes.toNat, size := tot }]
+          | none => []
+        let wA := match dstP.allocId with
+          | some aid => [{ kind := .write, allocId := aid,
+                           offset := dstP.offsetBytes.toNat, size := tot }]
+          | none => []
+        .ok (rA ++ wA, [])
+  | .ptrCopyFromNonoverlapping elem,
+      [(.rawPtr .mut _, .ptr dstP), (.rawPtr .shared _, .ptr srcP),
+       (.int .isize false, .scalar countSv)] =>
+    match layoutOfTyV2 elem with
+    | none => .error .unsupported
+    | some lay =>
+      let tot := (truncateBits .isize countSv.bits).toNat * lay.size
+      if Nat.beq tot 0 then .ok ([], [])
+      else
+        let rA := match srcP.allocId with
+          | some aid => [{ kind := .read, allocId := aid,
+                           offset := srcP.offsetBytes.toNat, size := tot }]
+          | none => []
+        let wA := match dstP.allocId with
+          | some aid => [{ kind := .write, allocId := aid,
+                           offset := dstP.offsetBytes.toNat, size := tot }]
+          | none => []
+        .ok (rA ++ wA, [])
+  | .panicAbort, [(.ref .shared .str, .slicePtr p len)] =>
+    let tbA := sliceRetag .shared .str (.slicePtr p len) tmeta.implicitWrites
+    match p.allocId with
+    | some aid =>
+      .ok ([{ kind := .read, allocId := aid,
+              offset := p.offsetBytes.toNat, size := len.toNat }], tbA)
+    | none => .ok ([], tbA)
+  | .panicAbort, _ => .ok ([], [])
+  | _, _ =>
+    match nonAtomicCoreOpAccesses mem op argVals with
+    | .error k => .error k
+    | .ok accs => .ok (accs, [])
+
+/-- Collect both normal MIR memory accesses and Tree Borrows synthetic
+`FnEntry` / `FnExit` / reborrow accesses for the current step of `f`. -/
+noncomputable def stepAccessesV3Tb (p : Program) (progMeta : TbProgramMeta)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
+    Except FaultKind (List MemAccess × List TbMemAccess) :=
+  let bMeta := lookupBodyTbMeta f.frame.defId progMeta.bodyMeta
+  match Trusted.MirSemantics.getElem? body.basicBlocks f.frame.blockIdx with
+  | none => .error .unsupported
+  | some bb =>
+    match Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx with
+    | some .nop => .ok ([], [])
+    | some (.storageLive id) | some (.storageDead id) =>
+      match Trusted.MirSemantics.getElem? f.frame.locals id with
+      | some slot => .ok (deallocateLocalAccess st.mem slot, [])
+      | none => .error .unsupported
+    | some (.assign dst rvalue) =>
+      match placeStaticTyV2 body.locals dst with
+      | none => .error .unsupported
+      | some dstTy =>
+        let dstIdOpt :=
+          if dst.projection.isEmpty then Option.some dst.localId
+          else Option.none
+        let (rvNorm, rvTb) :=
+          rvalueAccessesTb body.vtables bMeta dstIdOpt body.locals
+            f.frame.locals f.localTags st dstTy rvalue
+        let dstAccs :=
+          destReadAndWriteAccesses body.locals f.frame.locals st.mem dst
+            dstTy
+        .ok (rvNorm ++ dstAccs, rvTb)
+    | some (.placeMention place) =>
+      .ok (indexProjReadAccesses body.locals f.frame.locals
+             place.projection ++
+        match place.projection with
+        | .deref :: _ =>
+          localSlotReadAccess body.locals f.frame.locals place.localId
+        | _ => [], [])
+    | some (.intrinsicAssume cond) =>
+      .ok (operandReadAccesses body.locals f.frame.locals st.mem cond, [])
+    | some (.intrinsicCopyNonoverlapping elem src dst count) =>
+      let argReads :=
+        operandsReadAccesses body.locals f.frame.locals st.mem
+          [src, dst, count]
+      match evalArgOperandsTb body.locals f.frame.locals f.localTags st
+          [src, dst, count] with
+      | .ok ([(.rawPtr .shared _, .ptr srcP),
+              (.rawPtr .mut _, .ptr dstP),
+              (.int .isize false, .scalar countSv)], _, _, _, _) =>
+        match layoutOfTyV2 elem with
+        | none => .error .unsupported
+        | some lay =>
+          let tot := (truncateBits .isize countSv.bits).toNat * lay.size
+          if Nat.beq tot 0 then .ok (argReads, [])
+          else
+            let rA := match srcP.allocId with
+              | some aid => [{ kind := .read, allocId := aid,
+                               offset := srcP.offsetBytes.toNat,
+                               size := tot }]
+              | none => []
+            let wA := match dstP.allocId with
+              | some aid => [{ kind := .write, allocId := aid,
+                               offset := dstP.offsetBytes.toNat,
+                               size := tot }]
+              | none => []
+            .ok (argReads ++ rA ++ wA, [])
+      | _ => .ok (argReads, [])
+    | some (.setDiscriminant place _) =>
+      match placeStaticTyV2 body.locals place with
+      | none => .error .unsupported
+      | some dstTy =>
+        .ok (destReadAndWriteAccesses body.locals f.frame.locals st.mem
+               place dstTy, [])
+    | some .unsupported => .error .unsupported
+    | none =>
+      if Nat.beq f.frame.stmtIdx bb.statements.length then
+        match bb.terminator with
+        | .goto _ | .unreachable => .ok ([], [])
+        | .switchInt discr _ =>
+          .ok (operandReadAccesses body.locals f.frame.locals st.mem
+                 discr, [])
+        | .assert cond expected msg _ unwind =>
+          let condReads :=
+            operandReadAccesses body.locals f.frame.locals st.mem cond
+          let unwindAccs :=
+            match evalOperandToSlotTb body.locals f.frame.locals
+                f.localTags st cond with
+            | .ok (.bool, some (.bool b), _, _, _, _) =>
+              if b != expected && assertMsgMayPanicV2 msg p.overflowChecks
+                  && !p.hasLocalPanicHandler then
+                match p.panicStrategy, unwind with
+                | .unwind, .continue_ =>
+                  let (uNorm, uTb) :=
+                    tbPropagateUnwindAccesses p st.mem st.tbState rest
+                  (deallocateFrameAccesses st.mem f.frame.locals ++ uNorm,
+                   tbExitCallFrameAccesses st.mem st.tbState f.frameId ++
+                     uTb)
+                | _, _ => ([], [])
+              else ([], [])
+            | _ => ([], [])
+          .ok (condReads ++ unwindAccs.1, unwindAccs.2)
+        | .return_ =>
+          let retRead :=
+            localSlotReadAccess body.locals f.frame.locals 0
+          let tbExitAccs :=
+            tbExitCallFrameAccesses st.mem st.tbState f.frameId
+          let frameDeallocs :=
+            deallocateFrameAccesses st.mem f.frame.locals
+          let retReborrowAccs :=
+            match Trusted.MirSemantics.getElem? body.locals 0,
+                  Trusted.MirSemantics.getElem? f.frame.locals 0 with
+            | some retTy, some slot =>
+              match loadSlotPtrVal st.mem retTy slot with
+              | some v =>
+                tbReborrowValAccesses p.vtables bMeta.structFieldFacts
+                  Option.none .default_ false retTy v
+                  (lookupLocalFacts 0 bMeta.localFacts)
+                  (lookupPointeeSize 0 bMeta.pointeeSizes)
+              | none => []
+            | _, _ => []
+          let callerWrites :=
+            match rest, f.frame.retDst? with
+            | caller :: _, some dst =>
+              match activeFrameBody p caller.frame,
+                    Trusted.MirSemantics.getElem? body.locals 0 with
+              | some cBody, some retTy =>
+                destReadAndWriteAccesses cBody.locals caller.frame.locals
+                  st.mem dst retTy
+              | _, _ => []
+            | _, _ => []
+          .ok (retRead ++ callerWrites ++ frameDeallocs,
+               tbExitAccs ++ retReborrowAccs)
+        | .unwindResume =>
+          if !bb.cleanup || p.hasLocalPanicHandler then .ok ([], [])
+          else match p.panicStrategy with
+          | .abort => .ok ([], [])
+          | .unwind =>
+            let (uNorm, uTb) :=
+              tbPropagateUnwindAccesses p st.mem st.tbState rest
+            .ok (deallocateFrameAccesses st.mem f.frame.locals ++ uNorm,
+                 tbExitCallFrameAccesses st.mem st.tbState f.frameId ++ uTb)
+        | .call callee args dst _ _ | .callNe callee args dst _ _ =>
+          let argReads :=
+            operandsReadAccesses body.locals f.frame.locals st.mem args
+          let tbEntryAccs :=
+            match Trusted.MirSemantics.getElem? p.bodies callee,
+                  evalArgOperandsTb body.locals f.frame.locals f.localTags
+                    st args with
+            | some calleeBody, .ok (typedArgs, _, _, _, _) =>
+              let paramTys :=
+                (calleeBody.locals.drop 1).take calleeBody.argumentCount
+              let calleeMeta := lookupBodyTbMeta callee progMeta.bodyMeta
+              tbRetagParamsAccesses p.vtables calleeMeta 1 paramTys
+                (argValues typedArgs)
+            | _, _ => []
+          let dstReads :=
+            match placeStaticTyV2 body.locals dst with
+            | some dstTy =>
+              destReadAndWriteAccesses body.locals f.frame.locals st.mem
+                dst dstTy
+            | none => []
+          .ok (argReads ++ dstReads, tbEntryAccs)
+        | .vtableCall _ slotIdx args dst _ _ =>
+          let argReads :=
+            operandsReadAccesses body.locals f.frame.locals st.mem args
+          let tbEntryAccs :=
+            match evalArgOperandsTb body.locals f.frame.locals f.localTags
+                st args with
+            | .ok ((.ref _ (.dynTrait _), .dynPtr recvPtr vtId) :: restT,
+                   _, _, _, _) =>
+              match Trusted.MirSemantics.getElem? p.vtables vtId with
+              | some vt =>
+                match findVTableMethodSlotV2 slotIdx vt.methods with
+                | some entry =>
+                  match Trusted.MirSemantics.getElem? p.bodies
+                      entry.callee with
+                  | some calleeBody =>
+                    let paramTys :=
+                      (calleeBody.locals.drop 1).take
+                        calleeBody.argumentCount
+                    let calleeMeta :=
+                      lookupBodyTbMeta entry.callee progMeta.bodyMeta
+                    let calleeArgs := .ptr recvPtr :: argValues restT
+                    tbRetagParamsAccesses p.vtables calleeMeta 1 paramTys
+                      calleeArgs
+                  | none => []
+                | none => []
+              | none => []
+            | _ => []
+          let dstReads :=
+            match placeStaticTyV2 body.locals dst with
+            | some dstTy =>
+              destReadAndWriteAccesses body.locals f.frame.locals st.mem
+                dst dstTy
+            | none => []
+          .ok (argReads ++ dstReads, tbEntryAccs)
+        | .callIndirect _ func args dst _ _ =>
+          let argReads :=
+            operandReadAccesses body.locals f.frame.locals st.mem func ++
+            operandsReadAccesses body.locals f.frame.locals st.mem args
+          let tbEntryAccs :=
+            match evalOperandToSlotTb body.locals f.frame.locals
+                f.localTags st func with
+            | .ok (.fnPtr _, some (.ptr fp), _, locals0, lTags0, st0) =>
+              match fp.allocId, fp.offsetBytes.toNat with
+              | some 0, callee + 1 =>
+                match Trusted.MirSemantics.getElem? p.bodies callee,
+                      evalArgOperandsTb body.locals locals0 lTags0 st0
+                        args with
+                | some calleeBody, .ok (typedArgs, _, _, _, _) =>
+                  let paramTys :=
+                    (calleeBody.locals.drop 1).take calleeBody.argumentCount
+                  let calleeMeta :=
+                    lookupBodyTbMeta callee progMeta.bodyMeta
+                  tbRetagParamsAccesses p.vtables calleeMeta 1 paramTys
+                    (argValues typedArgs)
+                | _, _ => []
+              | _, _ => []
+            | _ => []
+          let dstReads :=
+            match placeStaticTyV2 body.locals dst with
+            | some dstTy =>
+              destReadAndWriteAccesses body.locals f.frame.locals st.mem
+                dst dstTy
+            | none => []
+          .ok (argReads ++ dstReads, tbEntryAccs)
+        | .sysrootCall _ args dst _ _ =>
+          let argReads :=
+            operandsReadAccesses body.locals f.frame.locals st.mem args
+          let dstReads :=
+            match placeStaticTyV2 body.locals dst with
+            | some dstTy =>
+              destReadAndWriteAccesses body.locals f.frame.locals st.mem
+                dst dstTy
+            | none => []
+          .ok (argReads ++ dstReads, [])
+        | .coreCall op args dst target unwind =>
+          let argReads :=
+            operandsReadAccesses body.locals f.frame.locals st.mem args
+          let opRes :=
+            match evalArgOperandsTb body.locals f.frame.locals f.localTags
+                st args with
+            | .ok (typedVals, _, _, _, st1) =>
+              nonAtomicCoreOpAccessesTb body.vtables bMeta st1.mem op args
+                typedVals
+            | .error _ => .ok ([], [])
+          match opRes with
+          | .error k => .error k
+          | .ok (opNorm, opTb) =>
+            let dstAccs :=
+              match placeStaticTyV2 body.locals dst with
+              | some dstTy =>
+                destReadAndWriteAccesses body.locals f.frame.locals st.mem
+                  dst dstTy
+              | none => []
+            let unwindAccs :=
+              match op, target, p.panicStrategy, unwind with
+              | .panicAbort, none, .unwind, .continue_ =>
+                if p.hasLocalPanicHandler then ([], [])
+                else
+                  let (uNorm, uTb) :=
+                    tbPropagateUnwindAccesses p st.mem st.tbState rest
+                  (deallocateFrameAccesses st.mem f.frame.locals ++ uNorm,
+                   tbExitCallFrameAccesses st.mem st.tbState f.frameId ++
+                     uTb)
+              | _, _, _, _ => ([], [])
+            .ok (argReads ++ opNorm ++ dstAccs ++ unwindAccs.1,
+                 opTb ++ unwindAccs.2)
+        | .callVia _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
+        | .unsupported =>
+          .error .unsupported
+      else
+        .error .unsupported
+
+/-- Release protector frames when a thread finishes (`.done`). -/
+noncomputable def tbReleaseFramesOnDone (mem : MemoryState)
+    (tb : MiriTbState) : List FrameTb → MiriTbState
+  | [] => tb
+  | fr :: rest =>
+    let tb1 :=
+      match miriExitCallFrame mem tb fr.frameId with
+      | .ok tb' => tb'
+      | .err _ _ => tb
+    tbReleaseFramesOnDone mem tb1 rest
+
+/-- Execute one non-atomic MIR + Tree Borrows step for thread `tid` via
+`evalStepTbWith`, checking weak-memory data-race freedom and updating
+`MemoryCellClocks` for BOTH normal MIR memory accesses and synthetic Tree
+Borrows `FnEntry` reborrow / `FnExit` protector-release accesses. -/
+noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
+    (progMeta : TbProgramMeta) (tid : ThreadId) (s : ConcurrentStateTb)
+    (th : ConcThreadStateTb) : StepResult ConcurrentStateTb TerminalOut :=
+  match th.frames with
+  | [] => .fault .unsupported
+  | f :: restFrames =>
+    match activeFrameBody p f.frame with
+    | none => .fault .unsupported
+    | some body =>
+      let st0 := s.toStateTb th
+      match stepAccessesV3Tb p progMeta body f restFrames st0 with
+      | .error k => .fault k
+      | .ok (normAccs, tbAccs) =>
+        match applyMemAccesses tid th.hbClocks.hbCur normAccs
+            s.concExtras with
+        | .error k => .fault k
+        | .ok ex1 =>
+          match checkAndApplyTbAccesses tid th.hbClocks.hbCur tbAccs
+              ex1 with
+          | .error k => .fault k
+          | .ok ex2 =>
+            match evalStepTbWith p progMeta 0 st0 with
+            | .fault k => .fault k
+            | .done out =>
+              let tbDone :=
+                match out with
+                | .returned _ | .unwound _ =>
+                  tbReleaseFramesOnDone s.mem s.tbState th.frames
+                | .aborted _ => s.tbState
+              let thDone := tickThreadHbTb (settleWaitEpisodeTb
+                { th with frames := [], status := .finished out })
+              .step { s with
+                tbState := tbDone
+                concExtras := syncExtrasWithMem s.mem ex2
+                threads := listSet s.threads tid thDone }
+            | .step seqNext =>
+              let thNext := tickThreadHbTb (settleWaitEpisodeTb
+                { th with frames := seqNext.frames })
+              .step { s with
+                mem := seqNext.mem
+                callerMem := seqNext.callerMem
+                tbState := seqNext.tbState
+                nextFrameId := seqNext.nextFrameId
+                nextTag := seqNext.nextTag
+                memTags := seqNext.memTags
+                allocRootTags := seqNext.allocRootTags
+                exposedTags := seqNext.exposedTags
+                concExtras := syncExtrasWithMem seqNext.mem ex2
+                threads := listSet s.threads tid thNext }
+
+/-- Reconstruct tag for an atomic load/RMW result value of type `inner` at
+`(aid, off)`. Returns `.none` for scalar/bool atomics and the stored or
+root-stamped pointer tag for `AtomicPtr`. -/
+noncomputable def tbAtomicReadValTag (st : StateTb) (aid off : Nat)
+    (inner : MirTy) (v : Val) : TbTagVal :=
+  match inner with
+  | .rawPtr _ _ =>
+    match tbLookupMemTag aid off st.memTags with
+    | some t => .ptrTag (some t)
+    | none => tbStampValFromRoots st.allocRootTags v
+  | _ => .none
+
+/-- Commit an atomic/futex call result to `dst` in `f : FrameTb`, keeping
+`localTags` and all `StateTb` fields consistent while applying clock/view
+updates from `thV2Post`. -/
+noncomputable def finishAtomicConcStepV3Tb (tid : ThreadId) (body : Body)
+    (f : FrameTb) (s : ConcurrentStateTb) (th : ConcThreadStateTb)
+    (locals1 : List LocalSlot) (lTags1 : List TbTagVal) (st1 : StateTb)
+    (argReadAccs : List MemAccess) (dst : Place)
+    (target : Option BasicBlockId) (retVal : Val) (retTag : TbTagVal)
+    (memPost : MemoryState) (extrasPost : List AllocConcExtra)
+    (thV2Post : ConcThreadState) (sGlobalScPost : MoView) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  match applyMemAccesses tid th.hbClocks.hbCur argReadAccs extrasPost with
+  | .error k => .fault k
+  | .ok ex1 =>
+    match placeStaticTyV2 body.locals dst, target with
+    | some dstTy, some bbNext =>
+      if !Nat.blt bbNext body.basicBlocks.length then .fault .unsupported
+      else
+        let dstAccs :=
+          destReadAndWriteAccesses body.locals locals1 memPost dst dstTy
+        match writePlaceTb body.locals locals1 lTags1
+            { st1 with mem := memPost } dst dstTy retVal retTag with
+        | .error k => .fault k
+        | .ok (locals2, lTags2, stFinal) =>
+          match applyMemAccesses tid thV2Post.hbClocks.hbCur dstAccs ex1 with
+          | .error k => .fault k
+          | .ok ex2 =>
+            let f' : FrameTb :=
+              { f with
+                frame := { f.frame with
+                  blockIdx := bbNext, stmtIdx := 0, locals := locals2 }
+                localTags := lTags2 }
+            let thFinal := tickThreadHbTb
+              (th.withV2Views thV2Post (f' :: th.frames.drop 1))
+            .step { s with
+              mem := stFinal.mem
+              tbState := stFinal.tbState
+              nextFrameId := stFinal.nextFrameId
+              nextTag := stFinal.nextTag
+              memTags := stFinal.memTags
+              allocRootTags := stFinal.allocRootTags
+              exposedTags := stFinal.exposedTags
+              concExtras := syncExtrasWithMem stFinal.mem ex2
+              threads := listSet s.threads tid thFinal
+              sGlobalSc := sGlobalScPost }
+    | _, _ => .fault .unsupported
+
+/-- Execute one atomic fetch-RMW step on `ConcurrentStateTb` via
+`applyAtomicRmwGated` and Tree Borrows access checking. -/
+noncomputable def evalAtomicFetchRmwConcTb (rmwOp : AtomicRmwBinOp)
+    (tid : ThreadId) (body : Body) (f : FrameTb) (s : ConcurrentStateTb)
+    (th : ConcThreadStateTb) (act : ConcThreadAction)
+    (locals1 : List LocalSlot) (lTags1 : List TbTagVal) (st1 : StateTb)
+    (argReadAccs : List MemAccess) (dst : Place)
+    (target : Option BasicBlockId) (inner argInner : MirTy) (p : PtrVal)
+    (t0 : TbTagVal) (rhsTy : MirTy) (rhsVal ordVal : Val) :
+    Option (StepResult ConcurrentStateTb TerminalOut) :=
+  match inner, rhsVal, placeStaticTyV2 body.locals dst with
+  | .int w sgn, .scalar rhsSv, some dstTy =>
+    if !MirTy.beq inner argInner || !MirTy.beq rhsTy inner ||
+        !MirTy.beq dstTy inner then
+      some (.fault .unsupported)
+    else match decodeAtomicOrdV2 ordVal with
+    | .error k => some (.fault k)
+    | .ok ord =>
+      match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr p)
+              { isFreeze := false } Option.none,
+            p.allocId, layoutOfTyV2 inner with
+      | .error k, _, _ => some (.fault k)
+      | .ok (), none, _ => some (.fault .undefined)
+      | .ok (), _, none => some (.fault .unsupported)
+      | .ok (), some aid, some lay =>
+        match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+            p.offsetBytes.toNat lay.size .write with
+        | .error k => some (.fault k)
+        | .ok st2 =>
+          match act with
+          | .atomicSelect msgIdx _ toTs _ =>
+            let computeNext (bs : List AllocByte) :
+                Except FaultKind (List AllocByte) :=
+              match decodeValV2 profileV2TargetEndian inner bs with
+              | .error k => .error k
+              | .ok none => .error .undefined
+              | .ok (some (.scalar curSv)) =>
+                match evalAtomicRmwIntVal rmwOp w sgn curSv rhsSv with
+                | .error k => .error k
+                | .ok nextSv =>
+                  encodeValV2 profileV2TargetEndian inner (.scalar nextSv)
+              | .ok (some _) => .error .undefined
+            let sV2 := { s.toV2 with mem := st2.mem }
+            match applyAtomicRmwGated tid ord aid p.offsetBytes.toNat
+                lay.size msgIdx toTs computeNext sV2 th.toV2 with
+            | none => none
+            | some (.error k) => some (.fault k)
+            | some (.ok (oldBs, mem2, ex2, thV2', sGlobalSc')) =>
+              match decodeValV2 profileV2TargetEndian inner oldBs with
+              | .error k => some (.fault k)
+              | .ok none => some (.fault .undefined)
+              | .ok (some curVal) =>
+                some (finishAtomicConcStepV3Tb tid body f s th locals1
+                  lTags1 st2 argReadAccs dst target curVal .none mem2 ex2
+                  thV2' sGlobalSc')
+          | _ => none
+  | _, _, _ => some (.fault .unsupported)
+
+/-- Execute one synchronizing atomic `CoreCallOp` on `ConcurrentStateTb`,
+reusing `ORC11` + `Op-SC2'` + `scGate` primitives while enforcing Tree
+Borrows tag permissions and preserving `StateTb` / `localTags`. -/
+noncomputable def evalAtomicConcCallV3Tb (tid : ThreadId) (body : Body)
+    (f : FrameTb) (s : ConcurrentStateTb) (th : ConcThreadStateTb)
+    (act : ConcThreadAction) (op : CoreCallOp) (args : List Operand)
+    (dst : Place) (target : Option BasicBlockId) :
+    Option (StepResult ConcurrentStateTb TerminalOut) :=
+  match evalArgOperandsTb body.locals f.frame.locals f.localTags
+          (s.toStateTb th) args,
+        placeStaticTyV2 body.locals dst with
+  | .error k, _ => some (.fault k)
+  | .ok _, none => some (.fault .unsupported)
+  | .ok (argVals, argTags, locals1, lTags1, st1), some dstTy =>
+    let argReadAccs :=
+      operandsReadAccesses body.locals f.frame.locals s.mem args
+    let sV2 := { s.toV2 with mem := st1.mem }
+    let thV2 := th.toV2
+    match op, argVals, argTags with
+    | .atomicFence, [(.enum _, ordVal)], _ =>
+      if !MirTy.beq dstTy .unit then some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match act with
+        | .stepNormal | .atomicSelect _ _ _ _ =>
+          match applyFenceOrc11 ord s.sGlobalSc thV2 with
+          | .error k => some (.fault k)
+          | .ok (thV2', sGlobalSc') =>
+            some (finishAtomicConcStepV3Tb tid body f s th locals1 lTags1
+              st1 argReadAccs dst target .unit .none st1.mem s.concExtras
+              thV2' sGlobalSc')
+    | .atomicCompilerFence, [(.enum _, ordVal)], _ =>
+      if !MirTy.beq dstTy .unit then some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match act with
+        | .stepNormal | .atomicSelect _ _ _ _ =>
+          match applyCompilerFenceOrc11 ord thV2 with
+          | .error k => some (.fault k)
+          | .ok thV2' =>
+            some (finishAtomicConcStepV3Tb tid body f s th locals1 lTags1
+              st1 argReadAccs dst target .unit .none st1.mem s.concExtras
+              thV2' s.sGlobalSc)
+    | .atomicLoad inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (.enum _, ordVal)],
+        t0 :: _ =>
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq dstTy inner then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr p)
+                { isFreeze := false } Option.none,
+              p.allocId, layoutOfTyV2 inner with
+        | .error k, _, _ => some (.fault k)
+        | .ok (), none, _ => some (.fault .undefined)
+        | .ok (), _, none => some (.fault .unsupported)
+        | .ok (), some aid, some lay =>
+          match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+              p.offsetBytes.toNat lay.size .read with
+          | .error k => some (.fault k)
+          | .ok st2 =>
+            match act with
+            | .atomicSelect msgIdx _ _ _ =>
+              match applyAtomicLoadGated tid ord aid p.offsetBytes.toNat
+                  lay.size msgIdx { sV2 with mem := st2.mem } thV2 with
+              | none => none
+              | some (.error k) => some (.fault k)
+              | some (.ok (bs, ex2, thV2', sGlobalSc')) =>
+                match decodeValV2 profileV2TargetEndian inner bs with
+                | .error k => some (.fault k)
+                | .ok none => some (.fault .undefined)
+                | .ok (some v) =>
+                  let rTag :=
+                    tbAtomicReadValTag st2 aid p.offsetBytes.toNat inner v
+                  some (finishAtomicConcStepV3Tb tid body f s th locals1
+                    lTags1 st2 argReadAccs dst target v rTag st2.mem ex2
+                    thV2' sGlobalSc')
+            | _ => none
+    | .atomicStore inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (valTy, newVal),
+         (.enum _, ordVal)],
+        t0 :: tVal :: _ =>
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq valTy inner || !MirTy.beq dstTy .unit then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr p)
+                { isFreeze := false } Option.none,
+              p.allocId, layoutOfTyV2 inner,
+              encodeValV2 profileV2TargetEndian inner newVal with
+        | .error k, _, _, _ => some (.fault k)
+        | .ok (), none, _, _ => some (.fault .undefined)
+        | .ok (), _, none, _ => some (.fault .unsupported)
+        | _, _, _, .error k => some (.fault k)
+        | .ok (), some aid, some lay, .ok newBytes =>
+          match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+              p.offsetBytes.toNat lay.size .write with
+          | .error k => some (.fault k)
+          | .ok st2 =>
+            match act with
+            | .atomicSelect _ fromTs toTs _ =>
+              match applyAtomicStoreGated tid ord aid p.offsetBytes.toNat
+                  lay.size fromTs toTs newBytes
+                  { sV2 with mem := st2.mem } thV2 with
+              | none => none
+              | some (.error k) => some (.fault k)
+              | some (.ok (mem2, ex2, thV2', sGlobalSc')) =>
+                let off := p.offsetBytes.toNat
+                let cleared := tbClearMemTagsRange aid off lay.size
+                  st2.memTags
+                let tags2 :=
+                  tbRecordValTags aid off inner newVal tVal cleared
+                let st3 := { st2 with memTags := tags2 }
+                some (finishAtomicConcStepV3Tb tid body f s th locals1
+                  lTags1 st3 argReadAccs dst target .unit .none mem2 ex2
+                  thV2' sGlobalSc')
+            | _ => none
+    | .atomicSwap inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (valTy, newVal),
+         (.enum _, ordVal)],
+        t0 :: tVal :: _ =>
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq valTy inner || !MirTy.beq dstTy inner then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 ordVal with
+      | .error k => some (.fault k)
+      | .ok ord =>
+        match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr p)
+                { isFreeze := false } Option.none,
+              p.allocId, layoutOfTyV2 inner,
+              encodeValV2 profileV2TargetEndian inner newVal with
+        | .error k, _, _, _ => some (.fault k)
+        | .ok (), none, _, _ => some (.fault .undefined)
+        | .ok (), _, none, _ => some (.fault .unsupported)
+        | _, _, _, .error k => some (.fault k)
+        | .ok (), some aid, some lay, .ok newBytes =>
+          match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+              p.offsetBytes.toNat lay.size .write with
+          | .error k => some (.fault k)
+          | .ok st2 =>
+            match act with
+            | .atomicSelect msgIdx _ toTs _ =>
+              match applyAtomicRmwGated tid ord aid p.offsetBytes.toNat
+                  lay.size msgIdx toTs (fun _ => .ok newBytes)
+                  { sV2 with mem := st2.mem } thV2 with
+              | none => none
+              | some (.error k) => some (.fault k)
+              | some (.ok (oldBs, mem2, ex2, thV2', sGlobalSc')) =>
+                match decodeValV2 profileV2TargetEndian inner oldBs with
+                | .error k => some (.fault k)
+                | .ok none => some (.fault .undefined)
+                | .ok (some curVal) =>
+                  let off := p.offsetBytes.toNat
+                  let oldTag := tbAtomicReadValTag st2 aid off inner curVal
+                  let cleared := tbClearMemTagsRange aid off lay.size
+                    st2.memTags
+                  let tags2 :=
+                    tbRecordValTags aid off inner newVal tVal cleared
+                  let st3 := { st2 with memTags := tags2 }
+                  some (finishAtomicConcStepV3Tb tid body f s th locals1
+                    lTags1 st3 argReadAccs dst target curVal oldTag mem2
+                    ex2 thV2' sGlobalSc')
+            | _ => none
+    | .atomicCompareExchange inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (expTy, expVal),
+         (newTy, newVal), (.enum _, succVal), (.enum _, failVal)],
+        t0 :: _ :: tNew :: _
+    | .atomicCompareExchangeWeak inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (expTy, expVal),
+         (newTy, newVal), (.enum _, succVal), (.enum _, failVal)],
+        t0 :: _ :: tNew :: _ =>
+      let isWeak :=
+        match op with
+        | .atomicCompareExchangeWeak _ => true
+        | _ => false
+      let dstResultOk :=
+        match dstTy with
+        | .adtEnum _ vs => adtResultShapeV2 inner inner vs
+        | _ => false
+      if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+          !MirTy.beq expTy inner || !MirTy.beq newTy inner ||
+          !dstResultOk then
+        some (.fault .unsupported)
+      else match decodeAtomicOrdV2 succVal, decodeAtomicOrdV2 failVal with
+      | .error k, _ => some (.fault k)
+      | _, .error k => some (.fault k)
+      | .ok succOrd, .ok failOrd =>
+        match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr p)
+                { isFreeze := false } Option.none,
+              p.allocId, layoutOfTyV2 inner,
+              encodeValV2 profileV2TargetEndian inner newVal with
+        | .error k, _, _, _ => some (.fault k)
+        | .ok (), none, _, _ => some (.fault .undefined)
+        | .ok (), _, none, _ => some (.fault .unsupported)
+        | _, _, _, .error k => some (.fault k)
+        | .ok (), some aid, some lay, .ok newBytes =>
+          match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+              p.offsetBytes.toNat lay.size .read with
+          | .error k => some (.fault k)
+          | .ok st2 =>
+            match act with
+            | .atomicSelect msgIdx _ toTs spuriousFail =>
+              let bytesMatch (bs : List AllocByte) :
+                  Except FaultKind Bool :=
+                match decodeValV2 profileV2TargetEndian inner bs with
+                | .error k => .error k
+                | .ok none => .error .undefined
+                | .ok (some curVal) =>
+                  match atomicValsEqual curVal expVal with
+                  | none => .error .unsupported
+                  | some matched => .ok matched
+              match applyAtomicCasGated isWeak tid succOrd failOrd aid
+                  p.offsetBytes.toNat lay.size msgIdx toTs spuriousFail
+                  bytesMatch newBytes { sV2 with mem := st2.mem } thV2 with
+              | none => none
+              | some (.error k) => some (.fault k)
+              | some (.ok (succ, oldBs, mem2, ex2, thV2', sGlobalSc')) =>
+                match decodeValV2 profileV2TargetEndian inner oldBs with
+                | .error k => some (.fault k)
+                | .ok none => some (.fault .undefined)
+                | .ok (some curVal) =>
+                  let off := p.offsetBytes.toNat
+                  let oldTag := tbAtomicReadValTag st2 aid off inner curVal
+                  let resSt : Except FaultKind StateTb :=
+                    if succ then
+                      match tbAccessMem st2 (some aid)
+                          (tbExtractPtrTag? t0) off lay.size .write with
+                      | .error k => .error k
+                      | .ok stW =>
+                        let cleared := tbClearMemTagsRange aid off lay.size
+                          stW.memTags
+                        let tags2 :=
+                          tbRecordValTags aid off inner newVal tNew cleared
+                        .ok { stW with memTags := tags2 }
+                    else .ok st2
+                  match resSt with
+                  | .error k => some (.fault k)
+                  | .ok st3 =>
+                    let retVal : Val :=
+                      if succ then .adtVal 0 (.tuple [curVal])
+                      else .adtVal 1 (.tuple [curVal])
+                    let retTag : TbTagVal :=
+                      match inner with
+                      | .rawPtr _ _ => .some (.seq [oldTag])
+                      | _ => .none
+                    some (finishAtomicConcStepV3Tb tid body f s th locals1
+                      lTags1 st3 argReadAccs dst target retVal retTag mem2
+                      ex2 thV2' sGlobalSc')
+            | _ => none
+    | .atomicFetchAdd inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .add tid body f s th act locals1 lTags1 st1
+        argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | .atomicFetchSub inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .sub tid body f s th act locals1 lTags1 st1
+        argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | .atomicFetchAnd inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .bitAnd tid body f s th act locals1 lTags1
+        st1 argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | .atomicFetchOr inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .bitOr tid body f s th act locals1 lTags1
+        st1 argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | .atomicFetchXor inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .bitXor tid body f s th act locals1 lTags1
+        st1 argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | .atomicFetchMax inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .max tid body f s th act locals1 lTags1 st1
+        argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | .atomicFetchMin inner,
+        [(.ref .shared (.atomic argInner), .ptr p), (rhsTy, rhsVal),
+         (.enum _, ordVal)], t0 :: _ =>
+      evalAtomicFetchRmwConcTb .min tid body f s th act locals1 lTags1 st1
+        argReadAccs dst target inner argInner p t0 rhsTy rhsVal ordVal
+    | _, _, _ => some (.fault .unsupported)
+
+/-- Join `slot`'s published views into `th : ConcThreadStateTb`. -/
+noncomputable def futexAcquireSlotTb (slot : FutexSlot)
+    (th : ConcThreadStateTb) : ConcThreadStateTb :=
+  th.withV2Views (futexAcquireSlot slot th.toV2) th.frames
+
+/-- Resume blocked `futex_wait` of `wth : ConcThreadStateTb`, updating its
+frame destination, `localTags`, and `StateTb`. -/
+noncomputable def resumeFutexWaitV3Tb (p : Program)
+    (wth : ConcThreadStateTb) (ret : Bool) (st : StateTb)
+    (extras : List AllocConcExtra) :
+    Except FaultKind
+      (ConcThreadStateTb × StateTb × List AllocConcExtra) :=
+  match wth.status, wth.frames with
+  | .waiting _, f :: rest =>
+    match activeFrameBody p f.frame with
+    | none => .error .unsupported
+    | some body =>
+      match Trusted.MirSemantics.getElem? body.basicBlocks
+          f.frame.blockIdx with
+      | none => .error .unsupported
+      | some bb =>
+        if !Nat.beq f.frame.stmtIdx bb.statements.length then
+          .error .unsupported
+        else
+          match bb.terminator with
+          | .osSync .futexWait _ dst (some bbNext) _ =>
+            match placeStaticTyV2 body.locals dst with
+            | none => .error .unsupported
+            | some dstTy =>
+              if !Nat.blt bbNext body.basicBlocks.length then
+                .error .unsupported
+              else
+                let dstAccs :=
+                  destReadAndWriteAccesses body.locals f.frame.locals
+                    st.mem dst dstTy
+                match writePlaceTb body.locals f.frame.locals f.localTags
+                    st dst dstTy (.bool ret) .none with
+                | .error k => .error k
+                | .ok (locals2, lTags2, st') =>
+                  match applyMemAccesses wth.tid wth.hbClocks.hbCur dstAccs
+                      extras with
+                  | .error k => .error k
+                  | .ok extras' =>
+                    let f' : FrameTb :=
+                      { f with
+                        frame := { f.frame with
+                          blockIdx := bbNext, stmtIdx := 0
+                          locals := locals2 }
+                        localTags := lTags2 }
+                    .ok (tickThreadHbTb { wth with
+                           frames := f' :: rest, status := .active },
+                         st', extras')
+          | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- Block thread `tid` in `futex_wait` on `addr` in `ConcurrentStateTb`. -/
+noncomputable def blockFutexWaitV3Tb (tid : ThreadId) (f : FrameTb)
+    (s : ConcurrentStateTb) (th : ConcThreadStateTb)
+    (locals1 : List LocalSlot) (lTags1 : List TbTagVal) (st1 : StateTb)
+    (argReadAccs : List MemAccess) (addr : AllocAddr)
+    (memPost : MemoryState) (extrasPost : List AllocConcExtra)
+    (thV2Post : ConcThreadState) (sGlobalScPost : MoView) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  match applyMemAccesses tid th.hbClocks.hbCur argReadAccs extrasPost with
+  | .error k => .fault k
+  | .ok ex1 =>
+    let slot := getFutexSlot s.futexTable addr
+    let depth :=
+      match thV2Post.waitEpisodeDepth with
+      | some d => d
+      | none => th.frames.length
+    let fWait : FrameTb :=
+      { f with frame := { f.frame with locals := locals1 }
+               localTags := lTags1 }
+    let thWait := tickThreadHbTb
+      { (th.withV2Views thV2Post (fWait :: th.frames.drop 1)) with
+        status := .waiting addr
+        waitEpisodeDepth := some depth }
+    .step { s with
+      mem := memPost
+      tbState := st1.tbState
+      nextFrameId := st1.nextFrameId
+      nextTag := st1.nextTag
+      memTags := st1.memTags
+      allocRootTags := st1.allocRootTags
+      exposedTags := st1.exposedTags
+      concExtras := syncExtrasWithMem memPost ex1
+      threads := listSet s.threads tid thWait
+      sGlobalSc := sGlobalScPost
+      futexTable := setFutexSlot s.futexTable addr
+        { slot with waiters := slot.waiters ++ [tid] } }
+
+/-- Spurious wakeup or timeout of `tid` blocked on `addr` in
+`ConcurrentStateTb`. -/
+noncomputable def futexSpuriousWakeV3Tb (p : Program) (tid : ThreadId)
+    (s : ConcurrentStateTb) (th : ConcThreadStateTb) (addr : AllocAddr) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  match resumeFutexWaitV3Tb p th false (s.toStateTb th) s.concExtras with
+  | .error k => .fault k
+  | .ok (th', st', extras') =>
+    let slot := getFutexSlot s.futexTable addr
+    .step { s with
+      mem := st'.mem
+      tbState := st'.tbState
+      nextFrameId := st'.nextFrameId
+      nextTag := st'.nextTag
+      memTags := st'.memTags
+      allocRootTags := st'.allocRootTags
+      exposedTags := st'.exposedTags
+      concExtras := syncExtrasWithMem st'.mem extras'
+      threads := listSet s.threads tid th'
+      futexTable := setFutexSlot s.futexTable addr
+        { slot with
+          waiters := slot.waiters.filter (fun w => !Nat.beq w tid) } }
+
+/-- `futex_wake` by thread `tid` on `addr` in `ConcurrentStateTb`. -/
+noncomputable def evalFutexWakeV3Tb (p : Program) (tid : ThreadId)
+    (body : Body) (f : FrameTb) (s : ConcurrentStateTb)
+    (th : ConcThreadStateTb) (locals1 : List LocalSlot)
+    (lTags1 : List TbTagVal) (st1 : StateTb)
+    (argReadAccs : List MemAccess) (dst : Place)
+    (target : Option BasicBlockId) (addr : AllocAddr) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  let slot0 := getFutexSlot s.futexTable addr
+  let slotRel : FutexSlot :=
+    { slot0 with
+      moView := moViewJoin slot0.moView th.moCur
+      hbClock := th.hbClocks.hbCur }
+  match slotRel.waiters with
+  | [] =>
+    finishAtomicConcStepV3Tb tid body f
+      { s with futexTable := setFutexSlot s.futexTable addr slotRel }
+      th locals1 lTags1 st1 argReadAccs dst target (.bool false) .none
+      st1.mem s.concExtras th.toV2 s.sGlobalSc
+  | w :: restWaiters =>
+    match Nat.beq w tid, listGet? s.threads w with
+    | false, some wth =>
+      match resumeFutexWaitV3Tb p (futexAcquireSlotTb slotRel wth) true
+          st1 s.concExtras with
+      | .error k => .fault k
+      | .ok (wth', st2, ex2) =>
+        finishAtomicConcStepV3Tb tid body f
+          { s with
+            threads := listSet s.threads w wth'
+            futexTable := setFutexSlot s.futexTable addr
+              { slotRel with waiters := restWaiters } }
+          th locals1 lTags1 st2 argReadAccs dst target (.bool true) .none
+          st2.mem ex2 th.toV2 s.sGlobalSc
+    | _, _ => .fault .unsupported
+
+/-- Execute one `.osSync` terminator (`futex_wait` or `futex_wake`) on
+`ConcurrentStateTb`, reusing `FutexSlot` and `applyAtomicLoadGated`. -/
+noncomputable def evalOsSyncConcV3Tb (p : Program) (tid : ThreadId)
+    (body : Body) (f : FrameTb) (s : ConcurrentStateTb)
+    (th : ConcThreadStateTb) (act : ConcThreadAction) (eff : FutexEff)
+    (args : List Operand) (dst : Place) (target : Option BasicBlockId) :
+    Option (StepResult ConcurrentStateTb TerminalOut) :=
+  match evalArgOperandsTb body.locals f.frame.locals f.localTags
+          (s.toStateTb th) args,
+        placeStaticTyV2 body.locals dst with
+  | .error k, _ => some (.fault k)
+  | .ok _, none => some (.fault .unsupported)
+  | .ok (argVals, argTags, locals1, lTags1, st1), some dstTy =>
+    let argReadAccs :=
+      operandsReadAccesses body.locals f.frame.locals s.mem args
+    let sV2 := { s.toV2 with mem := st1.mem }
+    match eff, argVals, argTags with
+    | .futexWait,
+        [(.ref .shared (.atomic inner), .ptr ptr), (expTy, expVal), _],
+        t0 :: _ =>
+      if !MirTy.beq inner futexWordTyV2 || !MirTy.beq expTy inner ||
+          !MirTy.beq dstTy .bool then
+        some (.fault .unsupported)
+      else
+        match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr ptr)
+                { isFreeze := false } Option.none,
+              ptr.allocId, layoutOfTyV2 inner with
+        | .error k, _, _ => some (.fault k)
+        | .ok (), none, _ => some (.fault .undefined)
+        | .ok (), _, none => some (.fault .unsupported)
+        | .ok (), some aid, some lay =>
+          match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+              ptr.offsetBytes.toNat lay.size .read with
+          | .error k => some (.fault k)
+          | .ok st2 =>
+            let addr : AllocAddr := (aid, ptr.offsetBytes.toNat)
+            let slot := getFutexSlot s.futexTable addr
+            let thV2 := th.toV2
+            let thWaitView : ConcThreadState :=
+              { thV2 with
+                moCur := moViewSet thV2.moCur addr
+                  (DenseTime.max (moViewGet thV2.moCur addr)
+                    (moViewGet slot.moView addr)) }
+            match act with
+            | .atomicSelect msgIdx _ _ _ =>
+              match applyAtomicLoadGated tid .relaxed aid
+                  ptr.offsetBytes.toNat lay.size msgIdx
+                  { sV2 with mem := st2.mem } thWaitView with
+              | none => none
+              | some (.error k) => some (.fault k)
+              | some (.ok (bs, ex2, thV2', sGlobalSc')) =>
+                match decodeValV2 profileV2TargetEndian inner bs with
+                | .error k => some (.fault k)
+                | .ok none => some (.fault .undefined)
+                | .ok (some curVal) =>
+                  match atomicValsEqual curVal expVal with
+                  | none => some (.fault .unsupported)
+                  | some false =>
+                    some (finishAtomicConcStepV3Tb tid body f s th locals1
+                      lTags1 st2 argReadAccs dst target (.bool false) .none
+                      st2.mem ex2 thV2' sGlobalSc')
+                  | some true =>
+                    some (blockFutexWaitV3Tb tid f s th locals1 lTags1 st2
+                      argReadAccs addr st2.mem ex2 thV2' sGlobalSc')
+            | _ => none
+    | .futexWake, [(.ref .shared (.atomic inner), .ptr ptr)], t0 :: _ =>
+      if !MirTy.beq inner futexWordTyV2 || !MirTy.beq dstTy .bool then
+        some (.fault .unsupported)
+      else
+        match refValidInMemTb st1.mem .shared (.atomic inner) (.ptr ptr)
+                { isFreeze := false } Option.none,
+              ptr.allocId, layoutOfTyV2 inner with
+        | .error k, _, _ => some (.fault k)
+        | .ok (), none, _ => some (.fault .undefined)
+        | .ok (), _, none => some (.fault .unsupported)
+        | .ok (), some aid, some lay =>
+          match act with
+          | .stepNormal =>
+            match lookupLiveAllocRange st1.mem aid ptr.offsetBytes.toNat
+                lay.size with
+            | none => some (.fault .undefined)
+            | some _ =>
+              match tbAccessMem st1 (some aid) (tbExtractPtrTag? t0)
+                  ptr.offsetBytes.toNat lay.size .read with
+              | .error k => some (.fault k)
+              | .ok st2 =>
+                some (evalFutexWakeV3Tb p tid body f s th locals1 lTags1
+                  st2 argReadAccs dst target (aid, ptr.offsetBytes.toNat))
+          | _ => none
+    | _, _, _ => some (.fault .unsupported)
+
+/-- Raw single-thread concurrent Tree Borrows step attempt (`none` iff
+`c.action` is not enabled for `c.tid` at `s`). Dispatches atomic
+`CoreCallOp`s, `.osSync` futex ops, spurious wakeups, and non-atomic Tree
+Borrows steps with `FnEntry`/`FnExit` protector clock checking. -/
+noncomputable def tryConcStepV3Tb (p : Program) (progMeta : TbProgramMeta)
+    (s : ConcurrentStateTb) (c : ConcChoice) :
+    Option (StepResult ConcurrentStateTb TerminalOut) :=
+  match listGet? s.threads c.tid with
+  | none => none
+  | some th =>
+    match th.status with
+    | .finished _ => none
+    | .waiting addr =>
+      match c.action with
+      | .stepNormal => some (futexSpuriousWakeV3Tb p c.tid s th addr)
+      | _ => none
+    | .active =>
+      match th.frames with
+      | [] => some (.fault .unsupported)
+      | f :: _ =>
+        match activeFrameBody p f.frame with
+        | none => some (.fault .unsupported)
+        | some body =>
+          match Trusted.MirSemantics.getElem? body.basicBlocks
+              f.frame.blockIdx with
+          | none => some (.fault .unsupported)
+          | some bb =>
+            if Nat.beq f.frame.stmtIdx bb.statements.length then
+              match bb.terminator with
+              | .coreCall op args dst target _ =>
+                if isAtomicCoreOp op then
+                  evalAtomicConcCallV3Tb c.tid body f s th c.action op
+                    args dst target
+                else
+                  match c.action with
+                  | .stepNormal =>
+                    some (evalNonAtomicConcStepV3Tb p progMeta c.tid s th)
+                  | _ => none
+              | .osSync eff args dst target _ =>
+                evalOsSyncConcV3Tb p c.tid body f s th c.action eff args
+                  dst target
+              | _ =>
+                match c.action with
+                | .stepNormal =>
+                  some (evalNonAtomicConcStepV3Tb p progMeta c.tid s th)
+                | _ => none
+            else
+              match c.action with
+              | .stepNormal =>
+                some (evalNonAtomicConcStepV3Tb p progMeta c.tid s th)
+              | _ => none
+
+/-- Totalized concurrent Tree Borrows small-step evaluator (`T3a`): maps
+disabled choices to `.fault .unsupported`. -/
+noncomputable def evalConcStepV3Tb (p : Program) (progMeta : TbProgramMeta)
+    (c : ConcChoice) (s : ConcurrentStateTb) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  match tryConcStepV3Tb p progMeta s c with
+  | some res => res
+  | none => .fault .unsupported
+
+/-- Whether thread `tid` has an enabled `ConcThreadAction` at `s`. -/
+def HasEnabledConcActionTb
+    (tryStep : ConcurrentStateTb → ConcChoice →
+      Option (StepResult ConcurrentStateTb TerminalOut))
+    (s : ConcurrentStateTb) (tid : ThreadId) : Prop :=
+  ∃ act : ConcThreadAction, (tryStep s ⟨tid, act⟩).isSome = true
+
+/-- Admissible scheduler choice at `s` for `ConcurrentStateTb`: either
+`tryStep` accepts `c`, or an `.active` thread has zero enabled transitions
+(failing closed to `.fault .unsupported`). -/
+def ValidConcChoiceTb
+    (tryStep : ConcurrentStateTb → ConcChoice →
+      Option (StepResult ConcurrentStateTb TerminalOut))
+    (s : ConcurrentStateTb) (c : ConcChoice) : Prop :=
+  (tryStep s c).isSome = true ∨
+  (∃ th, listGet? s.threads c.tid = some th ∧ th.status = .active ∧
+    ¬ HasEnabledConcActionTb tryStep s c.tid ∧ c.action = .stepNormal)
+
+/-- Single-step concurrent Tree Borrows relation with fail-closed
+stuck-thread check (`T3a`). -/
+def ConcStepV3Tb (p : Program) (progMeta : TbProgramMeta)
+    (s : ConcurrentStateTb)
+    (res : StepResult ConcurrentStateTb TerminalOut) : Prop :=
+  ∃ c : ConcChoice,
+    ValidConcChoiceTb (tryConcStepV3Tb p progMeta) s c ∧
+    evalConcStepV3Tb p progMeta c s = res
+
+/-- Reflexive-transitive closure of `ConcStepV3Tb`. -/
+inductive ConcReachesV3Tb (p : Program) (progMeta : TbProgramMeta) :
+    ConcurrentStateTb → ConcurrentStateTb → Prop where
+  | refl (s : ConcurrentStateTb) : ConcReachesV3Tb p progMeta s s
+  | tail {s₁ s₂ s₃ : ConcurrentStateTb} :
+      ConcReachesV3Tb p progMeta s₁ s₂ →
+      ConcStepV3Tb p progMeta s₂ (.step s₃) →
+      ConcReachesV3Tb p progMeta s₁ s₃
+
 end Trusted.Concurrency
 
 end

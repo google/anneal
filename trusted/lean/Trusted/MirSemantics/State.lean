@@ -1501,11 +1501,130 @@ noncomputable def checkRefAllocTb (m : MemoryState) (aid : AllocId)
       .error .undefined
     else .ok a
 
+/-- Return `true` iff `[off, off + sz)` overlaps a `frozen = false` span. -/
+noncomputable def tbSpansHaveUnfrozen (off sz : Nat)
+    (spans : List MiriFreezeSpan) : Bool :=
+  spans.any (fun sp =>
+    !sp.frozen && Nat.blt 0 sz && Nat.blt 0 sp.size &&
+      Nat.blt off (sp.offset + sp.size) && Nat.blt sp.offset (off + sz))
+
+/-- Return `true` iff `[off, off + sz)` overlaps a `frozen = true` span. -/
+noncomputable def tbSpansHaveFrozen (off sz : Nat)
+    (spans : List MiriFreezeSpan) : Bool :=
+  spans.any (fun sp =>
+    sp.frozen && Nat.blt 0 sz && Nat.blt 0 sp.size &&
+      Nat.blt off (sp.offset + sp.size) && Nat.blt sp.offset (off + sz))
+
+/-- Validate `count` contiguous `chunkSize`-byte elements from `baseOff`. -/
+noncomputable def tbRefArrayChunksValid
+    (check : Nat → List AllocByte → Except FaultKind Unit)
+    (chunkSize : Nat) :
+    Nat → Nat → List AllocByte → Except FaultKind Unit
+  | 0, _, _ => .ok ()
+  | n + 1, off, bs =>
+    match check off (bs.take chunkSize) with
+    | .error k => .error k
+    | .ok () =>
+      tbRefArrayChunksValid check chunkSize n (off + chunkSize)
+        (bs.drop chunkSize)
+
+/-- Decode and validate fully-frozen pointee bytes `bs` at type `ty`. -/
+noncomputable def tbDecodeOwnedValid (m : MemoryState) (isMut : Bool)
+    (visited : List AllocId) (ty : MirTy) (bs : List AllocByte) :
+    Except FaultKind Unit :=
+  match decodeValV2 profileV2TargetEndian ty bs with
+  | .ok (Option.some decVal) => recOwnedValidFromV2 m isMut visited ty decVal
+  | .ok Option.none => .error .undefined
+  | .error k => .error k
+
+mutual
+  /-- Pointee-byte validation under Tree Borrows freeze spans: skips byte
+  decoding for `.unsafeCell`, `.atomic`, and every `frozen = false` span,
+  while preserving `decodeValV2` + `recOwnedValidFromV2` on frozen spans. -/
+  noncomputable def tbRefBytesValidWithSpans (m : MemoryState) (isMut : Bool)
+      (visited : List AllocId) (spans : List MiriFreezeSpan)
+      (baseOff sz : Nat) : MirTy → List AllocByte → Except FaultKind Unit
+    | .unsafeCell _, _ => .ok ()
+    | .atomic _, _ => .ok ()
+    | .struct_ l fs, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans then .ok ()
+      else if !tbSpansHaveUnfrozen baseOff sz spans &&
+          !tyContainsUnsafeCellOrAtomic (.struct_ l fs) then
+        tbDecodeOwnedValid m isMut visited (.struct_ l fs) bs
+      else
+        tbRefStructFieldsValidWithSpans m isMut visited spans baseOff bs
+          l.fieldOffsets fs
+    | .array elem len, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans then .ok ()
+      else if !tbSpansHaveUnfrozen baseOff sz spans &&
+          !tyContainsUnsafeCellOrAtomic elem then
+        tbDecodeOwnedValid m isMut visited (.array elem len) bs
+      else
+        match layoutOfTyV2 elem with
+        | Option.none => .error .unsupported
+        | Option.some eLay =>
+          tbRefArrayChunksValid
+            (fun off chunk =>
+              tbRefBytesValidWithSpans m isMut visited spans off eLay.size
+                elem chunk)
+            eLay.size len baseOff bs
+    | .recAdt id defn, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans then .ok ()
+      else if !tbSpansHaveUnfrozen baseOff sz spans &&
+          !tyContainsUnsafeCellOrAtomic (.recAdt id defn) then
+        tbDecodeOwnedValid m isMut visited (.recAdt id defn) bs
+      else
+        tbRefBytesValidWithSpans m isMut visited spans baseOff sz defn bs
+    | ty, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans ||
+          tbSpansHaveUnfrozen baseOff sz spans ||
+          tyContainsUnsafeCellOrAtomic ty then
+        .ok ()
+      else
+        tbDecodeOwnedValid m isMut visited ty bs
+
+  noncomputable def tbRefStructFieldsValidWithSpans (m : MemoryState)
+      (isMut : Bool) (visited : List AllocId) (spans : List MiriFreezeSpan)
+      (baseOff : Nat) (bs : List AllocByte) :
+      List Nat → List MirTy → Except FaultKind Unit
+    | [], [] => .ok ()
+    | off :: offs, f :: fs =>
+      match layoutOfTyV2 f with
+      | Option.none => .error .unsupported
+      | Option.some fLay =>
+        match tbRefBytesValidWithSpans m isMut visited spans (baseOff + off)
+            fLay.size f ((bs.drop off).take fLay.size) with
+        | .error k => .error k
+        | .ok () =>
+          tbRefStructFieldsValidWithSpans m isMut visited spans baseOff bs
+            offs fs
+    | _, _ => .error .unsupported
+end
+
+/-- Validate opaque thin-pointer bounds, liveness, alignment, and mutability
+without decoding pointee bytes (for `.unsafeCell` and `.atomic`). -/
+noncomputable def tbCheckOpaquePtrValid (m : MemoryState)
+    (reqMut : Mutability) (lay : LayoutData) (p : PtrVal) :
+    Except FaultKind Unit :=
+  match p.allocId with
+  | Option.none =>
+    if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+        !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0
+        then
+      .error .undefined
+    else .ok ()
+  | Option.some aid =>
+    match checkRefAllocTb m aid p.offsetBytes.toNat lay.size
+        (Option.some lay.alignLog2) reqMut with
+    | .error k => .error k
+    | .ok _ => .ok ()
+
 /-- Validate reference validity under Tree Borrows: delegates `.dynTrait`
-pointees to `refValidInMemWithVTables vtables`, accepts synthetic `pointeeSizes`
-when `facts.isDynTrait = true` on non-`.dynTrait` pointees, accepts
-`isSupportedTbStructTy` struct pointees, and delegates all other pointees to
-`refValidInMem`. -/
+pointees to `refValidInMemWithVTables vtables`, accepts synthetic
+`pointeeSizes` when `facts.isDynTrait = true`, treats `.unsafeCell` and
+`.atomic` bytes as opaque, skips byte decoding on `frozen = false` freeze
+spans, accepts `isSupportedTbStructTy` structs, and delegates all other
+pointees to `refValidInMem`. -/
 noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (v : Val) (facts : MiriTypeFacts)
     (ptSizeOpt : Option Nat) (vtables : List VTableDesc := []) :
@@ -1518,33 +1637,76 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     | .ptr p, Option.some sz | .slicePtr p _, Option.some sz =>
       match p.allocId with
       | Option.none =>
-        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 sz then .error .undefined else .ok ()
+        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 sz then
+          .error .undefined
+        else .ok ()
       | Option.some aid =>
-        match checkRefAllocTb m aid p.offsetBytes.toNat sz Option.none reqMut with
+        match checkRefAllocTb m aid p.offsetBytes.toNat sz
+            Option.none reqMut with
         | .error k => .error k
         | .ok _ => .ok ()
     | _, _ => refValidInMem m reqMut pointee v
-  else if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee &&
-      isSupportedTbStructTy pointee then
+  else match pointee with
+  | .unsafeCell _ | .atomic _ =>
     match v, layoutOfTyV2 pointee with
-    | .ptr p, Option.some lay =>
-      let isMut := Mutability.beq reqMut .mut
-      let decodeValid (visited : List AllocId) (bs : List AllocByte) :=
-        match decodeValV2 profileV2TargetEndian pointee bs with
-        | .ok (Option.some decVal) => recOwnedValidFromV2 m isMut visited pointee decVal
-        | .ok Option.none => .error .undefined
-        | .error k => .error k
-      match p.allocId with
-      | Option.none =>
-        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
-            !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then .error .undefined
-        else decodeValid [] []
-      | Option.some aid =>
-        match checkRefAllocTb m aid p.offsetBytes.toNat lay.size (Option.some lay.alignLog2) reqMut with
-        | .error k => .error k
-        | .ok a => decodeValid [aid] ((a.bytes.drop p.offsetBytes.toNat).take lay.size)
+    | .ptr p, Option.some lay => tbCheckOpaquePtrValid m reqMut lay p
     | _, _ => .error .unsupported
-  else refValidInMem m reqMut pointee v
+  | _ =>
+    if (!facts.isFreeze || !facts.freezeSpans.isEmpty) &&
+        (isSupportedV2PointeeTy pointee || isOwnedDataTyV2 pointee ||
+          isSupportedTbStructTy pointee) then
+      match v, layoutOfTyV2 pointee with
+      | .ptr p, Option.some lay =>
+        match miriNormalizeFreezeSpans lay.size facts with
+        | Option.none => .error .undefined
+        | Option.some spans =>
+          let isMut := Mutability.beq reqMut .mut
+          match p.allocId with
+          | Option.none =>
+            if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+                !Nat.beq
+                  (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2))
+                  0 then
+              .error .undefined
+            else
+              tbRefBytesValidWithSpans m isMut [] spans 0 lay.size
+                pointee []
+          | Option.some aid =>
+            match checkRefAllocTb m aid p.offsetBytes.toNat lay.size
+                (Option.some lay.alignLog2) reqMut with
+            | .error k => .error k
+            | .ok a =>
+              tbRefBytesValidWithSpans m isMut [aid] spans 0 lay.size
+                pointee ((a.bytes.drop p.offsetBytes.toNat).take lay.size)
+      | _, _ => refValidInMem m reqMut pointee v
+    else if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee &&
+        isSupportedTbStructTy pointee then
+      match v, layoutOfTyV2 pointee with
+      | .ptr p, Option.some lay =>
+        let isMut := Mutability.beq reqMut .mut
+        let spans := [{ offset := 0, size := lay.size, frozen := true }]
+        let checkBytes (visited : List AllocId) (bs : List AllocByte) :=
+          if tyContainsUnsafeCellOrAtomic pointee then
+            tbRefBytesValidWithSpans m isMut visited spans 0 lay.size
+              pointee bs
+          else tbDecodeOwnedValid m isMut visited pointee bs
+        match p.allocId with
+        | Option.none =>
+          if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+              !Nat.beq
+                (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2))
+                0 then
+            .error .undefined
+          else checkBytes [] []
+        | Option.some aid =>
+          match checkRefAllocTb m aid p.offsetBytes.toNat lay.size
+              (Option.some lay.alignLog2) reqMut with
+          | .error k => .error k
+          | .ok a =>
+            checkBytes [aid]
+              ((a.bytes.drop p.offsetBytes.toNat).take lay.size)
+      | _, _ => .error .unsupported
+    else refValidInMem m reqMut pointee v
 
 mutual
   noncomputable def refsValidInMemTbCore (vtables : List VTableDesc)
