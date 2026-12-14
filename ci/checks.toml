@@ -29,6 +29,7 @@ trusted_engine_shas = [
   "0f248456d318d051cdfba1030df382f32dbfc9a8",
   "6bfa75bb3564418d48fbc2607e4241d93eb2488a",
   "1bbb58efb06178df3c90ba2d18126cbae2e75089",
+  "ec0dbcdc46f945dd9195f2d1ffb7f2c518261368",
 ]
 
 [tcb]
@@ -235,6 +236,7 @@ output_dir = "/scratch/out/anneal-rustc-capture-v1"
 max_artifact_bytes = 536870912
 omit_root_cargo_toml = true
 disable_lean_elab = false
+base_cache_slot = "anneal-rustc-capture-target-base-v1"
 command = [
   "python3", "-I", "-B", "/work/ci/checks/ws_build.py",
   "--sub-sandbox", "anneal-rustc-capture-v1",
@@ -268,6 +270,7 @@ output_dir = "/scratch/out/anneal-ws-nextest-archive-v1"
 max_artifact_bytes = 2147483648
 omit_root_cargo_toml = false
 disable_lean_elab = true
+base_cache_slot = "anneal-ws-rust-target-base-v1"
 command = [
   "python3", "-I", "-B", "/work/ci/checks/ws_build.py",
   "--sub-sandbox", "anneal-ws-nextest-archive-v1",
