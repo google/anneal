@@ -29,9 +29,9 @@ env:
   # Immutable SHA-256 digests of pinned `anneal-ci` static musl release
   # archives.
   # Updated solely by owner-reviewed promotion commits.
-  ANNEAL_CI_RELEASE_TAG: ci-engine-e3cd0a28817f
-  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "b703cf5d0e73a90b2c532ea900cdb92b708930221c77032f9b2912e87e10b0f8"
-  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "750816d2e82eb4a3d804261dacad4bedfb69f8d9a631345f566f8c486c88f073"
+  ANNEAL_CI_RELEASE_TAG: ci-engine-95e76ea78ed4
+  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "3be3da580a2082e78a8db248425ea5e52f8be6937e7777a3ba342484d383a857"
+  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "f2b8e6c419bb56f41df3ba2800d639ae7f4757653f92bd1ac496560f1daa92da"
 
 jobs:
   plan:
@@ -42,8 +42,12 @@ jobs:
       packages: read # Query signed GHCR receipts to skip cached checks
     outputs:
       commit-sha: ${{ steps.plan.outputs.commit_sha }}
+      needs-envs: ${{ steps.plan.outputs.needs_envs }}
+      build-envs-matrix: ${{ steps.plan.outputs.build_envs_matrix }}
       needs-ws-bundle: ${{ steps.plan.outputs.needs_ws_bundle }}
       preflight-cached: ${{ steps.plan.outputs.preflight_cached }}
+      preflight-needs-eph: ${{ steps.plan.outputs.preflight_needs_eph }}
+      build-ws-needs-eph: ${{ steps.plan.outputs.build_ws_needs_eph }}
       build-ws-runner: ${{ steps.plan.outputs.build_ws_runner }}
       ind-matrix: ${{ steps.plan.outputs.ind_matrix }}
       ws-test-matrix: ${{ steps.plan.outputs.ws_test_matrix }}
@@ -130,12 +134,42 @@ jobs:
           checks_tbl = checks_raw if isinstance(checks_raw, dict) else {str(c["id"]): c for c in checks_raw}
           shard_re = re.compile(r"^(.+) \(([^()]+)\)$")
 
+          needs_envs = bool(d.get("needs_envs", False))
+          missing_envs = set(d.get("missing_envs") or [])
+          missing_blobs = set(d.get("missing_blobs") or [])
+          envs_tbl = m.get("envs", {})
+          blobs_tbl = m.get("data_blobs", {})
+          missing_x86_env = any(str(envs_tbl.get(e, {}).get("arch", "x86_64")) == "x86_64" for e in missing_envs)
+          missing_arm_env = any(str(envs_tbl.get(e, {}).get("arch", "x86_64")) == "aarch64" for e in missing_envs)
+          missing_x86_blob = any(str(blobs_tbl.get(b, {}).get("arch", "x86_64")) == "x86_64" for b in missing_blobs)
+          missing_arm_blob = any(str(blobs_tbl.get(b, {}).get("arch", "x86_64")) == "aarch64" for b in missing_blobs)
+          build_envs_inc = []
+          if needs_envs:
+              if missing_x86_env or missing_x86_blob or (not missing_arm_env and not missing_arm_blob):
+                  build_envs_inc.append({
+                      "arch": "x86_64",
+                      "include_blobs": "true" if missing_x86_blob or (not missing_envs and not missing_blobs) else "false",
+                      "runner": resolve_runner("heavy", "x86_64", False),
+                  })
+              if missing_arm_env or missing_arm_blob:
+                  build_envs_inc.append({
+                      "arch": "aarch64",
+                      "include_blobs": "true" if missing_arm_blob else "false",
+                      "runner": "ubuntu-24.04-arm",
+                  })
+          if not build_envs_inc:
+              build_envs_inc.append({"arch": "x86_64", "include_blobs": "true", "runner": "ubuntu-24.04"})
+
           preflight_cached = False
+          preflight_needs_eph = False
           ind_inc, ws_inc, bundle_inc = [], [], []
           for c in d.get("required_checks", []):
               label = str(c["check_id"])
               cached = bool(c.get("cached_hit", False))
               needs_b = bool(c.get("needs_ws_bundle", False))
+              c_env = str(c.get("env_id", ""))
+              c_blobs = list((c.get("data_blobs") or {}).keys())
+              eph = needs_envs and (not cached) and (c_env in missing_envs or any(b in missing_blobs for b in c_blobs))
               match = shard_re.match(label)
               if match and match.group(1) in checks_tbl:
                   base_id, shard = match.group(1), match.group(2)
@@ -147,23 +181,33 @@ jobs:
               runner = resolve_runner(rsize, arch, cached)
               if base_id == "preflight":
                   preflight_cached = cached
+                  preflight_needs_eph = eph
               elif base_id == "ws-test":
-                  ws_inc.append({"shard": shard, "label": label, "runner": runner, "cached": cached})
+                  ws_inc.append({"shard": shard, "label": label, "runner": runner, "cached": cached, "eph": eph})
               elif needs_b:
-                  bundle_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "cached": cached})
+                  bundle_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "cached": cached, "eph": eph})
               else:
-                  ind_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "arch": arch, "cached": cached})
+                  ind_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "arch": arch, "cached": cached, "eph": eph})
 
-          ws_size = str(m.get("stage1", {}).get("ws_bundle", {}).get("runner_size", "heavy"))
+          ws_cfg = m.get("stage1", {}).get("ws_bundle", {})
+          ws_size = str(ws_cfg.get("runner_size", "heavy"))
+          ws_env = str(ws_cfg.get("env", ""))
+          ws_blobs = list(ws_cfg.get("data_blobs") or [])
+          build_ws_needs_eph = needs_envs and needs_ws and (ws_env in missing_envs or any(b in missing_blobs for b in ws_blobs))
           build_ws_runner = resolve_runner(ws_size, "x86_64", not needs_ws)
           dump = lambda obj: json.dumps(obj, separators=(",", ":"), sort_keys=True)
+          build_envs_json = dump({"include": build_envs_inc})
           ind_json = dump({"include": ind_inc})
           ws_json = dump({"include": ws_inc})
           bundle_json = dump({"include": bundle_inc})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"commit_sha={commit_sha}\n")
+              fh.write(f"needs_envs={str(needs_envs).lower()}\n")
+              fh.write(f"build_envs_matrix={build_envs_json}\n")
               fh.write(f"needs_ws_bundle={str(needs_ws).lower()}\n")
               fh.write(f"preflight_cached={str(preflight_cached).lower()}\n")
+              fh.write(f"preflight_needs_eph={str(preflight_needs_eph).lower()}\n")
+              fh.write(f"build_ws_needs_eph={str(build_ws_needs_eph).lower()}\n")
               fh.write(f"build_ws_runner={build_ws_runner}\n")
               fh.write(f"ind_matrix={ind_json}\n")
               fh.write(f"ws_test_matrix={ws_json}\n")
@@ -179,9 +223,90 @@ jobs:
           path: ${{ runner.temp }}/plan-bundle
           retention-days: 1
 
+  build-envs:
+    name: Stage-1a build-envs (${{ matrix.arch }}, ephemeral)
+    needs: [plan]
+    if: needs.plan.outputs.needs-envs == 'true'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull base OCI layers from GHCR (strictly read-only, never publishes)
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.build-envs-matrix) }}
+    steps:
+      - name: Checkout planned commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Reclaim runner disk space for multi-image builds
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+          if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          fi
+          df -h / "${RUNNER_TEMP}"
+      - name: Prepare ephemeral environments and data blobs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          INCLUDE_BLOBS: ${{ matrix.include_blobs }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          SHA_X86_64: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          SHA_AARCH64: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_AARCH64 }}
+        run: |
+          set -euo pipefail
+          if [ "${TARGET_ARCH}" = "aarch64" ]; then
+            ARCHIVE_SHA256="${SHA_AARCH64}"
+          else
+            ARCHIVE_SHA256="${SHA_X86_64}"
+          fi
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          BLOB_ARGS=()
+          if [ "${INCLUDE_BLOBS}" = "true" ]; then
+            BLOB_ARGS=(--include-blobs)
+          fi
+          "${RUNNER_TEMP}/anneal-ci" prepare-env \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --arch "${TARGET_ARCH}" \
+            --build-docker \
+            "${BLOB_ARGS[@]}" \
+            --out "${RUNNER_TEMP}/env-artifacts"
+      - name: Upload ephemeral environment artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: env-artifacts-${{ matrix.arch }}
+          path: ${{ runner.temp }}/env-artifacts
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 1
+
   preflight:
     name: preflight
-    needs: [plan]
+    needs: [plan, build-envs]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.build-envs.result == 'success' || (needs.build-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
@@ -198,11 +323,18 @@ jobs:
         with:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
+      - name: Download ephemeral environment artifacts
+        if: ${{ needs.plan.outputs.preflight-needs-eph == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: env-artifacts-x86_64
+          path: ${{ runner.temp }}/ephemeral-envs
       - name: Bootstrap and run preflight
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
           REPO_SLUG: ${{ github.repository }}
+          NEEDS_EPH: ${{ needs.plan.outputs.preflight-needs-eph }}
           ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
           RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
           TARGET_ARCH: x86_64
@@ -221,18 +353,30 @@ jobs:
           printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
           tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
           chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          mkdir -p "${RUNNER_TEMP}/ephemeral-envs"
+          if [ "${NEEDS_EPH}" = "true" ]; then
+            FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+            if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+              sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+            fi
+          fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
           "${RUNNER_TEMP}/anneal-ci" run-check preflight \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
             --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
             --source-dir "${GITHUB_WORKSPACE}" \
             --backend rootfs \
-            --bwrap "${RUNNER_TEMP}/bwrap"
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            --ephemeral-env-dir "${RUNNER_TEMP}/ephemeral-envs"
 
   build-workspace:
     name: Stage-1b build-workspace
-    needs: [plan]
-    if: needs.plan.outputs.needs-ws-bundle == 'true'
+    needs: [plan, build-envs]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.build-envs.result == 'success' || (needs.build-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true')) &&
+      needs.plan.outputs.needs-ws-bundle == 'true'
     runs-on: ${{ needs.plan.outputs.build-ws-runner }}
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
@@ -248,6 +392,12 @@ jobs:
         with:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
+      - name: Download ephemeral environment artifacts
+        if: ${{ needs.plan.outputs.build-ws-needs-eph == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: env-artifacts-x86_64
+          path: ${{ runner.temp }}/ephemeral-envs
       - name: Bootstrap and build workspace sub-sandboxes
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -271,12 +421,14 @@ jobs:
             sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          mkdir -p "${RUNNER_TEMP}/ephemeral-envs"
           "${RUNNER_TEMP}/anneal-ci" build-workspace \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
             --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
             --source-dir "${GITHUB_WORKSPACE}" \
             --backend rootfs \
             --bwrap "${RUNNER_TEMP}/bwrap" \
+            --ephemeral-env-dir "${RUNNER_TEMP}/ephemeral-envs" \
             --out "${RUNNER_TEMP}/ws-bundle"
           rm -rf "${RUNNER_TEMP}/ws-bundle/stage-"*
       - name: Upload workspace bundle
@@ -289,8 +441,12 @@ jobs:
 
   stage2-independent:
     name: "anneal-ci: ${{ matrix.label }}"
-    needs: [plan]
-    if: needs.plan.outputs.has-ind == 'true'
+    needs: [plan, build-envs]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.has-ind == 'true' &&
+      (needs.build-envs.result == 'success' || (needs.build-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true'))
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read # Checkout planned commit and download pinned anneal-ci release archive
@@ -310,6 +466,12 @@ jobs:
         with:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
+      - name: Download ephemeral environment artifacts
+        if: ${{ matrix.eph }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: env-artifacts-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ephemeral-envs
       - name: Bootstrap and run Stage-2 independent check
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -356,21 +518,24 @@ jobs:
           if [ -n "${SHARD}" ]; then
             SHARD_ARGS=(--shard "${SHARD}")
           fi
+          mkdir -p "${RUNNER_TEMP}/ephemeral-envs"
           "${RUNNER_TEMP}/anneal-ci" run-check "${CHECK_ID}" \
             "${SHARD_ARGS[@]}" \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
             --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
             --source-dir "${GITHUB_WORKSPACE}" \
             --backend rootfs \
-            --bwrap "${RUNNER_TEMP}/bwrap"
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            --ephemeral-env-dir "${RUNNER_TEMP}/ephemeral-envs"
 
   ws-test:
     name: ws-test (${{ matrix.shard }})
-    needs: [plan, build-workspace]
+    needs: [plan, build-envs, build-workspace]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
       needs.plan.outputs.has-ws-test == 'true' &&
+      (needs.build-envs.result == 'success' || (needs.build-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true')) &&
       (needs.build-workspace.result == 'success' || (needs.build-workspace.result == 'skipped' && needs.plan.outputs.needs-ws-bundle != 'true'))
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -391,6 +556,12 @@ jobs:
         with:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
+      - name: Download ephemeral environment artifacts
+        if: ${{ matrix.eph }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: env-artifacts-x86_64
+          path: ${{ runner.temp }}/ephemeral-envs
       - name: Download workspace bundle
         if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !matrix.cached }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -432,6 +603,7 @@ jobs:
           if [ "${NEEDS_WS_BUNDLE}" = "true" ]; then
             BUNDLE_ARGS=(--bundle "${RUNNER_TEMP}/ws-bundle")
           fi
+          mkdir -p "${RUNNER_TEMP}/ephemeral-envs"
           "${RUNNER_TEMP}/anneal-ci" run-check ws-test \
             --shard "${SHARD}" \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
@@ -439,15 +611,17 @@ jobs:
             --source-dir "${GITHUB_WORKSPACE}" \
             --backend rootfs \
             --bwrap "${RUNNER_TEMP}/bwrap" \
-            "${BUNDLE_ARGS[@]}"
+            "${BUNDLE_ARGS[@]}" \
+            --ephemeral-env-dir "${RUNNER_TEMP}/ephemeral-envs"
 
   stage2-bundle-consumers:
     name: "anneal-ci: ${{ matrix.label }}"
-    needs: [plan, build-workspace]
+    needs: [plan, build-envs, build-workspace]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
       needs.plan.outputs.has-bundle == 'true' &&
+      (needs.build-envs.result == 'success' || (needs.build-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true')) &&
       (needs.build-workspace.result == 'success' || (needs.build-workspace.result == 'skipped' && needs.plan.outputs.needs-ws-bundle != 'true'))
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -468,6 +642,12 @@ jobs:
         with:
           name: ci-plan
           path: ${{ runner.temp }}/plan-bundle
+      - name: Download ephemeral environment artifacts
+        if: ${{ matrix.eph }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: env-artifacts-x86_64
+          path: ${{ runner.temp }}/ephemeral-envs
       - name: Download workspace bundle
         if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !matrix.cached }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -517,6 +697,7 @@ jobs:
           if [ "${NEEDS_WS_BUNDLE}" = "true" ]; then
             BUNDLE_ARGS=(--bundle "${RUNNER_TEMP}/ws-bundle")
           fi
+          mkdir -p "${RUNNER_TEMP}/ephemeral-envs"
           "${RUNNER_TEMP}/anneal-ci" run-check "${CHECK_ID}" \
             "${SHARD_ARGS[@]}" \
             --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
@@ -524,11 +705,12 @@ jobs:
             --source-dir "${GITHUB_WORKSPACE}" \
             --backend rootfs \
             --bwrap "${RUNNER_TEMP}/bwrap" \
-            "${BUNDLE_ARGS[@]}"
+            "${BUNDLE_ARGS[@]}" \
+            --ephemeral-env-dir "${RUNNER_TEMP}/ephemeral-envs"
 
   ci-gate:
     name: ci-gate
-    needs: [plan, preflight, build-workspace, stage2-independent, ws-test, stage2-bundle-consumers]
+    needs: [plan, build-envs, preflight, build-workspace, stage2-independent, ws-test, stage2-bundle-consumers]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
@@ -536,10 +718,12 @@ jobs:
       - name: Verify all PR verification jobs succeeded
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
+          NEEDS_ENVS: ${{ needs.plan.outputs.needs-envs }}
           NEEDS_WS_BUNDLE: ${{ needs.plan.outputs.needs-ws-bundle }}
           HAS_IND: ${{ needs.plan.outputs.has-ind }}
           HAS_WS_TEST: ${{ needs.plan.outputs.has-ws-test }}
           HAS_BUNDLE: ${{ needs.plan.outputs.has-bundle }}
+          BUILD_ENVS_RESULT: ${{ needs.build-envs.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           BUILD_WS_RESULT: ${{ needs.build-workspace.result }}
           STAGE2_IND_RESULT: ${{ needs.stage2-independent.result }}
@@ -559,6 +743,7 @@ jobs:
             fi
           done
           for cond_pair in \
+            "build-envs:${NEEDS_ENVS}:${BUILD_ENVS_RESULT}" \
             "build-workspace:${NEEDS_WS_BUNDLE}:${BUILD_WS_RESULT}" \
             "stage2-independent:${HAS_IND}:${STAGE2_IND_RESULT}" \
             "ws-test:${HAS_WS_TEST}:${WS_TEST_RESULT}" \
