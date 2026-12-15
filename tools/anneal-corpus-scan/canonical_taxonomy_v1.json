@@ -476,7 +476,7 @@
     {
       "id": "term_call_core_scalar_cmp_mem_option",
       "mir_family": "TerminatorKind",
-      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::as_bytes/fmt::Formatter::write_str/Option/Try/FromResidual/Default/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked)",
+      "variant": "Call(CoreCallOp: checked/saturating/wrapping/overflowing/bits/div_ceil/NonZero/cmp/mem::{replace,size_of,size_of_val,align_of_val,zeroed}/str::{as_bytes,eq}/fmt::Formatter::write_str/Option/Try/FromResidual/Default/ScalarClone/PartialEq/ArrayEq/PtrAdd/PtrCast/PtrIsNull/PtrIsAligned/PtrReadUnaligned/PtrWriteUnaligned/PtrCopyNonoverlapping/PtrCopyFromNonoverlapping/NonNullNewUnchecked)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [
         "memory_refs_slices",
@@ -612,6 +612,7 @@
         "ir:CoreCallOp::ScalarClone",
         "ir:CoreCallOp::SpinLoop",
         "ir:CoreCallOp::StrAsBytes",
+        "ir:CoreCallOp::StrEq",
         "ir:CoreCallOp::TryBranchOption",
         "ir:CoreCallOp::TryBranchResult",
         "ir:CoreCallOp::UnitPartialEq",
@@ -740,6 +741,7 @@
         "lean:CoreCallOp::scalarClone",
         "lean:CoreCallOp::spinLoop",
         "lean:CoreCallOp::strAsBytes",
+        "lean:CoreCallOp::strEq",
         "lean:CoreCallOp::tryBranchOption",
         "lean:CoreCallOp::tryBranchResult",
         "lean:CoreCallOp::unitPartialEq",
@@ -2830,7 +2832,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 161,
+      "ir:CoreCallOp": 162,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -2839,7 +2841,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 161,
+      "lean:CoreCallOp": 162,
       "lean:MirTy": 35,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -2847,8 +2849,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 576,
-    "mapped_to_construct_count": 564,
+    "gated_variant_count": 578,
+    "mapped_to_construct_count": 566,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3007,6 +3009,7 @@
     "ir:CoreCallOp::SliceLen": "term_call_core_slice_ops",
     "ir:CoreCallOp::SliceSplitAt": "term_call_core_slice_ops",
     "ir:CoreCallOp::StrAsBytes": "term_call_core_scalar_cmp_mem_option",
+    "ir:CoreCallOp::StrEq": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::TryBranchOption": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::TryBranchResult": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::UnitPartialEq": "term_call_core_scalar_cmp_mem_option",
@@ -3265,6 +3268,7 @@
     "lean:CoreCallOp::sliceLen": "term_call_core_slice_ops",
     "lean:CoreCallOp::sliceSplitAt": "term_call_core_slice_ops",
     "lean:CoreCallOp::strAsBytes": "term_call_core_scalar_cmp_mem_option",
+    "lean:CoreCallOp::strEq": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::tryBranchOption": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::tryBranchResult": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::unitPartialEq": "term_call_core_scalar_cmp_mem_option",

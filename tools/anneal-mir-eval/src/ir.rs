@@ -1221,6 +1221,8 @@ pub enum CoreCallOp {
     },
     /// `str::as_bytes`; captured, but not yet evaluated.
     StrAsBytes,
+    /// `<str as PartialEq>::eq`; captured, but not yet evaluated.
+    StrEq,
     /// `core::ptr::cast`; captured, but not yet evaluated.
     PtrCast {
         mutability: Mutability,

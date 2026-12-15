@@ -1466,7 +1466,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
-  | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>
+  | .manuallyDropDeref _ _, _ | .strAsBytes, _ | .strEq, _ =>
     .ok (argRefValAccesses mem argVals)
   | _, _ => .error .unsupported
 

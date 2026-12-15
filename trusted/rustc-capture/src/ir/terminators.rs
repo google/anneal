@@ -481,6 +481,8 @@ pub enum CoreCallOp {
         elem: Ty,
         len: usize,
     },
+    /// `<str as PartialEq>::eq` on two shared string slices.
+    StrEq,
     VecNew {
         elem: Ty,
     },
@@ -1089,6 +1091,7 @@ impl Terminator {
                     | CoreCallOp::IntToNeBytes { .. }
                     | CoreCallOp::IntFromNeBytes { .. }
                     | CoreCallOp::StrAsBytes
+                    | CoreCallOp::StrEq
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }
                     | CoreCallOp::PanicAbort

@@ -1681,6 +1681,12 @@ reason = "tier1_candidate"
 note = "Pure array equality helper; candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "strEq"
+rust_variant = "StrEq"
+reason = "tier1_candidate"
+note = "Pure string byte equality helper; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
 lean_ctor = "vecResize"
 rust_variant = "VecResize"
 reason = "existing_tier2_unmigrated"

@@ -1309,6 +1309,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::ArrayEq { elem, len } => {
             format!("(Trusted.MirAst.CoreCallOp.arrayEq {} {len})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::StrEq => "Trusted.MirAst.CoreCallOp.strEq".into(),
         CoreCallOp::VecNew { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.vecNew {})", ty_at(tys, elem, indent))
         }

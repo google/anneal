@@ -207,6 +207,8 @@ Every other external `Call` remains `.unsupported`.
   matches `rustc`), and from `layoutOfTyV2` for sized Profile v2 pointees.
 - `.strAsBytes` is `core::str::<impl str>::as_bytes(&self) -> &[u8]`
   (`library/core/src/str/mod.rs:498-501`, same pin).
+- `.strEq` is `<str as PartialEq>::eq(&self, other: &str) -> bool`, comparing
+  the two UTF-8 slices byte-for-byte after validating their references.
 - `.fmtWriteStr` is `core::fmt::Formatter::<'_>::write_str(&mut self,
   data: &str) -> Result<(), core::fmt::Error>`
   (`library/core/src/fmt/mod.rs:2098-2100`, same pin), modeled as a 3-way
@@ -390,6 +392,7 @@ inductive CoreCallOp where
   | memSizeOfVal (pointee : MirTy)
   | memAlignOfVal (pointee : MirTy)
   | strAsBytes
+  | strEq
   | fmtWriteStr
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)

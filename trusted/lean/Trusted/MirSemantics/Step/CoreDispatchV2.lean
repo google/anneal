@@ -999,6 +999,23 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
       match refValidInMem m .shared .str (.slicePtr p len) with
       | .error k => .error k
       | .ok () => .ok (.slicePtr p len)
+  | .strEq,
+      [(.ref .shared .str, .slicePtr p1 len1),
+       (.ref .shared .str, .slicePtr p2 len2)] =>
+    if !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match refValidInMem m .shared .str (.slicePtr p1 len1),
+          refValidInMem m .shared .str (.slicePtr p2 len2) with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok (), .ok () =>
+        if !Nat.beq len1.toNat len2.toNat then
+          .ok (.bool false)
+        else
+          match strSliceBytesInMem? m p1 len1, strSliceBytesInMem? m p2 len2 with
+          | some bytes1, some bytes2 => .ok (.bool (bytes1 == bytes2))
+          | _, _ => .error .undefined
   | .ptrCast reqMut, [(.rawPtr argMut argPt, argVal)] =>
     match dstTy with
     | .rawPtr dstMut dstPt =>
@@ -1156,7 +1173,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrWrappingByteSub _ _
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
   | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
-  | .strAsBytes
+  | .strAsBytes | .strEq
   | .ptrCast _
   | .nonNullNewUnchecked _
   | .ptrIsNull _ _
