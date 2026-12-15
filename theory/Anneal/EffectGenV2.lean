@@ -1893,6 +1893,22 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
     | simdSplat _
     | simdFromArray _
     | simdToArray _
+    | simdAdd _
+    | simdSub _
+    | simdMul _
+    | simdDiv _
+    | simdRem _
+    | simdShl _
+    | simdShr _
+    | simdAnd _
+    | simdOr _
+    | simdXor _
+    | simdEq _
+    | simdNe _
+    | simdLt _
+    | simdLe _
+    | simdGt _
+    | simdGe _
     | maybeUninitUninit _ | maybeUninitNew _ | maybeUninitZeroed _
     | maybeUninitWrite _ | maybeUninitAsPtr _ | maybeUninitAsMutPtr _
     | maybeUninitAssumeInit _ | maybeUninitAssumeInitRead _
