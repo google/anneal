@@ -161,7 +161,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   call-site safety theory for intra-crate `unsafe fn` callees, adds 2
 ///   `_sparseCasesOn` splitters across the bundled theory (observed by
 ///   `bundled_theory_kernel_physics_ratchet`).
-const MAX_SPARSE_CASES_ON: usize = 498;
+/// - `498 -> 517`: modeling `Option::is_some`/`is_none`/`take`/`unwrap` on
+///   payload-enum Options (`MirTy.adtEnum`) in the trusted core-call
+///   contracts and Tree Borrows core dispatch, and in the symbolic executor
+///   and its soundness proofs in `Anneal.MirSymExec.V2`, adds 19
+///   `_sparseCasesOn` splitters across the bundled theory (observed by
+///   `bundled_theory_kernel_physics_ratchet`).
+const MAX_SPARSE_CASES_ON: usize = 517;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
