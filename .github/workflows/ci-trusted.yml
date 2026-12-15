@@ -26,6 +26,6 @@ jobs:
       contents: read # Fetch merge_group/main commits and evaluate GraphQL approvals
       id-token: write # Mint Fulcio OIDC certificates inside checkout-free publisher jobs
       packages: write # Publish signed OCI environments, caches, and check receipts to GHCR
-    uses: google/anneal/.github/workflows/_ci-trusted-impl.yml@e1b95e8eeb8a539465a256929c26f2e4df32924d
+    uses: google/anneal/.github/workflows/_ci-trusted-impl.yml@569b3c9002d6ad7ee25ec64b025a6f198e9dd7d4
     with:
       manifest_path: ci/checks.toml
