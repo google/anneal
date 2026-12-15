@@ -8,12 +8,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::fs;
-use std::io::Write as _;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::str::FromStr as _;
-use std::time::Duration;
+use std::{
+    fs,
+    io::Write as _,
+    path::Path,
+    process::{Command, Stdio},
+    str::FromStr as _,
+    time::Duration,
+};
 
 use anneal_ci::{
     BuildWorkspaceArgs, CheckMetaDocument, CliError, GateArgs, LocalArgs, PlanArgs, RunCheckArgs,
@@ -23,23 +25,25 @@ use anneal_ci_git_bare::BareRepo;
 use anneal_ci_model::{CheckOutcome, Claim, ClaimPayload, TargetArch};
 use anneal_ci_sigstore::{
     GITHUB_ACTIONS_ISSUER, GITHUB_HOSTED_RUNNER_ENV, OID_FULCIO_BUILD_SIGNER_URI,
-    OID_FULCIO_BUILD_TRIGGER, OID_FULCIO_ISSUER, OID_FULCIO_RUNNER_ENV, OID_FULCIO_SOURCE_REPO_DIGEST,
-    OID_FULCIO_SOURCE_REPO_ID, OID_FULCIO_SOURCE_REPO_OWNER_ID, OID_FULCIO_SOURCE_REPO_OWNER_URI,
-    OID_FULCIO_SOURCE_REPO_REF, OID_FULCIO_SOURCE_REPO_URI, TrustRoot, generate_ephemeral_p256_key,
-    sign_claim_with_ephemeral_key,
+    OID_FULCIO_BUILD_TRIGGER, OID_FULCIO_ISSUER, OID_FULCIO_RUNNER_ENV,
+    OID_FULCIO_SOURCE_REPO_DIGEST, OID_FULCIO_SOURCE_REPO_ID, OID_FULCIO_SOURCE_REPO_OWNER_ID,
+    OID_FULCIO_SOURCE_REPO_OWNER_URI, OID_FULCIO_SOURCE_REPO_REF, OID_FULCIO_SOURCE_REPO_URI,
+    TrustRoot, generate_ephemeral_p256_key, sign_claim_with_ephemeral_key,
 };
-use der::Encode as _;
-use der::asn1::{BitString, OctetString, Utf8StringRef, UtcTime};
-use der::oid::ObjectIdentifier;
-use p256::ecdsa::signature::Signer as _;
-use p256::ecdsa::{DerSignature, SigningKey};
-use x509_cert::ext::Extension;
-use x509_cert::ext::pkix::BasicConstraints;
-use x509_cert::name::Name;
-use x509_cert::serial_number::SerialNumber;
-use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
-use x509_cert::time::{Time, Validity};
-use x509_cert::{Certificate, TbsCertificate, Version};
+use der::{
+    Encode as _,
+    asn1::{BitString, OctetString, UtcTime, Utf8StringRef},
+    oid::ObjectIdentifier,
+};
+use p256::ecdsa::{DerSignature, SigningKey, signature::Signer as _};
+use x509_cert::{
+    Certificate, TbsCertificate, Version,
+    ext::{Extension, pkix::BasicConstraints},
+    name::Name,
+    serial_number::SerialNumber,
+    spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned},
+    time::{Time, Validity},
+};
 
 const TEST_ENGINE_SHA: &str = "1111111111111111111111111111111111111111";
 
@@ -62,11 +66,7 @@ fn create_bare_commit(
         if parts.len() == 1 {
             node.blobs.insert(parts[0].to_string(), oid);
         } else {
-            insert(
-                node.dirs.entry(parts[0].to_string()).or_default(),
-                &parts[1..],
-                oid,
-            );
+            insert(node.dirs.entry(parts[0].to_string()).or_default(), &parts[1..], oid);
         }
     }
 
@@ -90,11 +90,7 @@ fn create_bare_commit(
             .unwrap();
         child.stdin.as_mut().unwrap().write_all(&buf).unwrap();
         let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "mktree failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "mktree failed: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
@@ -120,9 +116,7 @@ fn create_bare_commit(
 
     let tree_oid = write_tree(git_dir, &root);
     let mut cmd = Command::new("git");
-    cmd.arg("--git-dir")
-        .arg(git_dir)
-        .args(["commit-tree", &tree_oid]);
+    cmd.arg("--git-dir").arg(git_dir).args(["commit-tree", &tree_oid]);
     for p in parents {
         cmd.arg("-p").arg(p);
     }
@@ -241,10 +235,7 @@ fn mint_test_ca_and_leaf(
             },
             subject_public_key: BitString::from_bytes(pub_bytes.as_bytes()).unwrap(),
         };
-        let sig_alg = AlgorithmIdentifierOwned {
-            oid: oid_ecdsa_sha256,
-            parameters: None,
-        };
+        let sig_alg = AlgorithmIdentifierOwned { oid: oid_ecdsa_sha256, parameters: None };
         let tbs = TbsCertificate {
             version: Version::V3,
             serial_number: SerialNumber::new(&[serial]).unwrap(),
@@ -275,10 +266,7 @@ fn mint_test_ca_and_leaf(
 
     let ca_key = SigningKey::from_bytes(&[0x5au8; 32].into()).unwrap();
     let ca_name = Name::from_str("CN=Test CLI Fulcio CA").unwrap();
-    let bc = BasicConstraints {
-        ca: true,
-        path_len_constraint: Some(1),
-    };
+    let bc = BasicConstraints { ca: true, path_len_constraint: Some(1) };
     let ca_cert = sign_cert(
         1,
         &ca_name,
@@ -304,17 +292,11 @@ fn mint_test_ca_and_leaf(
             ),
         ),
         (OID_FULCIO_RUNNER_ENV, GITHUB_HOSTED_RUNNER_ENV.to_string()),
-        (
-            OID_FULCIO_SOURCE_REPO_URI,
-            "https://github.com/google/anneal".to_string(),
-        ),
+        (OID_FULCIO_SOURCE_REPO_URI, "https://github.com/google/anneal".to_string()),
         (OID_FULCIO_SOURCE_REPO_DIGEST, commit_sha.to_string()),
         (OID_FULCIO_SOURCE_REPO_REF, "refs/heads/main".to_string()),
         (OID_FULCIO_SOURCE_REPO_ID, "1470611610".to_string()),
-        (
-            OID_FULCIO_SOURCE_REPO_OWNER_URI,
-            "https://github.com/google".to_string(),
-        ),
+        (OID_FULCIO_SOURCE_REPO_OWNER_URI, "https://github.com/google".to_string()),
         (OID_FULCIO_SOURCE_REPO_OWNER_ID, "1342004".to_string()),
         (OID_FULCIO_BUILD_TRIGGER, "push".to_string()),
     ];
@@ -327,14 +309,8 @@ fn mint_test_ca_and_leaf(
                 .unwrap(),
         })
         .collect();
-    let leaf_cert = sign_cert(
-        2,
-        &ca_name,
-        &Name::from_str("CN=Leaf").unwrap(),
-        &leaf_key,
-        &ca_key,
-        x509_exts,
-    );
+    let leaf_cert =
+        sign_cert(2, &ca_name, &Name::from_str("CN=Leaf").unwrap(), &leaf_key, &ca_key, x509_exts);
     (ca_pem, leaf_key, leaf_cert.to_der().unwrap())
 }
 
@@ -474,6 +450,8 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: None,
     })
     .unwrap();
@@ -501,6 +479,8 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
         token: None,
         trust_root: None,
         env_cache_dir: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         oci_image: None,
         blob_dirs: vec![],
         meta_out: Some(meta_dir.join("check-meta-lint-and-tools.json")),
@@ -520,11 +500,8 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
     let tr_path = tmp.path().join("trust-root.pem");
     fs::write(&tr_path, &ca_pem).unwrap();
 
-    let audit_planned = plan
-        .required_checks
-        .iter_mut()
-        .find(|c| c.check_id == "audit-pass1")
-        .unwrap();
+    let audit_planned =
+        plan.required_checks.iter_mut().find(|c| c.check_id == "audit-pass1").unwrap();
     audit_planned.cached_hit = true;
     let audit_digest = audit_planned.action_digest.clone();
     fs::write(&plan_path, serde_json::to_string_pretty(&plan).unwrap()).unwrap();
@@ -572,6 +549,8 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
         token: None,
         trust_root: None,
         env_cache_dir: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         oci_image: None,
         blob_dirs: vec![],
         meta_out: Some(skip_meta_path.clone()),
@@ -581,10 +560,7 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
     })
     .unwrap();
     assert_eq!(skip_meta.outcome, CheckOutcome::SkippedCached);
-    assert!(
-        !skip_meta_path.exists(),
-        "cached-hit run-check must not write check-meta file"
-    );
+    assert!(!skip_meta_path.exists(), "cached-hit run-check must not write check-meta file");
 
     // Run 7-clause `gate` -> MUST PASS!
     let base_gate_args = GateArgs {
@@ -640,10 +616,7 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
     // Clause 3: failed publisher
     expired.now_unix = Some(now);
     expired.publish_statuses = vec!["publish-receipts=failure".to_string()];
-    assert!(matches!(
-        run_gate(&expired),
-        Err(CliError::GateFailed { clause: 3, .. })
-    ));
+    assert!(matches!(run_gate(&expired), Err(CliError::GateFailed { clause: 3, .. })));
 
     // Clause 6: cancelled check fails closed
     let bad_meta_dir = tmp.path().join("bad-metas");
@@ -672,10 +645,7 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
         repo: None,
         now_unix: Some(now),
     };
-    assert!(matches!(
-        run_gate(&cancelled_gate),
-        Err(CliError::GateFailed { clause: 6, .. })
-    ));
+    assert!(matches!(run_gate(&cancelled_gate), Err(CliError::GateFailed { clause: 6, .. })));
 
     // Clause 7: missing trust root rejects reused cached claim
     let no_tr_gate = GateArgs {
@@ -695,10 +665,7 @@ fn e2e_plan_run_check_build_workspace_and_7_clause_gate() {
         repo: None,
         now_unix: Some(now),
     };
-    assert!(matches!(
-        run_gate(&no_tr_gate),
-        Err(CliError::GateFailed { clause: 7, .. })
-    ));
+    assert!(matches!(run_gate(&no_tr_gate), Err(CliError::GateFailed { clause: 7, .. })));
 
     // Test `anneal-ci local` with `--backend nix` and `--backend native`
     let local_res = run_local(&LocalArgs {
@@ -797,11 +764,8 @@ jobs:
     assert!(!report.paths_verified);
 
     // Injecting a `pull_request_target` workflow MUST fail self-check!
-    fs::write(
-        wf_dir.join("evil.yml"),
-        "on:\n  pull_request_target:\njobs:\n  x:\n    steps: []\n",
-    )
-    .unwrap();
+    fs::write(wf_dir.join("evil.yml"), "on:\n  pull_request_target:\njobs:\n  x:\n    steps: []\n")
+        .unwrap();
     assert!(
         run_self_check(&SelfCheckArgs {
             manifest: manifest_path,
@@ -990,13 +954,8 @@ fn e2e_prepare_env_prepare_blob_and_publish_guardrails() {
 fn all_workflow_anneal_ci_invocations_parse_against_real_cli() {
     use clap::Parser as _;
 
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
+    let repo_root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().parent().unwrap();
     let wf_dir = if repo_root.join("workflows").is_dir() {
         repo_root.join("workflows")
     } else {
@@ -1022,10 +981,8 @@ fn all_workflow_anneal_ci_invocations_parse_against_real_cli() {
                     combined.push(' ');
                     combined.push_str(lines[i].trim());
                 }
-                let raw_tokens: Vec<String> = combined
-                    .split_whitespace()
-                    .map(|t| t.trim_matches('"').to_string())
-                    .collect();
+                let raw_tokens: Vec<String> =
+                    combined.split_whitespace().map(|t| t.trim_matches('"').to_string()).collect();
                 assert!(!raw_tokens.is_empty());
                 let mut argv = vec!["anneal-ci".to_string()];
                 for tok in raw_tokens.into_iter().skip(1) {
@@ -1087,7 +1044,8 @@ fn all_workflow_anneal_ci_invocations_parse_against_real_cli() {
 #[test]
 fn graphql_query_requests_author_user_database_id_and_login() {
     assert!(
-        anneal_ci::MERGE_QUEUE_GRAPHQL_QUERY.contains("author { ... on User { databaseId login } }"),
+        anneal_ci::MERGE_QUEUE_GRAPHQL_QUERY
+            .contains("author { ... on User { databaseId login } }"),
         "MERGE_QUEUE_GRAPHQL_QUERY must query `author {{ ... on User {{ databaseId login }} }}`"
     );
 }
@@ -1243,9 +1201,7 @@ jobs:
     })
     .unwrap_err();
     assert!(
-        missing_df_err
-            .to_string()
-            .contains("ci/docker/anneal-base.Dockerfile"),
+        missing_df_err.to_string().contains("ci/docker/anneal-base.Dockerfile"),
         "expected missing dockerfile error, got: {missing_df_err}"
     );
 
@@ -1254,53 +1210,47 @@ jobs:
     // (`manifest/checks.toml` uses target-repo `ci/` overlay paths, so
     // `--verify-paths` applies to
     // target overlays tested in steps 1-3 above.)
-    let cleanroom_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
+    let cleanroom_root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().parent().unwrap();
     let mut _shadow_wf_guard: Option<tempfile::TempDir> = None;
-    let (manifest_path, workflows_dir, effective_root, is_deployed) =
-        if cleanroom_root.join("manifest/checks.toml").is_file() {
-            (
-                cleanroom_root.join("manifest/checks.toml"),
-                cleanroom_root.join("workflows"),
-                cleanroom_root.to_path_buf(),
-                false,
-            )
-        } else {
-            let deployed_root = cleanroom_root.parent().unwrap().to_path_buf();
-            let v2_manifest = cleanroom_root.join("checks.v2.toml");
-            let manifest = if v2_manifest.is_file() {
-                v2_manifest
-            } else {
-                cleanroom_root.join("checks.toml")
-            };
-            let wf_dir = {
-                // Audit all deployed CI workflows (excluding manual
-                // `workflow_dispatch`-only crates.io `release.yml`, which uses
-                // `cargo publish` OIDC outside the CI trust boundary).
-                let shadow_wfs = tempfile::tempdir().unwrap();
-                for entry in fs::read_dir(deployed_root.join(".github/workflows")).unwrap() {
-                    let entry = entry.unwrap();
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if !name_str.ends_with(".yml") && !name_str.ends_with(".yaml") {
-                        continue;
-                    }
-                    if name_str == "release.yml" {
-                        continue;
-                    }
-                    fs::copy(entry.path(), shadow_wfs.path().join(&name)).unwrap();
+    let (manifest_path, workflows_dir, effective_root, is_deployed) = if cleanroom_root
+        .join("manifest/checks.toml")
+        .is_file()
+    {
+        (
+            cleanroom_root.join("manifest/checks.toml"),
+            cleanroom_root.join("workflows"),
+            cleanroom_root.to_path_buf(),
+            false,
+        )
+    } else {
+        let deployed_root = cleanroom_root.parent().unwrap().to_path_buf();
+        let v2_manifest = cleanroom_root.join("checks.v2.toml");
+        let manifest =
+            if v2_manifest.is_file() { v2_manifest } else { cleanroom_root.join("checks.toml") };
+        let wf_dir = {
+            // Audit all deployed CI workflows (excluding manual
+            // `workflow_dispatch`-only crates.io `release.yml`, which uses
+            // `cargo publish` OIDC outside the CI trust boundary).
+            let shadow_wfs = tempfile::tempdir().unwrap();
+            for entry in fs::read_dir(deployed_root.join(".github/workflows")).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.ends_with(".yml") && !name_str.ends_with(".yaml") {
+                    continue;
                 }
-                let path = shadow_wfs.path().to_path_buf();
-                _shadow_wf_guard = Some(shadow_wfs);
-                path
-            };
-            (manifest, wf_dir, deployed_root, true)
+                if name_str == "release.yml" {
+                    continue;
+                }
+                fs::copy(entry.path(), shadow_wfs.path().join(&name)).unwrap();
+            }
+            let path = shadow_wfs.path().to_path_buf();
+            _shadow_wf_guard = Some(shadow_wfs);
+            path
         };
+        (manifest, wf_dir, deployed_root, true)
+    };
     let cleanroom_rep = run_self_check(&SelfCheckArgs {
         manifest: manifest_path,
         workflows_dir,
@@ -1369,14 +1319,8 @@ command = ["/bin/sh", "-c", "echo stdout-diagnostic-marker; exit 9"]
         .unwrap();
     assert!(!out1.status.success());
     let stderr1 = String::from_utf8_lossy(&out1.stderr);
-    assert!(
-        stderr1.contains("err-line-100"),
-        "expected err-line-100 in stderr:\n{stderr1}"
-    );
-    assert!(
-        stderr1.contains("err-line-21"),
-        "expected err-line-21 in stderr:\n{stderr1}"
-    );
+    assert!(stderr1.contains("err-line-100"), "expected err-line-100 in stderr:\n{stderr1}");
+    assert!(stderr1.contains("err-line-21"), "expected err-line-21 in stderr:\n{stderr1}");
     assert!(
         !stderr1.contains("err-line-20\n"),
         "expected stderr capped to last 80 lines (err-line-20 should be omitted):\n{stderr1}"
@@ -1533,6 +1477,8 @@ fn checkout_free_plan_reads_manifest_from_bare_tree_and_writes_manifest_out() {
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: None,
     })
     .unwrap();
@@ -1560,6 +1506,8 @@ fn checkout_free_plan_reads_manifest_from_bare_tree_and_writes_manifest_out() {
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: None,
     })
     .unwrap_err();
@@ -1647,6 +1595,8 @@ fn prepare_env_and_build_workspace_auto_open_checkout_dot_git_and_local_handles_
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: None,
     })
     .unwrap();
@@ -1691,10 +1641,12 @@ fn prepare_env_and_build_workspace_auto_open_checkout_dot_git_and_local_handles_
 
 #[test]
 fn build_workspace_tier2_and_tier3_cache_roundtrip_pruning_and_security_guards() {
-    use std::collections::BTreeMap;
-    use std::io::{BufRead as _, BufReader, Read as _};
-    use std::net::TcpListener;
-    use std::sync::{Arc, RwLock};
+    use std::{
+        collections::BTreeMap,
+        io::{BufRead as _, BufReader, Read as _},
+        net::TcpListener,
+        sync::{Arc, RwLock},
+    };
 
     use anneal_ci::{
         PublishCommonArgs, Tier3CacheDescriptor, run_publish_receipts, run_publish_ws_caches,
@@ -1937,6 +1889,8 @@ command = ["/bin/true"]
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: Some(base_out1.clone()),
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: Some(now),
     })
     .unwrap();
@@ -1967,15 +1921,15 @@ command = ["/bin/true"]
     assert!(!check_t3_dir.join("debug/anneal-diff").exists());
 
     // 2. Upload signed Tier-2 (commit 1) and Tier-3 caches to fake registry.
-    let oci = OciClient::new(RegistryConfig::with_base_url(
-        &reg_url,
-        "google/anneal/ci-cas",
-        None,
-    ));
+    let oci = OciClient::new(RegistryConfig::with_base_url(&reg_url, "google/anneal/ci-cas", None));
     let t2_art = &ws1.artifacts[0];
     let t2_anchor = CasTag::anchor_for_cache(&t2_art.cache_key_digest);
     let t2_mdig = oci
-        .put_tar_zstd_artifact_file(&t2_anchor, &out1.join(&t2_art.archive_path), Some(&t2_art.sha256))
+        .put_tar_zstd_artifact_file(
+            &t2_anchor,
+            &out1.join(&t2_art.archive_path),
+            Some(&t2_art.sha256),
+        )
         .unwrap();
     let t2_claim = Claim {
         schema_version: 2,
@@ -2053,6 +2007,8 @@ command = ["/bin/true"]
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: Some(now),
     })
     .unwrap();
@@ -2085,6 +2041,8 @@ command = ["/bin/true"]
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: Some(now),
     })
     .unwrap();
@@ -2124,6 +2082,8 @@ command = ["/bin/true"]
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: Some(now),
     })
     .unwrap();
@@ -2161,6 +2121,8 @@ command = ["/bin/true"]
         env_cache_dir: None,
         blob_dirs: vec![],
         base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: None,
         now_unix: Some(now),
     })
     .unwrap();
@@ -2250,11 +2212,8 @@ command = ["/bin/true"]
     // 6c. Sharded governing check (`audit-pass1 (1/2)` passed, `2/2` missing):
     // `publish-receipts` MUST NOT publish the post-audit Tier-3 cache!
     let (_, _) = ManifestV2::parse_and_validate(&manifest_toml).unwrap();
-    let shard1 = push_plan
-        .required_checks
-        .iter()
-        .find(|c| c.check_id == "audit-pass1 (1/2)")
-        .unwrap();
+    let shard1 =
+        push_plan.required_checks.iter().find(|c| c.check_id == "audit-pass1 (1/2)").unwrap();
     let metas_partial = tmp.path().join("metas-partial");
     fs::create_dir_all(&metas_partial).unwrap();
     let shard1_meta = CheckMetaDocument {
@@ -2306,11 +2265,449 @@ command = ["/bin/true"]
     .unwrap();
     assert!(pr_rep.published_tags.is_empty());
     assert!(
-        pr_rep
-            .skipped_items
-            .iter()
-            .any(|s| s.contains("tier3:anneal-bundled-oleans-base-v1")),
+        pr_rep.skipped_items.iter().any(|s| s.contains("tier3:anneal-bundled-oleans-base-v1")),
         "expected partial-shard post-audit Tier-3 cache to be skipped, got: {:?}",
         pr_rep.skipped_items
+    );
+}
+
+#[test]
+fn ephemeral_pr_envs_hydrate_and_fail_closed_on_trusted_or_tampered() {
+    use anneal_ci::{BlobMetaDocument, EnvMetaDocument};
+    use anneal_ci_cas_ghcr::{load_oci_env_for_rootfs, sha256_digest_prefixed};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bare_dir = tmp.path().join("repo.git");
+    let _bare = BareRepo::init_bare(&bare_dir).unwrap();
+    let repo_dir = tmp.path().join("src");
+    fs::create_dir_all(&repo_dir).unwrap();
+    fs::write(repo_dir.join("Dockerfile"), "FROM scratch\n").unwrap();
+    fs::write(repo_dir.join("pin.json"), "{}\n").unwrap();
+    fs::write(repo_dir.join("hello.txt"), "hi\n").unwrap();
+    let manifest_toml = r#"
+schema_version = 2
+cas_epoch = 1
+
+[repo]
+slug = "google/anneal"
+id = "1470611610"
+owner = "google"
+owner_id = "1342004"
+default_branch = "main"
+trusted_workflow_path = ".github/workflows/_ci-trusted-impl.yml"
+trusted_engine_shas = ["1111111111111111111111111111111111111111"]
+
+[tcb]
+owner_user_ids = [1046063]
+allow_owner_self_approval = true
+owned_paths = []
+
+[sandbox]
+work_mount = "/work"
+scratch_mount = "/scratch"
+nextest_target_dir = "/scratch/ws-nextest-extracted/target"
+
+[envs.anneal-base]
+dockerfile = "Dockerfile"
+arch = "x86_64"
+context_paths = ["Dockerfile"]
+
+[data_blobs.vendor-crates]
+mount_path = "/opt/anneal-cargo-vendor"
+env = "anneal-base"
+arch = "x86_64"
+input_paths = ["pin.json"]
+
+[stage1.ws_bundle]
+id = "ws-bundle"
+env = "anneal-base"
+data_blobs = ["vendor-crates"]
+max_total_bytes = 4294967296
+
+[[stage1.ws_bundle.sub_sandboxes]]
+id = "anneal-rustc-capture-v1"
+key_inputs = ["hello.txt"]
+read_inputs = ["hello.txt"]
+output_dir = "/scratch/out/cap"
+max_artifact_bytes = 536870912
+command = ["/bin/sh", "-c", "mkdir -p \"$ANNEAL_SUB_SANDBOX_OUT\" && echo ok > \"$ANNEAL_SUB_SANDBOX_OUT/x.txt\""]
+
+[[checks]]
+id = "smoke"
+env = "anneal-base"
+data_blobs = ["vendor-crates"]
+required = true
+input_paths = ["hello.txt"]
+command = ["/bin/true"]
+"#;
+    let manifest_path = tmp.path().join("checks.toml");
+    fs::write(&manifest_path, manifest_toml).unwrap();
+    let sha = create_bare_commit(
+        &bare_dir,
+        &[],
+        &[("Dockerfile", b"FROM scratch\n"), ("pin.json", b"{}\n"), ("hello.txt", b"hi\n")],
+        "init",
+    );
+
+    let plan_path = tmp.path().join("plan.json");
+    let now = 1_750_000_000i64;
+    let plan = run_plan(&PlanArgs {
+        manifest: manifest_path.clone(),
+        repo: Some(bare_dir.clone()),
+        remote_url: None,
+        refspec: vec![],
+        base: sha.clone(),
+        commit: sha.clone(),
+        event: "pull_request".to_string(),
+        graphql_file: None,
+        github_graphql_url: String::new(),
+        registry: None,
+        token: None,
+        trust_root: None,
+        cached_claims_out_dir: None,
+        offline: true,
+        ttl_secs: 3600,
+        out: plan_path.clone(),
+        manifest_out: None,
+        summary_out: None,
+        now_unix: Some(now),
+    })
+    .unwrap();
+    let planned_smoke = &plan.required_checks[0];
+    let env_digest = planned_smoke.env_digest.clone();
+    let blob_digest = planned_smoke.data_blobs.get("vendor-crates").unwrap().clone();
+
+    let eph_dir = tmp.path().join("ephemeral-envs");
+    fs::create_dir_all(&eph_dir).unwrap();
+
+    // 1. Trusted events (`merge_group`, `push`) MUST fail closed immediately
+    // when `--ephemeral-env-dir` is supplied on either `build-workspace` or
+    // `run-check`.
+    for trusted_ev in ["merge_group", "push"] {
+        let ws_err = run_build_workspace(&BuildWorkspaceArgs {
+            manifest: manifest_path.clone(),
+            plan: Some(plan_path.clone()),
+            repo: Some(bare_dir.clone()),
+            commit: sha.clone(),
+            source_dir: repo_dir.clone(),
+            scratch_dir: None,
+            out_dir: tmp.path().join(format!("ws-denied-{trusted_ev}")),
+            slot: None,
+            backend: "nix".to_string(),
+            rootfs_dir: None,
+            bwrap: None,
+            registry: None,
+            token: None,
+            trust_root: None,
+            env_cache_dir: None,
+            blob_dirs: vec![],
+            base_cache_out: None,
+            ephemeral_env_dir: Some(eph_dir.clone()),
+            event_name: Some(trusted_ev.to_string()),
+            now_unix: Some(now),
+        })
+        .unwrap_err();
+        assert!(
+            ws_err.to_string().contains("--ephemeral-env-dir"),
+            "unexpected error for build-workspace on {trusted_ev}: {ws_err}"
+        );
+
+        let chk_err = run_check(&RunCheckArgs {
+            check_id: "smoke".to_string(),
+            shard: None,
+            manifest: manifest_path.clone(),
+            plan: plan_path.clone(),
+            source_dir: repo_dir.clone(),
+            scratch_dir: None,
+            ws_bundle_manifest: None,
+            backend: "nix".to_string(),
+            rootfs_dir: None,
+            bwrap: None,
+            registry: None,
+            token: None,
+            trust_root: None,
+            env_cache_dir: None,
+            ephemeral_env_dir: Some(eph_dir.clone()),
+            event_name: Some(trusted_ev.to_string()),
+            oci_image: None,
+            blob_dirs: vec![],
+            meta_out: None,
+            meta_dir: None,
+            summary_out: None,
+            timeout_secs: Some(30),
+        })
+        .unwrap_err();
+        assert!(
+            chk_err.to_string().contains("--ephemeral-env-dir"),
+            "unexpected error for run-check on {trusted_ev}: {chk_err}"
+        );
+    }
+
+    // Helper to pack a single regular file into a `.tar.zst` archive.
+    let write_tar_zst = |dest: &std::path::Path, entry_name: &str, body: &[u8]| -> String {
+        let mut tar_buf = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut tar_buf);
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(body.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            b.append_data(&mut hdr, entry_name, body).unwrap();
+            b.finish().unwrap();
+        }
+        let mut child = Command::new("zstd")
+            .args(["-q", "-1", "-c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&tar_buf).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let zst_bytes = out.stdout;
+        fs::write(dest, &zst_bytes).unwrap();
+        sha256_digest_prefixed(&zst_bytes)
+    };
+
+    let env_archive = eph_dir.join("anneal-base.tar.zst");
+    let env_sha = write_tar_zst(&env_archive, "etc/anneal-marker", b"ephemeral-rootfs\n");
+    let cfg_path = eph_dir.join("env-config-anneal-base.json");
+    fs::write(&cfg_path, r#"{"config":{"Env":["PATH=/opt/anneal/bin:/usr/bin","ANNEAL_EPH=1"]}}"#)
+        .unwrap();
+    let env_meta = EnvMetaDocument {
+        env_id: "anneal-base".to_string(),
+        env_digest: env_digest.clone(),
+        arch: TargetArch::X86_64,
+        oci_manifest_digest: env_sha.clone(),
+        artifact_path: std::path::PathBuf::from("anneal-base.tar.zst"),
+        oci_config_path: Some(std::path::PathBuf::from("env-config-anneal-base.json")),
+        sha256: env_sha.clone(),
+    };
+    fs::write(
+        eph_dir.join("env-meta-anneal-base.json"),
+        serde_json::to_string_pretty(&env_meta).unwrap(),
+    )
+    .unwrap();
+
+    let blob_archive = eph_dir.join("vendor-crates.tar.zst");
+    let blob_sha = write_tar_zst(&blob_archive, "crate.txt", b"vendored\n");
+    let blob_meta = BlobMetaDocument {
+        blob_id: "vendor-crates".to_string(),
+        blob_digest: blob_digest.clone(),
+        mount_path: "/opt/anneal-cargo-vendor".to_string(),
+        arch: TargetArch::X86_64,
+        oci_manifest_digest: blob_sha.clone(),
+        artifact_path: std::path::PathBuf::from("vendor-crates.tar.zst"),
+        sha256: blob_sha.clone(),
+    };
+    fs::write(
+        eph_dir.join("blob-meta-vendor-crates.json"),
+        serde_json::to_string_pretty(&blob_meta).unwrap(),
+    )
+    .unwrap();
+
+    // 2. Under `pull_request` with `--backend rootfs` and a dummy unreachable
+    // registry, `run_check` hydrates BOTH rootfs (+ `oci-env.json` sidecar!)
+    // and `vendor-crates` data blob from `eph_dir` without touching GHCR.
+    // (Use a fake bwrap stub that exits 0 so we don't require a real /bin/true
+    // binary inside the minimal synthetic rootfs.)
+    let fake_bwrap = tmp.path().join("fake-bwrap.sh");
+    fs::write(&fake_bwrap, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&fake_bwrap, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let env_cache = tmp.path().join("env-cache");
+    let meta = run_check(&RunCheckArgs {
+        check_id: "smoke".to_string(),
+        shard: None,
+        manifest: manifest_path.clone(),
+        plan: plan_path.clone(),
+        source_dir: repo_dir.clone(),
+        scratch_dir: Some(tmp.path().join("chk-eph-scratch")),
+        ws_bundle_manifest: None,
+        backend: "rootfs".to_string(),
+        rootfs_dir: None,
+        bwrap: Some(fake_bwrap.clone()),
+        registry: Some("http://127.0.0.1:1".to_string()),
+        token: None,
+        trust_root: None,
+        env_cache_dir: Some(env_cache.clone()),
+        ephemeral_env_dir: Some(eph_dir.clone()),
+        event_name: Some("pull_request".to_string()),
+        oci_image: None,
+        blob_dirs: vec![],
+        meta_out: None,
+        meta_dir: None,
+        summary_out: None,
+        timeout_secs: Some(30),
+    })
+    .unwrap();
+    assert_eq!(meta.outcome, CheckOutcome::Passed);
+
+    let extracted_rootfs = env_cache.join("envs").join(env_digest.as_str()).join("rootfs");
+    assert_eq!(
+        fs::read_to_string(extracted_rootfs.join("etc/anneal-marker")).unwrap(),
+        "ephemeral-rootfs\n"
+    );
+    let oci_env = load_oci_env_for_rootfs(&extracted_rootfs).unwrap();
+    assert_eq!(oci_env.get("ANNEAL_EPH").map(String::as_str), Some("1"));
+    let extracted_blob = env_cache.join("blobs").join(blob_digest.as_str()).join("data");
+    assert_eq!(fs::read_to_string(extracted_blob.join("crate.txt")).unwrap(), "vendored\n");
+
+    // 3. Tampered archive SHA-256 MUST fail closed.
+    let eph_tamper = tmp.path().join("eph-tamper");
+    fs::create_dir_all(&eph_tamper).unwrap();
+    fs::copy(&env_archive, eph_tamper.join("anneal-base.tar.zst")).unwrap();
+    let mut bad_meta = env_meta.clone();
+    bad_meta.sha256 = format!("sha256:{}", "0".repeat(64));
+    fs::write(
+        eph_tamper.join("env-meta-anneal-base.json"),
+        serde_json::to_string_pretty(&bad_meta).unwrap(),
+    )
+    .unwrap();
+    let tamper_err = run_check(&RunCheckArgs {
+        check_id: "smoke".to_string(),
+        shard: None,
+        manifest: manifest_path.clone(),
+        plan: plan_path.clone(),
+        source_dir: repo_dir.clone(),
+        scratch_dir: Some(tmp.path().join("chk-tamper-scratch")),
+        ws_bundle_manifest: None,
+        backend: "rootfs".to_string(),
+        rootfs_dir: None,
+        bwrap: Some(fake_bwrap.clone()),
+        registry: Some("http://127.0.0.1:1".to_string()),
+        token: None,
+        trust_root: None,
+        env_cache_dir: Some(tmp.path().join("cache-tamper")),
+        ephemeral_env_dir: Some(eph_tamper),
+        event_name: Some("pull_request".to_string()),
+        oci_image: None,
+        blob_dirs: vec![],
+        meta_out: None,
+        meta_dir: None,
+        summary_out: None,
+        timeout_secs: Some(30),
+    })
+    .unwrap_err();
+    assert!(
+        tamper_err.to_string().to_ascii_lowercase().contains("digest")
+            || tamper_err.to_string().to_ascii_lowercase().contains("sha"),
+        "expected digest mismatch error, got: {tamper_err}"
+    );
+
+    // 4. Path traversal (`..`) in `artifact_path` MUST fail closed.
+    let eph_trav = tmp.path().join("eph-trav");
+    fs::create_dir_all(&eph_trav).unwrap();
+    let mut trav_meta = env_meta;
+    trav_meta.artifact_path = std::path::PathBuf::from("../ephemeral-envs/anneal-base.tar.zst");
+    fs::write(
+        eph_trav.join("env-meta-anneal-base.json"),
+        serde_json::to_string_pretty(&trav_meta).unwrap(),
+    )
+    .unwrap();
+    let trav_err = run_check(&RunCheckArgs {
+        check_id: "smoke".to_string(),
+        shard: None,
+        manifest: manifest_path.clone(),
+        plan: plan_path.clone(),
+        source_dir: repo_dir.clone(),
+        scratch_dir: Some(tmp.path().join("chk-trav-scratch")),
+        ws_bundle_manifest: None,
+        backend: "rootfs".to_string(),
+        rootfs_dir: None,
+        bwrap: Some(fake_bwrap.clone()),
+        registry: Some("http://127.0.0.1:1".to_string()),
+        token: None,
+        trust_root: None,
+        env_cache_dir: Some(tmp.path().join("cache-trav")),
+        ephemeral_env_dir: Some(eph_trav),
+        event_name: Some("pull_request".to_string()),
+        oci_image: None,
+        blob_dirs: vec![],
+        meta_out: None,
+        meta_dir: None,
+        summary_out: None,
+        timeout_secs: Some(30),
+    })
+    .unwrap_err();
+    assert!(
+        trav_err.to_string().contains("escapes artifact directory"),
+        "expected path traversal rejection, got: {trav_err}"
+    );
+
+    // 4b. Symlinked `env-meta-*.json` MUST fail closed.
+    #[cfg(unix)]
+    {
+        let eph_sym = tmp.path().join("eph-sym");
+        fs::create_dir_all(&eph_sym).unwrap();
+        std::os::unix::fs::symlink(
+            eph_dir.join("env-meta-anneal-base.json"),
+            eph_sym.join("env-meta-anneal-base.json"),
+        )
+        .unwrap();
+        let sym_err = run_check(&RunCheckArgs {
+            check_id: "smoke".to_string(),
+            shard: None,
+            manifest: manifest_path.clone(),
+            plan: plan_path.clone(),
+            source_dir: repo_dir.clone(),
+            scratch_dir: Some(tmp.path().join("chk-sym-scratch")),
+            ws_bundle_manifest: None,
+            backend: "rootfs".to_string(),
+            rootfs_dir: None,
+            bwrap: Some(fake_bwrap),
+            registry: Some("http://127.0.0.1:1".to_string()),
+            token: None,
+            trust_root: None,
+            env_cache_dir: Some(tmp.path().join("cache-sym")),
+            ephemeral_env_dir: Some(eph_sym),
+            event_name: Some("pull_request".to_string()),
+            oci_image: None,
+            blob_dirs: vec![],
+            meta_out: None,
+            meta_dir: None,
+            summary_out: None,
+            timeout_secs: Some(30),
+        })
+        .unwrap_err();
+        assert!(
+            sym_err.to_string().contains("symlink"),
+            "expected symlink rejection, got: {sym_err}"
+        );
+    }
+
+    // 5. `build-workspace` cleans up intermediate `stage-*` directories inside
+    // `--out` so downstream uploads do not duplicate archives.
+    let ws_out = tmp.path().join("ws-clean-out");
+    let _ws = run_build_workspace(&BuildWorkspaceArgs {
+        manifest: manifest_path,
+        plan: Some(plan_path),
+        repo: Some(bare_dir),
+        commit: sha,
+        source_dir: repo_dir,
+        scratch_dir: None,
+        out_dir: ws_out.clone(),
+        slot: None,
+        backend: "native".to_string(),
+        rootfs_dir: None,
+        bwrap: None,
+        registry: None,
+        token: None,
+        trust_root: None,
+        env_cache_dir: None,
+        blob_dirs: vec![],
+        base_cache_out: None,
+        ephemeral_env_dir: None,
+        event_name: Some("pull_request".to_string()),
+        now_unix: Some(now),
+    })
+    .unwrap();
+    assert!(ws_out.join("anneal-rustc-capture-v1.tar.zst").is_file());
+    assert!(
+        !ws_out.join("stage-anneal-rustc-capture-v1").exists(),
+        "stage-* staging dir must be removed after packing"
     );
 }

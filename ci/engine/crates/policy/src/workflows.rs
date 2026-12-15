@@ -82,6 +82,10 @@ pub fn audit_workflows(
         }
 
         let is_pull_request_wf = has_pull_request_trigger(root);
+        let is_trusted_wf = filename.ends_with("_ci-trusted-impl.yml")
+            || filename.ends_with("ci-trusted.yml")
+            || has_trigger(root, "merge_group")
+            || has_trigger(root, "push");
 
         // Compute workflow-level permissions baseline.
         let top_perms = parse_privileged_perms(map_get_str(root, "permissions"));
@@ -176,9 +180,22 @@ pub fn audit_workflows(
                             );
                         }
                         // Collect explicit `anneal-ci run-check <id>`
-                        // invocations for sync check.
+                        // invocations for sync check, and forbid
+                        // `--ephemeral-env-dir` in any trusted or privileged
+                        // workflow.
                         if let Some(run_cmd) = map_get_str(step_map, "run").and_then(Value::as_str)
                         {
+                            if (is_trusted_wf || eff_perms.is_privileged())
+                                && run_cmd.contains("--ephemeral-env-dir")
+                            {
+                                findings.push(WorkflowAuditFinding {
+                                    workflow: filename.clone(),
+                                    job: Some(job_key.clone()),
+                                    reason: format!(
+                                        "step {step_idx} uses `--ephemeral-env-dir` in a trusted or privileged workflow"
+                                    ),
+                                });
+                            }
                             for check_id in extract_run_check_invocations(run_cmd) {
                                 discovered_check_refs.insert(check_id.clone());
                                 invoked_check_ids.push((
@@ -209,8 +226,8 @@ pub fn audit_workflows(
             }
             let expanded = ManifestV2::expand_check_ids(check).unwrap_or_default();
             let has_base = discovered_check_refs.contains(&check.id);
-            let has_all_expanded =
-                !expanded.is_empty() && expanded.iter().all(|id| discovered_check_refs.contains(id));
+            let has_all_expanded = !expanded.is_empty()
+                && expanded.iter().all(|id| discovered_check_refs.contains(id));
             if !has_base && !has_all_expanded {
                 findings.push(WorkflowAuditFinding {
                     workflow: "<manifest-sync>".to_string(),
@@ -254,10 +271,7 @@ pub fn audit_workflows(
         });
     }
 
-    Ok(WorkflowAuditReport {
-        workflows_scanned: workflows.len(),
-        findings,
-    })
+    Ok(WorkflowAuditReport { workflows_scanned: workflows.len(), findings })
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -287,10 +301,7 @@ fn parse_privileged_perms(val: Option<&Value>) -> PrivilegedPerms {
     };
     if let Some(s) = v.as_str() {
         if s.eq_ignore_ascii_case("write-all") {
-            return PrivilegedPerms {
-                id_token_write: true,
-                packages_write: true,
-            };
+            return PrivilegedPerms { id_token_write: true, packages_write: true };
         }
         return PrivilegedPerms::default();
     }
@@ -303,10 +314,7 @@ fn parse_privileged_perms(val: Option<&Value>) -> PrivilegedPerms {
     let packages_write = map_get_str(map, "packages")
         .and_then(Value::as_str)
         .is_some_and(|s| s.eq_ignore_ascii_case("write"));
-    PrivilegedPerms {
-        id_token_write,
-        packages_write,
-    }
+    PrivilegedPerms { id_token_write, packages_write }
 }
 
 fn map_get_str<'a>(map: &'a Mapping, key: &str) -> Option<&'a Value> {
@@ -417,7 +425,9 @@ fn find_untrusted_repo_script_exec(script: &str) -> Option<String> {
                 // `$RUNNER_TEMP/...`).
                 if !cleaned.starts_with('/')
                     && !cleaned.starts_with('$')
-                    && (cleaned.contains('/') || cleaned.ends_with(".sh") || cleaned.ends_with(".py"))
+                    && (cleaned.contains('/')
+                        || cleaned.ends_with(".sh")
+                        || cleaned.ends_with(".py"))
                 {
                     return Some(format!("{first} {cleaned}"));
                 }
@@ -585,8 +595,8 @@ jobs:
     runs-on: ubuntu-latest
     steps: []
 "#;
-        let err = audit_workflows(&[("bad.yml".to_string(), wf.to_string())], &manifest)
-            .unwrap_err();
+        let err =
+            audit_workflows(&[("bad.yml".to_string(), wf.to_string())], &manifest).unwrap_err();
         assert!(err.to_string().contains("pull_request_target"));
     }
 
@@ -608,11 +618,8 @@ jobs:
       - uses: actions/checkout@v4
 "#;
         assert!(
-            audit_workflows(
-                &[("checkout.yml".to_string(), checkout_wf.to_string())],
-                &manifest
-            )
-            .is_err()
+            audit_workflows(&[("checkout.yml".to_string(), checkout_wf.to_string())], &manifest)
+                .is_err()
         );
 
         let script_wf = r#"
@@ -629,11 +636,8 @@ jobs:
       - run: ./ci/publish.sh
 "#;
         assert!(
-            audit_workflows(
-                &[("script.yml".to_string(), script_wf.to_string())],
-                &manifest
-            )
-            .is_err()
+            audit_workflows(&[("script.yml".to_string(), script_wf.to_string())], &manifest)
+                .is_err()
         );
 
         let write_all_wf = r#"
@@ -647,11 +651,8 @@ jobs:
     steps: []
 "#;
         assert!(
-            audit_workflows(
-                &[("writeall.yml".to_string(), write_all_wf.to_string())],
-                &manifest
-            )
-            .is_err()
+            audit_workflows(&[("writeall.yml".to_string(), write_all_wf.to_string())], &manifest)
+                .is_err()
         );
     }
 
@@ -664,11 +665,9 @@ jobs:
   lint-and-tools:
     steps: []
 "#;
-        let err = audit_workflows(
-            &[("drift.yml".to_string(), missing_job_wf.to_string())],
-            &manifest,
-        )
-        .unwrap_err();
+        let err =
+            audit_workflows(&[("drift.yml".to_string(), missing_job_wf.to_string())], &manifest)
+                .unwrap_err();
         assert!(err.to_string().contains("audit-pass1"));
 
         let unknown_check_wf = r#"
@@ -703,11 +702,9 @@ jobs:
   caller:
     uses: google/anneal/.github/workflows/_ci-trusted-impl.yml@main
 "#;
-        let err = audit_workflows(
-            &[("ci-trusted.yml".to_string(), unpinned_wf.to_string())],
-            &manifest,
-        )
-        .unwrap_err();
+        let err =
+            audit_workflows(&[("ci-trusted.yml".to_string(), unpinned_wf.to_string())], &manifest)
+                .unwrap_err();
         assert!(err.to_string().contains("unpinned reusable workflow"));
 
         let priv_pr_wf = r#"
@@ -722,15 +719,9 @@ jobs:
   audit-pass1:
     steps: []
 "#;
-        let err2 = audit_workflows(
-            &[("ci-pr.yml".to_string(), priv_pr_wf.to_string())],
-            &manifest,
-        )
-        .unwrap_err();
-        assert!(
-            err2.to_string()
-                .contains("pull_request workflow must be strictly read-only")
-        );
+        let err2 = audit_workflows(&[("ci-pr.yml".to_string(), priv_pr_wf.to_string())], &manifest)
+            .unwrap_err();
+        assert!(err2.to_string().contains("pull_request workflow must be strictly read-only"));
     }
 
     #[test]
@@ -757,5 +748,36 @@ jobs:
         )
         .unwrap();
         assert!(report.is_clean());
+    }
+
+    #[test]
+    fn forbids_ephemeral_env_dir_in_trusted_workflows() {
+        let manifest = test_manifest();
+        let trusted_wf = r#"
+on:
+  workflow_call:
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps: []
+  stage2-independent:
+    needs: [plan]
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.ind-matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: /tmp/anneal-ci run-check "${CHECK_ID}" --ephemeral-env-dir /tmp/e
+"#;
+        let err = audit_workflows(
+            &[("_ci-trusted-impl.yml".to_string(), trusted_wf.to_string())],
+            &manifest,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--ephemeral-env-dir"));
+
+        let pr_report =
+            audit_workflows(&[("_ci-pr-impl.yml".to_string(), trusted_wf.to_string())], &manifest)
+                .unwrap();
+        assert!(pr_report.is_clean());
     }
 }

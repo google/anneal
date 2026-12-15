@@ -12,31 +12,37 @@
 //! GiB` / `256 MiB`,
 //! total `<= 4 GiB`), and writes `ws-bundle-manifest.json`.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
 
-use anneal_ci_cas_ghcr::{ArchiveCompression, CasTag, OciClient, RegistryConfig};
+use anneal_ci_cas_ghcr::{
+    ArchiveCompression, CasTag, OciClient, RegistryConfig, parse_oci_config_env,
+    write_oci_env_for_rootfs,
+};
 use anneal_ci_git_bare::{BareRepo, TreeEntry, scan_tree_entries};
 use anneal_ci_model::{
     CacheKeyDigest, CacheTier, ClaimPayload, DataBlobDigest, EnvDigest, ManifestV2, PlanDocument,
     SubSandboxNode, WsBundleNode,
 };
 use anneal_ci_sandbox::{
-    BackendKind, ReadOnlyMount, ReadWriteMount, SandboxSpec, build_backend, validate_subset_inputs,
+    BackendKind, ReadOnlyMount, ReadWriteMount, SandboxSpec, build_backend,
+    unpack_verified_artifact, validate_subset_inputs,
 };
 use anneal_ci_sigstore::{TrustRoot, VerificationPolicy, verify_bundle_json};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
-use crate::CliError;
-use crate::dag::{compute_dag_digests, compute_tier3_base_cache_key};
-use crate::plan::{
-    current_unix_secs, resolve_bare_repo, resolve_github_token, resolve_registry_url,
+use crate::{
+    CliError,
+    dag::{compute_dag_digests, compute_tier3_base_cache_key},
+    plan::{current_unix_secs, resolve_bare_repo, resolve_github_token, resolve_registry_url},
+    prepare::{BlobMetaDocument, EnvMetaDocument, pack_dir_to_tar_zst_file},
+    publish::{Tier3CacheDescriptor, is_post_audit_cache_slot, read_json, resolve_artifact_path},
 };
-use crate::prepare::pack_dir_to_tar_zst_file;
-use crate::publish::{Tier3CacheDescriptor, is_post_audit_cache_slot, read_json, resolve_artifact_path};
 
 /// Default hard single-file / bundle caps from `spec/SPEC.md` §3.3.
 pub const CAP_RUSTC_CAPTURE_BYTES: u64 = 512 * 1024 * 1024;
@@ -150,6 +156,18 @@ pub struct BuildWorkspaceArgs {
     #[arg(long)]
     pub base_cache_out: Option<PathBuf>,
 
+    /// Optional directory containing unprivileged PR `prepare-env` artifacts
+    /// (`env-meta-*.json`, `blob-meta-*.json`, `*.tar.zst`,
+    /// `env-config-*.json`). Strictly forbidden on trusted events
+    /// (`merge_group`, `push`).
+    #[arg(long)]
+    pub ephemeral_env_dir: Option<PathBuf>,
+
+    /// GitHub event name (`pull_request`, `merge_group`, `push`) used to
+    /// fail closed if `--ephemeral-env-dir` is passed on a trusted event.
+    #[arg(long, env = "GITHUB_EVENT_NAME")]
+    pub event_name: Option<String>,
+
     /// Optional Unix timestamp override for offline Sigstore cache-claim
     /// verification (defaults to current wall-clock time).
     #[arg(long)]
@@ -157,23 +175,19 @@ pub struct BuildWorkspaceArgs {
 }
 
 pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest, CliError> {
-    let manifest_raw = fs::read_to_string(&args.manifest).map_err(|source| CliError::Io {
-        path: Some(args.manifest.clone()),
-        source,
-    })?;
+    reject_ephemeral_on_trusted_event(
+        args.ephemeral_env_dir.as_deref(),
+        args.event_name.as_deref(),
+    )?;
+    let manifest_raw = fs::read_to_string(&args.manifest)
+        .map_err(|source| CliError::Io { path: Some(args.manifest.clone()), source })?;
     let (manifest, dag) = ManifestV2::parse_and_validate(&manifest_raw)?;
 
     let ws_node: &WsBundleNode = match &args.slot {
         Some(slot_id) => manifest
             .build_slots
             .get(slot_id)
-            .or_else(|| {
-                manifest
-                    .stage1
-                    .ws_bundle
-                    .as_ref()
-                    .filter(|w| &w.id == slot_id)
-            })
+            .or_else(|| manifest.stage1.ws_bundle.as_ref().filter(|w| &w.id == slot_id))
             .ok_or_else(|| {
                 CliError::Validation(format!("build slot `{slot_id}` not found in manifest"))
             })?,
@@ -204,10 +218,9 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
     };
     let scratch_root: &Path = match &args.scratch_dir {
         Some(p) => p.as_path(),
-        None => temp_scratch
-            .as_ref()
-            .map(tempfile::TempDir::path)
-            .unwrap_or_else(|| Path::new(".")),
+        None => {
+            temp_scratch.as_ref().map(tempfile::TempDir::path).unwrap_or_else(|| Path::new("."))
+        }
     };
 
     let backend_kind = parse_backend_kind(&args.backend)?;
@@ -221,9 +234,9 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         token: args.token.as_deref(),
         trust_root_path: args.trust_root.as_deref(),
         env_cache_dir: args.env_cache_dir.as_deref(),
+        ephemeral_env_dir: args.ephemeral_env_dir.as_deref(),
     };
-    let cache_pull_enabled =
-        backend_kind == BackendKind::RootfsBwrap || args.registry.is_some();
+    let cache_pull_enabled = backend_kind == BackendKind::RootfsBwrap || args.registry.is_some();
     let now_unix = args.now_unix.unwrap_or_else(current_unix_secs);
 
     if backend_kind == BackendKind::RootfsBwrap && effective_rootfs_dir.is_none() {
@@ -245,15 +258,11 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         }
     }
 
-    fs::create_dir_all(&args.out_dir).map_err(|source| CliError::Io {
-        path: Some(args.out_dir.clone()),
-        source,
-    })?;
+    fs::create_dir_all(&args.out_dir)
+        .map_err(|source| CliError::Io { path: Some(args.out_dir.clone()), source })?;
     if let Some(base_out) = &args.base_cache_out {
-        fs::create_dir_all(base_out).map_err(|source| CliError::Io {
-            path: Some(base_out.clone()),
-            source,
-        })?;
+        fs::create_dir_all(base_out)
+            .map_err(|source| CliError::Io { path: Some(base_out.clone()), source })?;
     }
 
     let mut artifacts = Vec::with_capacity(ws_node.sub_sandboxes.len());
@@ -264,12 +273,9 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         // Strict Tier-2 input isolation: read_inputs == key_inputs.
         let _ = validate_subset_inputs(Some(&sub.key_inputs), sub.read_inputs.as_deref())?;
 
-        let cache_key_digest = sub_sandbox_digests
-            .get(&sub.id)
-            .cloned()
-            .ok_or_else(|| {
-                CliError::Validation(format!("missing CacheKeyDigest for sub-sandbox `{}`", sub.id))
-            })?;
+        let cache_key_digest = sub_sandbox_digests.get(&sub.id).cloned().ok_or_else(|| {
+            CliError::Validation(format!("missing CacheKeyDigest for sub-sandbox `{}`", sub.id))
+        })?;
         let effective_cap = effective_slot_cap(&sub.id, sub.max_artifact_bytes);
         let rel_archive = PathBuf::from(format!("{}.tar.zst", sub.id));
         let full_archive_path = args.out_dir.join(&rel_archive);
@@ -331,20 +337,14 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         let sub_scratch = scratch_root.join(format!("sub-{}", sub.id));
         let sub_out_host = args.out_dir.join(format!("stage-{}", sub.id));
         if sub_out_host.exists() {
-            fs::remove_dir_all(&sub_out_host).map_err(|source| CliError::Io {
-                path: Some(sub_out_host.clone()),
-                source,
-            })?;
+            fs::remove_dir_all(&sub_out_host)
+                .map_err(|source| CliError::Io { path: Some(sub_out_host.clone()), source })?;
         }
-        fs::create_dir_all(&sub_out_host).map_err(|source| CliError::Io {
-            path: Some(sub_out_host.clone()),
-            source,
-        })?;
+        fs::create_dir_all(&sub_out_host)
+            .map_err(|source| CliError::Io { path: Some(sub_out_host.clone()), source })?;
 
-        let out_mount = sub
-            .output_dir
-            .clone()
-            .unwrap_or_else(|| format!("/scratch/out-{}", sub.id));
+        let out_mount =
+            sub.output_dir.clone().unwrap_or_else(|| format!("/scratch/out-{}", sub.id));
         let mut cmd = if sub.command.is_empty() {
             vec!["/bin/true".to_string()]
         } else {
@@ -422,13 +422,10 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         spec.disable_lean_elab = sub.disable_lean_elab;
         spec.timeout = Duration::from_secs(manifest.sandbox.default_timeout_secs);
         spec.env_vars = sub.env_vars.clone();
-        spec.env_vars
-            .insert("ANNEAL_SUB_SANDBOX_OUT".to_string(), out_mount.clone());
+        spec.env_vars.insert("ANNEAL_SUB_SANDBOX_OUT".to_string(), out_mount.clone());
         spec.extra_ro_mounts.extend(extra_ro_mounts);
-        spec.extra_rw_mounts.push(ReadWriteMount {
-            host_path: sub_out_host.clone(),
-            sandbox_path: out_mount,
-        });
+        spec.extra_rw_mounts
+            .push(ReadWriteMount { host_path: sub_out_host.clone(), sandbox_path: out_mount });
 
         for blob_id in &ws_node.data_blobs {
             if let Some(blob_node) = manifest.data_blobs.get(blob_id)
@@ -455,6 +452,9 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         // (avoids multi-GiB in-memory buffering and stdin/stdout pipe
         // deadlocks) and enforce caps.
         let (size_bytes, sha256) = pack_dir_to_tar_zst_file(&sub_out_host, &full_archive_path)?;
+        // Remove intermediate staging directory inside `--out` so downstream
+        // artifact uploads do not bundle an uncompressed duplicate copy.
+        let _ = fs::remove_dir_all(&sub_out_host);
         eprintln!(
             "[build-workspace] finished sub-sandbox `{}` ({size_bytes} bytes, {}ms)",
             sub.id, res.duration_ms
@@ -481,10 +481,8 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
         if let Some(base_out) = &args.base_cache_out
             && let Some((ref base_slot_id, ref tier3_key)) = tier3_key_opt
             && !is_post_audit_cache_slot(&manifest, base_slot_id)
-            && let Some(Tier3TargetLayout::RustTarget {
-                target_dir,
-                prune_debug_executables,
-            }) = resolve_tier3_target_layout(&manifest, sub, &sub_scratch, scratch_root)
+            && let Some(Tier3TargetLayout::RustTarget { target_dir, prune_debug_executables }) =
+                resolve_tier3_target_layout(&manifest, sub, &sub_scratch, scratch_root)
             && target_dir.is_dir()
         {
             export_rust_tier3_base_cache(
@@ -522,12 +520,8 @@ pub fn run_build_workspace(args: &BuildWorkspaceArgs) -> Result<WsBundleManifest
     };
 
     let manifest_path = args.out_dir.join("ws-bundle-manifest.json");
-    fs::write(&manifest_path, serde_json::to_string_pretty(&bundle_manifest)?).map_err(
-        |source| CliError::Io {
-            path: Some(manifest_path),
-            source,
-        },
-    )?;
+    fs::write(&manifest_path, serde_json::to_string_pretty(&bundle_manifest)?)
+        .map_err(|source| CliError::Io { path: Some(manifest_path), source })?;
 
     Ok(bundle_manifest)
 }
@@ -544,10 +538,7 @@ fn effective_slot_cap(slot_id: &str, declared_max: u64) -> u64 {
 }
 
 enum Tier3TargetLayout {
-    RustTarget {
-        target_dir: PathBuf,
-        prune_debug_executables: bool,
-    },
+    RustTarget { target_dir: PathBuf, prune_debug_executables: bool },
     OleanReadOnly(PathBuf),
 }
 
@@ -627,8 +618,11 @@ fn try_pull_verified_tier2_cache(
             )));
         }
     };
-    let (size_bytes, sha256) =
-        client.download_single_tar_zstd_layer_to_file(&oci_manifest_digest, dest_archive, max_bytes)?;
+    let (size_bytes, sha256) = client.download_single_tar_zstd_layer_to_file(
+        &oci_manifest_digest,
+        dest_archive,
+        max_bytes,
+    )?;
     Ok(Some((size_bytes, sha256)))
 }
 
@@ -666,10 +660,8 @@ fn try_pull_verified_tier3_base_cache(
         }
     };
     if dest_dir.exists() {
-        fs::remove_dir_all(dest_dir).map_err(|source| CliError::Io {
-            path: Some(dest_dir.to_path_buf()),
-            source,
-        })?;
+        fs::remove_dir_all(dest_dir)
+            .map_err(|source| CliError::Io { path: Some(dest_dir.to_path_buf()), source })?;
     }
     let report = client.extract_rootfs_from_manifest(&oci_manifest_digest, dest_dir)?;
     Ok(Some(report.files_extracted))
@@ -772,13 +764,9 @@ fn export_rust_tier3_base_cache(
         sha256: Some(sha256),
     };
     let desc_path = base_out.join(format!("tier3-cache-{base_slot_id}.json"));
-    fs::write(&desc_path, serde_json::to_string_pretty(&desc)?).map_err(|source| CliError::Io {
-        path: Some(desc_path),
-        source,
-    })?;
-    eprintln!(
-        "[build-workspace] exported tier3 base cache `{base_slot_id}` ({size_bytes} bytes)"
-    );
+    fs::write(&desc_path, serde_json::to_string_pretty(&desc)?)
+        .map_err(|source| CliError::Io { path: Some(desc_path), source })?;
+    eprintln!("[build-workspace] exported tier3 base cache `{base_slot_id}` ({size_bytes} bytes)");
     Ok(())
 }
 
@@ -795,7 +783,9 @@ pub(crate) fn parse_backend_kind(raw: &str) -> Result<BackendKind, CliError> {
     }
 }
 
-pub(crate) fn parse_blob_dir_args(entries: &[String]) -> Result<BTreeMap<String, PathBuf>, CliError> {
+pub(crate) fn parse_blob_dir_args(
+    entries: &[String],
+) -> Result<BTreeMap<String, PathBuf>, CliError> {
     let mut map = BTreeMap::new();
     for item in entries {
         let Some((id, path)) = item.split_once('=') else {
@@ -815,10 +805,8 @@ pub(crate) fn verify_and_unpack_ws_bundle(
     manifest_path: &Path,
     dest_root: &Path,
 ) -> Result<WsBundleManifest, CliError> {
-    let raw = fs::read_to_string(manifest_path).map_err(|source| CliError::Io {
-        path: Some(manifest_path.to_path_buf()),
-        source,
-    })?;
+    let raw = fs::read_to_string(manifest_path)
+        .map_err(|source| CliError::Io { path: Some(manifest_path.to_path_buf()), source })?;
     let ws: WsBundleManifest = serde_json::from_str(&raw)?;
     if ws.total_bytes > ws.max_total_bytes || ws.total_bytes > CAP_TOTAL_BUNDLE_BYTES {
         return Err(CliError::Validation(format!(
@@ -860,13 +848,152 @@ pub(crate) fn verify_and_unpack_ws_bundle(
 }
 
 /// Shared GHCR + Sigstore offline verification context for auto-pulling
-/// verified rootfs & blobs.
+/// verified rootfs & blobs (with optional run-local PR ephemeral fallback).
 pub(crate) struct PullContext<'a> {
     pub manifest: &'a ManifestV2,
     pub registry: Option<&'a str>,
     pub token: Option<&'a str>,
     pub trust_root_path: Option<&'a Path>,
     pub env_cache_dir: Option<&'a Path>,
+    pub ephemeral_env_dir: Option<&'a Path>,
+}
+
+/// Reject `--ephemeral-env-dir` on trusted events (`merge_group`, `push`).
+pub(crate) fn reject_ephemeral_on_trusted_event(
+    ephemeral_env_dir: Option<&Path>,
+    event_name: Option<&str>,
+) -> Result<(), CliError> {
+    if ephemeral_env_dir.is_none() {
+        return Ok(());
+    }
+    if let Some(ev) = event_name.map(str::trim)
+        && matches!(ev, "merge_group" | "push")
+    {
+        return Err(CliError::Validation(format!(
+            "refusing `--ephemeral-env-dir` on trusted event `{ev}` (trusted runs must consume verified GHCR images/blobs)"
+        )));
+    }
+    Ok(())
+}
+
+/// Resolve a relative file inside `base_dir`, rejecting absolute paths,
+/// parent-dir traversal (`..`), and symlinks at every path component.
+fn resolve_safe_ephemeral_path(base_dir: &Path, rel: &Path) -> Result<PathBuf, CliError> {
+    if rel.as_os_str().is_empty() || rel.is_absolute() {
+        return Err(CliError::Validation(format!(
+            "ephemeral artifact path `{}` must be relative",
+            rel.display()
+        )));
+    }
+    let mut cur = base_dir.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => {
+                cur.push(part);
+                let meta = fs::symlink_metadata(&cur)
+                    .map_err(|source| CliError::Io { path: Some(cur.clone()), source })?;
+                if meta.file_type().is_symlink() {
+                    return Err(CliError::Validation(format!(
+                        "refusing symlinked ephemeral artifact path `{}`",
+                        cur.display()
+                    )));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CliError::Validation(format!(
+                    "ephemeral artifact path `{}` escapes artifact directory",
+                    rel.display()
+                )));
+            }
+        }
+    }
+    Ok(cur)
+}
+
+fn try_hydrate_ephemeral_rootfs(
+    eph_dir: &Path,
+    env_id: &str,
+    env_digest: &EnvDigest,
+    rootfs_dir: &Path,
+    marker: &Path,
+) -> Result<Option<PathBuf>, CliError> {
+    let meta_rel = PathBuf::from(format!("env-meta-{env_id}.json"));
+    let meta_candidate = eph_dir.join(&meta_rel);
+    match fs::symlink_metadata(&meta_candidate) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(CliError::Io { path: Some(meta_candidate), source });
+        }
+        Ok(_) => {}
+    }
+    let meta_path = resolve_safe_ephemeral_path(eph_dir, &meta_rel)?;
+    let meta: EnvMetaDocument = read_json(&meta_path)?;
+    if meta.env_id != env_id || &meta.env_digest != env_digest {
+        return Err(CliError::Validation(format!(
+            "ephemeral env metadata `{}` mismatch: expected `{env_id}` ({env_digest}), got `{}` ({})",
+            meta_path.display(),
+            meta.env_id,
+            meta.env_digest
+        )));
+    }
+    let archive_path = resolve_safe_ephemeral_path(eph_dir, &meta.artifact_path)?;
+    if rootfs_dir.exists() {
+        fs::remove_dir_all(rootfs_dir)
+            .map_err(|source| CliError::Io { path: Some(rootfs_dir.to_path_buf()), source })?;
+    }
+    unpack_verified_artifact(&archive_path, &meta.sha256, ArchiveCompression::Zstd, rootfs_dir)?;
+    if let Some(cfg_rel) = &meta.oci_config_path {
+        let cfg_path = resolve_safe_ephemeral_path(eph_dir, cfg_rel)?;
+        let cfg_bytes =
+            fs::read(&cfg_path).map_err(|source| CliError::Io { path: Some(cfg_path), source })?;
+        let oci_env = parse_oci_config_env(&cfg_bytes)?;
+        write_oci_env_for_rootfs(rootfs_dir, &oci_env)?;
+    }
+    fs::write(marker, format!("ephemeral:{}\n", meta.sha256))
+        .map_err(|source| CliError::Io { path: Some(marker.to_path_buf()), source })?;
+    eprintln!("[ephemeral-env] hydrated env `{env_id}` ({env_digest}) from local PR artifact");
+    Ok(Some(rootfs_dir.to_path_buf()))
+}
+
+fn try_hydrate_ephemeral_data_blob(
+    eph_dir: &Path,
+    blob_id: &str,
+    blob_digest: &DataBlobDigest,
+    data_dir: &Path,
+    marker: &Path,
+) -> Result<Option<PathBuf>, CliError> {
+    let meta_rel = PathBuf::from(format!("blob-meta-{blob_id}.json"));
+    let meta_candidate = eph_dir.join(&meta_rel);
+    match fs::symlink_metadata(&meta_candidate) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(CliError::Io { path: Some(meta_candidate), source });
+        }
+        Ok(_) => {}
+    }
+    let meta_path = resolve_safe_ephemeral_path(eph_dir, &meta_rel)?;
+    let meta: BlobMetaDocument = read_json(&meta_path)?;
+    if meta.blob_id != blob_id || &meta.blob_digest != blob_digest {
+        return Err(CliError::Validation(format!(
+            "ephemeral data blob metadata `{}` mismatch: expected `{blob_id}` ({blob_digest}), got `{}` ({})",
+            meta_path.display(),
+            meta.blob_id,
+            meta.blob_digest
+        )));
+    }
+    let archive_path = resolve_safe_ephemeral_path(eph_dir, &meta.artifact_path)?;
+    if data_dir.exists() {
+        fs::remove_dir_all(data_dir)
+            .map_err(|source| CliError::Io { path: Some(data_dir.to_path_buf()), source })?;
+    }
+    unpack_verified_artifact(&archive_path, &meta.sha256, ArchiveCompression::Zstd, data_dir)?;
+    fs::write(marker, format!("ephemeral:{}\n", meta.sha256))
+        .map_err(|source| CliError::Io { path: Some(marker.to_path_buf()), source })?;
+    eprintln!(
+        "[ephemeral-env] hydrated data_blob `{blob_id}` ({blob_digest}) from local PR artifact"
+    );
+    Ok(Some(data_dir.to_path_buf()))
 }
 
 fn build_pull_client_and_trust(
@@ -884,10 +1011,8 @@ fn build_pull_client_and_trust(
     let client = OciClient::new(reg_cfg);
     let trust_root = match ctx.trust_root_path {
         Some(p) => {
-            let pem = fs::read_to_string(p).map_err(|source| CliError::Io {
-                path: Some(p.to_path_buf()),
-                source,
-            })?;
+            let pem = fs::read_to_string(p)
+                .map_err(|source| CliError::Io { path: Some(p.to_path_buf()), source })?;
             TrustRoot::from_pem(&pem)?
         }
         None => TrustRoot::sigstore_public_good(),
@@ -924,6 +1049,13 @@ pub(crate) fn ensure_verified_rootfs(
         return Ok(rootfs_dir);
     }
 
+    if let Some(eph_dir) = ctx.ephemeral_env_dir
+        && let Some(dir) =
+            try_hydrate_ephemeral_rootfs(eph_dir, env_id, env_digest, &rootfs_dir, &marker)?
+    {
+        return Ok(dir);
+    }
+
     let (client, trust_root, policy) = build_pull_client_and_trust(ctx)?;
     let now_unix = current_unix_secs();
     let tag = CasTag::from(env_digest);
@@ -949,16 +1081,12 @@ pub(crate) fn ensure_verified_rootfs(
     };
 
     if rootfs_dir.exists() {
-        fs::remove_dir_all(&rootfs_dir).map_err(|source| CliError::Io {
-            path: Some(rootfs_dir.clone()),
-            source,
-        })?;
+        fs::remove_dir_all(&rootfs_dir)
+            .map_err(|source| CliError::Io { path: Some(rootfs_dir.clone()), source })?;
     }
     client.extract_rootfs_from_manifest(&oci_manifest_digest, &rootfs_dir)?;
-    fs::write(&marker, format!("{oci_manifest_digest}\n")).map_err(|source| CliError::Io {
-        path: Some(marker),
-        source,
-    })?;
+    fs::write(&marker, format!("{oci_manifest_digest}\n"))
+        .map_err(|source| CliError::Io { path: Some(marker), source })?;
     Ok(rootfs_dir)
 }
 
@@ -977,6 +1105,13 @@ pub(crate) fn ensure_verified_data_blob(
     let marker = blob_dir.join(".verified");
     if marker.is_file() && data_dir.is_dir() {
         return Ok(data_dir);
+    }
+
+    if let Some(eph_dir) = ctx.ephemeral_env_dir
+        && let Some(dir) =
+            try_hydrate_ephemeral_data_blob(eph_dir, blob_id, blob_digest, &data_dir, &marker)?
+    {
+        return Ok(dir);
     }
 
     let (client, trust_root, policy) = build_pull_client_and_trust(ctx)?;
@@ -1006,16 +1141,12 @@ pub(crate) fn ensure_verified_data_blob(
     };
 
     if data_dir.exists() {
-        fs::remove_dir_all(&data_dir).map_err(|source| CliError::Io {
-            path: Some(data_dir.clone()),
-            source,
-        })?;
+        fs::remove_dir_all(&data_dir)
+            .map_err(|source| CliError::Io { path: Some(data_dir.clone()), source })?;
     }
     client.extract_rootfs_from_manifest(&oci_manifest_digest, &data_dir)?;
-    fs::write(&marker, format!("{oci_manifest_digest}\n")).map_err(|source| CliError::Io {
-        path: Some(marker),
-        source,
-    })?;
+    fs::write(&marker, format!("{oci_manifest_digest}\n"))
+        .map_err(|source| CliError::Io { path: Some(marker), source })?;
     Ok(data_dir)
 }
 
@@ -1033,16 +1164,13 @@ fn resolve_workspace_digests(
     plan_opt: Option<&PlanDocument>,
     effective_commit: &str,
 ) -> Result<WorkspaceDigests, CliError> {
-    let repo_opt: Option<BareRepo> = if let Ok(repo) = resolve_bare_repo(args.repo.as_deref(), false) {
-        Some(repo)
-    } else {
-        let dot_git = args.source_dir.join(".git");
-        if dot_git.exists() {
-            Some(BareRepo::open_git_dir(&dot_git)?)
+    let repo_opt: Option<BareRepo> =
+        if let Ok(repo) = resolve_bare_repo(args.repo.as_deref(), false) {
+            Some(repo)
         } else {
-            None
-        }
-    };
+            let dot_git = args.source_dir.join(".git");
+            if dot_git.exists() { Some(BareRepo::open_git_dir(&dot_git)?) } else { None }
+        };
 
     if let Some(repo) = repo_opt {
         if let Ok(commit_sha) = repo.rev_parse(effective_commit) {
@@ -1100,8 +1228,7 @@ fn extract_plan_env_and_blob_digests(
     let mut envs = BTreeMap::new();
     let mut blobs = BTreeMap::new();
     for check in &plan.required_checks {
-        envs.entry(check.env_id.clone())
-            .or_insert_with(|| check.env_digest.clone());
+        envs.entry(check.env_id.clone()).or_insert_with(|| check.env_digest.clone());
         for (bid, bd) in &check.data_blobs {
             blobs.entry(bid.clone()).or_insert_with(|| bd.clone());
         }
@@ -1119,17 +1246,12 @@ fn scan_source_dir_forbidden_overrides(source_dir: &Path) -> Result<(), CliError
         let rd = match fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(source) => {
-                return Err(CliError::Io {
-                    path: Some(dir),
-                    source,
-                });
+                return Err(CliError::Io { path: Some(dir), source });
             }
         };
         for item_res in rd {
-            let item = item_res.map_err(|source| CliError::Io {
-                path: Some(dir.clone()),
-                source,
-            })?;
+            let item =
+                item_res.map_err(|source| CliError::Io { path: Some(dir.clone()), source })?;
             let path = item.path();
             if path.file_name().is_some_and(|n| n == ".git") {
                 continue;
@@ -1139,18 +1261,15 @@ fn scan_source_dir_forbidden_overrides(source_dir: &Path) -> Result<(), CliError
                 .map_err(|e| CliError::Validation(format!("path strip error: {e}")))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let meta = fs::symlink_metadata(&path).map_err(|source| CliError::Io {
-                path: Some(path.clone()),
-                source,
-            })?;
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|source| CliError::Io { path: Some(path.clone()), source })?;
             if meta.file_type().is_symlink() {
-                let target = fs::read_link(&path).map_err(|source| CliError::Io {
-                    path: Some(path.clone()),
-                    source,
-                })?;
+                let target = fs::read_link(&path)
+                    .map_err(|source| CliError::Io { path: Some(path.clone()), source })?;
                 let oid = format!("{idx:040x}");
                 idx += 1;
-                symlink_targets.insert(oid.clone(), target.to_string_lossy().into_owned().into_bytes());
+                symlink_targets
+                    .insert(oid.clone(), target.to_string_lossy().into_owned().into_bytes());
                 entries.push(TreeEntry {
                     mode: "120000".to_string(),
                     obj_type: "blob".to_string(),
@@ -1176,13 +1295,11 @@ fn scan_source_dir_forbidden_overrides(source_dir: &Path) -> Result<(), CliError
         Ok(symlink_targets.get(oid).cloned().unwrap_or_default())
     })?;
     if !violations.is_empty() {
-        return Err(CliError::GitBare(
-            anneal_ci_git_bare::GitBareError::ForbiddenOverrides {
-                rev: source_dir.display().to_string(),
-                count: violations.len(),
-                violations,
-            },
-        ));
+        return Err(CliError::GitBare(anneal_ci_git_bare::GitBareError::ForbiddenOverrides {
+            rev: source_dir.display().to_string(),
+            count: violations.len(),
+            violations,
+        }));
     }
     Ok(())
 }

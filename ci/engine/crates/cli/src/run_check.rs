@@ -8,25 +8,27 @@
 
 //! `anneal-ci run-check <check_id> [--shard i/n]` and `anneal-ci local`.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 use anneal_ci_git_bare::path_matches_selector;
 use anneal_ci_model::{ActionDigest, CheckOutcome, ManifestV2, PlanDocument, TargetArch};
-use anneal_ci_sandbox::{
-    BackendKind, ReadOnlyMount, SandboxSpec, TAINTED_BANNER, build_backend,
-};
+use anneal_ci_sandbox::{BackendKind, ReadOnlyMount, SandboxSpec, TAINTED_BANNER, build_backend};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
-use crate::CliError;
-use crate::plan::sanitize_filename;
-use crate::workspace::{
-    PullContext, ensure_verified_data_blob, ensure_verified_rootfs, parse_backend_kind,
-    parse_blob_dir_args, verify_and_unpack_ws_bundle,
+use crate::{
+    CliError,
+    plan::sanitize_filename,
+    workspace::{
+        PullContext, ensure_verified_data_blob, ensure_verified_rootfs, parse_backend_kind,
+        parse_blob_dir_args, reject_ephemeral_on_trusted_event, verify_and_unpack_ws_bundle,
+    },
 };
 
 /// Maximum stderr lines included in `$GITHUB_STEP_SUMMARY` (`spec/SPEC.md`
@@ -110,6 +112,18 @@ pub struct RunCheckArgs {
     /// Cache directory for auto-pulled verified rootfs & data blobs.
     #[arg(long)]
     pub env_cache_dir: Option<PathBuf>,
+
+    /// Optional directory containing unprivileged PR `prepare-env` artifacts
+    /// (`env-meta-*.json`, `blob-meta-*.json`, `*.tar.zst`,
+    /// `env-config-*.json`). Strictly forbidden on trusted events
+    /// (`merge_group`, `push`).
+    #[arg(long)]
+    pub ephemeral_env_dir: Option<PathBuf>,
+
+    /// GitHub event name (`pull_request`, `merge_group`, `push`) used to
+    /// fail closed if `--ephemeral-env-dir` is passed on a trusted event.
+    #[arg(long, env = "GITHUB_EVENT_NAME")]
+    pub event_name: Option<String>,
 
     /// Optional OCI image reference (for `--backend oci`).
     #[arg(long)]
@@ -198,32 +212,25 @@ pub struct LocalArgs {
 }
 
 pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
-    let manifest_raw = fs::read_to_string(&args.manifest).map_err(|source| CliError::Io {
-        path: Some(args.manifest.clone()),
-        source,
-    })?;
+    reject_ephemeral_on_trusted_event(
+        args.ephemeral_env_dir.as_deref(),
+        args.event_name.as_deref(),
+    )?;
+    let manifest_raw = fs::read_to_string(&args.manifest)
+        .map_err(|source| CliError::Io { path: Some(args.manifest.clone()), source })?;
     let (manifest, _dag) = ManifestV2::parse_and_validate(&manifest_raw)?;
 
-    let plan_raw = fs::read_to_string(&args.plan).map_err(|source| CliError::Io {
-        path: Some(args.plan.clone()),
-        source,
-    })?;
+    let plan_raw = fs::read_to_string(&args.plan)
+        .map_err(|source| CliError::Io { path: Some(args.plan.clone()), source })?;
     let plan: PlanDocument = serde_json::from_str(&plan_raw)?;
 
-    let check = manifest
-        .checks
-        .iter()
-        .find(|c| c.id == args.check_id)
-        .ok_or_else(|| {
-            CliError::Validation(format!("check `{}` not declared in manifest", args.check_id))
-        })?;
+    let check = manifest.checks.iter().find(|c| c.id == args.check_id).ok_or_else(|| {
+        CliError::Validation(format!("check `{}` not declared in manifest", args.check_id))
+    })?;
 
     let instance_id = format_instance_id(&args.check_id, args.shard.as_deref());
-    let planned = plan
-        .required_checks
-        .iter()
-        .find(|c| c.check_id == instance_id)
-        .ok_or_else(|| {
+    let planned =
+        plan.required_checks.iter().find(|c| c.check_id == instance_id).ok_or_else(|| {
             CliError::Validation(format!(
                 "check instance `{instance_id}` not found in plan `{}`",
                 plan.plan_id
@@ -259,10 +266,8 @@ pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
             );
             let mut existing = fs::read_to_string(summary_path).unwrap_or_default();
             existing.push_str(&md);
-            fs::write(summary_path, existing).map_err(|source| CliError::Io {
-                path: Some(summary_path.clone()),
-                source,
-            })?;
+            fs::write(summary_path, existing)
+                .map_err(|source| CliError::Io { path: Some(summary_path.clone()), source })?;
         }
         return Ok(meta);
     }
@@ -274,21 +279,17 @@ pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
     };
     let scratch_dir: &Path = match &args.scratch_dir {
         Some(p) => p.as_path(),
-        None => temp_scratch
-            .as_ref()
-            .map(tempfile::TempDir::path)
-            .unwrap_or_else(|| Path::new(".")),
+        None => {
+            temp_scratch.as_ref().map(tempfile::TempDir::path).unwrap_or_else(|| Path::new("."))
+        }
     };
 
     // Verify and unpack upstream ws-bundle artifacts using O_NOFOLLOW + S_ISREG
     // + SHA-256.
-    let resolved_bundle_manifest = args.ws_bundle_manifest.as_ref().map(|p| {
-        if p.is_dir() {
-            p.join("ws-bundle-manifest.json")
-        } else {
-            p.clone()
-        }
-    });
+    let resolved_bundle_manifest = args
+        .ws_bundle_manifest
+        .as_ref()
+        .map(|p| if p.is_dir() { p.join("ws-bundle-manifest.json") } else { p.clone() });
     if check.needs_ws_bundle || !check.needs_sub_sandboxes.is_empty() {
         let Some(bundle_manifest_path) = &resolved_bundle_manifest else {
             return Err(CliError::Validation(format!(
@@ -313,12 +314,10 @@ pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
             token: args.token.as_deref(),
             trust_root_path: args.trust_root.as_deref(),
             env_cache_dir: args.env_cache_dir.as_deref(),
+            ephemeral_env_dir: args.ephemeral_env_dir.as_deref(),
         };
-        effective_rootfs_dir = Some(ensure_verified_rootfs(
-            &pull_ctx,
-            &planned.env_id,
-            &planned.env_digest,
-        )?);
+        effective_rootfs_dir =
+            Some(ensure_verified_rootfs(&pull_ctx, &planned.env_id, &planned.env_digest)?);
         for (blob_id, blob_digest) in &planned.data_blobs {
             if !blob_map.contains_key(blob_id) {
                 let blob_dir = ensure_verified_data_blob(&pull_ctx, blob_id, blob_digest)?;
@@ -346,9 +345,7 @@ pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
     spec.oci_image = args.oci_image.clone();
     spec.env_vars = env_vars;
     spec.timeout = Duration::from_secs(
-        args.timeout_secs
-            .or(check.timeout_secs)
-            .unwrap_or(manifest.sandbox.default_timeout_secs),
+        args.timeout_secs.or(check.timeout_secs).unwrap_or(manifest.sandbox.default_timeout_secs),
     );
     for blob_id in &check.data_blobs {
         if let Some(blob_node) = manifest.data_blobs.get(blob_id)
@@ -394,27 +391,19 @@ pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
         if let Some(parent) = meta_out.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|source| CliError::Io {
-                path: Some(parent.to_path_buf()),
-                source,
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|source| CliError::Io { path: Some(parent.to_path_buf()), source })?;
         }
-        fs::write(meta_out, serde_json::to_string_pretty(&meta)?).map_err(|source| {
-            CliError::Io {
-                path: Some(meta_out.clone()),
-                source,
-            }
-        })?;
+        fs::write(meta_out, serde_json::to_string_pretty(&meta)?)
+            .map_err(|source| CliError::Io { path: Some(meta_out.clone()), source })?;
     }
 
     if let Some(summary_path) = &args.summary_out {
         let md = render_check_summary(&meta, &res.stderr);
         let mut existing = fs::read_to_string(summary_path).unwrap_or_default();
         existing.push_str(&md);
-        fs::write(summary_path, existing).map_err(|source| CliError::Io {
-            path: Some(summary_path.clone()),
-            source,
-        })?;
+        fs::write(summary_path, existing)
+            .map_err(|source| CliError::Io { path: Some(summary_path.clone()), source })?;
     }
 
     if outcome != CheckOutcome::Passed {
@@ -432,40 +421,29 @@ pub fn run_check(args: &RunCheckArgs) -> Result<CheckMetaDocument, CliError> {
             let slice = &stderr_trimmed[stderr_trimmed.ceil_char_boundary(start)..];
             eprintln!("{slice}");
         }
-        return Err(CliError::CheckFailed {
-            check_id: instance_id,
-            exit_code: res.exit_code,
-        });
+        return Err(CliError::CheckFailed { check_id: instance_id, exit_code: res.exit_code });
     }
 
     Ok(meta)
 }
 
 pub fn run_local(args: &LocalArgs) -> Result<Vec<(String, i32, bool)>, CliError> {
-    let manifest_raw = fs::read_to_string(&args.manifest).map_err(|source| CliError::Io {
-        path: Some(args.manifest.clone()),
-        source,
-    })?;
+    let manifest_raw = fs::read_to_string(&args.manifest)
+        .map_err(|source| CliError::Io { path: Some(args.manifest.clone()), source })?;
     let (manifest, dag) = ManifestV2::parse_and_validate(&manifest_raw)?;
 
     let scratch_base = if let Some(explicit) = &args.scratch_dir {
-        fs::create_dir_all(explicit).map_err(|source| CliError::Io {
-            path: Some(explicit.clone()),
-            source,
-        })?;
+        fs::create_dir_all(explicit)
+            .map_err(|source| CliError::Io { path: Some(explicit.clone()), source })?;
         explicit.clone()
     } else {
         let primary = resolve_xdg_cache_dir().join("local-scratch");
         if fs::create_dir_all(&primary).is_ok() {
             primary
         } else {
-            let fallback = std::env::temp_dir()
-                .join("anneal-ci-cache")
-                .join("local-scratch");
-            fs::create_dir_all(&fallback).map_err(|source| CliError::Io {
-                path: Some(fallback.clone()),
-                source,
-            })?;
+            let fallback = std::env::temp_dir().join("anneal-ci-cache").join("local-scratch");
+            fs::create_dir_all(&fallback)
+                .map_err(|source| CliError::Io { path: Some(fallback.clone()), source })?;
             fallback
         }
     };
@@ -478,11 +456,8 @@ pub fn run_local(args: &LocalArgs) -> Result<Vec<(String, i32, bool)>, CliError>
             .ok_or_else(|| CliError::Validation(format!("unknown check `{cid}`")))?;
         vec![check]
     } else if args.pr {
-        let by_id: BTreeMap<&str, &anneal_ci_model::CheckNode> = manifest
-            .checks
-            .iter()
-            .map(|c| (c.id.as_str(), c))
-            .collect();
+        let by_id: BTreeMap<&str, &anneal_ci_model::CheckNode> =
+            manifest.checks.iter().map(|c| (c.id.as_str(), c)).collect();
         dag.check_order
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).copied())
@@ -495,11 +470,9 @@ pub fn run_local(args: &LocalArgs) -> Result<Vec<(String, i32, bool)>, CliError>
             .iter()
             .filter(|c| {
                 c.input_paths.is_empty()
-                    || changed_files.iter().any(|f| {
-                        c.input_paths
-                            .iter()
-                            .any(|sel| path_matches_selector(f, sel))
-                    })
+                    || changed_files
+                        .iter()
+                        .any(|f| c.input_paths.iter().any(|sel| path_matches_selector(f, sel)))
             })
             .collect()
     } else {
@@ -534,9 +507,7 @@ pub fn run_local(args: &LocalArgs) -> Result<Vec<(String, i32, bool)>, CliError>
         spec.oci_image = args.oci_image.clone();
         spec.env_vars = env_vars;
         spec.timeout = Duration::from_secs(
-            check
-                .timeout_secs
-                .unwrap_or(manifest.sandbox.default_timeout_secs),
+            check.timeout_secs.unwrap_or(manifest.sandbox.default_timeout_secs),
         );
         for blob_id in &check.data_blobs {
             if let Some(blob_node) = manifest.data_blobs.get(blob_id)
@@ -558,10 +529,7 @@ pub fn run_local(args: &LocalArgs) -> Result<Vec<(String, i32, bool)>, CliError>
                     "--- [{instance_id}] {stream_label} tail (last <= {MAX_SUMMARY_STDERR_LINES} lines) ---\n{tail}\n--- end [{instance_id}] {stream_label} ---"
                 );
             }
-            return Err(CliError::CheckFailed {
-                check_id: instance_id,
-                exit_code: res.exit_code,
-            });
+            return Err(CliError::CheckFailed { check_id: instance_id, exit_code: res.exit_code });
         }
     }
 
@@ -569,17 +537,11 @@ pub fn run_local(args: &LocalArgs) -> Result<Vec<(String, i32, bool)>, CliError>
         if let Some(parent) = meta_out.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|source| CliError::Io {
-                path: Some(parent.to_path_buf()),
-                source,
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|source| CliError::Io { path: Some(parent.to_path_buf()), source })?;
         }
-        fs::write(meta_out, serde_json::to_string_pretty(&outcomes)?).map_err(|source| {
-            CliError::Io {
-                path: Some(meta_out.clone()),
-                source,
-            }
-        })?;
+        fs::write(meta_out, serde_json::to_string_pretty(&outcomes)?)
+            .map_err(|source| CliError::Io { path: Some(meta_out.clone()), source })?;
     }
 
     Ok(outcomes)
@@ -667,10 +629,7 @@ fn git_changed_files_local(source_dir: &Path, base_ref: &str) -> Result<Vec<Stri
         .arg(source_dir)
         .args(["diff", "--name-only", base_ref])
         .output()
-        .map_err(|source| CliError::Io {
-            path: Some(source_dir.to_path_buf()),
-            source,
-        })?;
+        .map_err(|source| CliError::Io { path: Some(source_dir.to_path_buf()), source })?;
     if !out.status.success() {
         return Ok(Vec::new());
     }
