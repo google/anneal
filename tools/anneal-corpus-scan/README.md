@@ -16,7 +16,7 @@ diagnostics never enter Anneal's trusted computing base.
 
 ## Taxonomy and status vocabularies
 
-[`canonical_taxonomy_v1.json`](canonical_taxonomy_v1.json) catalogs 99 MIR
+[`canonical_taxonomy_v1.json`](canonical_taxonomy_v1.json) catalogs 108 MIR
 constructs and keeps every variant of the gated IR enums in
 `trusted/rustc-capture/src/ir/` and Lean AST inductives under
 `trusted/lean/Trusted/MirAst/` aligned through CI lockstep checks:
