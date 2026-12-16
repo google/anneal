@@ -1742,9 +1742,15 @@ impl Body {
                             "AggregateUnion type {union_ty:?} disagrees with destination {dst_ty:?}"
                         ));
                     }
-                    if !union_ty.is_supported_v2_data() {
+                    // Tree Borrows also admits pointer-bearing unions
+                    // (`Trusted.MirSemantics.evalRvalueTb` `aggregateUnion`
+                    // checks `isSupportedUnionTy`).
+                    let admitted = union_ty.is_supported_v2_data()
+                        || (mode == AliasingMode::TreeBorrowsV3 && union_ty.is_ptr_union_tb());
+                    if !admitted {
                         return Err(format!(
-                            "AggregateUnion requires a Profile v2 data union, got {union_ty:?}"
+                            "AggregateUnion requires a Profile v2 data union (or, under Tree \
+                             Borrows, a pointer-bearing union), got {union_ty:?}"
                         ));
                     }
                     let Some(expected_ty) = uty.fields().get(*field_idx) else {
@@ -2103,7 +2109,9 @@ impl Body {
                             ) if **s_pt == *elem
                                 && **d_pt == *elem
                                 && elem.is_sized()
-                                && elem.is_supported_v2_pointee()
+                                && (elem.is_supported_v2_pointee()
+                                    || (mode == AliasingMode::TreeBorrowsV3
+                                        && elem.is_ptr_copy_elem_tb()))
                                 && count_ty == usize_ty => {}
                             _ => {
                                 return Err(format!(
@@ -2504,7 +2512,9 @@ impl Body {
                             && **s_pt == *elem
                             && **d_pt == *elem
                             && elem.is_sized()
-                            && elem.is_supported_v2_pointee()
+                            && (elem.is_supported_v2_pointee()
+                                || (mode == AliasingMode::TreeBorrowsV3
+                                    && elem.is_ptr_copy_elem_tb()))
                             && *count_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
                         (
@@ -2517,7 +2527,9 @@ impl Body {
                         ) if **d_pt == *elem
                             && **s_pt == *elem
                             && elem.is_sized()
-                            && elem.is_supported_v2_pointee()
+                            && (elem.is_supported_v2_pointee()
+                                || (mode == AliasingMode::TreeBorrowsV3
+                                    && elem.is_ptr_copy_elem_tb()))
                             && *count_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
                         (
