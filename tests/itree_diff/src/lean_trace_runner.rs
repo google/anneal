@@ -2382,7 +2382,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
-              | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
+              | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIndexRangeTo _ _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFromRawParts _ | .sliceFromRawPartsMut _ | .memReplace _ | .memSwap _
               | .optionTake _ | .ptrAdd _ _ | .ptrOffset _ _ | .ptrSub _ _

@@ -455,6 +455,7 @@
         "ir:CoreCallOp::SliceGetUncheckedRangeTo",
         "ir:CoreCallOp::SliceIndexRange",
         "ir:CoreCallOp::SliceIndexRangeFrom",
+        "ir:CoreCallOp::SliceIndexRangeTo",
         "ir:CoreCallOp::SliceIsEmpty",
         "ir:CoreCallOp::SliceLen",
         "ir:CoreCallOp::SliceSplitAt",
@@ -468,6 +469,7 @@
         "lean:CoreCallOp::sliceGetUncheckedRangeTo",
         "lean:CoreCallOp::sliceIndexRange",
         "lean:CoreCallOp::sliceIndexRangeFrom",
+        "lean:CoreCallOp::sliceIndexRangeTo",
         "lean:CoreCallOp::sliceIsEmpty",
         "lean:CoreCallOp::sliceLen",
         "lean:CoreCallOp::sliceSplitAt"
@@ -2959,11 +2961,11 @@
       "ir:Rvalue::Binary": "Dispatcher container wrapping gated ir:BinOp enum (all 26 BinOp variants individually mapped).",
       "ir:Rvalue::Unary": "Dispatcher container wrapping gated ir:UnOp enum (all 3 UnOp variants individually mapped).",
       "ir:Rvalue::Cast": "Dispatcher container wrapping gated ir:CastKind enum (all 9 CastKind variants individually mapped).",
-      "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 180 CoreCallOp variants individually mapped).",
+      "ir:Terminator::CoreCall": "Dispatcher container wrapping gated ir:CoreCallOp enum (all 181 CoreCallOp variants individually mapped).",
       "lean:Rvalue::binaryOp": "Dispatcher container wrapping gated lean:BinOp inductive (all 26 BinOp constructors individually mapped).",
       "lean:Rvalue::unaryOp": "Dispatcher container wrapping gated lean:UnOp inductive (all 3 UnOp constructors individually mapped).",
       "lean:Rvalue::cast": "Dispatcher container wrapping gated lean:CastKind inductive (all 9 CastKind constructors individually mapped).",
-      "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 180 CoreCallOp constructors individually mapped).",
+      "lean:TerminatorKind::coreCall": "Dispatcher container wrapping gated lean:CoreCallOp inductive (all 181 CoreCallOp constructors individually mapped).",
       "lean:CastKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:Rvalue::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
       "lean:StatementKind::unsupported": "Lean-only fail-closed sentinel constructor never emitted by rustc-capture; faults .unsupported if ever constructed.",
@@ -2972,7 +2974,7 @@
     "enum_counts": {
       "ir:BinOp": 26,
       "ir:CastKind": 9,
-      "ir:CoreCallOp": 197,
+      "ir:CoreCallOp": 198,
       "ir:Rvalue": 22,
       "ir:Statement": 10,
       "ir:SysrootNumKind": 6,
@@ -2981,7 +2983,7 @@
       "ir:UnOp": 3,
       "lean:BinOp": 26,
       "lean:CastKind": 9,
-      "lean:CoreCallOp": 197,
+      "lean:CoreCallOp": 198,
       "lean:MirTy": 36,
       "lean:Rvalue": 23,
       "lean:StatementKind": 9,
@@ -2989,8 +2991,8 @@
       "lean:TerminatorKind": 16,
       "lean:UnOp": 3
     },
-    "gated_variant_count": 650,
-    "mapped_to_construct_count": 638,
+    "gated_variant_count": 652,
+    "mapped_to_construct_count": 640,
     "intentionally_exempt_meta_count": 12
   },
   "variant_to_construct_map": {
@@ -3643,6 +3645,8 @@
     "ir:CoreCallOp::NonNullDangling": "term_call_core_scalar_cmp_mem_option",
     "lean:CoreCallOp::nonNullDangling": "term_call_core_scalar_cmp_mem_option",
     "ir:CoreCallOp::RawPtrEq": "term_call_core_scalar_cmp_mem_option",
-    "lean:CoreCallOp::rawPtrEq": "term_call_core_scalar_cmp_mem_option"
+    "lean:CoreCallOp::rawPtrEq": "term_call_core_scalar_cmp_mem_option",
+    "ir:CoreCallOp::SliceIndexRangeTo": "term_call_core_slice_ops",
+    "lean:CoreCallOp::sliceIndexRangeTo": "term_call_core_slice_ops"
   }
 }
