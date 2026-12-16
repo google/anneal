@@ -310,6 +310,10 @@ pub enum CoreCallOp {
     /// modeled as a 3-way demonic choice (`Ok(())`, `Err(fmt::Error)`, or
     /// panic/abort) after validating `&mut Formatter` and `&str`.
     FmtWriteStr,
+    /// `core::ptr::fn_addr_eq::<T: FnPtr, U: FnPtr>(f: T, g: U) -> bool`,
+    /// modeled as a 2-way demonic choice (`false` or `true`) because the
+    /// abstract machine does not determine function-pointer addresses.
+    FnAddrEq,
     /// `core::intrinsics::simd::simd_splat` or
     /// `core::simd::Simd::<T, N>::splat`.
     SimdSplat {
@@ -1275,6 +1279,7 @@ impl Terminator {
                     | CoreCallOp::IntFromNeBytes { .. }
                     | CoreCallOp::StrAsBytes
                     | CoreCallOp::FmtWriteStr
+                    | CoreCallOp::FnAddrEq
                     | CoreCallOp::PtrCast { .. }
                     | CoreCallOp::PanicAbort
                     | CoreCallOp::VecLen

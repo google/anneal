@@ -424,6 +424,7 @@ matching `projectValFieldV2`. -/
   | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _
   | .fmtWriteStr
+  | .fnAddrEq
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _

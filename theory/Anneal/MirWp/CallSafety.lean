@@ -483,21 +483,26 @@ theorem evalStepV2Choice_entryProgForBody (p : Program) (defId : DefId)
             | none => rfl
             | some bb =>
               dsimp only
-              cases Nat.beq frame.stmtIdx bb.statements.length with
-              | false => rfl
-              | true =>
-                dsimp only [ite_true_eq_true']
-                cases fmtWriteStrTerm? bb.terminator with
-                | none => rfl
-                | some t =>
-                  cases t with
-                  | mk args t2 =>
-                    cases t2 with
-                    | mk dst t3 =>
-                      cases t3 with
-                      | mk target unwind =>
-                        exact evalFmtWriteStrStepV2_entryProgForBody p defId body
-                          frame callers mem callerMem args dst target unwind c
+              cases Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx with
+              | some _ => rfl
+              | none =>
+                dsimp only
+                cases Nat.beq frame.stmtIdx bb.statements.length with
+                | false => rfl
+                | true =>
+                  dsimp only [ite_true_eq_true']
+                  cases fmtWriteStrTerm? bb.terminator with
+                  | none => rfl
+                  | some t =>
+                    cases t with
+                    | mk args t2 =>
+                      cases t2 with
+                      | mk dst t3 =>
+                        cases t3 with
+                        | mk target unwind =>
+                          exact evalFmtWriteStrStepV2_entryProgForBody p defId
+                            body frame callers mem callerMem args dst target
+                            unwind c
     | _ => rfl
 
 /-- `StepV2` ignores `p.entryDefId`. -/

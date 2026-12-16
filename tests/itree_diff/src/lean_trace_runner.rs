@@ -2403,7 +2403,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
-              | .cellGetMut _ | .fmtWriteStr
+              | .cellGetMut _ | .fmtWriteStr | .fnAddrEq
               | .maybeUninitWrite _ | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
               | .maybeUninitAssumeInitRead _ | .maybeUninitAssumeInitRef _
               | .maybeUninitAssumeInitMut _
