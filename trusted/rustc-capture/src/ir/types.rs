@@ -1617,6 +1617,14 @@ pub enum Ty {
         #[serde(serialize_with = "serialize_boxed_ty")]
         inner: Box<Ty>,
     },
+    /// `core::ptr::NonNull<T>` (`Trusted.MirAst.MirTy.nonNull`): a `*mut T`
+    /// (thin, or wide for a `[T]` or `str` pointee) whose (data) pointer is
+    /// not null, which gives `Option<NonNull<T>>` ([`Self::Option`] of this
+    /// type) the null-pointer niche.
+    NonNull {
+        #[serde(serialize_with = "serialize_boxed_ty")]
+        pointee: Box<Ty>,
+    },
 }
 
 impl Ty {
@@ -1650,6 +1658,7 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Slice { .. }
             | Self::Str
             | Self::DynTrait { .. }
@@ -1718,6 +1727,7 @@ impl Ty {
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::DynMetadata { .. }
             | Self::Vec { .. }
             | Self::Box { .. }
@@ -1853,6 +1863,7 @@ impl Ty {
             | Self::Tuple { .. }
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Slice { .. }
             | Self::Str
             | Self::FmtFormatter
@@ -1920,7 +1931,9 @@ impl Ty {
             Self::UnsafeCell { inner } | Self::Atomic { inner } => inner.v2_layout(),
             // An inline recursive occurrence would have infinite layout.
             Self::RecSelf { .. } => None,
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::NonNull { pointee } => {
                 Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. }) {
                     (16, 3)
                 } else {
@@ -1949,6 +1962,17 @@ impl Ty {
                 // owned handles; other payloads must be sized, reference-free,
                 // and option-payload-supported.
                 Self::Box { pointee } => Some(
+                    if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. })
+                    {
+                        (16, 3)
+                    } else {
+                        (8, 3)
+                    },
+                ),
+                // `Option<NonNull<T>>` has `NonNull<T>`'s layout: `None` is
+                // the null (data) pointer
+                // (`Trusted.MirSemantics.layoutOfTyV2`).
+                Self::NonNull { pointee } => Some(
                     if matches!(&**pointee, Self::Slice { .. } | Self::Str | Self::DynTrait { .. })
                     {
                         (16, 3)
@@ -2019,6 +2043,7 @@ impl Ty {
             | Self::Range { .. }
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Slice { .. }
             | Self::Str
             | Self::FmtFormatter
@@ -2080,6 +2105,7 @@ impl Ty {
             | Self::Tuple { .. }
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Slice { .. }
             | Self::Str
             | Self::FmtFormatter
@@ -2115,6 +2141,8 @@ impl Ty {
             Self::Ref { pointee, .. } => {
                 !matches!(&**pointee, Self::Ref { .. } | Self::FmtFormatter)
             }
+            // `Option<NonNull<T>>` uses the null-pointer niche of `NonNull<T>`.
+            Self::NonNull { .. } => true,
             _ => self.is_niche_free_option_payload(),
         }
     }
@@ -2143,6 +2171,7 @@ impl Ty {
                         | Self::FmtFormatter
                         | Self::Ref { .. }
                         | Self::RawPtr { .. }
+                        | Self::NonNull { .. }
                         | Self::DynTrait { .. }
                 ) && self.is_supported_v2_local()
             }
@@ -2180,17 +2209,25 @@ impl Ty {
             Self::Ref { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => true,
-                Self::RawPtr { .. } | Self::Ref { .. } | Self::DynTrait { .. } => false,
+                Self::RawPtr { .. }
+                | Self::NonNull { .. }
+                | Self::Ref { .. }
+                | Self::DynTrait { .. } => false,
                 other => {
                     Self::Ref { mutability: Mutability::Shared, pointee: Box::new(other.clone()) }
                         .is_supported_v2_local()
                 }
             },
-            Self::RawPtr { pointee, .. } => match &**pointee {
+            Self::RawPtr { pointee, .. } | Self::NonNull { pointee } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref(),
                 Self::Str => true,
                 other => other.is_supported_v2_pointee(),
             },
+            // `Option<NonNull<T>>` is admitted for the pointees `NonNull<T>`
+            // is.
+            Self::Option { elem } if matches!(&**elem, Self::NonNull { .. }) => {
+                elem.is_ptr_or_ref_struct_field_v2()
+            }
             Self::Struct(sty) => sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2),
             Self::UnsafeCell { inner } => inner.is_ptr_or_ref_struct_field_v2(),
             Self::Atomic { inner } => inner.is_atomic_elem_v2(),
@@ -2337,6 +2374,7 @@ impl Ty {
                         &**inner_pt,
                         Self::Ref { .. }
                             | Self::RawPtr { .. }
+                            | Self::NonNull { .. }
                             | Self::DynTrait { .. }
                             | Self::FmtFormatter
                     ) && pointee.is_supported_v2_local()
@@ -2351,6 +2389,14 @@ impl Ty {
                 // (`Trusted.MirSemantics.isSupportedV2LocalTy`).
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
+                other => other.is_supported_v2_pointee(),
+            },
+            // `NonNull<T>` is admitted for the pointees of a thin or wide
+            // `*mut T` other than `dyn Trait`
+            // (`Trusted.MirSemantics.isSupportedV2LocalTy`).
+            Self::NonNull { pointee } => match &**pointee {
+                Self::Slice { elem } => elem.is_supported_v2_pointee(),
+                Self::Str => true,
                 other => other.is_supported_v2_pointee(),
             },
             Self::RangeTo { elem } | Self::RangeFrom { elem } | Self::Range { elem } => {
@@ -2396,7 +2442,7 @@ impl Ty {
                 && fs.iter().all(Self::is_supported_tb_struct_field)
         };
         match self {
-            Self::RawPtr { pointee, .. } => match &**pointee {
+            Self::RawPtr { pointee, .. } | Self::NonNull { pointee } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref() && !elem.has_heap_handle_v2(),
                 other => other.is_supported_v2_pointee() && !other.has_heap_handle_v2(),
             },
@@ -2497,9 +2543,18 @@ impl Ty {
             || match self {
                 Self::Struct(_) => self.is_supported_tb_struct(),
                 Self::AdtEnum(_) => self.is_supported_tb_struct_field(),
+                // `&NonNull<T>` / `&mut NonNull<T>`, the receivers of
+                // `NonNull::{as_ref, as_mut}` and `<NonNull<T> as
+                // PartialEq>::eq`.
+                Self::Ref { pointee, .. } if matches!(&**pointee, Self::NonNull { .. }) => {
+                    pointee.is_supported_v2_local()
+                }
                 Self::Ref { pointee, .. } => pointee.is_supported_tb_pointee(),
                 Self::RawPtr { pointee, .. } => {
                     pointee.is_supported_tb_pointee() && !pointee.has_heap_handle_v2()
+                }
+                Self::NonNull { pointee } => {
+                    pointee.is_supported_tb_struct() && !pointee.has_heap_handle_v2()
                 }
                 _ => false,
             }
@@ -2545,6 +2600,7 @@ impl Ty {
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::DynTrait { .. }
             | Self::DynMetadata { .. }
             | Self::Union(_) => false,
@@ -2589,6 +2645,7 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Slice { .. }
             | Self::RecSelf { .. }
             | Self::Str
@@ -2603,7 +2660,8 @@ impl Ty {
     /// `Trusted.MirSemantics.tyHasRawPtrV2`.
     pub fn has_raw_ptr_v2(&self) -> bool {
         match self {
-            Self::RawPtr { .. } => true,
+            // A `NonNull<T>` is a raw pointer for aliasing purposes.
+            Self::RawPtr { .. } | Self::NonNull { .. } => true,
             Self::Array { elem, .. } => elem.has_raw_ptr_v2(),
             Self::Option { elem }
             | Self::RangeTo { elem }
@@ -2715,7 +2773,7 @@ impl Ty {
     /// `Trusted.MirSemantics.tyHasRawPtrTb`.
     pub fn has_raw_ptr_tb(&self) -> bool {
         match self {
-            Self::RawPtr { .. } => true,
+            Self::RawPtr { .. } | Self::NonNull { .. } => true,
             Self::Ref { pointee, .. } | Self::Box { pointee } => pointee.has_raw_ptr_tb(),
             Self::Slice { elem }
             | Self::Array { elem, .. }
@@ -2757,9 +2815,9 @@ impl Ty {
     pub fn has_heap_handle_tb(&self) -> bool {
         match self {
             Self::Vec { .. } | Self::Box { .. } => true,
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
-                pointee.has_heap_handle_tb()
-            }
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::NonNull { pointee } => pointee.has_heap_handle_tb(),
             Self::Slice { elem }
             | Self::Array { elem, .. }
             | Self::Option { elem }
@@ -2803,7 +2861,10 @@ impl Ty {
             Self::Struct(sty) => sty.fields().iter().any(Self::has_dyn_v2),
             Self::Union(uty) => uty.fields().iter().any(Self::has_dyn_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_dyn_v2),
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::Box { pointee }
+            | Self::NonNull { pointee } => {
                 pointee.has_dyn_v2()
             }
             Self::Slice { elem }
@@ -2862,7 +2923,10 @@ impl Ty {
                     variant.collect_dyn_trait_ids(out);
                 }
             }
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::Box { pointee }
+            | Self::NonNull { pointee } => {
                 pointee.collect_dyn_trait_ids(out);
             }
             Self::Slice { elem }
@@ -2911,6 +2975,7 @@ impl Ty {
             | Self::RecSelf { .. }
             | Self::Option { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Vec { .. } => true,
             Self::Simd { elem, lanes, align_log2 } => simd_admitted(*elem, *lanes, *align_log2),
             Self::Never
@@ -2961,6 +3026,7 @@ impl Ty {
             Self::Tuple { .. }
             | Self::Ref { .. }
             | Self::RawPtr { .. }
+            | Self::NonNull { .. }
             | Self::Slice { .. }
             | Self::Str
             | Self::FmtFormatter
@@ -3069,7 +3135,9 @@ impl Ty {
             Self::Struct(sty) => sty.fields().iter().all(|t| t.rec_ty_wf(scope)),
             Self::Union(uty) => uty.fields().iter().all(|t| t.rec_ty_wf(scope)),
             Self::AdtEnum(aty) => aty.variants().iter().all(|t| t.rec_ty_wf(scope)),
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => pointee.rec_ty_wf(scope),
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::NonNull { pointee } => pointee.rec_ty_wf(scope),
             Self::Slice { elem }
             | Self::Array { elem, .. }
             | Self::RangeTo { elem }
@@ -3113,6 +3181,7 @@ impl Ty {
             Self::RawPtr { mutability, pointee } => {
                 Self::RawPtr { mutability: *mutability, pointee: sub(pointee) }
             }
+            Self::NonNull { pointee } => Self::NonNull { pointee: sub(pointee) },
             Self::Slice { elem } => Self::Slice { elem: sub(elem) },
             Self::Array { elem, len } => Self::Array { elem: sub(elem), len: *len },
             Self::Vec { elem } => Self::Vec { elem: sub(elem) },
@@ -3255,7 +3324,10 @@ impl Ty {
                 }
                 Ok(())
             }
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::Box { pointee }
+            | Self::NonNull { pointee } => {
                 pointee.walk_rec_admit(scope, defs, plain)
             }
             Self::Slice { elem }
@@ -3345,6 +3417,18 @@ impl Ty {
         });
     }
 
+    /// The number of [`Self::NonNull`] occurrences in this type, including
+    /// the type itself and those in a `NonNull` pointee.
+    pub fn non_null_count(&self) -> usize {
+        let mut count = 0;
+        self.for_each_nested(&mut |ty| {
+            if let Self::NonNull { .. } = ty {
+                count += 1;
+            }
+        });
+        count
+    }
+
     /// Visit this type and every type nested inside it, in pre-order.
     pub(super) fn for_each_nested(&self, f: &mut dyn FnMut(&Ty)) {
         f(self);
@@ -3375,7 +3459,10 @@ impl Ty {
                     }
                 }
             }
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::Box { pointee }
+            | Self::NonNull { pointee } => {
                 pointee.for_each_nested(f);
             }
             Self::Slice { elem }
@@ -3431,7 +3518,10 @@ impl Ty {
             Self::OverflowPair(_) => 3,
             Self::Enum(ety) => 1 + ety.discriminants.len(),
             Self::Tuple { fields } => 1 + fields.iter().map(Self::ast_nodes).sum::<usize>(),
-            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+            Self::Ref { pointee, .. }
+            | Self::RawPtr { pointee, .. }
+            | Self::Box { pointee }
+            | Self::NonNull { pointee } => {
                 1 + pointee.ast_nodes()
             }
             Self::Slice { elem }
@@ -4147,6 +4237,7 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             | Ty::Tuple { .. }
             | Ty::Ref { .. }
             | Ty::RawPtr { .. }
+            | Ty::NonNull { .. }
             | Ty::Slice { .. }
             | Ty::Str
             | Ty::FmtFormatter
