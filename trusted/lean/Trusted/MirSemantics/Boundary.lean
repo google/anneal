@@ -731,6 +731,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .simdEq ty | .simdNe ty | .simdLt ty | .simdLe ty | .simdGt ty
   | .simdGe ty =>
     tyDynTraitIdsAdmittedV2 vtables ty
+  | .rangeInclusiveNew ty | .arrayCopyClone ty _ => tyDynTraitIdsAdmittedV2 vtables ty
   | .tryBranchResult ok err | .fromResidualResult ok err
   | .resultIsOk ok err | .resultIsErr ok err =>
     tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
@@ -757,6 +758,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .intFromWiden _ _ _ _ | .strAsPtr | .strTrimEndMatchesChar => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
