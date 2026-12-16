@@ -2398,6 +2398,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .nonNullEq _ | .ptrAsRef _ _ _
               | .ptrWriteBytes _ | .ptrCastMut _ | .ptrCastConst _
               | .nonNullDangling _ | .rawPtrEq _
+              | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceFill _ | .memTake _
               | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .memAlignOfVal _ | .strAsBytes
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
@@ -2429,6 +2430,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
               | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .memZeroed _
+              | .memAlignOf _ | .memForget _
               | .simdSplat _ | .simdFromArray _ | .simdToArray _
               | .manuallyDropNew _ | .manuallyDropIntoInner _
               | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
