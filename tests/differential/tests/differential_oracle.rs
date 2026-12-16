@@ -560,6 +560,8 @@ mod rvalues_v2_widening_litmus;
 mod set_discriminant_probes;
 #[path = "differential_oracle/simd_lanewise_probes.rs"]
 mod simd_lanewise_probes;
+#[path = "differential_oracle/slice_iter_tb_probes.rs"]
+mod slice_iter_tb_probes;
 #[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
 mod slice_raw_parts_tb_probes;
 #[path = "differential_oracle/stage2_auth_probe.rs"]

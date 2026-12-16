@@ -60,6 +60,8 @@ mod structs_and_tuples;
 mod sysroot_and_externs;
 #[path = "ops/tb_ptr_unions.rs"]
 mod tb_ptr_unions;
+#[path = "ops/sysroot_core_bodies.rs"]
+mod sysroot_core_bodies;
 #[path = "ops/traits_and_exclude_trait.rs"]
 mod traits_and_exclude_trait;
 
