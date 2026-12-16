@@ -1601,4 +1601,24 @@ theorem refute_step_v2_fnptr_prov_cmp_rvalue :
     fpcRvValTb (evalFnPtrProvCmpRvalueTb tys locals tags st .bool .ge a b 1) = none :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guards `tb_ptr_transmute_rejects_int_pun` and
+`tb_ptr_transmute_rejects_fn_prov`: a pointer-bearing transmute under Tree
+Borrows fails closed with `.unsupported` when a pointer lands on an integer
+field or when function-pointer bytes (symbolic provenance `some 0`) land on a
+raw pointer, and moves a struct's pointer tag into the byte-indexed tags of a
+`MaybeUninit`-shaped union. -/
+theorem refute_tb_ptr_transmute_guards :
+    let ptrU8 : MirTy := .rawPtr .mut (.int .i8 false)
+    let sPtr : MirTy := .struct_ ⟨71, 8, 3, [0]⟩ [ptrU8]
+    let sInt : MirTy := .struct_ ⟨72, 8, 3, [0]⟩ [.int .isize false]
+    let muS : MirTy := .union_ ⟨73, 8, 3, [0, 0]⟩ [.unit, .struct_ ⟨74, 8, 3, [0]⟩ [sPtr]]
+    let pv : Val := .ptr ⟨some 1, 0, .isize⟩
+    evalPtrTransmuteTb sPtr (.tuple [pv]) (.seq [.ptrTag (some 5)]) sInt =
+      .error .unsupported ∧
+    evalPtrTransmuteTb sPtr (.tuple [.ptr ⟨some 0, 3, .isize⟩]) (.seq [.ptrTag none]) sPtr =
+      .error .unsupported ∧
+    evalPtrTransmuteTb sPtr (.tuple [pv]) (.seq [.ptrTag (some 5)]) muS =
+      .ok (.bytes (List.replicate 8 (AllocByte.init 0 (some 1))), .bytes [(0, 5)]) :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation
