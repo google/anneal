@@ -268,3 +268,6 @@ fn human_failure_card_sanitizes_control_chars_and_respects_quiet_and_proof_role(
     let ra = ["--format=json", "rustc", "ok/src/lib.rs", "--crate-name=ok", sf, pf];
     assert_result(&run_ver(p, "c".as_ref(), &ra, None), 1, "(`Spec.lean`)", "");
 }
+
+#[path = "capture_and_tool_hints/diagnostics_and_hints_edges.rs"]
+mod diagnostics_and_hints_edges;
