@@ -229,3 +229,6 @@ fn exclude_trait_cli_validation_and_capture_forwarding() {
         assert_forwarded("request json", &req_out);
     }
 }
+
+#[path = "exclude_trait/binding_and_validation.rs"]
+mod binding_and_validation;
