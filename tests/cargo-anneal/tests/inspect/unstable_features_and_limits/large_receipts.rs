@@ -249,3 +249,6 @@ fn max_receipt_bytes_validation_strict_json_and_retained_result_bounds() {
             && String::from_utf8_lossy(&big_ret.stdout).contains("exceeds 134217728-byte cap")
     );
 }
+
+#[path = "large_receipts/inspect_envelope_tcb_shims_and_audit_edges.rs"]
+mod inspect_envelope_tcb_shims_and_audit_edges;
