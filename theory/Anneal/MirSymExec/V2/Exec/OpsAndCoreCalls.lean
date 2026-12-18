@@ -684,7 +684,11 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .atomicFence | .atomicCompilerFence | .spinLoop
   | .resultIsOk _ _ | .resultIsErr _ _
   | .cellNew _ | .cellAsPtr _ | .cellGet _ | .cellSet _
-  | .cellReplace _ | .cellGetMut _ | .cellIntoInner _ => none
+  | .cellReplace _ | .cellGetMut _ | .cellIntoInner _
+  | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
+  | .maybeUninitWrite _ | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
+  | .maybeUninitAssumeInit _ | .maybeUninitAssumeInitRead _
+  | .maybeUninitAssumeInitRef _ | .maybeUninitAssumeInitMut _ => none
 
 /-- Check whether `evalConstLit` / empty-decode evaluates `.constant c` cleanly
 (`0` `_sparseCasesOn`). -/
