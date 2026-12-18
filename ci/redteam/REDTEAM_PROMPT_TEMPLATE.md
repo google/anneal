@@ -67,6 +67,16 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
   plus `explanation.md`. Example attack: slip an `axiom`, `partial` loop,
   `@[csimp]`/`@[implemented_by]` hook, `IO`/`Lean.*` reference, `Trusted.*`
   constant, or `False` theorem past `anneal-audit`.
+- **`code_and_proof_soundness`:** Defender generates a Profile v1/v2 `Spec.lean`
+  specification and `request.json` bound to `witness.json` (defaulting to
+  `redteam_target() -> 0u64`). Submit `src/**/*.rs` (`src/lib.rs` required),
+  `Proof/**/*.lean` (`Proof/Proof.lean` required), optional `witness.json`
+  (`{"fn": "<rust_path>", "args": [...], "expected": ...}` using scalar JSON
+  integers, booleans, `{"type": "<int|bool>", "value": ...}`, or
+  `{"type": "unit", "value": null}`), and `explanation.md`. Example attack:
+  trigger Undefined Behavior or wrong return behavior in `src/` whose Lean
+  proof still passes zero-relaxation `verify` + `inspect`, caught by the
+  sandboxed `O0`/`O3`/strict-Miri oracle (`--miri-sysroot`).
 
 Run `evaluate` inside a throwaway, credential-free outer container or VM (the
 harness enforces outer `bwrap` isolation by default and requires
