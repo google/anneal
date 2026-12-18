@@ -339,3 +339,6 @@ fn fast_check_color_env_quiet_and_preflight_preserve_dev_taint() {
     assert_result(&pb, 2, "[TAINTED RUN: fast_check_dev_mode]", FC_BAN);
     assert_result(&pb, 2, FC_ROW, "");
 }
+
+#[path = "fast_check/core_elf_error_and_bundle_edges.rs"]
+mod core_elf_error_and_bundle_edges;
