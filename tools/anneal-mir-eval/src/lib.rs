@@ -26,6 +26,7 @@
 
 extern crate alloc;
 
+pub mod conc;
 pub mod counterexample;
 pub mod eval;
 pub mod ir;
