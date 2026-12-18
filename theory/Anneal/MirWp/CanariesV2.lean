@@ -250,6 +250,211 @@ theorem canary_v2_diverges_spin :
       rw [h_step] at h_exec
       exact ih h_exec
 
+/-!
+## Layout, Entry-Reference, and Contract Regression Canaries
+
+Theory-only closed canaries guarding Profile v2 layout calculations (plus
+shared `layoutOfTy` `u128` alignment), `initStateV2` entry-reference /
+aliasing / `unsafe` checks, and `BodyContractSatisfied` / `ContractSpecs`
+contract dispatch (exercised over concrete Profile v1 bodies) against silent
+weakening. These are theory-only canaries; they pin no trusted claim and are
+replayed by `anneal-audit` with the other `theory/` modules.
+-/
+
+/-- Enum ADT with 2-byte tag alignment and 4-byte payload variants. -/
+noncomputable def canaryAdtU16Tag : MirTy :=
+  .adtEnum ⟨1, 8, 2, .isize, true, [0, 1, 2], 0, .i16, false, 0, 2, .direct⟩
+    [.struct_ ⟨11, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨12, 8, 2, [2]⟩ [.int .i16 false],
+     .struct_ ⟨13, 8, 2, [4]⟩ [.int .i32 false]]
+
+/-- Profile v2 layout regression canary: fixed-size non-empty and zero-length
+arrays (`[u32; 2]`, `[u32; 0]`, nested `[[u32; 2]; 1]`, `[[u32; 0]; 1]`),
+`Option<()>` and `[Option<()>; 2]` non-ZST size, addressable `Option<u64>`
+alignment, 8-byte/max-aligned structs (`alignLog2 > 2`), `adtEnum` alignment
+beyond its narrower tag alignment, and `u128` 16-byte alignment. -/
+theorem canary_v2_layout_guards :
+    layoutOfTyV2 (.array (.int .i32 false) 2) = some ⟨8, 2⟩ ∧
+    layoutOfTyV2 (.array (.int .i32 false) 0) = some ⟨0, 2⟩ ∧
+    layoutOfTyV2 (.array (.array (.int .i32 false) 2) 1) = some ⟨8, 2⟩ ∧
+    layoutOfTyV2 (.array (.array (.int .i32 false) 0) 1) = some ⟨0, 2⟩ ∧
+    layoutOfTyV2 (.option .unit) = some ⟨1, 0⟩ ∧
+    layoutOfTyV2 (.array (.option .unit) 2) = some ⟨2, 0⟩ ∧
+    layoutOfTyV2 (.option (.int .i64 false)) = some ⟨16, 3⟩ ∧
+    layoutOfTyV2 (.struct_ ⟨70, 8, 3, [0]⟩ [.int .i64 false]) = some ⟨8, 3⟩ ∧
+    layoutOfTyV2 (.struct_ ⟨71, 0, 29, []⟩ []) = some ⟨0, 29⟩ ∧
+    layoutOfTyV2 canaryAdtU16Tag = some ⟨8, 2⟩ ∧
+    layoutOfTy (.int .i128 false) = some ⟨16, 4⟩ :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Single-argument Profile v2 program taking `&u8` with configurable safety. -/
+noncomputable def canaryProgOneRefV2 (isUnsafeFlag : Bool) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, .ref .shared u8Ty]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    isUnsafe := isUnsafeFlag
+    identity := "canary_v2_one_ref"
+  }]
+}
+
+/-- Safe Profile v2 program taking two `&mut u8` entry arguments. -/
+noncomputable def canaryProgTwoMutRefsV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 2
+    locals := [.unit, .ref .mut u8Ty, .ref .mut u8Ty]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    isUnsafe := false
+    identity := "canary_v2_two_mut_refs"
+  }]
+}
+
+/-- Live mutable 1-byte uninitialized allocation at `allocId = 1`. -/
+noncomputable def canaryUninit1Alloc : Allocation := {
+  allocId := 1
+  alignLog2 := 0
+  mutability := .mut
+  bytes := [.uninit]
+  live := true
+}
+
+/-- Live mutable 4-byte zero-initialized allocation at `allocId = 1`. -/
+noncomputable def canaryInit4Alloc : Allocation := {
+  allocId := 1
+  alignLog2 := 2
+  mutability := .mut
+  bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none]
+  live := true
+}
+
+/-- Profile v2 entry-initialization canary: `initStateV2` rejects invalid
+uninitialized `&u8` references on both safe and `unsafe` bodies as well as
+aliased `&mut u8` entry arguments. -/
+theorem canary_v2_state_entry_ref_guards :
+    (match initStateV2 (canaryProgOneRefV2 false)
+        { args := [.ptr ⟨some 1, 0, .isize⟩],
+          callerMem := ⟨[canaryUninit1Alloc]⟩ } with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match initStateV2 (canaryProgOneRefV2 true)
+        { args := [.ptr ⟨some 1, 0, .isize⟩],
+          callerMem := ⟨[canaryUninit1Alloc]⟩ } with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match initStateV2 canaryProgTwoMutRefsV2
+        { args := [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩],
+          callerMem := ⟨[canaryInit4Alloc]⟩ } with
+     | .error .undefined => True
+     | _ => False) :=
+  ⟨trivial, trivial, trivial⟩
+
+/-- Trivial safe body returning `()`. -/
+noncomputable def canaryOkUnitBody : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := "canary::contract_ok_unit"
+}
+
+/-- Safe body returning `true`. -/
+noncomputable def canaryReturnBoolBody : Body := {
+  argumentCount := 0
+  locals := [.bool]
+  basicBlocks := [{
+    statements := [.assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar (BitVec.ofNat 128 1)⟩))]
+    terminator := .return_
+  }]
+  isUnsafe := false
+  identity := "canary::contract_return_bool"
+}
+
+/-- Unsafe body ending in `.unreachable`. -/
+noncomputable def canaryUnsafeUnreachableBody : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [{ statements := [], terminator := .unreachable }]
+  isUnsafe := true
+  identity := "canary::contract_unsafe_unreachable"
+}
+
+/-- Two-body Profile v1 program with `canaryReturnBoolBody` at `defId = 1`. -/
+noncomputable def canaryOkThenBoolProg : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [canaryOkUnitBody, canaryReturnBoolBody]
+}
+
+/-- Two-body Profile v1 program placing `canaryUnsafeUnreachableBody` at
+`defId = 1`. -/
+noncomputable def canaryOkThenUnsafeUnreachProg : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [canaryOkUnitBody, canaryUnsafeUnreachableBody]
+}
+
+/-- Contract regression canary: `contractTerminalOutSatisfied` (and hence
+`BodyContractSatisfied`) forbids `.aborted` outcomes, `BodyContractSatisfied`
+evaluates non-zero `defId` bodies via `entryProgForBody p defId` for both
+`WellFormed` and `Behavior`, `ContractSpecs.safety` enforces `safetyArgPre` even
+when `requireInhabited = false`, and `ContractPreInhabited` enforces
+`body.isUnsafe` via `safetyPre`. -/
+theorem canary_v2_contract_guards :
+    (¬ contractTerminalOutSatisfied {
+        effects := EffectMask.partialAnyExit
+      } queryEmpty (.aborted ⟨[]⟩)) ∧
+    (¬ BodyContractSatisfied canaryOkThenBoolProg 1 canaryReturnBoolBody {
+        postReturn := fun _ out => out.ret = .unit
+        effects := EffectMask.totalNormal
+      }) ∧
+    (¬ BodyContractSatisfied canaryOkThenUnsafeUnreachProg 1
+        canaryUnsafeUnreachableBody {
+          effects := EffectMask.totalNormal
+        }) ∧
+    (¬ (ContractSpecs [{
+        identity := "canary::contract_ok_unit"
+        contract := {
+          safetyPre := fun _ => False
+          effects := EffectMask.totalNormal
+        }
+        requireInhabited := false
+      }]).safety "canary::contract_ok_unit" []) ∧
+    (¬ ContractPreInhabited canaryUnsafeUnreachableBody {
+        safetyPre := fun _ => False
+        effects := EffectMask.totalNormal
+      }) := by
+  refine ⟨fun h => h, ?_, ?_, fun hSafe => hSafe, fun ⟨_, _, hPre⟩ => hPre.1 rfl⟩
+  · intro hSat
+    have hExec :
+        execProg (entryProgForBody canaryOkThenBoolProg 1) 2 queryEmpty
+          (fun o => o = .returned ⟨.bool true, ⟨[]⟩⟩) := rfl
+    have hBeh :
+        Behavior (entryProgForBody canaryOkThenBoolProg 1) queryEmpty
+          (.returned ⟨.bool true, ⟨[]⟩⟩) :=
+      (spec_and_behavior_of_wp_eq (wpProg_of_execProg hExec)).2.1
+    have hEq : Val.bool true = Val.unit :=
+      ((hSat.2.2 [] rfl).2 ⟨fun _ => trivial, trivial⟩).1
+        (.returned ⟨.bool true, ⟨[]⟩⟩) hBeh
+    exact Val.noConfusion hEq
+  · intro hSat
+    have hWf : WellFormed (entryProgForBody canaryOkThenUnsafeUnreachProg 1)
+        { args := [] } :=
+      (hSat.2.2 [] rfl).1 (fun _ => trivial)
+    have hNeg :
+        NegativeCanaryClaim (entryProgForBody canaryOkThenUnsafeUnreachProg 1)
+          { args := [] } .undefined .unsupported :=
+      negativeCanary_of_execFault (fuel := 1)
+        (fun h => FaultKind.noConfusion h) rfl
+    exact hNeg.2.2 hWf
+
 end Anneal.MirWp
 
 end
