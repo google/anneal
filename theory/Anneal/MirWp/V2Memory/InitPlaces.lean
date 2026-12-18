@@ -2480,6 +2480,34 @@ theorem readPlaceV2_copy_local {bodyLocals : List MirTy}
   rw [ite_bool_false rfl]
   rfl
 
+/-- Copy a cell from an immediate array at an in-bounds dynamic index.
+The index local supplies `i` and the copy preserves locals and memory. -/
+theorem readPlaceV2_copy_immediate_array_index {bodyLocals : List MirTy}
+    {locals : List LocalSlot} {mem : MemoryState} {lid idx : LocalId}
+    {elem : MirTy} {len i : Nat} {vs : List Val} {val : Val}
+    (hTy : Trusted.MirSemantics.getElem? bodyLocals lid =
+      some (.array elem len))
+    (hSlot : Trusted.MirSemantics.getElem? locals lid =
+      some (.immediate (some (.array vs))))
+    (hIndex : readIndexLocalV2 bodyLocals locals mem idx = .ok i)
+    (hLen : vs.length = len) (hBounds : i < len)
+    (hGet : Trusted.MirSemantics.getElem? vs i = some val) :
+    readPlaceV2 bodyLocals locals mem false ⟨lid, [.index idx]⟩ =
+      .ok (elem, some val, locals, mem) := by
+  have hProj : resolveIndexProjsV2 bodyLocals locals mem [.index idx] =
+      .ok [.constantIndex i (i + 1) false] := by
+    simp only [resolveIndexProjsV2, hIndex, consResolvedProjV2]
+  have hMin : Nat.ble (i + 1) len = true :=
+    Nat.ble_eq_true_of_le (Nat.succ_le_of_lt hBounds)
+  have hOff : constantIndexOffset len i (i + 1) false = .ok i := by
+    simp only [constantIndexOffset, hMin, blt_true_of_lt hBounds,
+      Bool.not_true, ite_bool_false rfl]
+  have hRead : projectValFieldV2 (.array elem len) (.array vs)
+      [.constantIndex i (i + 1) false] = .ok (elem, val) := by
+    simp only [projectValFieldV2, projectOneElemV2, hLen, Nat.beq_refl,
+      hOff, hGet, Bool.not_true, ite_bool_false rfl] <;> rfl
+  simp only [readPlaceV2, hTy, hSlot, hProj, hRead] <;> rfl
+
 /-- Move an unprojected immediate local in Profile v2. -/
 theorem readPlaceV2_move_local {bodyLocals : List MirTy}
     {locals locals' : List LocalSlot} {mem : MemoryState} {lid : LocalId}
@@ -2565,6 +2593,38 @@ theorem writePlaceDestV2_immediate_ok {locals locals' : List LocalSlot}
   rw [hSlot]
   dsimp only
   rw [hSet]
+
+/-- Write a validated value to an immediate array through a resolved
+`.constantIndex` projection. The offset check uses the projection's minimum
+length and handles offsets from either end. The store replaces the array
+slot and preserves memory. -/
+theorem writePlaceDestV2_immediate_array_index_ok
+    {locals locals' : List LocalSlot} {mem : MemoryState} {lid : LocalId}
+    {elem : MirTy} {len off minLen i : Nat} {fromEnd : Bool}
+    {vs vs' : List Val} {old val : Val}
+    (hCheck : checkValV2 val elem = true)
+    (hSlot : Trusted.MirSemantics.getElem? locals lid =
+      some (.immediate (some (.array vs))))
+    (hLen : vs.length = len)
+    (hOff : constantIndexOffset len off minLen fromEnd = .ok i)
+    (hGet : Trusted.MirSemantics.getElem? vs i = some old)
+    (hSet : Trusted.MirSemantics.setElem? vs i val = some vs')
+    (hSetSlot : Trusted.MirSemantics.setElem? locals lid
+      (.immediate (some (.array vs'))) = some locals') :
+    writePlaceDestV2 locals mem (.localProj lid (.array elem len)
+        [.constantIndex off minLen fromEnd]) elem val =
+      .ok (locals', mem) := by
+  have hUpdate : updateValAtProjV2 (.array elem len) (.array vs)
+      [.constantIndex off minLen fromEnd] val = .ok (.array vs') := by
+    simp only [updateValAtProjV2, hLen, Nat.beq_refl, hOff, hGet, hCheck,
+      Bool.not_true, ite_bool_false rfl]
+    rw [ite_true]
+    change (match Trusted.MirSemantics.setElem? vs i val with
+      | some xs => Except.ok (Val.array xs)
+      | none => Except.error FaultKind.unsupported) = _
+    rw [hSet]
+  simp only [writePlaceDestV2, hCheck, hSlot, hUpdate, hSetSlot,
+    Bool.not_true, ite_bool_false rfl] <;> rfl
 
 /-- Write a validated value into a resolved dereference destination
 `.deref pt lay pv` backed by a live mutable allocation in Profile v2. -/
