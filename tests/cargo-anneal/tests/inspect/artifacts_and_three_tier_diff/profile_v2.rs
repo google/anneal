@@ -130,3 +130,126 @@ pub(super) fn checks_profile_v2_receipts(
             .contains("correspondence_provenance.applicable == false")
     );
 }
+
+#[test]
+fn profile_v2_crate_envelope_render_diff_and_artifacts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let art = tmp.path().join("art");
+    let (clean, ..) = sample_receipt_bundle(&art);
+    let p = tmp.path().join("in.json");
+    let ps = p.to_str().unwrap();
+    let go = |v: &Value, a: &[&str]| {
+        fs::write(&p, serde_json::to_vec(v).unwrap()).unwrap();
+        run_inspect(&[&[ps], a].concat(), None)
+    };
+
+    // Valid CrateTheoremV2, MirEnvelope (v2), and v1-in-envelope pass.
+    let mut c2 = clean.clone();
+    c2["experimental"] = json!(true);
+    c2["candidate_features"] = json!(["mir_semantics"]);
+    c2["correspondence_provenance"] = json!({"applicable": false, "reason": "v2"});
+    c2["assumptions"] = json!(["experimental Profile v2 MIR semantics: caller memory"]);
+    c2["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.CrateTheoremV2");
+    let mut e2 = c2.clone();
+    e2["candidate_features"] = json!(["mir_semantics", "refinement"]);
+    e2["spec_closure_sha256"] = json!("b".repeat(64));
+    let ae: serde_json::Map<String, Value> = serde_json::from_str(
+        r#"{"canonicalRoot":"Trusted.Framework.CrateMirEnvelopeTheorem","mirProfileVersion":2,"specWarnings":[],"specificationUserDecls":[{"module":"Spec","name":"Spec.zero","kind":"def"}],"specificationEnvelope":{"entries":[{"identity":"rust-path-v1::zero","is_unsafe":false,"terminates":true,"no_unwind":true,"no_abort":true,"require_inhabited":true}],"stubs":[],"refutations":[],"claim_shapes":["forallSafety"],"gaps":["unbridgedSemantics(mir_profile_v2)"],"law_heads":[{"head":"Eq","target_const":"Nat"},{"head":"And","target_const":""}],"has_step_bounds":false}}"#,
+    )
+    .unwrap();
+    e2["audit"].as_object_mut().unwrap().extend(ae);
+    let mut u2 = e2.clone();
+    u2["status"] = json!("selected_unit_verified");
+    u2["scope"] = json!({"kind": "selected_unit", "roots": ["zero"]});
+    u2["audit"]["canonicalRoot"] = json!("Trusted.Framework.UnitMirEnvelopeTheorem");
+    let mut e1 = e2.clone();
+    e1["correspondence_provenance"] = clean["correspondence_provenance"].clone();
+    e1["assumptions"] = json!(["experimental pointer-free MIR semantics"]);
+    e1["audit"]["mirProfileVersion"] = json!(1);
+    for (t, v) in [("c2", &c2), ("e2", &e2), ("u2", &u2), ("e1", &e1)] {
+        let o = go(v, &["--unknown-fields", "deny"]);
+        assert!(o.status.code() == Some(0) && o.stderr.is_empty(), "{t}");
+    }
+
+    // Legacy v2 and MirEnvelope invariant violations fail closed with text.
+    let b = |base: &Value, n: &str, f: fn(&mut Value)| {
+        let mut r = base.clone();
+        f(&mut r);
+        let o = go(&r, &["--passive"]);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.code() == Some(1) && out.contains(n), "{n}: {out}");
+    };
+    b(&c2, "mismatches scope", |r| {
+        r["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheoremV2")
+    });
+    b(&c2, "pointer-free", |r| {
+        r["assumptions"] = json!([
+            "experimental Profile v2 MIR semantics: x",
+            "experimental pointer-free MIR semantics"
+        ])
+    });
+    b(&c2, "audit.mirProfileVersion", |r| r["audit"]["mirProfileVersion"] = json!(2));
+    b(&c2, "spec_closure_sha256", |r| r["spec_closure_sha256"] = json!("b".repeat(64)));
+    b(&c2, "specificationUserDecls", |r| r["audit"]["specificationUserDecls"] = json!([]));
+    b(&e1, "must omit `applicable: false`", |r| {
+        r["correspondence_provenance"] = json!({"applicable": false, "reason": "v2"})
+    });
+    b(&e2, "mirProfileVersion", |r| r["audit"]["mirProfileVersion"] = json!(3));
+    b(&e2, "spec_closure_sha256", |r| {
+        drop(r.as_object_mut().unwrap().remove("spec_closure_sha256"))
+    });
+    b(&e2, "refinement", |r| r["candidate_features"] = json!(["mir_semantics"]));
+    b(&e2, "vacuity_check_truncated", |r| {
+        let w = json!([{"code": "vacuity_check_truncated", "declaration": "Spec.zero", "message": "t"}]);
+        (r["spec_warnings"], r["audit"]["specWarnings"]) = (w.clone(), w);
+    });
+    b(&e2, "Profile v2 `assumptions`", |r| {
+        r["assumptions"] = json!(["faithful pinned compiler capture"])
+    });
+    b(&e2, "audit.specWarnings", |r| {
+        drop(r["audit"].as_object_mut().unwrap().remove("specWarnings"))
+    });
+    b(&e2, "refutations", |r| r["audit"]["specificationEnvelope"]["refutations"] = json!(["ub"]));
+    b(&e2, "specificationEnvelope", |r| {
+        drop(r["audit"].as_object_mut().unwrap().remove("specificationEnvelope"))
+    });
+    // Envelope fields render across formats and `spec_closure_sha256` diffs.
+    for (f, s) in [
+        ("human", "law_heads=[Eq(Nat), And], step_bounds=false\n"),
+        ("ledger", "envelope.law_heads=Eq:Nat,And\n"),
+        ("markdown", "| Specification Envelope |"),
+    ] {
+        let o = go(&e2, &["--format", f]);
+        assert_eq!(o.status.code(), Some(0), "{f}");
+        assert!(String::from_utf8_lossy(&o.stdout).contains(s));
+    }
+    let mut eb = e2.clone();
+    eb["spec_closure_sha256"] = json!("c".repeat(64));
+    let ep_b = tmp.path().join("env_b.json");
+    fs::write(&ep_b, serde_json::to_vec(&eb).unwrap()).unwrap();
+    let d = run_inspect(&["--diff", ps, ep_b.to_str().unwrap(), "--no-regressions"], None);
+    assert_eq!(d.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&d.stdout).contains("spec_closure_sha256"));
+
+    // Retained `spec-surface.golden.json` verifies under `--verify-artifacts`.
+    let spec_sha = sha256_hex(&fs::read(art.join("authored/Spec.lean")).unwrap());
+    let g = format!(
+        r#"{{"root_spec_module":{{"module":"Spec","sha256":"{spec_sha}","trailing_newline":true,"lines":["-- stub spec"]}},"imported_spec_modules":{{}},"user_declarations":{},"envelope_summary":{}}}"#,
+        e2["audit"]["specificationUserDecls"], e2["audit"]["specificationEnvelope"]
+    );
+    let r = br#"{"schema_version":1,"proof":{"spec_closure":"spec-surface.golden.json"}}"#;
+    let r_sha = sha256_hex(r);
+    fs::write(art.join("request.json"), r).unwrap();
+    fs::write(art.join("spec-surface.golden.json"), &g).unwrap();
+    fs::write(art.join("authored/spec-surface.golden.json"), &g).unwrap();
+    (e2["request_sha256"], e2["audit"]["bindings"]["requestSha256"]) = (json!(r_sha), json!(r_sha));
+    e2["spec_closure_sha256"] = json!(sha256_hex(g.as_bytes()));
+    fs::write(art.join("result.json"), serde_json::to_vec(&e2).unwrap()).unwrap();
+    let art_s = art.to_str().unwrap();
+    let ok = go(&e2, &["--verify-artifacts", art_s, "--require-exact-artifacts"]);
+    assert_eq!(ok.status.code(), Some(0));
+    fs::write(art.join("spec-surface.golden.json"), b"{}").unwrap();
+    let ab = go(&e2, &["--verify-artifacts", art_s]);
+    assert_eq!(ab.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&ab.stdout).contains("SHA-256 mismatch"));
+}
