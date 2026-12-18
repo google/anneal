@@ -212,3 +212,6 @@ pub(super) fn checks_kernels_specs_and_features(
         "{cf_diff_json}"
     );
 }
+
+#[path = "kernels_specs_and_features/gates_and_renders.rs"]
+mod gates_and_renders;
