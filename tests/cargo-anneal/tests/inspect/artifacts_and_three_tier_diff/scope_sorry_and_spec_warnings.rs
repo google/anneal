@@ -177,3 +177,84 @@ pub(super) fn checks_scope_sorry_and_spec_warnings(
         s3_gutns,
     );
 }
+
+#[test]
+fn relation_shim_sorry_and_qualifier_diff_tiers_and_validation() {
+    fn sv(x: &str) -> Vec<&str> {
+        x.split(',').filter(|s| !s.is_empty()).map(|s| if s == "_" { "" } else { s }).collect()
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (bp, hp) = (tmp.path().join("b.json"), tmp.path().join("h.json"));
+    let (bs, hs) = (bp.to_str().unwrap(), hp.to_str().unwrap());
+    let (clean, ..) = sample_receipt_bundle(&tmp.path().join("art"));
+    let put = |k: &str, val: Value| {
+        let mut v = clean.clone();
+        v[k] = val;
+        v
+    };
+    let run_t = |arr: &[Value], fld: &str, spec: &str| {
+        for r in spec.split(' ') {
+            let p: Vec<usize> = r.split(':').map(|x| x.parse().unwrap()).collect();
+            fs::write(&bp, serde_json::to_vec(&arr[p[0]]).unwrap()).unwrap();
+            fs::write(&hp, serde_json::to_vec(&arr[p[1]]).unwrap()).unwrap();
+            let o = run_inspect(&["--diff", bs, hs, "--no-regressions", "--format=json"], None);
+            assert!(o.status.code() == Some(i32::from(p[2] == 1)) && o.stderr.is_empty());
+            let j: Value = serde_json::from_slice(&o.stdout).unwrap();
+            let tr = if p[2] == 1 { "tier_a" } else { "tier_b" };
+            let ch = j["changes"].as_array().unwrap();
+            assert!(ch.iter().any(|c| c["field"] == fld && c["tier"] == tr));
+        }
+    };
+    let bad = |v: &Value, pat: &str| {
+        fs::write(&bp, serde_json::to_vec(v).unwrap()).unwrap();
+        let o = run_inspect(&[bs, "--passive"], None);
+        let so = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.code() == Some(1) && so.contains(pat), "want {pat:?}: {so}");
+    };
+    // Isolate `model_system_relation` tier transitions (`rs[0]` omits it).
+    let (mk, tk) = ("model_system_relation", "tcb_shims");
+    let rel_row = |s: &str| {
+        let p: Vec<&str> = s.split('|').collect();
+        let (q, l, u) = ((!p[1].is_empty()).then_some(p[1]), sv(p[3]), sv(p[4]));
+        let r = json!({"kind":p[0],"qualifier":q,"direction":p[2],"licensed_claim_shapes":l,"unmodeled_downstream":u});
+        put(mk, r)
+    };
+    let rs: Vec<Value> = std::iter::once(clean.clone()).chain("simulation|wf_stutter|forward|forall_safety| none||forward|| homomorphism|lock_step|forward|forall_safety| abstraction|lock_step|forward|forall_safety| embedding|lock_step|forward|forall_safety| simulation|lock_step|forward|forall_safety| simulation|stutter|forward|forall_safety| simulation|wf_stutter|bidirectional|forall_safety| simulation|lock_step|bidirectional|forall_safety,termination| simulation|lock_step|bidirectional|forall_safety| simulation|lock_step|forward|forall_safety|llvm simulation|lock_step|forward|forall_safety|llvm,lld".split(' ').map(rel_row)).collect();
+    run_t(&rs, mk, "1:0:1 0:2:1 0:1:0 3:4:1 4:5:1 5:4:0 6:1:1 7:1:0 1:8:0 9:10:1 11:12:1");
+    // Isolate `tcb_shims` presence, `tested` rank, and metadata edits.
+    let shm_row = |s: &str| {
+        let items = s.split(';').map(|e| {
+            let p: Vec<&str> = e.split('|').collect();
+            let k = if p[1] == "e" { "extern_ffi_axiom" } else { "rustc_pass_shim" };
+            let mut o = json!({"id":p[0],"kind":k,"status":p[3],"guards":sv(p[4])});
+            let v = if p[2].len() == 1 { p[2].repeat(64) } else { p[2].into() };
+            o[if v.len() == 64 { "sha256" } else { "commit" }] = json!(v);
+            o
+        });
+        put(tk, Value::Array(items.collect()))
+    };
+    let ss: Vec<Value> = [clean.clone(), put(tk, json!([]))].into_iter().chain("s1|r|c1|assumed|g1 s1|r|c1|tested|g1 s1|r|c1|proved|g1 s1|r|c1|proved|g1;s2|r|c1|proved| s1|e|c1|proved|g1 s1|r|c2|proved|g1 s1|r|a|proved|g1 s1|r|b|proved|g1".split(' ').map(shm_row)).collect();
+    run_t(&ss, tk, "1:0:1 0:1:0 0:2:1 4:5:1 4:3:1 2:3:0 4:6:1 4:7:1 8:9:1");
+    // Cover `sorry_declarations`, qualifier `scope_kind`, and schema checks.
+    let sw = |s: &str| {
+        let (mut v, d) = (put("taint_reasons", json!(["sorry_in_proof"])), sv(s));
+        (v["status"], v["audit"]["axioms"]) =
+            (json!("tainted_crate_verified"), json!(["propext", "sorryAx"]));
+        (v["sorry_declarations"], v["audit"]["sorryDeclarations"]) = (json!(d), json!(d));
+        v
+    };
+    let sws = [sw("Proof.a"), sw("Proof.b"), sw("Proof.a,Proof.b")];
+    run_t(&sws, "audit.sorryDeclarations", "0:1:1 2:0:0");
+    let (cp, mut v3) = ("correspondence_provenance", clean.clone());
+    let ps = r#"{"schema_version":3,"claim_kind":"sound_refines","permitted_axioms":["propext"],"model_system_relation":{"kind":"simulation","qualifier":"wf_stutter","direction":"forward","licensed_claim_shapes":["forall_safety"]},"patched_files":[],"tcb_shims":[],"taint_reasons":[],"qualifiers":{"choice_total":true,"assumed_seams":[],"scope_kind":"full_gate"}}"#;
+    let m: serde_json::Map<_, _> = serde_json::from_str(ps).unwrap();
+    v3[cp].as_object_mut().unwrap().extend(m);
+    let mut v3p = v3.clone();
+    v3p[cp]["qualifiers"]["scope_kind"] = json!("partial_gate");
+    run_t(&[v3.clone(), v3p], "correspondence_provenance.qualifiers", "0:1:1 1:0:0");
+    v3[cp][mk]["direction"] = json!("bidirectional");
+    bad(&shm_row("s1|r|c1|proved|g1,g1"), "duplicate guard");
+    bad(&shm_row("s1|r|c1|proved|_"), "must not contain empty strings");
+    bad(&rel_row("simulation|lock_step|forward|general_hyper|"), "requires bidirectional");
+    bad(&v3, "is incompatible with model_system_relation");
+}
