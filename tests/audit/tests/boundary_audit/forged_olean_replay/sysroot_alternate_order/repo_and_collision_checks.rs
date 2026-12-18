@@ -157,3 +157,6 @@ pub(super) fn append_repo_and_collision_checks(probe_src: &mut String) {
 "#,
     );
 }
+
+#[path = "repo_and_collision_checks/scan_lean_tree_and_hygiene_edges.rs"]
+mod scan_lean_tree_and_hygiene_edges;
