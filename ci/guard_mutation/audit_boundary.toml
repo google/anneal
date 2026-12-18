@@ -354,6 +354,32 @@ replacement = """
 fixture_id = "target_reserved_tb_in_spec"
 
 [[guards]]
+guard_id = "spec_preflight_reject_forbidden_toolchain_ns"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+mode = "spec-preflight"
+description = "forbiddenPureRootNamespaces blocks `LakeMain`, `LeanChecker`, and `Leanc` in specification preflight"
+anchor = """
+def forbiddenPureRootNamespaces : List Name := [
+  `Lake, `LakeMain, `LeanChecker, `Leanc,"""
+replacement = """
+def forbiddenPureRootNamespaces : List Name := [
+  `Lake,"""
+fixture_id = "spec_reserved_toolchain_ns"
+
+[[guards]]
+guard_id = "target_audit_reject_reserved_toolchain_in_spec"
+target_file = "trusted/audit/TrustedBoundary/Preflight.lean"
+mode = "target-audit"
+description = "reservedKernelRoots blocks `LakeMain`, `LeanChecker`, and `Leanc` in compiled target oleans"
+anchor = """
+   `Eq, `HEq, `Quot, `Classical, `Lean, `Init, `Std, `Lake, `LeanExport,
+   `LeanIR, `LakeMain, `LeanChecker, `Leanc,"""
+replacement = """
+   `Eq, `HEq, `Quot, `Classical, `Lean, `Init, `Std, `Lake, `LeanExport,
+   `LeanIR,"""
+fixture_id = "target_reserved_toolchain_in_spec"
+
+[[guards]]
 guard_id = "target_audit_reject_spec_alias_opaque"
 target_file = "trusted/audit/TrustedBoundary/TargetAudit.lean"
 mode = "target-audit"

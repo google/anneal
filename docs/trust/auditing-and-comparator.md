@@ -221,11 +221,11 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
      only). Non-sysroot constants may not use
      `KERNEL_ACCELERATED_NAMES`, `RESERVED_KERNEL_ROOTS` (scoping `Captured`
      to `Capture`, `Expected` to `Expected`, and `Proof` to `Proof`, and
-     reserving `IncorrectnessCheck`, `IncorrectnessExpected`, `SpecPreflight`,
-     and `TrustedBoundary` unconditionally across all target roles pending any
-     dedicated refutation role), or the `Trusted` root
-     outside `Model` (except generated equation/splitter helpers of a pinned
-     parent).
+     reserving `IncorrectnessCheck`, `IncorrectnessExpected`, `LakeMain`,
+     `LeanChecker`, `Leanc`, `LeanIR`, `LeanExport`, `SpecPreflight`, and
+     `TrustedBoundary` unconditionally across all target roles pending any
+     dedicated refutation role), or the `Trusted` root outside `Model`
+     (except generated equation/splitter helpers of a pinned parent).
      Strips elaboration-only `optParam` wrappers for statement-origin checks,
      rejects `autoParam` on `Specification` declarations, and applies the
      direct and transitive specification bans to every constant the
