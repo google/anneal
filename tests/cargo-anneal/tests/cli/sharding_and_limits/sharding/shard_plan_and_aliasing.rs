@@ -293,3 +293,6 @@ fn verify_shard_plan_validation_and_receipt_out_aliases() {
     assert_eq!(fs::read(dp.join("v2.json")).unwrap(), v2_bytes);
     assert!(dp.join("ro_dir").is_dir());
 }
+
+#[path = "shard_plan_and_aliasing/ndjson_structure_and_export_plan_edges.rs"]
+mod ndjson_structure_and_export_plan_edges;
