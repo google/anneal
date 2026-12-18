@@ -260,3 +260,6 @@ fn cargo_shortcut_nested_sources_flags_and_fail_closed_packages() {
         assert!(!ev_bad.join("request.json").exists(), "{i}");
     }
 }
+
+#[path = "cargo_shortcut/cargo_config_parser_and_policy_edges.rs"]
+mod cargo_config_parser_and_policy_edges;
