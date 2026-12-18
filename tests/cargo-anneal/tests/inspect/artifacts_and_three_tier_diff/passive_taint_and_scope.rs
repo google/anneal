@@ -281,3 +281,6 @@ fn three_tier_diff_formats_ledger_and_policy_gates() {
     let legacy_err = String::from_utf8_lossy(&legacy_out.stderr);
     assert!(legacy_err.contains("legacy receipt schema"), "{legacy_err}");
 }
+
+#[path = "passive_taint_and_scope/core_sanitize_and_identifiers.rs"]
+mod core_sanitize_and_identifiers;
