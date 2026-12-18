@@ -315,3 +315,6 @@ fn malformed_arguments_emit_distinguishing_diagnostics() {
         }
     }
 }
+
+#[path = "help_and_bundled_resources/trusted_bundle_edges.rs"]
+mod trusted_bundle_edges;
