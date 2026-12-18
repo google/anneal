@@ -16,8 +16,9 @@ public import Anneal.MirSymExec.V2.Canaries.Common
 # Wire-Codec & Checked-Arithmetic Canaries (`Anneal.MirSymExec.V2.Canaries.CodecAndArith`)
 
 Exercises little- and big-endian byte codec encoding/decoding, tuple/cast/shift
-bit-packing, overflow-checked arithmetic with partial-tuple moves, and
-fail-closed unsupported-operation negative canaries (Canaries 6–9, 17).
+bit-packing, overflow-checked arithmetic with partial-tuple moves, immediate
+array updates, and fail-closed unsupported-operation negative canaries
+(Canaries 6–9, 17–18).
 -/
 
 public section
@@ -645,6 +646,20 @@ theorem canary_neg_constIndex_oob :
       .error (.unsupportedStmt
         (.assign ⟨0, []⟩ (.use (.copy ⟨1, [.constantIndex 4 4 false]⟩)))) := rfl
 
+@[expose] def badAssignIndexOobBody : Body :=
+  mkCanaryBody "canary::bad_assign_index_oob" [arr4Ty, u8Ty] 1
+    [ { statements :=
+          [ .assign ⟨0, []⟩ (.aggregateArray u8Ty
+              [.copy ⟨1, []⟩, .copy ⟨1, []⟩, .copy ⟨1, []⟩, .copy ⟨1, []⟩])
+          , .assign ⟨0, [.constantIndex 4 4 false]⟩ (.use (.copy ⟨1, []⟩)) ]
+        terminator := .return_ } ]
+
+theorem canary_neg_assign_constIndex_oob :
+    symExecTreeV2 badAssignIndexOobBody SymCutConfigV2.empty 4
+        (initSymFrameV2 0 badAssignIndexOobBody) [] =
+      .error (.unsupportedStmt
+        (.assign ⟨0, [.constantIndex 4 4 false]⟩ (.use (.copy ⟨1, []⟩)))) := rfl
+
 /-! ## Canary 17: Pure `intToBeBytes` / `intFromBeBytes` Round-Trip -/
 
 @[expose] def u16BytesTy : MirTy := .array (.int .i8 false) 2
@@ -668,6 +683,32 @@ theorem canary_be_bytes_tree :
         [ .checkVal (.intToBytes .big .i16 false (.arg 0)) u16BytesTy
         , .checkVal (.intFromBytes .big .i16 false (.intToBytes .big .i16 false (.arg 0)))
             (.int .i16 false) ] .entry) := rfl
+
+/-! ## Canary 18: Immediate Array Element Assignments -/
+
+@[expose] def arrayUpdateBody : Body :=
+  mkCanaryBody "canary::array_update"
+    [arr4Ty, u8Ty, u8Ty, u8Ty, u8Ty, .rawPtr .shared u8Ty] 5
+    [ { statements :=
+          [ .assign ⟨0, []⟩ (.aggregateArray u8Ty
+              [.copy ⟨1, []⟩, .copy ⟨2, []⟩, .copy ⟨3, []⟩, .copy ⟨4, []⟩])
+          , .assign ⟨0, [.constantIndex 0 4 false]⟩ (.use (.copy ⟨5, [.deref]⟩))
+          , .assign ⟨0, [.constantIndex 3 4 true]⟩
+              (.use (.copy ⟨0, [.constantIndex 2 4 false]⟩)) ]
+        terminator := .return_ } ]
+
+/-- Writes to cells 0 and 1 count from opposite ends of the array. The tree
+checks the load before its result and preserves the last two cells. -/
+private theorem canary_array_update_tree :
+    let loaded := SymValV2.load .entry (.arg 4) u8Ty
+    symExecTreeV2 arrayUpdateBody SymCutConfigV2.empty 5
+        (initSymFrameV2 0 arrayUpdateBody) [] =
+      .ok (.ret arr4Ty (.array [loaded, .arg 2, .arg 2, .arg 3])
+        [ .checkVal (.arg 0) u8Ty, .checkVal (.arg 1) u8Ty
+        , .checkVal (.arg 2) u8Ty, .checkVal (.arg 3) u8Ty
+        , .checkVal (.array [.arg 0, .arg 1, .arg 2, .arg 3]) arr4Ty
+        , .readable .entry (.arg 4) u8Ty, .checkVal loaded u8Ty
+        , .checkVal (.arg 2) u8Ty ] .entry) := rfl
 
 end Anneal.MirSymExec.V2.Canaries
 
