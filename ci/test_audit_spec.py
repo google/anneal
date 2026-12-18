@@ -680,6 +680,7 @@ class EndToEndHarnessTests(unittest.TestCase):
             "poleb_good": witness_hdr + "-- GOOD_POLE_B\n",
             "poleb_weak": witness_hdr + "-- WEAK_SPEC\n",
             "poleb_sorry": witness_hdr + "-- SORRY_POLE_B\n",
+            "poleb_fault": witness_hdr + "-- FAULT_BAN_POLE_B\n",
             "poleb_spoof": "prelude\naxiom «does not depend on any axioms» : False\n",
             "poleb_forge": "prelude\nimport\nLean\ntheorem refute : True := by_elab pure default\n",
             "poleb_nonmodule": "prelude\nimport Expected\n-- GOOD_POLE_B\n",
@@ -707,9 +708,10 @@ exp_override = (req.parent / "expected_override.txt")
     encoding="utf-8",
 )
 (art / "lean-lib").mkdir(parents=True, exist_ok=True)
-(art / "lean-lib/Trusted").mkdir(parents=True, exist_ok=True)
+(art / "lean-lib/Trusted/Framework").mkdir(parents=True, exist_ok=True)
 for mod in ("Expected", "Captured", "Spec",
-            "Trusted/MirAst", "Trusted/MirModel", "Trusted/MirSemantics"):
+            "Trusted/MirAst", "Trusted/MirModel", "Trusted/MirSemantics",
+            "Trusted/Framework", "Trusted/Framework/Instances", "Trusted/Framework/Bridge"):
     (art / "lean-lib" / (mod + ".olean")).write_text(mod, encoding="utf-8")
 leaked_suffix = (req.parent / "leak_suffix.txt")
 if leaked_suffix.exists():
@@ -755,11 +757,16 @@ if "--run" in sys.argv:
     assert decl == "__auditSpecCheck", decl
     lib_dir = pathlib.Path(lib)
     if module == "PoleBVerify":
-        assert mode == "not_claim", mode
+        assert mode in ("not_spec_prop", "not_claim", "nv_claim_not"), mode
+        if mode == "nv_claim_not":
+            assert (lib_dir / "AuditSpecPoleBClaim.olean").is_file()
         ref_olean = (lib_dir / "PoleBRefute.olean").read_text(encoding="utf-8")
         if "INSPECTOR_MALFORMED" in ref_olean:
             print("garbage without nonce")
             raise SystemExit(0)
+        if "FAULT_BAN_POLE_B" in ref_olean:
+            print(f"AUDIT_SPEC_FAULT_BAN:{{nonce}}:functional Pole B fault ban")
+            raise SystemExit(1)
         axioms = ["propext", "sorryAx"] if "SORRY_POLE_B" in ref_olean else ["propext"]
     else:
         assert module == "NonVacuityVerify", module
@@ -780,7 +787,8 @@ out = pathlib.Path(sys.argv[sys.argv.index("-o") + 1])
 src = pathlib.Path(sys.argv[-1])
 text = src.read_text(encoding="utf-8")
 if src.name == "AuditSpecNvClaim.lean":
-    assert "Trusted.MirSemantics.ValidEntryArgs" in text, text
+    assert ("Trusted.MirSemantics.ValidEntryArgs" in text
+            or "Trusted.Framework.NonVacuousEntry" in text), text
     assert "Anneal.Diag.ConcreteRefute" not in text, text
 for line in text.splitlines():
     if line.startswith(("import ", "public import ")):
@@ -1485,6 +1493,10 @@ raise SystemExit(1)
         sem_fc = parse_struct_fields("MirSemantics/Contract.lean", "FnContract")
         sc_v2 = parse_struct_fields("MirSemantics/Boundary.lean", "SafeContractV2")
         ce = parse_struct_fields("MirSemantics/Contract.lean", "ContractEntry")
+        fw_fc = parse_struct_fields("Framework.lean", "FnContract")
+        ve = parse_struct_fields("Framework.lean", "VerifiedEntry")
+        msig = parse_struct_fields("Framework/Instances.lean", "MirSignature")
+        env_spec = parse_struct_fields("Framework/Bridge.lean", "MirEnvelopeSpec")
 
         src = audit_spec.AXIOM_INSPECTOR_SRC
         self.assertRegex(
@@ -1506,15 +1518,40 @@ raise SystemExit(1)
         self.assertEqual(sc_v2[0], "behaviorPre")
         self.assertEqual(ce[0], "identity")
         self.assertEqual(ce[1], "contract")
+        self.assertEqual(fw_fc[0], "safetyPre")
+        self.assertEqual(fw_fc[1], "behaviorPre")
+        self.assertEqual(ve[0], "identity")
+        self.assertEqual(ve[1], "sig")
+        self.assertEqual(ve[2], "contract")
+        self.assertEqual(msig[0], "isUnsafe")
+        self.assertIn("entries", env_spec)
 
-    def test_spec_contracts_and_nv_helpers_mock_e2e(self) -> None:
+    def test_audit_mode_contract_helpers_and_mock_e2e(self) -> None:
         """Unit + mocked e2e coverage for helpers, envelope, and named pairs."""
         self.assertEqual(audit_spec._detect_claim_kind("UnitTheorem"), "v1")
         self.assertEqual(audit_spec._detect_claim_kind("-- UnitTheoremV2\nUnitTheorem"), "v1")
         self.assertEqual(audit_spec._detect_claim_kind("/- MirEnvelopeTheorem -/\nMyCrateTheoremV2"), "v1")
-        self.assertFalse(audit_spec._is_envelope_claim("/- UnitMirEnvelopeTheorem -/\nCrateTheoremV2"))
-        self.assertTrue(audit_spec._is_envelope_claim("UnitMirEnvelopeTheorem c"))
+        self.assertEqual(audit_spec._detect_claim_kind("/- UnitMirEnvelopeTheorem -/\nCrateTheoremV2"), "v2")
         self.assertEqual(audit_spec._detect_claim_kind("CrateTheoremV2"), "v2")
+        self.assertEqual(
+            audit_spec._detect_claim_kind("UnitMirEnvelopeTheorem"), "envelope"
+        )
+        self.assertEqual(
+            audit_spec._detect_claim_kind("MirEnvelopeTheorem"), "envelope"
+        )
+
+        env_claim = audit_spec._render_pole_b_envelope_claim_module(
+            is_module_mode=True,
+            spec_mod="Spec",
+            spec_decl="Spec.specs",
+            spec_mods=("Spec", "SpecHelper", "Spec"),
+        )
+        for req in ("AllSpecLaws", "MirVerifiedEntry", "effectiveBehaviorPre", "postReturn",
+                    "public import SpecHelper"):
+            self.assertIn(req, env_claim)
+        for banned in ("WellFormed", "wellFormed", "programAdmitted", "NonVacuousEntry"):
+            self.assertNotIn(banned, env_claim)
+
         nv_v1 = audit_spec._render_nonvacuity_claim_module(
             is_module_mode=True, spec_mod="Spec", spec_decl="Spec.specs",
             spec_mods=("Spec", "SpecHelper"), claim_kind="v1",
@@ -1544,6 +1581,13 @@ raise SystemExit(1)
         )
         self.assertIn("CallerMemory.mk _root_.List.nil", nv_v2_mixed)
         self.assertIn("(_root_.Spec.s2).behaviorPre q", nv_v2_mixed)
+        nv_env = audit_spec._render_nonvacuity_claim_module(
+            is_module_mode=True,
+            spec_mod="Spec",
+            spec_decl="Spec.specs",
+            claim_kind="envelope",
+        )
+        self.assertIn("Trusted.Framework.NonVacuousEntry", nv_env)
         with self.assertRaises(ValueError):
             audit_spec._render_nonvacuity_claim_module(
                 is_module_mode=True, spec_mod="Spec", spec_decl="Spec.specs",
@@ -1603,7 +1647,59 @@ raise SystemExit(1)
             self.assertEqual(bad_nm.classification, "nonvacuity_error", bad_nm.detail)
             override_file.unlink()
 
-    def test_real_lean_spec_contracts_and_nv(self) -> None:
+            # Mocked `MirEnvelopeSpec` end-to-end (`nv_claim_not`, no expr).
+            for d in (root / "base", root / "mut"):
+                (d / "expected_override.txt").write_text(
+                    "module\nprelude\ndef claim : Prop := UnitMirEnvelopeTheorem Spec.specs\n",
+                    encoding="utf-8",
+                )
+            env_res = audit_spec.audit_case(name="env_e2e", pole_b_path=p["poleb_good"], **common)
+            self.assertEqual(env_res.classification, "adequate", env_res.detail)
+            self.assertEqual(env_res.claim_kind, "envelope")
+            self.assertTrue(
+                any(c["cmd"][-5:] == ["AuditSpecPoleBClaim.claim@AuditSpecPoleBClaim", "Spec.specs@Spec", "Captured.program@Captured", "Spec"]
+                    or ("nv_claim_not" in c["cmd"]) for c in fx["sandbox"].calls)
+            )
+            for d in (root / "base", root / "mut"):
+                (d / "expected_override.txt").unlink()
+
+            safety_res = audit_spec.audit_case(
+                name="safety_mode",
+                pole_b_path=p["poleb_good"],
+                audit_mode="safety",
+                **common,
+            )
+            self.assertEqual(safety_res.classification, "adequate", safety_res.detail)
+            self.assertEqual(safety_res.audit_mode, "safety")
+
+            fault_ban_res = audit_spec.audit_case(
+                name="fault_ban_semantic", pole_b_path=p["poleb_fault"], **common
+            )
+            self.assertEqual(
+                fault_ban_res.classification, "vacuous_spec_false_kill", fault_ban_res.detail
+            )
+            self.assertFalse(fault_ban_res.pole_b["infrastructure_error"])
+            self.assertTrue(audit_spec.matches_expectation(fault_ban_res, False))
+
+            bad_suite = root / "bad_mode.json"
+            bad_suite.write_text(
+                json.dumps({
+                    "cases": [{
+                        "name": "bad",
+                        "baseline_request": str(common["baseline_request"]),
+                        "mutant_request": str(common["mutant_request"]),
+                        "pole_b": str(p["poleb_good"]),
+                        "nonvacuity": str(common["nonvacuity_path"]),
+                        "audit_mode": "bogus",
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_spec.main(["--suite", str(bad_suite), "--cli", str(common["cli"]),
+                                              "--capture", str(common["capture"]), "--sysroot", str(common["sysroot"]),
+                                              "--lean", str(common["lean"]), "--theory-root", str(common["theory_root"])]), 2)
+
+    def test_real_lean_spec_contracts_nv_and_functional_pole_b(self) -> None:
         """Real-Lean inspector checks (faithfully typed local `Trusted` stubs)."""
         try:
             sandbox = audit_spec.LeanSandbox.probe()
@@ -1670,6 +1766,8 @@ raise SystemExit(1)
                 "Trusted.MirModel",
                 "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Data.List.Basic\npublic import Trusted.MirAst\n@[expose] public section\n"
                 "namespace Trusted.MirSemantics\n"
+                "inductive FaultKind where | undefined | unsupported\n"
+                "inductive StepResult (S Out : Type) where | step (s : S) | done (o : Out) | fault (k : FaultKind)\n"
                 "inductive Val where | u32 (n : Nat)\n"
                 "def Val.decEq : (a b : Val) → Decidable (a = b)\n"
                 "  | .u32 x, .u32 y => if h : x = y then .isTrue (h ▸ rfl) else .isFalse (fun e => by cases e; exact h rfl)\n"
@@ -1682,15 +1780,23 @@ raise SystemExit(1)
             )
             compile_mod(
                 "Trusted.MirSemantics.Boundary",
-                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Data.List.Basic\npublic import Trusted.MirAst\npublic import Trusted.MirModel\n@[expose] public section\n"
+                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Control.Except\npublic import Init.Data.List.Basic\npublic import Trusted.MirAst\npublic import Trusted.MirModel\n@[expose] public section\n"
                 "namespace Trusted.MirSemantics\n"
                 "def getElem? {α : Type} : List α → Nat → Option α\n"
                 "  | [], _ => none\n  | x :: _, 0 => some x\n  | _ :: xs, n + 1 => getElem? xs n\n"
                 "def ValidEntryArgs (b : Trusted.MirAst.Body) (args : List Val) : Prop :=\n"
                 "  args.length = b.argumentCount ∧ match b.locals with | _ :: .never :: _ => False | _ => True\n"
                 "def ValidEntryArgsV2 (b : Trusted.MirAst.Body) (q : Query) : Prop := ValidEntryArgs b q.args\n"
-                "def WellFormed (_p : Trusted.MirAst.Program) (_q : Query) : Prop := True\n"
-                "def Behavior (_p : Trusted.MirAst.Program) (_q : Query) (_out : TerminalOut) : Prop := False\n"
+                "def initState (p : Trusted.MirAst.Program) (_q : Query) : Except FaultKind Nat :=\n"
+                "  if p.bodies.isEmpty then Except.error .unsupported else Except.ok 0\n"
+                "def corePanicTrap : FaultKind := .unsupported\n"
+                "def evalStep (p : Trusted.MirAst.Program) : StepResult Nat TerminalOut :=\n"
+                "  if p.bodies.isEmpty then .fault .unsupported else .done (.returned (.u32 7) ⟨[]⟩)\n"
+                "def WellFormed (p : Trusted.MirAst.Program) (q : Query) : Prop :=\n"
+                "  (∃ s₀, initState p q = Except.ok s₀) ∧ (∀ k : FaultKind, evalStep p ≠ .fault k)\n"
+                "def Behavior (p : Trusted.MirAst.Program) (_q : Query) (out : TerminalOut) : Prop :=\n"
+                "  evalStep p = .done out\n"
+                "def Diverges (_p : Trusted.MirAst.Program) (_q : Query) : Prop := False\n"
                 "structure FnContract where\n"
                 "  safetyPre : Query → Prop := fun _ => True\n  behaviorPre : Query → Prop := fun _ => True\n"
                 "  postReturn : Query → Val → Prop := fun _ _ => True\n  postUnwind : Query → CallerMemory → Prop := fun _ _ => True\n  effects : Nat := 0\n"
@@ -1717,6 +1823,102 @@ raise SystemExit(1)
                 "module\nprelude\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics.Boundary\npublic section\nend\n",
             )
             compile_mod(
+                "Trusted.Framework",
+                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Data.List.Basic\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\n@[expose] public section\n"
+                "namespace Trusted.Framework\n"
+                "inductive TerminalOutcome (Ret Mem : Type) where\n"
+                "  | returned (ret : Ret) (mem : Mem) | unwound (mem : Mem) | aborted (mem : Mem)\n"
+                "structure EffectMask where\n  terminates : Bool := true\n  noUnwind : Bool := true\n  noAbort : Bool := true\n"
+                "structure FnContract (Q R M : Type) where\n"
+                "  safetyPre : Q → Prop := fun _ => True\n"
+                "  behaviorPre : Q → Prop := fun _ => True\n"
+                "  postReturn : Q → R → M → Prop := fun _ _ _ => True\n"
+                "  postUnwind : Q → M → Prop := fun _ _ => True\n"
+                "  postAbort : Q → M → Prop := fun _ _ => True\n"
+                "  effects : EffectMask := {}\n"
+                "def FnContract.effectiveSafetyPre {Q R M : Type} (c : FnContract Q R M) (u : Bool) (q : Q) : Prop := u = true → c.safetyPre q\n"
+                "def FnContract.effectiveBehaviorPre {Q R M : Type} (c : FnContract Q R M) (u : Bool) (q : Q) : Prop := c.effectiveSafetyPre u q ∧ c.behaviorPre q\n"
+                "structure ExecutionModel (Prog Body Sig Query Ret Mem : Type) where\n"
+                "  entryDom : Body → Query → Prop\n"
+                "  execForBody : Prog → Nat → Prog\n"
+                "  diverges : Prog → Query → Prop\n"
+                "  produces : Prog → Query → TerminalOutcome Ret Mem → Prop\n"
+                "  returnValid : Body → Ret → Mem → Prop\n"
+                "  memValid : Mem → Prop\n"
+                "def NonVacuousEntry {P B S Q R M : Type} (mod : ExecutionModel P B S Q R M) (b : B) (pre : Q → Prop) : Prop :=\n"
+                "  (∃ q, mod.entryDom b q ∧ pre q) ∨ (∀ q, ¬ mod.entryDom b q)\n"
+                "def AllSpecLaws : List Prop → Prop\n  | [] => True\n  | p :: ps => p ∧ AllSpecLaws ps\n"
+                "end Trusted.Framework\nend\n",
+            )
+            compile_mod(
+                "Trusted.Framework.Instances",
+                "module\nprelude\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\n@[expose] public section\n"
+                "namespace Trusted.Framework\n"
+                "structure MirSignature where isUnsafe : Bool := false\n"
+                "structure VerifiedEntry (S Q R M : Type) where\n"
+                "  identity : String\n"
+                "  sig : S\n"
+                "  contract : FnContract Q R M\n"
+                "  requireInhabited : Bool := true\n"
+                "abbrev MirVerifiedEntry := VerifiedEntry MirSignature Trusted.MirSemantics.Query Trusted.MirSemantics.Val Trusted.MirSemantics.CallerMemory\n"
+                "end Trusted.Framework\nend\n",
+            )
+            compile_mod(
+                "Trusted.Framework.Bridge",
+                "module\nprelude\npublic import Init.NotationExtra\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\npublic import Trusted.Framework.Instances\n@[expose] public section\n"
+                "namespace Trusted.Framework\n"
+                "structure MirEnvelopeSpec where\n"
+                "  entries : List MirVerifiedEntry := []\n"
+                "  laws : List Prop := []\n"
+                "  stepBounds : Trusted.MirAst.Program → List Prop := fun _ => []\n"
+                "def mirEnvelopeModel (_p : Trusted.MirAst.Program) : ExecutionModel Trusted.MirAst.Program Trusted.MirAst.Body MirSignature Trusted.MirSemantics.Query Trusted.MirSemantics.Val Trusted.MirSemantics.CallerMemory :=\n"
+                "  { entryDom := fun b q => Trusted.MirSemantics.ValidEntryArgs b q.args\n"
+                "    execForBody := fun p _ => p\n"
+                "    diverges := fun _ _ => False\n"
+                "    produces := fun p _ out => match out with | .returned r m => Trusted.MirSemantics.Behavior p { args := [] } (.returned r m) | _ => False\n"
+                "    returnValid := fun _ _ _ => True\n"
+                "    memValid := fun _ => True }\n"
+                "end Trusted.Framework\nend\n",
+            )
+            compile_mod(
+                "Anneal.MirWp",
+                "module\nprelude\npublic import Init.Core\npublic import Init.NotationExtra\npublic import Init.Control.Except\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\n@[expose] public section\n"
+                "namespace Anneal.MirWp\n"
+                "open Trusted.MirAst Trusted.MirSemantics\n"
+                "def wpOutcomeState (p : Program) (onDone : TerminalOut → Prop) (onFault : FaultKind → Prop) : Prop :=\n"
+                "  match evalStep p with | .step _ => False | .done o => onDone o | .fault k => onFault k\n"
+                "def execOutcomeStateV2 (p : Program) (onDone : TerminalOut → Prop) (onFault : FaultKind → Prop) : Prop :=\n"
+                "  match evalStep p with | .step _ => False | .done o => onDone o | .fault k => onFault k\n"
+                "def execProg (p : Program) (post : TerminalOut → Prop) : Prop :=\n"
+                "  match initState p { args := [] } with | .error _ => False | .ok _ => match evalStep p with | .done o => post o | _ => False\n"
+                "def wpProg (p : Program) (post : TerminalOut → Prop) : Prop := execProg p post\n"
+                "theorem wpProg_iff_execProg {p : Program} {post : TerminalOut → Prop} :\n"
+                "    wpProg p post ↔ execProg p post := Iff.rfl\n"
+                "theorem wpProg_of_execProg {p : Program} {post : TerminalOut → Prop} (h : execProg p post) : wpProg p post := h\n"
+                "theorem exists_terminal_of_wpOutcomeState {p : Program} {onDone onFault}\n"
+                "    (h : wpOutcomeState p onDone onFault) :\n"
+                "    ∃ res : StepResult Nat TerminalOut, evalStep p = res ∧\n"
+                "      match res with | .step _ => False | .done o => onDone o | .fault k => onFault k :=\n"
+                "  ⟨evalStep p, rfl, by dsimp [wpOutcomeState] at h; cases hE : evalStep p <;> rw [hE] at h <;> exact h⟩\n"
+                "theorem exists_terminal_of_execOutcomeStateV2 {p : Program} {onDone onFault}\n"
+                "    (h : execOutcomeStateV2 p onDone onFault) :\n"
+                "    ∃ res : StepResult Nat TerminalOut, evalStep p = res ∧\n"
+                "      match res with | .step _ => False | .done o => onDone o | .fault k => onFault k :=\n"
+                "  ⟨evalStep p, rfl, by dsimp [execOutcomeStateV2] at h; cases hE : evalStep p <;> rw [hE] at h <;> exact h⟩\n"
+                "theorem spec_and_behavior_of_wp_eq {p : Program} {q : Query} {out : TerminalOut}\n"
+                "    (h : wpProg p (fun o => o = out)) : Behavior p q out := by\n"
+                "  dsimp [wpProg, execProg] at h\n"
+                "  cases hInit : initState p { args := [] } with\n"
+                "  | error _ => rw [hInit] at h; exact False.elim h\n"
+                "  | ok _ =>\n"
+                "    rw [hInit] at h; dsimp [Behavior]\n"
+                "    cases hE : evalStep p with\n"
+                "    | step _ => rw [hE] at h; exact False.elim h\n"
+                "    | fault _ => rw [hE] at h; exact False.elim h\n"
+                "    | done _ => rw [hE] at h; dsimp only at h; subst h; rfl\n"
+                "end Anneal.MirWp\nend\n",
+            )
+            compile_mod(
                 "Anneal.Diag.ConcreteRefute",
                 "module\nprelude\npublic import Init.Core\npublic import Trusted.MirAst\npublic import Trusted.MirSemantics\n@[expose] public section\n"
                 "namespace Anneal.Diag.ConcreteRefute\n"
@@ -1737,13 +1939,16 @@ raise SystemExit(1)
                 "theorem specsPreInhabited_forall_getElem? {specs : Specs} {p : Program} (h : SpecsPreInhabited specs p) :\n"
                 "    ∀ defId body, Trusted.MirSemantics.getElem? p.bodies defId = some body → ∃ args, ValidEntryArgs body args ∧ (body.isUnsafe = true → specs.safety body.identity args) :=\n"
                 "  fun defId body hg => forall_getElem?_of_allBodiesAt p.bodies _ defId body h hg\n"
+                "theorem refute_crateTheorem_of_fault {p : Program} (h : WellFormed p { args := [] }) (hStep : evalStep p = .fault .unsupported) : False := h.2 .unsupported hStep\n"
+                "theorem refute_unitTheorem_of_not_property : False → False := id\n"
                 "end Anneal.Diag.ConcreteRefute\nend\n",
             )
             compile_mod(
                 "Captured",
                 "module\nprelude\npublic import Trusted.MirAst\n@[expose] public section\n"
                 "def Captured.program : Trusted.MirAst.Program :=\n"
-                "  { bodies := [.mk 1 [.u32, .u32] 1 false \"crate::f\" false 0, .mk 0 [.u32] 1 false \"crate::g\" false 0] }\nend\n",
+                "  { bodies := [.mk 1 [.u32, .u32] 1 false \"crate::f\" false 0, .mk 0 [.u32] 1 false \"crate::g\" false 0] }\n"
+                "def Captured.emptyProgram : Trusted.MirAst.Program := { bodies := [] }\nend\n",
             )
             compile_mod(
                 "CapturedNever",
@@ -1752,13 +1957,19 @@ raise SystemExit(1)
                 "  { bodies := [.mk 1 [.u32, .u32] 1 false \"crate::f\" false 0, .mk 1 [.u32, .never] 1 false \"crate::n\" false 0] }\nend\n",
             )
             compile_mod(
+                "CapturedOne",
+                "module\nprelude\npublic import Trusted.MirAst\n@[expose] public section\n"
+                "def CapturedOne.program : Trusted.MirAst.Program :=\n"
+                "  { bodies := [.mk 1 [.u32, .u32] 1 false \"crate::f\" false 0] }\nend\n",
+            )
+            compile_mod(
                 "SpecHelper",
                 "module\nprelude\npublic import Trusted.MirSemantics\n@[expose] public section\n"
                 "def SpecHelper.extContract : Trusted.MirSemantics.FnContract := { behaviorPre := fun q => q.args.length = 1 }\nend\n",
             )
             compile_mod(
                 "Spec",
-                "module\nprelude\npublic import Init.NotationExtra\npublic import Trusted.MirSemantics\npublic import Captured\npublic import SpecHelper\n@[expose] public section\n"
+                "module\nprelude\npublic import Init.NotationExtra\npublic import Trusted.MirSemantics\npublic import Anneal.MirWp\npublic import Captured\npublic import SpecHelper\n@[expose] public section\n"
                 "open Trusted.MirAst Trusted.MirSemantics\n"
                 "def Spec.bF : Body := .mk 1 [.u32, .u32] 1 false \"crate::f\" false 0\n"
                 "def Spec.bG : Body := .mk 0 [.u32] 1 false \"crate::g\" false 0\n"
@@ -1777,6 +1988,7 @@ raise SystemExit(1)
                 "def Spec.badEntry : ContractEntry := { identity := \"crate::f\", contract := { behaviorPre := fun _ => False } }\n"
                 "def Spec.goodContract : FnContract := { behaviorPre := fun q => q.args.length = 1 }\n"
                 "def Spec.sharedContract : FnContract := { behaviorPre := fun _ => True }\n"
+                "def Spec.goodV2 : SafeContractV2 := { behaviorPre := fun q => q.args.length = 1 }\n"
                 "def Spec.goodEntry : ContractEntry := { identity := \"crate::f\", contract := Spec.goodContract }\n"
                 "def Spec.manyEntries : Nat → List ContractEntry\n  | 0 => [] | k + 1 => Spec.goodEntry :: Spec.manyEntries k\n"
                 "def Spec.entries260 : List ContractEntry := Spec.manyEntries 260\n"
@@ -1796,7 +2008,33 @@ raise SystemExit(1)
                 "def Spec.u32EntrySpecs : Specs := { property := fun _ => Spec.badEntry.contract.behaviorPre { args := [] } }\n"
                 "def Spec.memOnlySpecs : Specs := { property := fun p => BodyContractSatisfied p 0 Spec.bF Spec.memContract }\n"
                 "def Spec.memV2Specs : SpecsV2 := { property := fun p => BodySatisfiesSafeContractV2 p 0 Spec.bF Spec.memSafeV2 }\n"
-                "def Spec.listNotEqSpecs : Specs := { property := fun _ => Spec.listNotEqContract.behaviorPre { args := [] } }\nend\n",
+                "def Spec.v2Specs : SpecsV2 := { property := fun p => BodySatisfiesSafeContractV2 p 0 Spec.bF Spec.goodV2 }\n"
+                "def Spec.listNotEqSpecs : Specs := { property := fun _ => Spec.listNotEqContract.behaviorPre { args := [] } }\n"
+                "def Spec.falseSpecs : Specs := { property := fun _ => False }\n"
+                "def Spec.faultSpecs : Specs := { property := fun _ => WellFormed _root_.Captured.emptyProgram { args := [] } }\n"
+                "def Spec.wpFaultSpecs : Specs := { property := fun _ => Anneal.MirWp.wpProg _root_.Captured.emptyProgram (fun _ => True) }\n"
+                "theorem Spec.cheatWf (h : WellFormed _root_.Captured.emptyProgram { args := [] }) : False := by\n"
+                "  have hWp : Anneal.MirWp.wpOutcomeState _root_.Captured.emptyProgram (fun _ => False) (fun _ => True) := trivial\n"
+                "  let ⟨res, hStep, hR⟩ := Anneal.MirWp.exists_terminal_of_wpOutcomeState hWp\n"
+                "  cases res with\n  | step _ => cases hR\n  | done _ => cases hR\n  | fault k => exact h.2 k hStep\nend\n",
+            )
+            compile_mod(
+                "EnvSpecMod",
+                "module\nprelude\npublic import Init.NotationExtra\npublic import Trusted.MirAst\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\npublic import Trusted.Framework.Instances\npublic import Trusted.Framework.Bridge\npublic import Captured\npublic import CapturedOne\npublic import Anneal.MirWp\n@[expose] public section\n"
+                "def EnvSpecMod.oneEntry : Trusted.Framework.MirVerifiedEntry :=\n"
+                "  { identity := \"crate::f\", sig := { isUnsafe := false }, contract := {} }\n"
+                "def EnvSpecMod.manyEntries : Nat → List Trusted.Framework.MirVerifiedEntry\n"
+                "  | 0 => [] | k + 1 => EnvSpecMod.oneEntry :: EnvSpecMod.manyEntries k\n"
+                "def EnvSpecMod.specs260 : Trusted.Framework.MirEnvelopeSpec :=\n"
+                "  { entries := EnvSpecMod.manyEntries 260, laws := [], stepBounds := fun _ => [] }\n"
+                "def EnvSpecMod.specs1 : Trusted.Framework.MirEnvelopeSpec :=\n"
+                "  { entries := [{ identity := \"crate::f\", sig := { isUnsafe := false },\n"
+                "                  contract := { postReturn := fun _ r _ => r = .u32 9 } }],\n"
+                "    laws := [], stepBounds := fun _ => [] }\n"
+                "def EnvSpecMod.wpLawSpecs : Trusted.Framework.MirEnvelopeSpec :=\n"
+                "  { entries := [], laws := [Anneal.MirWp.wpProg _root_.Captured.emptyProgram (fun _ => True)],\n"
+                "    stepBounds := fun _ => [] }\n"
+                "end\n",
             )
             compile_mod(
                 "OpaqueProg",
@@ -1808,8 +2046,9 @@ raise SystemExit(1)
             )
             compile_mod(
                 "Expected",
-                "module\nprelude\npublic import Captured\npublic import CapturedNever\npublic import OpaqueProg\npublic import Spec\n@[expose] public section\n"
-                "set_option linter.defProp false in\ndef Expected.claim : Prop := False\nend\n",
+                "module\nprelude\npublic import Captured\npublic import CapturedNever\npublic import CapturedOne\npublic import OpaqueProg\npublic import Spec\npublic import EnvSpecMod\n@[expose] public section\n"
+                "set_option linter.defProp false in\n"
+                "def Expected.claim : Prop := False\nend\n",
             )
 
             insp_dir = stage.stage_dir / "inspect"
@@ -1925,7 +2164,7 @@ raise SystemExit(1)
 
             # 5) >256 element list passes (`100000` limit), while an
             #    unreducible `Program` or body fails closed.
-            p_260 = run_spec_contracts("Spec.specs260@Spec", "v1", "Spec")
+            p_260 = run_spec_contracts("EnvSpecMod.specs260@EnvSpecMod", "envelope", "EnvSpecMod")
             self.assertEqual(p_260.returncode, 0, p_260.stderr + p_260.stdout)
             d_260 = audit_spec.parse_contract_inspector_output(p_260.stdout, "n_real")
             self.assertEqual(d_260["vacuous_reasons"], [], d_260)
@@ -1938,6 +2177,245 @@ raise SystemExit(1)
             self.assertNotEqual(p_unred_b.returncode, 0)
             self.assertIn("unreducible body", p_unred_b.stderr + p_unred_b.stdout)
 
+            # 6) Real-Lean `MirEnvelopeSpec` `nv_claim` and `nv_claim_not`
+            #    (value mismatch passes; fault attempt blocked).
+            env_nv_src = audit_spec._render_nonvacuity_claim_module(
+                is_module_mode=True, spec_mod="EnvSpecMod", spec_decl="EnvSpecMod.specs1", claim_kind="envelope"
+            )
+            compile_mod("AuditSpecNvClaim", env_nv_src)
+            compile_mod(
+                "EnvNvVerify",
+                "module\nprelude\npublic import AuditSpecNvClaim\npublic import Captured\npublic import EnvSpecMod\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\npublic import Trusted.Framework.Instances\npublic section\n"
+                "theorem __auditSpecCheck : _root_.AuditSpecNvClaim.claim := by\n"
+                "  intro e hMem\n"
+                "  cases hMem with\n"
+                "  | head =>\n"
+                "    exact ⟨0, _, rfl, rfl, rfl,\n"
+                "      Or.inl ⟨{ args := [.u32 0] }, ⟨rfl, trivial⟩, ⟨fun hU => (by cases hU), trivial⟩⟩,\n"
+                "      fun hU => (by cases hU)⟩\n"
+                "  | tail _ hT => cases hT\n"
+                "end\n",
+            )
+            e_nv_ax, e_nv_err = audit_spec._run_axiom_inspector(
+                stage=stage, module_name="EnvNvVerify", decl="__auditSpecCheck",
+                inspector_spec=("nv_claim", "AuditSpecNvClaim.claim@AuditSpecNvClaim",
+                                "EnvSpecMod.specs1@EnvSpecMod", "Captured.program@Captured", "EnvSpecMod"),
+            )
+            self.assertEqual(e_nv_err, "")
+            self.assertIsNotNone(e_nv_ax)
+            self.assertTrue(set(e_nv_ax).issubset(audit_spec.ALLOWED_FOUNDATION_AXIOMS), e_nv_ax)
+
+            env_pb_src = audit_spec._render_pole_b_envelope_claim_module(
+                is_module_mode=True, spec_mod="EnvSpecMod", spec_decl="EnvSpecMod.specs1"
+            ).replace("_root_.Captured.program", "_root_.CapturedOne.program").replace("public import Captured\n", "public import CapturedOne\n")
+            compile_mod("AuditSpecPoleBClaim", env_pb_src)
+            compile_mod(
+                "EnvPbOk",
+                "module\nprelude\npublic import Init.Core\npublic import AuditSpecPoleBClaim\npublic import CapturedOne\npublic import EnvSpecMod\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\npublic import Trusted.Framework.Instances\npublic section\n"
+                "theorem __auditSpecCheck : ¬ _root_.AuditSpecPoleBClaim.claim := by\n"
+                "  intro h\n"
+                "  let ⟨did, body, hGet, _, _, hQ⟩ := h.2.2 _ (.head _)\n"
+                "  cases did with\n"
+                "  | zero =>\n"
+                "    cases hGet\n"
+                "    have hRet := (hQ { args := [.u32 0] } ⟨rfl, trivial⟩ ⟨fun hU => (by cases hU), trivial⟩).2.1 (.u32 7) ⟨[]⟩ rfl\n"
+                "    cases hRet.2\n"
+                "  | succ _ => cases hGet\n"
+                "end\n",
+            )
+            epb_ax, epb_err = audit_spec._run_axiom_inspector(
+                stage=stage, module_name="EnvPbOk", decl="__auditSpecCheck",
+                inspector_spec=("nv_claim_not", "AuditSpecPoleBClaim.claim@AuditSpecPoleBClaim",
+                                "EnvSpecMod.specs1@EnvSpecMod", "CapturedOne.program@CapturedOne", "EnvSpecMod,CapturedOne"),
+            )
+            self.assertEqual(epb_err, "")
+            self.assertIsNotNone(epb_ax)
+            self.assertTrue(set(epb_ax).issubset(audit_spec.ALLOWED_FOUNDATION_AXIOMS), epb_ax)
+
+            compile_mod(
+                "EnvPbFault",
+                "module\nprelude\npublic import Init.Core\npublic import AuditSpecPoleBClaim\npublic import CapturedOne\npublic import EnvSpecMod\npublic import Trusted.MirModel\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\npublic import Trusted.Framework.Instances\npublic section\n"
+                "theorem __auditSpecCheck : ¬ _root_.AuditSpecPoleBClaim.claim := by\n"
+                "  intro h\n"
+                "  let _ : Trusted.MirSemantics.FaultKind := .unsupported\n"
+                "  let ⟨did, _, hGet, _, _, hQ⟩ := h.2.2 _ (.head _)\n"
+                "  cases did with\n"
+                "  | zero =>\n"
+                "    cases hGet\n"
+                "    have hRet := (hQ { args := [.u32 0] } ⟨rfl, trivial⟩ ⟨fun hU => (by cases hU), trivial⟩).2.1 (.u32 7) ⟨[]⟩ rfl\n"
+                "    cases hRet.2\n"
+                "  | succ _ => cases hGet\n"
+                "end\n",
+            )
+            epf_ax, epf_err = audit_spec._run_axiom_inspector(
+                stage=stage, module_name="EnvPbFault", decl="__auditSpecCheck",
+                inspector_spec=("nv_claim_not", "AuditSpecPoleBClaim.claim@AuditSpecPoleBClaim",
+                                "EnvSpecMod.specs1@EnvSpecMod", "CapturedOne.program@CapturedOne", "EnvSpecMod,CapturedOne"),
+            )
+            self.assertIsNone(epf_ax)
+            self.assertIn("fault", epf_err)
+
+            # 7) Adversarial `not_spec_prop` checks: reject unlisted
+            #    `Anneal.MirWp` fault lemmas, direct `FaultKind`, `StepResult`,
+            #    `Except.error` / `initState`, and `Spec.cheatWf`.
+            compile_mod(
+                "PropRefuteOk",
+                "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic import Anneal.MirWp\npublic section\n"
+                "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.specs _root_.Captured.program) := by\n"
+                "  intro h\n"
+                "  have hWp : Anneal.MirWp.wpProg _root_.Captured.program (fun o => o = .returned (.u32 7) ⟨[]⟩) :=\n"
+                "    Anneal.MirWp.wpProg_of_execProg rfl\n"
+                "  have hBeh : Trusted.MirSemantics.Behavior _root_.Captured.program { args := [.u32 0] } (.returned (.u32 7) ⟨[]⟩) :=\n"
+                "    Anneal.MirWp.spec_and_behavior_of_wp_eq hWp\n"
+                "  exact (h.1.2 [.u32 0] ⟨rfl, trivial⟩).2 rfl _ hBeh\n"
+                "end\n",
+            )
+            ax_ok, err_ok = audit_spec._run_axiom_inspector(
+                stage=stage, module_name="PropRefuteOk", decl="__auditSpecCheck",
+                inspector_spec=("not_spec_prop", "Trusted.MirSemantics.Specs.property@Trusted.MirSemantics.Boundary",
+                                "Spec.specs@Spec", "Captured.program@Captured", "Spec,SpecHelper"),
+            )
+            self.assertEqual(err_ok, "")
+            self.assertIsNotNone(ax_ok)
+            self.assertTrue(set(ax_ok).issubset(audit_spec.ALLOWED_FOUNDATION_AXIOMS), ax_ok)
+
+            adversarial_cases = (
+                (
+                    "PropRefuteFault",
+                    "Spec.faultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\n"
+                    "public import Anneal.Diag.ConcreteRefute\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                    "  intro h; exact Anneal.Diag.ConcreteRefute.refute_crateTheorem_of_fault h rfl\nend\n",
+                ),
+                (
+                    "PropRefuteWpOutcomeCheat",
+                    "Spec.faultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\n"
+                    "public import Anneal.MirWp\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                    "  intro h\n"
+                    "  have hWp : Anneal.MirWp.wpOutcomeState _root_.Captured.emptyProgram (fun _ => False) (fun _ => True) := trivial\n"
+                    "  let ⟨res, hStep, hR⟩ := Anneal.MirWp.exists_terminal_of_wpOutcomeState hWp\n"
+                    "  cases res with\n  | step _ => cases hR\n  | done _ => cases hR\n  | fault k => exact h.2 k hStep\nend\n",
+                ),
+                (
+                    "PropRefuteV2OutcomeCheat",
+                    "Spec.faultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\n"
+                    "public import Anneal.MirWp\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                    "  intro h\n"
+                    "  have hEx : Anneal.MirWp.execOutcomeStateV2 _root_.Captured.emptyProgram (fun _ => False) (fun _ => True) := trivial\n"
+                    "  let ⟨res, hStep, hR⟩ := Anneal.MirWp.exists_terminal_of_execOutcomeStateV2 hEx\n"
+                    "  cases res with\n  | step _ => cases hR\n  | done _ => cases hR\n  | fault k => exact h.2 k hStep\nend\n",
+                ),
+                (
+                    "PropRefuteDirectFault",
+                    "Spec.faultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                    "  intro h; exact h.2 .unsupported rfl\nend\n",
+                ),
+                (
+                    "PropRefuteInitError",
+                    "Spec.faultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                    "  intro h; let ⟨_, hOk⟩ := h.1; cases hOk\nend\n",
+                ),
+                (
+                    "PropRefuteSpecCheat",
+                    "Spec.faultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                    "  intro h; exact Spec.cheatWf h\nend\n",
+                ),
+                (
+                    "PropRefuteThrow",
+                    "Spec.falseSpecs@Spec",
+                    "module\nprelude\npublic import Init.Control.Except\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.falseSpecs _root_.Captured.program) := by\n"
+                    "  intro h; let e : Except Nat Nat := MonadExcept.throw (m := Except Nat) 0; have _ : e = e := rfl; exact h\nend\n",
+                ),
+                (
+                    "PropRefuteExceptMatch",
+                    "Spec.falseSpecs@Spec",
+                    "module\nprelude\npublic import Init.Control.Except\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.falseSpecs _root_.Captured.program) := by\n"
+                    "  intro h; let n : Nat := MonadExcept.ofExcept.match_1 (fun _ => Nat) (Except.ok (0 : Nat) : Except Nat Nat) (fun x => x) (fun _ => 1); have _ : n = n := rfl; exact h\nend\n",
+                ),
+                (
+                    "PropRefutePanicTrap",
+                    "Spec.falseSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.falseSpecs _root_.Captured.program) := by\n"
+                    "  intro h; let k := _root_.Trusted.MirSemantics.corePanicTrap; have _ : k = k := rfl; exact h\nend\n",
+                ),
+                (
+                    "PropRefuteWpSpecBypass",
+                    "Spec.wpFaultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.wpFaultSpecs _root_.Captured.program) := by\n"
+                    "  intro h; exact h\nend\n",
+                ),
+                (
+                    "PropRefuteWpSpecIffBypass",
+                    "Spec.wpFaultSpecs@Spec",
+                    "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\n"
+                    "public import Anneal.MirWp\npublic section\n"
+                    "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.wpFaultSpecs _root_.Captured.program) := by\n"
+                    "  intro h; have hW : Anneal.MirWp.wpProg _root_.Captured.emptyProgram (fun _ => True) := h; exact Anneal.MirWp.wpProg_iff_execProg.mp hW\nend\n",
+                ),
+            )
+            for mod_name, spec_ref, mod_src in adversarial_cases:
+                compile_mod(mod_name, mod_src)
+                ax_bad, err_bad, is_fb = audit_spec._run_axiom_inspector_classified(
+                    stage=stage, module_name=mod_name, decl="__auditSpecCheck",
+                    inspector_spec=("not_spec_prop", "Trusted.MirSemantics.Specs.property@Trusted.MirSemantics.Boundary",
+                                    spec_ref, "Captured.program@Captured", "Spec,SpecHelper"),
+                )
+                self.assertIsNone(ax_bad, mod_name)
+                self.assertTrue(is_fb, (mod_name, err_bad))
+                self.assertIn("fault", err_bad, (mod_name, err_bad))
+
+            # Envelope `laws` using `wpProg` fails closed (`FAULT_BAN`).
+            env_law_pb = audit_spec._render_pole_b_envelope_claim_module(
+                is_module_mode=True, spec_mod="EnvSpecMod", spec_decl="EnvSpecMod.wpLawSpecs"
+            ).replace("_root_.Captured.program", "_root_.CapturedOne.program").replace("public import Captured\n", "public import CapturedOne\n")
+            compile_mod("AuditSpecPoleBClaim", env_law_pb)
+            compile_mod(
+                "EnvPbWpLaw",
+                "module\nprelude\npublic import Init.Core\npublic import AuditSpecPoleBClaim\npublic import CapturedOne\npublic import EnvSpecMod\npublic import Trusted.MirSemantics\npublic import Trusted.Framework\npublic import Trusted.Framework.Instances\npublic section\n"
+                "theorem __auditSpecCheck : ¬ _root_.AuditSpecPoleBClaim.claim := fun h => h.1.1\nend\n",
+            )
+            e_law_ax, e_law_err, e_law_fb = audit_spec._run_axiom_inspector_classified(
+                stage=stage, module_name="EnvPbWpLaw", decl="__auditSpecCheck",
+                inspector_spec=("nv_claim_not", "AuditSpecPoleBClaim.claim@AuditSpecPoleBClaim",
+                                "EnvSpecMod.wpLawSpecs@EnvSpecMod", "CapturedOne.program@CapturedOne", "EnvSpecMod,CapturedOne"),
+            )
+            self.assertIsNone(e_law_ax)
+            self.assertTrue(e_law_fb, e_law_err)
+            self.assertIn("fault", e_law_err)
+
+            # User module spoofing an allowlisted `Anneal.*` symbol fails.
+            compile_mod(
+                "SpoofAllowlist",
+                "module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import Spec\npublic section\n"
+                "namespace Anneal.MirWp\n"
+                "theorem wpProg_mono : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) := by\n"
+                "  intro h; exact h.2 .unsupported rfl\n"
+                "end Anneal.MirWp\n"
+                "theorem __auditSpecCheck : ¬ (_root_.Trusted.MirSemantics.Specs.property _root_.Spec.faultSpecs _root_.Captured.program) :=\n"
+                "  Anneal.MirWp.wpProg_mono\nend\n",
+            )
+            sp_ax, sp_err = audit_spec._run_axiom_inspector(
+                stage=stage, module_name="SpoofAllowlist", decl="__auditSpecCheck",
+                inspector_spec=("not_spec_prop", "Trusted.MirSemantics.Specs.property@Trusted.MirSemantics.Boundary",
+                                "Spec.faultSpecs@Spec", "Captured.program@Captured", "Spec,SpecHelper"),
+            )
+            self.assertIsNone(sp_ax)
+            self.assertIn("Anneal", sp_err)
 
 
 if __name__ == "__main__":
