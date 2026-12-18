@@ -917,6 +917,23 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .ptrCopyFrom _ => false
   | .ptrSwap _ => false
   | .nonNullNewUnchecked _ => false
+  | .sliceIndexRangeTo _ _ => false
+  | .sliceCopyFromSlice _ => false
+  | .sliceCopyWithin _ => false
+  | .sliceFill _ => false
+  | .memTake _ => false
+  | .memAlignOf _ => false
+  | .memForget _ => false
+  | .ptrWriteBytes _ => false
+  | .ptrCastMut _ => false
+  | .ptrCastConst _ => false
+  | .nonNullDangling _ => false
+  | .rawPtrEq _ => false
+  | .intFromWiden _ _ _ _ => false
+  | .rangeInclusiveNew _ => false
+  | .strAsPtr => false
+  | .arrayCopyClone _ _ => false
+  | .strTrimEndMatchesChar => false
   | .nonNullNew _ => false
   | .nonNullAsRef _ _ => false
   | .nonNullEq _ => false
@@ -1915,6 +1932,11 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
+  | sliceIndexRangeTo _ _ | sliceCopyFromSlice _ | sliceCopyWithin _
+  | sliceFill _ | memTake _ | memAlignOf _ | memForget _
+  | ptrWriteBytes _ | ptrCastMut _ | ptrCastConst _ | nonNullDangling _
+  | rawPtrEq _ | intFromWiden _ _ _ _ | rangeInclusiveNew _ | strAsPtr
+  | arrayCopyClone _ _ | strTrimEndMatchesChar
   | nonNullNew _ | nonNullAsRef _ _ | nonNullEq _ | ptrAsRef _ _ _
   | ptrRead _ _ | ptrWrite _ | ptrCopy _ _ | ptrCopyFrom _ | ptrSwap _
   | sliceAsPtr _ | sliceAsMutPtr _ | sliceFromRawParts _

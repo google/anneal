@@ -684,6 +684,11 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
+  | .sliceIndexRangeTo _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _
+  | .sliceFill _ | .memTake _ | .memAlignOf _ | .memForget _
+  | .ptrWriteBytes _ | .ptrCastMut _ | .ptrCastConst _ | .nonNullDangling _
+  | .rawPtrEq _ | .intFromWiden _ _ _ _ | .rangeInclusiveNew _ | .strAsPtr
+  | .arrayCopyClone _ _ | .strTrimEndMatchesChar
   | .nonNullNew _ | .nonNullAsRef _ _ | .nonNullEq _ | .ptrAsRef _ _ _
   | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
