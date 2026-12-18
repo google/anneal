@@ -263,3 +263,6 @@ fn sharded_outputs_tampering_and_manifest_binding_checks() {
     let eo = run_inspect(&[ts, "--unknown-fields", "deny"], None);
     assert!(eo.status.code() == Some(2) && String::from_utf8_lossy(&eo.stderr).contains("/shards"));
 }
+
+#[path = "sharded_proof/inspect_retained_artifacts_and_closure_edges.rs"]
+mod inspect_retained_artifacts_and_closure_edges;
