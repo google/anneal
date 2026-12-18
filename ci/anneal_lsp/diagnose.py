@@ -6,7 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Post-mortem timeout localizer for `anneal-lsp diagnose`."""
+"""Post-mortem timeout localizer and Rust-to-Lean attribution engine."""
 
 from __future__ import annotations
 
@@ -44,6 +44,15 @@ _IMPORT_LINE_RE = re.compile(r"^\s*(?:public\s+|meta\s+)?import\s")
 _TIMEOUT_DETAIL_SECS_RE = re.compile(
     r"^sandboxed child exceeded wall-clock timeout of (\d+(?:\.\d+)?)s"
 )
+_CTL_CHAR_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e"
+    r"\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\U000e0000-\U000e007f]"
+)
+
+
+def _sanitize_display(val: Any) -> str:
+    clean = str(val).encode("utf-8", errors="replace").decode("utf-8")
+    return _CTL_CHAR_RE.sub(" ", clean)
 
 _SIDECAR_NDJSON_KEYS = (
     "ndjson_total",
@@ -403,7 +412,7 @@ def diagnose_progress(
     memory_mb: int = 4096,
     sandbox: bool = True,
 ) -> dict[str, Any]:
-    """Run `[6/6]` timeout routing and bounded LSP stall localization."""
+    """Run `[6/6]` routing, bounded LSP stall localization, and attribution."""
     budget_v = _validated_opt_secs(budget, "budget")
     win_v = _validated_opt_secs(stall_window, "stall_window")
     age_v = _validated_opt_secs(range_stall_age, "range_stall_age")
@@ -779,12 +788,33 @@ def diagnose_progress(
     finally:
         worker.close()
 
-    rust_attr = {
-        "scope": "unavailable",
-        "attribution_via": "not_enabled" if picked is not None else "no_stall_range",
-        "items": [],
-    }
-    summary = _build_remediation_summary(loc)
+    attr_line = resolved_line if picked is not None else 1
+    from .attribution import attribute_proof_location
+
+    if picked is None:
+        rust_attr: dict[str, Any] = {
+            "scope": "unavailable",
+            "attribution_via": "no_stall_range",
+            "items": [],
+        }
+    else:
+        try:
+            rust_attr = attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof,
+                proof_text=text,
+                target_line=attr_line,
+                excerpt=plain_goal_excerpt,
+            )
+        except Exception as exc:  # pragma: no cover - defensive error fence
+            rust_attr = {
+                "scope": "unavailable",
+                "attribution_via": "attribution_error",
+                "span_map_status": "error",
+                "span_map_note": f"{type(exc).__name__}: {exc}",
+                "items": [],
+            }
+    summary = _build_remediation_summary(loc, rust_attr)
     out = {
         "schema": SCHEMA_VERSION,
         "source_receipt_status": (
@@ -807,7 +837,9 @@ def diagnose_progress(
     return out
 
 
-def _build_remediation_summary(loc: dict[str, Any]) -> str:
+def _build_remediation_summary(
+    loc: dict[str, Any], rust_attr: dict[str, Any]
+) -> str:
     st = loc.get("status")
     if (
         st == "completed_within_budget"
@@ -825,9 +857,17 @@ def _build_remediation_summary(loc: dict[str, Any]) -> str:
             f"after `[6/6]` `lean_replay` failure{note_s}."
         )
     if st == "stalled_localized":
-        decl = loc.get("lean_decl") or "<unknown>"
+        decl = _sanitize_display(loc.get("lean_decl") or "<unknown>")
         ln = loc.get("resolved_decl_line")
-        return f"Elaboration stalled in `{decl}` (L{ln})."
+        scope = _sanitize_display(rust_attr.get("scope"))
+        items = rust_attr.get("items") or []
+        head = (
+            _sanitize_display(items[0].get("canonical_item_path"))
+            if items and items[0].get("canonical_item_path") is not None
+            else None
+        )
+        extra = f" -> Rust scope `{scope}`" + (f" (`{head}`)" if head else "")
+        return f"Elaboration stalled in `{decl}` (L{ln}){extra}."
     if st == "completed_with_errors":
         errs = [
             d
@@ -865,19 +905,60 @@ def _build_remediation_summary(loc: dict[str, Any]) -> str:
     return f"Diagnose finished with status `{st}`."
 
 
+def _fmt_span_coord(val: Any) -> str:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return str(val)
+    return "?"
+
+
 def _render_human_summary(doc: dict[str, Any]) -> str:
     loc = doc["localization"]
+    ra = doc["rust_attribution"]
     lines = [
-        f"Anneal Diagnose ({doc['schema']}): status={loc['status']} "
-        f"trigger={loc.get('stall_detector_trigger')} "
-        f"({loc.get('probe_elapsed_ms', 0)} ms)"
+        f"Anneal Diagnose ({_sanitize_display(doc['schema'])}): "
+        f"status={_sanitize_display(loc['status'])} "
+        f"trigger={_sanitize_display(loc.get('stall_detector_trigger'))} "
+        f"({_sanitize_display(loc.get('probe_elapsed_ms', 0))} ms)"
     ]
     if loc.get("lean_decl"):
         rng = loc.get("range") or {}
         lines.append(
-            f"  Lean Decl  : {loc['lean_decl']} "
-            f"(L{loc.get('resolved_decl_line')}, "
-            f"active range {rng.get('start_line')}-{rng.get('end_line')})"
+            f"  Lean Decl  : {_sanitize_display(loc['lean_decl'])} "
+            f"(L{_sanitize_display(loc.get('resolved_decl_line'))}, "
+            f"active range {_sanitize_display(rng.get('start_line'))}-"
+            f"{_sanitize_display(rng.get('end_line'))})"
         )
-    lines.append(f"  Summary    : {doc['remediation']['summary']}")
+    if ra.get("items"):
+        lines.append(
+            f"  Rust Scope : {_sanitize_display(ra['scope'])} "
+            f"via {_sanitize_display(ra['attribution_via'])} "
+            f"(span_map={_sanitize_display(ra.get('span_map_status'))})"
+        )
+        for it in ra["items"][:5]:
+            sp = it.get("rust_span")
+            sp_txt = ""
+            if isinstance(sp, dict):
+                cs = sp.get("callsite")
+                if isinstance(cs, dict):
+                    sp_txt = (
+                        f" at {_sanitize_display(cs.get('file'))}:"
+                        f"{_fmt_span_coord(cs.get('lo_line'))}:"
+                        f"{_fmt_span_coord(cs.get('lo_col'))} "
+                        f"(macro {_sanitize_display(sp.get('file'))}:"
+                        f"{_fmt_span_coord(sp.get('lo_line'))})"
+                    )
+                else:
+                    sp_txt = (
+                        f" at {_sanitize_display(sp.get('file'))}:"
+                        f"{_fmt_span_coord(sp.get('lo_line'))}:"
+                        f"{_fmt_span_coord(sp.get('lo_col'))}"
+                    )
+            item_p = _sanitize_display(it.get("canonical_item_path"))
+            lines.append(
+                f"    - [{_sanitize_display(it.get('body_index'))}] "
+                f"{item_p}{sp_txt}"
+            )
+    lines.append(
+        f"  Summary    : {_sanitize_display(doc['remediation']['summary'])}"
+    )
     return "\n".join(lines)
