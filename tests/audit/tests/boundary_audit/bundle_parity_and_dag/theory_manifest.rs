@@ -282,3 +282,6 @@ fn checker_rejects_malformed_tampered_and_symlinked_theory_bundle_manifests() {
     assert_bundle_err("legacy checked-in bundled_theory.json must be absent");
     fs::remove_dir(&legacy).unwrap();
 }
+
+#[path = "theory_manifest/bundle_and_tree_edges.rs"]
+mod bundle_and_tree_edges;
