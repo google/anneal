@@ -39,6 +39,13 @@ REQUIRED_FILES = (
     "lean/Riscv.lean",
     "lean/RiscvStencil.lean",
     "lean/Audit.lean",
+    "rust/Cargo.toml",
+    "rust/src/lib.rs",
+    "rust/src/sidecar.rs",
+    "rust/src/codecs.rs",
+    "rust/src/profiles.rs",
+    "rust/src/gate.rs",
+    "rust/tests/gate_cross_isa.rs",
 )
 
 EXPECTED_NEGATIVES = (
@@ -193,6 +200,26 @@ def main() -> int:
         if "[!NOTE]" not in top or "experimental incubator" not in top.lower():
             errors.append("README.md missing [!NOTE] Experimental incubator banner")
 
+    # Validate zero-dependency `#![no_std] #![forbid(unsafe_code)]` Rust gate.
+    rust_toml = SLUG_ROOT / "rust" / "Cargo.toml"
+    if rust_toml.is_file():
+        cargo_data = tomllib.loads(rust_toml.read_text(encoding="utf-8"))
+        pkg = cargo_data.get("package", {})
+        if pkg.get("publish") is not False:
+            errors.append("rust/Cargo.toml must set `publish = false`")
+        for dep_key in ("dependencies", "dev-dependencies", "build-dependencies"):
+            if cargo_data.get(dep_key):
+                errors.append(
+                    f"rust/Cargo.toml must keep `[{dep_key}]` empty (zero external deps)"
+                )
+    rust_lib = SLUG_ROOT / "rust" / "src" / "lib.rs"
+    if rust_lib.is_file():
+        lib_txt = rust_lib.read_text(encoding="utf-8")
+        if "#![no_std]" not in lib_txt:
+            errors.append("rust/src/lib.rs must declare `#![no_std]`")
+        if "#![forbid(unsafe_code)]" not in lib_txt:
+            errors.append("rust/src/lib.rs must declare `#![forbid(unsafe_code)]`")
+
     # Scan all tracked text files in slug.
     for fpath in sorted(SLUG_ROOT.rglob("*")):
         if not fpath.is_file():
@@ -213,7 +240,7 @@ def main() -> int:
             continue
 
         head = "\n".join(text.splitlines()[:20])
-        if not HEADER_RE.search(head):
+        if fpath.name.lower() != "cargo.lock" and not HEADER_RE.search(head):
             errors.append(f"{rel}: missing Fuchsia license header")
 
         # Skip self when checking regex literal definitions.
