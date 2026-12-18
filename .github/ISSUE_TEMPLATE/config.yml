@@ -1,0 +1,27 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability (sandbox escape, RCE, host security)
+    url: https://g.co/vulnz
+    about: >-
+      Report cargo-anneal sandbox escapes, RCE, or supply-chain/host-security
+      vulnerabilities privately via Google VRP (see SECURITY.md). Alpha
+      verifier soundness bugs and false proofs are welcome as public GitHub
+      issues using the defect form above.
+  - name: Security policy & alpha soundness reporting guide
+    url: https://github.com/google/anneal/blob/main/SECURITY.md
+    about: >-
+      See when to file a public GitHub issue (alpha verifier soundness bugs and
+      false proofs) versus report privately via g.co/vulnz.
+  - name: Supported Rust & MIR coverage matrix
+    url: https://github.com/google/anneal/blob/main/docs/generated/mir_coverage.md
+    about: >-
+      Check which Rust and MIR constructs are supported today before filing an
+      unsupported-construct feature request.

@@ -1,0 +1,81 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: Onboarding / DX / Docs friction
+description: >-
+  Report confusing CLI diagnostics, install/setup friction, or documentation
+  gaps.
+title: "[anneal][dx]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying the Anneal alpha! Use this form to report
+        installation snags, confusing CLI errors or hints, workflow papercuts,
+        or unclear/broken documentation (including on https://anneal.rs).
+
+        - For **verifier soundness bugs, false proofs, or crashes**, use the
+          **Anneal verifier defect** form.
+        - For **unsupported Rust/MIR features**, use the **Unsupported Rust /
+          MIR construct** form.
+        - For **`cargo-anneal` sandbox escapes, RCE, or host-security
+          vulnerabilities**, report privately via https://g.co/vulnz (see
+          https://github.com/google/anneal/blob/main/SECURITY.md).
+
+  - type: dropdown
+    id: friction_area
+    attributes:
+      label: Friction area
+      options:
+        - "Installation & setup (cargo install, cargo anneal setup, toolchain)"
+        - "CLI workflow & commands (init, verify, inspect, skill)"
+        - "Error message, refusal diagnostic, or hint clarity"
+        - "Documentation, quickstart, or website (anneal.rs)"
+        - "Docker, DevContainer, Codespaces, or non-Linux workflow"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (version, OS, architecture)
+      placeholder: "cargo-anneal 0.2.0-alpha.x / Ubuntu 24.04 x86_64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What you tried and where you got stuck
+      description: >-
+        Describe what you were trying to accomplish, what happened, and what
+        was confusing or unexpected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: command_or_page
+    attributes:
+      label: Exact command, diagnostic output, or doc URL (optional)
+      description: >-
+        Paste the exact command and error message, or link the documentation /
+        anneal.rs page where you hit friction. Strip secrets or proprietary
+        identifiers.
+    validations:
+      required: false
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested improvement (optional)
+      description: >-
+        If you have an idea for a clearer hint, flag, or doc explanation, share
+        it here.
+    validations:
+      required: false
