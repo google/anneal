@@ -669,6 +669,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrByteOffset _ _ | .ptrByteAdd _ _ | .ptrByteSub _ _
   | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _ | .fmtWriteStr
+  | .fnAddrEq
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
