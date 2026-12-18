@@ -876,6 +876,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, elem, indent)
         ),
+        CoreCallOp::SliceIndexRangeTo { mutability, elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceIndexRangeTo Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, elem, indent)
+        ),
         CoreCallOp::SliceIsEmpty { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceIsEmpty {})", ty_at(tys, elem, indent))
         }
@@ -1136,6 +1141,25 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::MemAlignOfVal { pointee } => {
             format!("(Trusted.MirAst.CoreCallOp.memAlignOfVal {})", ty_at(tys, pointee, indent))
         }
+        CoreCallOp::SliceCopyFromSlice { elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.sliceCopyFromSlice {})",
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::SliceCopyWithin { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::SliceFill { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceFill {})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::MemTake { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.memTake {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MemAlignOf { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.memAlignOf {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MemForget { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.memForget {})", ty_at(tys, ty, indent))
+        }
         CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
         CoreCallOp::FmtWriteStr => "Trusted.MirAst.CoreCallOp.fmtWriteStr".into(),
         CoreCallOp::SimdSplat { ty } => {
@@ -1155,6 +1179,22 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.nonNullNewUnchecked {})",
             ty_at(tys, pointee, indent)
         ),
+        CoreCallOp::PtrWriteBytes { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.ptrWriteBytes {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::PtrCastMut { pointee } => {
+            format!("(Trusted.MirAst.CoreCallOp.ptrCastMut {})", ty_at(tys, pointee, indent))
+        }
+        CoreCallOp::PtrCastConst { pointee } => {
+            format!("(Trusted.MirAst.CoreCallOp.ptrCastConst {})", ty_at(tys, pointee, indent))
+        }
+        CoreCallOp::NonNullDangling { pointee } => format!(
+            "(Trusted.MirAst.CoreCallOp.nonNullDangling {})",
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::RawPtrEq { pointee } => {
+            format!("(Trusted.MirAst.CoreCallOp.rawPtrEq {})", ty_at(tys, pointee, indent))
+        }
         CoreCallOp::OptionIsSome { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionIsSome {})", ty_at(tys, inner, indent))
         }
@@ -1308,6 +1348,24 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             ty_at(tys, ok_ty, indent),
             ty_at(tys, err_ty, indent)
         ),
+        CoreCallOp::IntFromWiden { src, dst } => format!(
+            "(Trusted.MirAst.CoreCallOp.intFromWiden Trusted.MirAst.IntWidth.{} {} \
+             Trusted.MirAst.IntWidth.{} {})",
+            src.width.lean_name(),
+            src.signed,
+            dst.width.lean_name(),
+            dst.signed
+        ),
+        CoreCallOp::RangeInclusiveNew { idx } => {
+            format!("(Trusted.MirAst.CoreCallOp.rangeInclusiveNew {})", ty_at(tys, idx, indent))
+        }
+        CoreCallOp::StrAsPtr => "Trusted.MirAst.CoreCallOp.strAsPtr".into(),
+        CoreCallOp::ArrayCopyClone { elem, len } => {
+            format!("(Trusted.MirAst.CoreCallOp.arrayCopyClone {} {len})", ty_at(tys, elem, indent))
+        }
+        CoreCallOp::StrTrimEndMatchesChar => {
+            "Trusted.MirAst.CoreCallOp.strTrimEndMatchesChar".into()
+        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

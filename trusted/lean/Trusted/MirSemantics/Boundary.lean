@@ -658,12 +658,15 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CoreCallOp → Bool
   | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
+  | .sliceIndexRangeTo _ ty
   | .sliceSplitAt _ ty
   | .memReplace ty
   | .memSizeOf ty
   | .memZeroed ty
   | .memSizeOfVal ty
   | .memAlignOfVal ty
+  | .sliceCopyFromSlice ty | .sliceCopyWithin ty | .sliceFill ty
+  | .memTake ty | .memAlignOf ty | .memForget ty
   | .optionIsSome ty
   | .optionIsNone ty
   | .optionTake ty
@@ -709,6 +712,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .maybeUninitAssumeInit ty | .maybeUninitAssumeInitRead ty
   | .maybeUninitAssumeInitRef ty | .maybeUninitAssumeInitMut ty
   | .nonNullNewUnchecked ty
+  | .ptrWriteBytes ty | .ptrCastMut ty | .ptrCastConst ty
+  | .nonNullDangling ty | .rawPtrEq ty
   | .unsafeCellNew ty | .unsafeCellGet ty | .unsafeCellRawGet ty
   | .unsafeCellGetMut ty | .unsafeCellIntoInner ty
   | .cellNew ty | .cellAsPtr ty | .cellGet ty | .cellSet ty
@@ -723,6 +728,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .partialEqNe ty | .scalarClone ty
   | .simdSplat ty | .simdFromArray ty | .simdToArray ty =>
     tyDynTraitIdsAdmittedV2 vtables ty
+  | .rangeInclusiveNew ty | .arrayCopyClone ty _ => tyDynTraitIdsAdmittedV2 vtables ty
   | .tryBranchResult ok err | .fromResidualResult ok err
   | .resultIsOk ok err | .resultIsErr ok err =>
     tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
@@ -748,6 +754,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .intFromWiden _ _ _ _ | .strAsPtr | .strTrimEndMatchesChar => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :

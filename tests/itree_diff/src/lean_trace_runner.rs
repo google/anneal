@@ -2374,7 +2374,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
                 "unchecked arithmetic overflow: Trusted.MirSemantics.FaultKind.undefined"
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
-              | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
+              | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIndexRangeTo _ _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFromRawParts _ | .sliceFromRawPartsMut _ | .memReplace _ | .memSwap _
               | .optionTake _ | .ptrAdd _ _ | .ptrOffset _ _ | .ptrSub _ _
@@ -2387,6 +2387,9 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
               | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
               | .nonNullNewUnchecked _
+              | .ptrWriteBytes _ | .ptrCastMut _ | .ptrCastConst _
+              | .nonNullDangling _ | .rawPtrEq _
+              | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceFill _ | .memTake _
               | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .memAlignOfVal _ | .strAsBytes
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
@@ -2398,6 +2401,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .maybeUninitWrite _ | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
               | .maybeUninitAssumeInitRead _ | .maybeUninitAssumeInitRef _
               | .maybeUninitAssumeInitMut _
+              | .strAsPtr | .arrayCopyClone _ _ | .strTrimEndMatchesChar
               | .atomicLoad _ | .atomicStore _ | .atomicSwap _
               | .atomicCompareExchange _ | .atomicCompareExchangeWeak _
               | .atomicFetchAdd _ | .atomicFetchSub _ | .atomicFetchAnd _
@@ -2417,10 +2421,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
               | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .memZeroed _
+              | .memAlignOf _ | .memForget _
               | .simdSplat _ | .simdFromArray _ | .simdToArray _
               | .manuallyDropNew _ | .manuallyDropIntoInner _
               | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
               | .maybeUninitAssumeInit _
+              | .intFromWiden _ _ _ _ | .rangeInclusiveNew _
               | .unsafeCellNew _ | .unsafeCellIntoInner _
               | .cellNew _ | .cellIntoInner _
               | .atomicNew _ | .atomicIntoInner _

@@ -315,10 +315,10 @@ noncomputable def execOverflowingArith (op : BinOp) (w : IntWidth) (s : Bool)
     | .ok (resSv, ovf) =>
       .ok (.tuple [.scalar resSv, .bool ovf], m)
 
-/-- Execute `core::ops::Index<Range<usize>>` or `Index<RangeFrom<usize>>` on
-`&[elem]` / `&mut [elem]` (`index_mut` shares the same bounds and panic
-behavior), returning `CoreCallOutcome` so out-of-bounds ranges return
-`.panicked`
+/-- Execute `core::ops::Index<Range<usize>>`, `Index<RangeFrom<usize>>`, or
+`Index<RangeTo<usize>>` (as `0..end`) on `&[elem]` / `&mut [elem]`
+(`index_mut` shares the same bounds and panic behavior), returning
+`CoreCallOutcome` so out-of-bounds ranges return `.panicked`
 rather than `.fault`, matching `library/core/src/slice/index.rs:435-458,567-588`
 (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
@@ -348,9 +348,10 @@ noncomputable def execSliceSubsliceOutcome (m : MemoryState)
           | .error k => .fault k
           | .ok p' => .ok (.slicePtr p' (UInt64.ofNat (endOff - startOff))) m
 
-/-- Execute `core::ops::Index<Range<usize>>` or `Index<RangeFrom<usize>>` on
-`&[elem; len]` / `&mut [elem; len]` (`index_mut` shares the same bounds and
-panic behavior), returning `CoreCallOutcome` so out-of-bounds ranges return
+/-- Execute `core::ops::Index<Range<usize>>`, `Index<RangeFrom<usize>>`, or
+`Index<RangeTo<usize>>` (as `0..end`) on `&[elem; len]` /
+`&mut [elem; len]` (`index_mut` shares the same bounds and panic behavior),
+returning `CoreCallOutcome` so out-of-bounds ranges return
 `.panicked`, matching `library/core/src/array/mod.rs:383-405` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
@@ -885,6 +886,55 @@ noncomputable def execPtrCopy (m : MemoryState) (elem : MirTy)
               | .ok m' => .ok (.unit, m')
         | _, _ => .error .undefined
 
+/-- Execute `core::ptr::write_bytes::<T>(dst, val, count)` and
+`<*mut T>::write_bytes(self, val, count)`, setting `count * size_of::<T>()`
+bytes at `dst` to the initialized, provenance-free byte `val`
+(`library/core/src/ptr/mod.rs:648-716`, `mut_ptr.rs:1432-1438`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "`dst` must be [valid] for writes of `count * size_of::<T>()` bytes."
+> "`dst` must be properly aligned."
+> "Note that even if the effectively copied size (`count * size_of::<T>()`) is
+> `0`, the pointer must be properly aligned."
+
+The bytes are written untyped, so they need not be a valid `T`. A total byte
+count `>= isizeMaxBytes`, a provenance-free non-zero fill, and a misaligned,
+dead, out-of-bounds, or read-only span fault `.undefined`. A zero-byte fill
+checks alignment through `checkZeroByteCopyPtr`, which accepts an aligned
+provenance-free null pointer, as `write_bytes`'s precondition check
+`maybe_is_aligned_and_not_null(addr, align, zero_size)` does, and fails
+closed with `.unsupported` on unknown or out-of-bounds provenance pointers.
+
+Alignment is required at every count. This follows the documented
+precondition and is stricter than Miri, which reports no undefined behavior
+for a misaligned `write_bytes::<u32>` of `0` or `1` element, so the extra
+fault is conservative rather than a semantic difference. -/
+noncomputable def execPtrWriteBytes (m : MemoryState) (ty : MirTy)
+    (dstPtr : PtrVal) (val : UInt8) (count : Nat) :
+    Except FaultKind (Val × MemoryState) :=
+  if isUnsizedTy ty || !isSupportedV2PointeeTy ty ||
+      !IntWidth.beq dstPtr.width .isize then
+    .error .unsupported
+  else
+    match layoutOfTyV2 ty with
+    | none => .error .unsupported
+    | some lay =>
+      let totalBytes := count * lay.size
+      if !Nat.blt totalBytes isizeMaxBytes then
+        .error .undefined
+      else if Nat.beq totalBytes 0 then
+        match checkZeroByteCopyPtr m true lay.alignLog2 dstPtr with
+        | .error k => .error k
+        | .ok () => .ok (.unit, m)
+      else
+        match dstPtr.allocId with
+        | none => .error .undefined
+        | some dAid =>
+          match writeBytes m ⟨dAid, dstPtr.offsetBytes.toNat⟩ lay.alignLog2
+              (List.replicate totalBytes (AllocByte.init val none)) with
+          | .error k => .error k
+          | .ok m' => .ok (.unit, m')
+
 /-- Execute untyped byte-preserving `core::ptr::swap` and `<*mut T>::swap`
 (`library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -942,6 +992,154 @@ noncomputable def execPtrSwap (m : MemoryState) (ty : MirTy)
                 | .error k => .error k
                 | .ok m2 => .ok (.unit, m2)
         | _, _ => .error .undefined
+
+/-- Execute `core::slice::<impl [T]>::copy_from_slice(&mut self, src: &[T])`
+for `T: Copy` (`library/core/src/slice/mod.rs:4321-4327,5563-5588`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "if dest.len() != src.len() {
+>     len_mismatch_fail(dest.len(), src.len());
+> }"
+> "unsafe {
+>     ptr::copy_nonoverlapping(src.as_ptr(), dest.as_mut_ptr(), dest.len());
+> }"
+
+`elem` is plain sized data (`isSizedNoRefV2Ty`). Both references must be
+valid (`refValidInMem`, `.undefined` otherwise). Unequal lengths return
+`.panicked`. Equal lengths copy `len * size_of::<T>()` bytes with
+`execPtrCopyNonoverlapping`, which faults `.undefined` if the two spans
+overlap (only possible when the two references alias, which `&mut` forbids). -/
+noncomputable def execSliceCopyFromSliceOutcome (m : MemoryState) (elem : MirTy)
+    (dstP : PtrVal) (dstLen : UInt64) (srcP : PtrVal) (srcLen : UInt64) :
+    CoreCallOutcome :=
+  if !isSizedNoRefV2Ty elem then
+    .fault .unsupported
+  else
+    match refValidInMem m .mut (.slice elem) (.slicePtr dstP dstLen),
+        refValidInMem m .shared (.slice elem) (.slicePtr srcP srcLen) with
+    | .error k, _ => .fault k
+    | _, .error k => .fault k
+    | .ok (), .ok () =>
+      if !Nat.beq dstLen.toNat srcLen.toNat then
+        .panicked
+      else
+        match execPtrCopyNonoverlapping m elem srcP dstP dstLen.toNat with
+        | .error k => .fault k
+        | .ok (v, m') => .ok v m'
+
+/-- Resolve the `src: R` range of `copy_within` against the slice length `len`
+as `slice::range(src, ..len)` does before its bounds checks
+(`library/core/src/slice/index.rs:907-913`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), returning `(start, end)`: a
+`RangeFrom<usize>` ends at `len` and a `RangeTo<usize>` starts at `0`. Other
+range types are not admitted (`none`). -/
+noncomputable def sliceCopyWithinRangeV2 (len : Nat) : MirTy × Val → Option (Nat × Nat)
+  | (.range (.int .isize false), .range s e) => some (s.toNat, e.toNat)
+  | (.rangeFrom (.int .isize false), .rangeFrom s) => some (s.toNat, len)
+  | (.rangeTo (.int .isize false), .rangeTo e) => some (0, e.toNat)
+  | _ => none
+
+/-- Execute `core::slice::<impl [T]>::copy_within::<R>` for `T: Copy`, after
+resolving `src` to `srcStart..srcEnd` (`RangeFrom` ends at `len`, `RangeTo`
+starts at `0`)
+(`library/core/src/slice/mod.rs:4356-4373`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "slice::range(src, ..self.len())"
+> "let count = src_end - src_start;
+> assert!(dest <= self.len() - count, "dest is out of bounds");"
+> "let ptr = self.as_mut_ptr();
+> let src_ptr = ptr.add(src_start);
+> let dest_ptr = ptr.add(dest);
+> ptr::copy(src_ptr, dest_ptr, count);"
+
+`slice::range` panics when `srcStart > srcEnd` or `srcEnd > len`, and the
+assertion panics when `dest > len - count`; each returns `.panicked`. The copy
+is the overlapping `execPtrCopy` of `count` elements. -/
+noncomputable def execSliceCopyWithinOutcome (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) (srcStart srcEnd dest : Nat) : CoreCallOutcome :=
+  if !isSizedNoRefV2Ty elem then
+    .fault .unsupported
+  else
+    match refValidInMem m .mut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble srcStart srcEnd || !Nat.ble srcEnd len.toNat ||
+          !Nat.ble dest (len.toNat - (srcEnd - srcStart)) then
+        .panicked
+      else
+        match layoutOfTyV2 elem with
+        | none => .fault .unsupported
+        | some lay =>
+          match ptrAddInMem m lay.size p srcStart, ptrAddInMem m lay.size p dest with
+          | .error k, _ => .fault k
+          | _, .error k => .fault k
+          | .ok srcP, .ok dstP =>
+            match execPtrCopy m elem srcP dstP (srcEnd - srcStart) with
+            | .error k => .fault k
+            | .ok (v, m') => .ok v m'
+
+/-- Whether `elem` is a primitive `Copy` scalar (`bool`, `char`, or an
+integer) admitted by `CoreCallOp.sliceFill`. For these types `Clone::clone` is
+a bitwise copy, so both `SpecFill` implementations store `value` into every
+element. -/
+noncomputable def isSliceFillElemTyV2 : MirTy → Bool
+  | .int _ _ | .bool | .char => true
+  | _ => false
+
+/-- Execute `core::slice::<impl [T]>::fill(&mut self, value: T)` for a
+primitive scalar `T` (`isSliceFillElemTyV2`)
+(`library/core/src/slice/mod.rs:4167-4172`, `slice/specialize.rs:8-28`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub fn fill(&mut self, value: T)
+> where
+>     T: Clone,
+> {
+>     specialize::SpecFill::spec_fill(self, value);
+> }"
+> "for item in self.iter_mut() {
+>     // SAFETY: `TrivialClone` indicates that this is equivalent to
+>     // calling `Clone::clone`
+>     *item = unsafe { ptr::read(&value) };
+> }"
+
+After validating `&mut self` (`refValidInMem`), every element is overwritten
+with the encoding of `value`, written as the array `[value; len]`. An empty
+slice writes nothing. -/
+noncomputable def execSliceFill (m : MemoryState) (elem : MirTy) (p : PtrVal)
+    (len : UInt64) (v : Val) : Except FaultKind (Val × MemoryState) :=
+  if !isSliceFillElemTyV2 elem || !checkValV2 v elem then
+    .error .unsupported
+  else
+    match refValidInMem m .mut (.slice elem) (.slicePtr p len) with
+    | .error k => .error k
+    | .ok () =>
+      if Nat.beq len.toNat 0 then
+        .ok (.unit, m)
+      else
+        match layoutOfTyV2 elem, p.allocId with
+        | none, _ => .error .unsupported
+        | some _, none => .error .undefined
+        | some lay, some aid =>
+          match encodeValV2 profileV2TargetEndian (.array elem len.toNat)
+              (.array (List.replicate len.toNat v)) with
+          | .error k => .error k
+          | .ok bs =>
+            match writeBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.alignLog2 bs with
+            | .error k => .error k
+            | .ok m' => .ok (.unit, m')
+
+/-- The value `<T as Default>::default()` returns for the types whose `Default`
+implementation `core` provides without calling user code, as `.memTake` needs
+(`library/core/src/default.rs:165,169-181`, `option.rs` `impl<T> Default for
+Option<T>`, `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+`0` for integers, `false` for `bool`, and `None` for `Option<T>`. -/
+noncomputable def memTakeDefaultValV2 : MirTy → Option Val
+  | .int w s => some (.scalar ⟨w, s, BitVec.ofNat 128 0⟩)
+  | .bool => some (.bool false)
+  | .option _ => some (.optionVal none)
+  | _ => none
 
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
@@ -1338,6 +1536,23 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       .error .unsupported
     else
       execMemSwap m ty p1 p2
+  -- `pub const fn take<T: [const] Default>(dest: &mut T) -> T {
+  --     replace(dest, T::default())
+  -- }` (`library/core/src/mem/mod.rs:849-851`, `rust-lang/rust`
+  -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), for the `core`-provided
+  -- defaults in `memTakeDefaultValV2`.
+  | .memTake ty, [(.ref .mut argPt, .ptr p)] =>
+    if !MirTy.beq ty argPt || !MirTy.beq ty dstTy then
+      .error .unsupported
+    else
+      match memTakeDefaultValV2 ty with
+      | none => .error .unsupported
+      | some d => execMemReplace m ty p d
+  | .sliceFill elem, [(.ref .mut (.slice inElem), .slicePtr p len), (valTy, v)] =>
+    if !MirTy.beq elem inElem || !MirTy.beq elem valTy || !MirTy.beq dstTy .unit then
+      .error .unsupported
+    else
+      execSliceFill m elem p len v
   | .optionIsSome inner, [(.ref reqMut (.option inInner), .ptr p)] =>
     if !MirTy.beq inner inInner || !MirTy.beq dstTy .bool then
       .error .unsupported
@@ -1620,6 +1835,17 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     else
       execPtrCopy m elem srcPtr dstPtr
         (truncateBits .isize countSv.bits).toNat
+  | .ptrWriteBytes ty,
+      [(.rawPtr dMut dPt, .ptr dstPtr), (.int .i8 false, .scalar valSv),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq dMut .mut || !MirTy.beq ty dPt ||
+        !MirTy.beq dstTy .unit || valSv.signed || !valSv.wf ||
+        !IntWidth.beq valSv.width .i8 || countSv.signed || !countSv.wf ||
+        !IntWidth.beq countSv.width .isize then
+      .error .unsupported
+    else
+      execPtrWriteBytes m ty dstPtr (UInt8.ofNat valSv.bits.toNat)
+        (truncateBits .isize countSv.bits).toNat
   | .ptrSwap ty,
       [(.rawPtr xMut xPt, .ptr xPtr), (.rawPtr yMut yPt, .ptr yPtr)] =>
     if !Mutability.beq xMut .mut || !Mutability.beq yMut .mut ||
@@ -1762,6 +1988,8 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
+`sliceIndexRangeTo`, the length and range panics of `sliceCopyFromSlice` and
+`sliceCopyWithin`,
 `sliceSplitAt`, `optionUnwrap` on `None`, and primitive integer `cmpClamp` when
 `min > max` return `.panicked`, while structural and UB errors return `.fault`.
 Every other operation lifts `execCoreContractOpInfallible` via
@@ -1823,6 +2051,54 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       else
         execArraySubsliceOutcome m reqMut inMut elem len p startOff.toNat len
     | _ => .fault .unsupported
+  -- `&s[..end]` is `&s[0..end]`: `<RangeTo<usize> as SliceIndex<[T]>>::index`
+  -- is `(0..self.end).index(slice)` (`library/core/src/slice/index.rs`,
+  -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), which panics
+  -- when `end > len`.
+  | .sliceIndexRangeTo reqMut elem,
+      [(.ref inMut (.slice inElem), .slicePtr p len),
+       (.rangeTo (.int .isize false), .rangeTo endOff)] =>
+    match dstTy with
+    | .ref outMut (.slice outElem) =>
+      if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+          !Mutability.beq reqMut outMut then
+        .fault .unsupported
+      else
+        execSliceSubsliceOutcome m reqMut inMut elem p len 0 endOff.toNat
+    | _ => .fault .unsupported
+  | .sliceIndexRangeTo reqMut elem,
+      [(.ref inMut (.array inElem len), .ptr p),
+       (.rangeTo (.int .isize false), .rangeTo endOff)] =>
+    match dstTy with
+    | .ref outMut (.slice outElem) =>
+      if !MirTy.beq elem inElem || !MirTy.beq elem outElem ||
+          !Mutability.beq reqMut outMut then
+        .fault .unsupported
+      else
+        execArraySubsliceOutcome m reqMut inMut elem len p 0 endOff.toNat
+    | _ => .fault .unsupported
+  | .sliceCopyFromSlice elem,
+      [(.ref .mut (.slice dElem), .slicePtr dstP dstLen),
+       (.ref .shared (.slice sElem), .slicePtr srcP srcLen)] =>
+    if !MirTy.beq elem dElem || !MirTy.beq elem sElem || !MirTy.beq dstTy .unit then
+      .fault .unsupported
+    else
+      execSliceCopyFromSliceOutcome m elem dstP dstLen srcP srcLen
+  -- `copy_within` resolves `src` with `slice::range(src, ..self.len())`
+  -- (`library/core/src/slice/index.rs:907-913`, same pin): a `RangeFrom` ends
+  -- at `len` and a `RangeTo` starts at `0`.
+  | .sliceCopyWithin elem,
+      [(.ref .mut (.slice inElem), .slicePtr p len), rArg,
+       (.int .isize false, .scalar destSv)] =>
+    if !MirTy.beq elem inElem || !MirTy.beq dstTy .unit || destSv.signed ||
+        !destSv.wf || !IntWidth.beq destSv.width .isize then
+      .fault .unsupported
+    else
+      match sliceCopyWithinRangeV2 len.toNat rArg with
+      | none => .fault .unsupported
+      | some (s, e) =>
+        execSliceCopyWithinOutcome m elem p len s e
+          (truncateBits .isize destSv.bits).toNat
   | .sliceSplitAt reqMut elem, args =>
     execSliceSplitAtCall m reqMut elem args dstTy
   | .optionUnwrap inner, [(.option inInner, .optionVal optV)] =>
@@ -1866,6 +2142,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
     else
       .ok (.scalar vSv) m
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
+  | .sliceIndexRangeTo _ _, _
   | .optionUnwrap _, _ | .cmpClamp _ _, _ =>
     .fault .unsupported
   | _, _ =>

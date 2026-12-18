@@ -106,18 +106,6 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "outside the Profile v2 type fragment",
         ),
         (
-            "slice-pattern-from-end",
-            "pub fn selected(s: &[u8]) -> u8 {\n\
-                 match *s {\n\
-                     [.., last] => last,\n\
-                     [] => 0,\n\
-                 }\n\
-             }\n",
-            // `match *s` mentions the unsized place `*s`, which capture checks
-            // as a read like any other deref of a slice.
-            "unsized deref of",
-        ),
-        (
             "array-of-refs-partial-eq",
             "pub fn selected<'a>(a: &[&'a u8; 2], b: &[&'a u8; 2]) -> bool { a == b }\n",
             "outside the Profile v2 type fragment",
@@ -291,7 +279,7 @@ fn captures_core_scalar_ops_and_slice_get_unchecked_int_slices() {
 }
 
 #[test]
-fn captures_array_index_range_and_range_from_in_profile_v2() {
+fn captures_array_index_range_range_from_and_range_to_in_profile_v2() {
     let source = b"\
         pub fn sub_shared<'a>(a: &'a [u8; 8], s: usize, e: usize) -> &'a [u8] {\n\
             &a[s..e]\n\
@@ -304,6 +292,15 @@ fn captures_array_index_range_and_range_from_in_profile_v2() {
         }\n\
         pub fn from_mut<'a>(a: &'a mut [u8; 8], s: usize) -> &'a [u8] {\n\
             &mut a[s..]\n\
+        }\n\
+        pub fn to_shared<'a>(a: &'a [u8; 8], e: usize) -> &'a [u8] {\n\
+            &a[..e]\n\
+        }\n\
+        pub fn to_mut<'a>(a: &'a mut [u16; 4], e: usize) -> &'a mut [u16] {\n\
+            &mut a[..e]\n\
+        }\n\
+        pub fn slice_to_mut<'a>(s: &'a mut [u32], e: usize) -> &'a mut [u32] {\n\
+            &mut s[..e]\n\
         }\n\
         pub fn zero_prefix_len(n: usize) -> usize {\n\
             let zeros = [0u8; 8];\n\
@@ -326,12 +323,17 @@ fn captures_array_index_range_and_range_from_in_profile_v2() {
         lean.contains("CoreCallOp.sliceIndexRangeFrom Trusted.MirAst.Mutability.mut"),
         "{lean}"
     );
+    assert!(
+        lean.contains("CoreCallOp.sliceIndexRangeTo Trusted.MirAst.Mutability.shared"),
+        "{lean}"
+    );
+    assert!(lean.contains("CoreCallOp.sliceIndexRangeTo Trusted.MirAst.Mutability.mut"), "{lean}");
     compile_captured_lean_if_trusted_sources_present(&lean_path);
 
-    // Negative: RangeTo indexing on arrays stays fail-closed.
+    // Negative: `RangeInclusive` indexing stays fail-closed.
     let neg_src = b"\
         pub fn selected<'a>(a: &'a [u8; 8], e: usize) -> &'a [u8] {\n\
-            &a[..e]\n\
+            &a[..=e]\n\
         }\n";
     let neg_fixture = Capture::new(neg_src);
     let neg_out = neg_fixture.selected_command().output().unwrap();
@@ -1161,4 +1163,92 @@ fn profile_v2_captures_subslice_projections() {
     let lean = std::fs::read_to_string(&lean_path).unwrap();
     assert!(lean.contains("Trusted.MirAst.ProjectionElem.subslice"), "{lean}");
     compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+/// Slice patterns on a slice reference (`match chunk { [a, b, c] => .. }`)
+/// lower to `ConstantIndex` projections after an unsized slice `Deref`,
+/// including `from_end` indices (`[first, .., last]`), in plain functions and
+/// closures. (`match *chunk` additionally emits `PlaceMention(*chunk)` of the
+/// unsized slice; see `captures_place_mention_of_slice_deref`.)
+#[test]
+fn captures_constant_index_after_slice_deref() {
+    let source = b"\
+        pub fn triple(chunk: &[u8]) -> (u16, u8) {\n\
+            match chunk {\n\
+                [dist_low, dist_high, lc] => (u16::from_le_bytes([*dist_low, *dist_high]), *lc),\n\
+                _ => (0, 0),\n\
+            }\n\
+        }\n\
+        pub fn ends(s: &[u32]) -> u32 {\n\
+            match s {\n\
+                [first, .., last] => *first ^ *last,\n\
+                _ => 0,\n\
+            }\n\
+        }\n\
+        pub fn via_closure(chunk: &[u8]) -> u8 {\n\
+            let f = |c: &[u8]| match c {\n\
+                [a, b, _] => *a ^ *b,\n\
+                _ => 0,\n\
+            };\n\
+            f(chunk)\n\
+        }\n";
+    let fixture = Capture::new(source);
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let lean_path = fixture.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    assert!(lean.contains("ProjectionElem.constantIndex"), "{lean}");
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+/// `match *chunk { [a, b, c] => .. }` and `let _ = *s;` emit
+/// `PlaceMention(*s)` of the unsized slice or `str` behind `s`. `eval_place`
+/// reads only `s`, so capture admits the mention, and Lean's
+/// `placeMentionCheckV2` reads only `s`, in plain functions and closures,
+/// under Profile v2 and under `--experimental-tree-borrows`.
+#[test]
+fn captures_place_mention_of_slice_deref() {
+    let source = b"\
+        pub fn triple(chunk: &[u8]) -> (u16, u8) {\n\
+            match *chunk {\n\
+                [dist_low, dist_high, lc] => (u16::from_le_bytes([dist_low, dist_high]), lc),\n\
+                _ => (0, 0),\n\
+            }\n\
+        }\n\
+        pub fn via_closure(chunk: &[u8]) -> u8 {\n\
+            let f = |c: &[u8]| match *c {\n\
+                [a, b, _] => a ^ b,\n\
+                _ => 0,\n\
+            };\n\
+            f(chunk)\n\
+        }\n\
+        pub fn last_or_zero(s: &[u8]) -> u8 {\n\
+            match *s {\n\
+                [.., last] => last,\n\
+                [] => 0,\n\
+            }\n\
+        }\n\
+        pub fn mention_mut(s: &mut [u32]) -> usize {\n\
+            let _ = *s;\n\
+            s.len()\n\
+        }\n\
+        pub fn mention_str(s: &str) -> usize {\n\
+            let _ = *s;\n\
+            0\n\
+        }\n";
+    for tree_borrows in [false, true] {
+        let fixture = Capture::new(source);
+        let mut cmd = fixture.command();
+        cmd.arg("--scope=crate");
+        if tree_borrows {
+            cmd.arg("--experimental-tree-borrows");
+        }
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "tree_borrows={tree_borrows}: {output:?}");
+        let lean_path = fixture.output.join("Captured.lean");
+        let lean = std::fs::read_to_string(&lean_path).unwrap();
+        assert!(lean.contains("StatementKind.placeMention"), "{lean}");
+        assert!(lean.contains("ProjectionElem.constantIndex"), "{lean}");
+        compile_captured_lean_if_trusted_sources_present(&lean_path);
+    }
 }

@@ -379,6 +379,7 @@ matching `projectValFieldV2`. -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .sliceIndexRangeTo _ _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
@@ -428,7 +429,11 @@ matching `projectValFieldV2`. -/
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
+  | .ptrWriteBytes _ | .ptrCastMut _ | .ptrCastConst _ | .nonNullDangling _
+  | .rawPtrEq _
   | .usizeUncheckedSub | .arrayEq _ _
+  | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceFill _ | .memTake _
+  | .memAlignOf _ | .memForget _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
@@ -450,6 +455,8 @@ matching `projectValFieldV2`. -/
   | .maybeUninitWrite _ | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInit _ | .maybeUninitAssumeInitRead _
   | .maybeUninitAssumeInitRef _ | .maybeUninitAssumeInitMut _ => none
+  | .intFromWiden _ _ _ _ | .rangeInclusiveNew _ | .strAsPtr | .arrayCopyClone _ _
+  | .strTrimEndMatchesChar => none
 
 /-- Check whether `evalConstLit` / empty-decode evaluates `.constant c` cleanly
 (`0` `_sparseCasesOn`). -/

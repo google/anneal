@@ -450,9 +450,36 @@ fn core_call_supported<'tcx>(
         | "core::ptr::mut_ptr::<impl *mut T>::copy_to_nonoverlapping"
         | "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping"
         | "core::ptr::swap"
-        | "core::ptr::mut_ptr::<impl *mut T>::swap" => {
+        | "core::ptr::mut_ptr::<impl *mut T>::swap"
+        | "core::ptr::write_bytes"
+        | "core::ptr::mut_ptr::<impl *mut T>::write_bytes" => {
             let ok = !non_concrete && ta(0).is_some_and(|pt| core_ptr_pointee_ok(tcx, tenv, pt));
             return ptr_res(ok, SC, true);
+        }
+        // `cast_mut` / `cast_const` / `ptr::eq`: address-only operations over
+        // thin, slice, or `str` pointees (`CoreCallOp::{PtrCastMut,
+        // PtrCastConst, RawPtrEq}`).
+        "core::ptr::const_ptr::<impl *const T>::cast_mut"
+        | "core::ptr::mut_ptr::<impl *mut T>::cast_const"
+        | "core::ptr::eq" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
+                        || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+                    pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, false);
+        }
+        // `NonNull::dangling` / `ptr::dangling_mut`
+        // (`CoreCallOp::NonNullDangling`).
+        "core::ptr::non_null::NonNull::<T>::dangling" | "core::ptr::dangling_mut" => {
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    core_ptr_pointee_ok(tcx, tenv, pt)
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, Mutability::Mut))
+                });
+            return ptr_res(ok, SC, false);
         }
         "core::ptr::const_ptr::<impl *const T>::is_null"
         | "core::ptr::mut_ptr::<impl *mut T>::is_null" => {
@@ -642,7 +669,10 @@ fn core_non_ptr_call_supported<'tcx>(
                 }
                 _ => false,
             };
-            (self_ok && is_range_usize(tcx, ta(1)?, false)).then_some((SL, false))
+            // `Range`, `RangeFrom`, and `RangeTo`
+            // (`CoreCallOp::{SliceIndexRange, SliceIndexRangeFrom,
+            // SliceIndexRangeTo}`).
+            (self_ok && is_range_usize(tcx, ta(1)?, true)).then_some((SL, false))
         }
         "core::cmp::min"
         | "core::cmp::max"
@@ -664,6 +694,38 @@ fn core_non_ptr_call_supported<'tcx>(
         | "core::cmp::impls::<impl core::cmp::Ord for u128>::clamp"
         | "core::cmp::impls::<impl core::cmp::Ord for usize>::clamp" => Some((SC, false)),
         "core::mem::size_of" => size_of_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
+        // `CoreCallOp::{SliceCopyFromSlice, SliceCopyWithin, SliceFill}`.
+        "core::slice::<impl [T]>::copy_from_slice" => {
+            is_sized_no_ref(tcx, ta(0)?, 0).then_some((SL, false))
+        }
+        "core::slice::<impl [T]>::copy_within" => (is_sized_no_ref(tcx, ta(0)?, 0)
+            && is_range_usize(tcx, ta(1)?, true))
+        .then_some((SL, false)),
+        "core::slice::<impl [T]>::fill" => {
+            matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Char)
+                .then_some((SL, false))
+        }
+        // `CoreCallOp::{MemTake, MemAlignOf, MemForget}`.
+        "core::mem::take" => {
+            let t = ta(0)?;
+            let core_default = match t.kind() {
+                ty::Int(_) | ty::Uint(_) | ty::Bool => true,
+                ty::Adt(adt, _) => {
+                    tcx.is_diagnostic_item(rustc_span::sym::Option, adt.did())
+                        && is_sized_no_ref(tcx, t, 0)
+                }
+                _ => false,
+            };
+            core_default.then_some((SC, false))
+        }
+        "core::mem::align_of" => size_of_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
+        "core::mem::forget" => {
+            let t = ta(0)?;
+            (size_of_arg_ok(tcx, tenv, t)
+                && !has_heap_handle(tcx, t, &mut Vec::new())
+                && !t.needs_drop(tcx, tenv))
+            .then_some((SC, false))
+        }
         "core::mem::zeroed" => {
             let t = ta(0)?;
             (size_of_arg_ok(tcx, tenv, t) && !has_heap_handle(tcx, t, &mut Vec::new()))
@@ -850,8 +912,68 @@ fn core_non_ptr_call_supported<'tcx>(
             (ta(1).is_some_and(is_usz) && classify::is_global_alloc(tcx, gargs, 2))
                 .then_some((AB, false))
         }
+        // Mirrors `trusted/rustc-capture`'s `try_int_from_widen_core_call_op`
+        // (`CoreCallOp::IntFromWiden`): resolved lossless integer
+        // `core::convert::num` `From` impls.
+        _ if path.starts_with("core::convert::num::<impl core::convert::From<")
+            && path.ends_with(">::from") =>
+        {
+            int_from_widen_path_ok(path).then_some((SC, false))
+        }
+        // `CoreCallOp::ArrayCopyClone`: `<[T; N] as Clone>::clone` for
+        // pointer-free `TrivialClone` data `T`.
+        "core::array::<impl core::clone::Clone for [T; N]>::clone" => {
+            let elem = ta(0)?;
+            (has_trivial_clone(tcx, gargs)
+                && !matches!(elem.kind(), ty::FnPtr(..))
+                && walker::is_const_plain_data(tcx, elem, &mut Vec::new(), 0))
+            .then_some((SC, false))
+        }
+        "core::str::<impl str>::as_ptr" => gargs.is_empty().then_some((SC, false)),
+        "core::str::<impl str>::trim_end_matches" => {
+            matches!(ta(0)?.kind(), ty::Char).then_some((SC, false))
+        }
+        "core::ops::range::RangeInclusive::<Idx>::new" => {
+            let idx = ta(0)?;
+            (is_sized_no_ref(tcx, idx, 0) && !classify::has_ty_blockers(tcx, idx))
+                .then_some((SC, false))
+        }
         _ => None,
     }
+}
+
+/// Whether the resolved `core::convert::num::<impl core::convert::From<Src>
+/// for Dst>::from` path names a lossless widening between primitive integers
+/// (mirroring `anneal_rustc_capture::ir::int_widen_lossless`).
+fn int_from_widen_path_ok(path: &str) -> bool {
+    let int = |name: &str| -> Option<(u32, bool)> {
+        Some(match name {
+            "u8" => (8, false),
+            "u16" => (16, false),
+            "u32" => (32, false),
+            "u64" | "usize" => (64, false),
+            "u128" => (128, false),
+            "i8" => (8, true),
+            "i16" => (16, true),
+            "i32" => (32, true),
+            "i64" | "isize" => (64, true),
+            "i128" => (128, true),
+            _ => return None,
+        })
+    };
+    let Some(inner) = path
+        .strip_prefix("core::convert::num::<impl core::convert::From<")
+        .and_then(|rest| rest.strip_suffix(">::from"))
+    else {
+        return false;
+    };
+    let Some((src, dst)) = inner.split_once("> for ") else {
+        return false;
+    };
+    let (Some((src_bits, src_signed)), Some((dst_bits, dst_signed))) = (int(src), int(dst)) else {
+        return false;
+    };
+    if src_signed == dst_signed { src_bits <= dst_bits } else { !src_signed && src_bits < dst_bits }
 }
 
 fn sysroot_special_call<'tcx>(

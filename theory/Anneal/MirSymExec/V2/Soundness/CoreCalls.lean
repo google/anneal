@@ -56,6 +56,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceGetUncheckedIndex => false
   | .sliceIndexRange _ _ => false
   | .sliceIndexRangeFrom _ _ => false
+  | .sliceIndexRangeTo _ _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
   | .numIsMultipleOf _ _ => false
@@ -157,11 +158,22 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .ptrCopyFrom _ => false
   | .ptrSwap _ => false
   | .nonNullNewUnchecked _ => false
+  | .ptrWriteBytes _ => false
+  | .ptrCastMut _ => false
+  | .ptrCastConst _ => false
+  | .nonNullDangling _ => false
+  | .rawPtrEq _ => false
   | .sliceAsPtr _ => false
   | .sliceAsMutPtr _ => false
   | .sliceFromRawParts _ => false
   | .sliceFromRawPartsMut _ => false
   | .usizeUncheckedSub => false
+  | .sliceCopyFromSlice _ => false
+  | .sliceCopyWithin _ => false
+  | .sliceFill _ => false
+  | .memTake _ => false
+  | .memAlignOf _ => false
+  | .memForget _ => false
   | .intToLeBytes _ _ => true
   | .intFromLeBytes _ _ => true
   | .intToBeBytes _ _ => true
@@ -220,6 +232,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cellReplace _ => false
   | .cellGetMut _ => false
   | .cellIntoInner _ => false
+  | .intFromWiden _ _ _ _ => false
+  | .rangeInclusiveNew _ => false
+  | .strAsPtr => false
+  | .arrayCopyClone _ _ => false
+  | .strTrimEndMatchesChar => false
 
 private theorem symEvalIntToBytesArg?_sound (args : List Val)
     (base : MemoryState) {endian : TargetEndian} {w : IntWidth} {s : Bool}
@@ -670,6 +687,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | sliceIndexRangeTo _ _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
   | numCheckedShl _ _ | numSaturatingAdd _ _ | numSaturatingSub _ _
@@ -717,6 +735,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _
   | nonNullNewUnchecked _
+  | ptrWriteBytes _ | ptrCastMut _ | ptrCastConst _ | nonNullDangling _
+  | rawPtrEq _
   | ptrRead _ _
   | ptrWrite _
   | ptrCopy _ _
@@ -727,6 +747,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceFromRawParts _
   | sliceFromRawPartsMut _
   | usizeUncheckedSub | arrayEq _ _
+  | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceFill _ | memTake _
+  | memAlignOf _ | memForget _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
@@ -748,6 +770,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | maybeUninitWrite _ | maybeUninitAsPtr _ | maybeUninitAsMutPtr _
   | maybeUninitAssumeInit _ | maybeUninitAssumeInitRead _
   | maybeUninitAssumeInitRef _ | maybeUninitAssumeInitMut _ => cases hCore
+  | intFromWiden _ _ _ _ | rangeInclusiveNew _ | strAsPtr | arrayCopyClone _ _
+  | strTrimEndMatchesChar => cases hCore
 
 end Anneal.MirSymExec.V2
 

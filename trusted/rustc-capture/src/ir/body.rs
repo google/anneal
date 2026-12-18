@@ -19,6 +19,7 @@ use super::{
     terminators::{
         AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, UnwindAction, VTableDesc,
         check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
+        int_widen_lossless,
     },
     types::{
         AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
@@ -31,6 +32,19 @@ use super::{
 /// `Trusted.MirSemantics.isMaybeUninitTyV2`).
 fn is_maybe_uninit_ty(mu: &Ty, inner: &Ty) -> bool {
     matches!(mu, Ty::Union(uty) if uty.is_maybe_uninit_of(inner))
+}
+
+/// Whether `ty` is the synthetic struct lowering of
+/// `core::ops::range::RangeInclusive<idx>`, whose fields are
+/// `start: idx, end: idx, exhausted: bool` (matching
+/// `Trusted.MirSemantics.isRangeInclusiveTyV2`).
+fn is_range_inclusive_ty(ty: &Ty, idx: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Struct(sty)
+            if sty.is_synthetic()
+                && matches!(sty.fields(), [start, end, Ty::Bool] if start == idx && end == idx)
+    )
 }
 
 fn is_transparent_1_wrapper(wrapper: &Ty, inner: &Ty) -> bool {
@@ -300,6 +314,21 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
         }
     }
     saw_fake_assign
+}
+
+/// Whether `place` is exactly `*p` for a local `p` of type `&[T]`,
+/// `&mut [T]`, `&str`, `&mut str`, `*const [T]`, or `*mut [T]`, mirroring
+/// `Trusted.MirSemantics.placeMentionSliceDerefV2`. A `PlaceMention` of such
+/// an unsized place reads only `p` (`deref_pointer` builds the pointee place
+/// without accessing it), so capture admits it although no operand may read
+/// the place.
+fn place_mention_slice_deref(local_tys: &[Ty], place: &Place) -> bool {
+    matches!(place.projection.as_slice(), [PlaceElem::Deref])
+        && match local_tys.get(place.local as usize) {
+            Some(Ty::Ref { pointee, .. }) => matches!(**pointee, Ty::Slice { .. } | Ty::Str),
+            Some(Ty::RawPtr { pointee, .. }) => matches!(**pointee, Ty::Slice { .. }),
+            _ => false,
+        }
 }
 
 pub(super) fn collect_fake_ptr_metadata_locals_v2(
@@ -1048,15 +1077,18 @@ impl Body {
                                 }
                                 // An unsized slice pointee is admitted only
                                 // as the base of optional `Subslice`
-                                // projections followed by an `Index`
-                                // projection (yielding a sized element place),
-                                // or when `allow_unsized_deref` permits
-                                // borrowing/reborrowing the slice itself.
+                                // projections followed by an `Index` or
+                                // `ConstantIndex` projection (yielding a sized
+                                // element place), or when `allow_unsized_deref`
+                                // permits borrowing/reborrowing the slice
+                                // itself.
                                 let after_subslice = place.projection[step + 1..]
                                     .iter()
                                     .find(|e| !matches!(e, PlaceElem::Subslice { .. }));
-                                let indexed =
-                                    matches!(after_subslice, Some(PlaceElem::Index { .. }));
+                                let indexed = matches!(
+                                    after_subslice,
+                                    Some(PlaceElem::Index { .. } | PlaceElem::ConstantIndex { .. })
+                                );
                                 if !allow_unsized_deref && !indexed && !pointee.is_sized() {
                                     return Err(format!(
                                         "unsized deref of {pointee:?} is unsupported here"
@@ -1225,6 +1257,38 @@ impl Body {
                         cur = expected;
                     }
                     PlaceElem::ConstantIndex { offset, min_length, from_end } => {
+                        // On a dereferenced slice (`match s { [a, b, c] =>
+                        // .. }` with `s: &[T]`), the length is known only at
+                        // run time, and MIR reaches the projection only after
+                        // checking `len >= min_length`. Lean resolves `Index`
+                        // to the same `.constantIndex` projection, and
+                        // `sliceElemAddrV2` re-checks it against the slice
+                        // length (`constantIndexOffset`).
+                        if let Ty::Slice { elem } = &cur {
+                            if downcast_variant.is_some() {
+                                return Err("downcast projection must be followed by field \
+                                            projection"
+                                    .into());
+                            }
+                            if !saw_deref {
+                                return Err("ConstantIndex projection on an unsized slice \
+                                            requires a deref"
+                                    .into());
+                            }
+                            let out_of_bounds = if *from_end {
+                                *offset == 0 || *offset > *min_length
+                            } else {
+                                *offset >= *min_length
+                            };
+                            if out_of_bounds {
+                                return Err(format!(
+                                    "ConstantIndex [{offset} of min {min_length}, from_end={from_end}] \
+                                     out of bounds for its minimum length"
+                                ));
+                            }
+                            cur = (**elem).clone();
+                            continue;
+                        }
                         let Ty::Array { elem, len } = &cur else {
                             return Err(format!(
                                 "ConstantIndex projection requires fixed-size array type, got {cur:?}"
@@ -2045,17 +2109,22 @@ impl Body {
                     }
                     // `Trusted.MirSemantics.evalStatementV2` reads the place
                     // without moving, so admit exactly the places a copy
-                    // operand may read. An unprojected mention is
+                    // operand may read, plus the unsized `*p` of a slice or
+                    // `str` pointer local `p`, which
+                    // `Trusted.MirSemantics.placeMentionCheckV2` evaluates by
+                    // reading only `p` (`match *s { [a, b, c] => .. }` emits
+                    // it). An unprojected mention is
                     // `Statement::PlaceMention` instead.
                     Statement::PlaceMentionPlace { place } => {
                         if place.projection.is_empty() {
                             return Err("PlaceMentionPlace requires a projected place".into());
                         }
+                        let slice_ptr_deref = place_mention_slice_deref(&local_tys, place);
                         check_place(
                             &local_tys,
                             place,
                             "operand",
-                            false,
+                            slice_ptr_deref,
                             false,
                             promoted_locals.contains(&place.local),
                         )?;
@@ -2599,6 +2668,65 @@ impl Body {
                                     mutability: Mutability::Mut,
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
+                        // `write_bytes(dst: *mut T, val: u8, count: usize)`
+                        // (`Trusted.MirSemantics.execPtrWriteBytes`).
+                        (
+                            CoreCallOp::PtrWriteBytes { ty },
+                            [Ty::RawPtr { mutability: Mutability::Mut, pointee: arg_pt }, val_ty, count_ty],
+                        ) if **arg_pt == *ty
+                            && ty.is_sized()
+                            && ty.is_supported_v2_pointee()
+                            && *val_ty
+                                == Ty::Int(IntTy {
+                                    width: IntWidth::I8,
+                                    signed: false,
+                                })
+                            && *count_ty == usize_ty
+                            && dst_ty == Ty::Unit => {}
+                        // `<*const T>::cast_mut` / `<*mut T>::cast_const`
+                        // change only the mutability, for the pointees
+                        // `ptrIsNull` admits (thin, slice, or `str`).
+                        (
+                            CoreCallOp::PtrCastMut { pointee },
+                            [Ty::RawPtr { mutability: Mutability::Shared, pointee: arg_pt }],
+                        ) if **arg_pt == *pointee
+                            && pointee.is_cast_mutability_pointee()
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::PtrCastConst { pointee },
+                            [Ty::RawPtr { mutability: Mutability::Mut, pointee: arg_pt }],
+                        ) if **arg_pt == *pointee
+                            && pointee.is_cast_mutability_pointee()
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(pointee.clone()),
+                                } => {}
+                        // `NonNull::<T>::dangling()` on the `*mut T` model
+                        // of `NonNull<T>`, and `ptr::dangling_mut::<T>()`.
+                        (CoreCallOp::NonNullDangling { pointee }, [])
+                            if pointee.is_sized()
+                                && pointee.is_supported_v2_pointee()
+                                && dst_ty
+                                    == Ty::RawPtr {
+                                        mutability: Mutability::Mut,
+                                        pointee: Box::new(pointee.clone()),
+                                    } => {}
+                        // `ptr::eq(a: *const T, b: *const T) -> bool`.
+                        (
+                            CoreCallOp::RawPtrEq { pointee },
+                            [
+                                Ty::RawPtr { mutability: Mutability::Shared, pointee: a_pt },
+                                Ty::RawPtr { mutability: Mutability::Shared, pointee: b_pt },
+                            ],
+                        ) if **a_pt == *pointee
+                            && **b_pt == *pointee
+                            && pointee.is_cast_mutability_pointee()
+                            && dst_ty == Ty::Bool => {}
                         (CoreCallOp::UsizeUncheckedSub, [l_ty, r_ty])
                             if *l_ty == usize_ty && *r_ty == usize_ty && dst_ty == usize_ty => {}
                         (
@@ -2662,6 +2790,30 @@ impl Body {
                             [
                                 Ty::Ref { mutability: in_mut, pointee },
                                 Ty::RangeFrom { elem: idx_ty },
+                            ],
+                        ) if **idx_ty == usize_ty
+                            && elem.is_sized_no_ref()
+                            && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                                || matches!(
+                                    &**pointee,
+                                    Ty::Array { elem: e, .. }
+                                        if **e == *elem
+                                            && pointee.is_supported_v2_pointee()
+                                            && pointee
+                                                .v2_layout()
+                                                .is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+                                ))
+                            && *in_mut == *mutability
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: *mutability,
+                                    pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
+                                } => {}
+                        (
+                            CoreCallOp::SliceIndexRangeTo { mutability, elem },
+                            [
+                                Ty::Ref { mutability: in_mut, pointee },
+                                Ty::RangeTo { elem: idx_ty },
                             ],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
@@ -2860,6 +3012,66 @@ impl Body {
                                     && (pointee.is_supported_v2_pointee()
                                         || pointee.is_owned_data())
                                     && pointee.v2_layout().is_some())) => {}
+                        // `<[T]>::copy_from_slice(&mut self, src: &[T])`
+                        // (`Trusted.MirSemantics.execSliceCopyFromSliceOutcome`).
+                        (
+                            CoreCallOp::SliceCopyFromSlice { elem },
+                            [
+                                Ty::Ref { mutability: Mutability::Mut, pointee: dst_pt },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: src_pt },
+                            ],
+                        ) if elem.is_sized_no_ref()
+                            && elem.v2_layout().is_some()
+                            && matches!(&**dst_pt, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(&**src_pt, Ty::Slice { elem: e } if **e == *elem)
+                            && dst_ty == Ty::Unit => {}
+                        // `<[T]>::copy_within(&mut self, src: R, dest: usize)`
+                        // for `R` a `Range`, `RangeFrom`, or `RangeTo` over
+                        // `usize`
+                        // (`Trusted.MirSemantics.execSliceCopyWithinOutcome`).
+                        (
+                            CoreCallOp::SliceCopyWithin { elem },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, range_ty, dest_ty],
+                        ) if elem.is_sized_no_ref()
+                            && elem.v2_layout().is_some()
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(
+                                range_ty,
+                                Ty::Range { elem: e } | Ty::RangeFrom { elem: e } | Ty::RangeTo { elem: e }
+                                    if **e == usize_ty
+                            )
+                            && *dest_ty == usize_ty
+                            && dst_ty == Ty::Unit => {}
+                        // `<[T]>::fill(&mut self, value: T)` for a primitive
+                        // scalar `T` (`Trusted.MirSemantics.execSliceFill`).
+                        (
+                            CoreCallOp::SliceFill { elem },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, val_ty],
+                        ) if matches!(elem, Ty::Int(_) | Ty::Bool | Ty::Char)
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && *val_ty == *elem
+                            && dst_ty == Ty::Unit => {}
+                        // `mem::take(dest: &mut T) -> T` for a `T` whose
+                        // `Default` `core` provides
+                        // (`Trusted.MirSemantics.memTakeDefaultValV2`).
+                        (
+                            CoreCallOp::MemTake { ty },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Option { .. })
+                            && ty.is_sized_no_ref()
+                            && **pointee == *ty
+                            && dst_ty == *ty => {}
+                        (CoreCallOp::MemAlignOf { ty }, [])
+                            if ty.is_sized()
+                                && ty.is_supported_v2_local()
+                                && ty.v2_layout().is_some()
+                                && dst_ty == usize_ty => {}
+                        (CoreCallOp::MemForget { ty }, [arg_ty])
+                            if *arg_ty == *ty
+                                && ty.is_sized()
+                                && ty.is_supported_v2_local()
+                                && !ty.has_heap_handle_v2()
+                                && dst_ty == Ty::Unit => {}
                         (
                             CoreCallOp::StrAsBytes,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -3494,6 +3706,57 @@ impl Body {
                                     mutability: Mutability::Mut,
                                     pointee: Box::new(ty.clone()),
                                 } => {}
+                        // Lossless `<Dst as From<Src>>::from` widenings
+                        // (`Trusted.MirSemantics.intWidenLosslessV2`).
+                        (CoreCallOp::IntFromWiden { src, dst }, [arg_ty])
+                            if *arg_ty == Ty::Int(*src)
+                                && dst_ty == Ty::Int(*dst)
+                                && int_widen_lossless(*src, *dst) => {}
+                        // `RangeInclusive::<Idx>::new(start, end)` over data
+                        // `Idx`, returning the synthetic range struct.
+                        (CoreCallOp::RangeInclusiveNew { idx }, [start_ty, end_ty])
+                            if *start_ty == *idx
+                                && *end_ty == *idx
+                                && idx.is_supported_v2_data()
+                                && is_range_inclusive_ty(&dst_ty, idx)
+                                && dst_ty.v2_layout().is_some() => {}
+                        // `str::as_ptr(&self) -> *const u8`.
+                        (
+                            CoreCallOp::StrAsPtr,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if **pointee == Ty::Str
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(Ty::Int(IntTy {
+                                        width: IntWidth::I8,
+                                        signed: false,
+                                    })),
+                                } => {}
+                        // `<[T; N] as Clone>::clone(&self) -> [T; N]` over
+                        // pointer-free data `T` without interior mutability
+                        // or function pointers.
+                        (
+                            CoreCallOp::ArrayCopyClone { elem, len },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if **pointee
+                            == (Ty::Array { elem: Box::new(elem.clone()), len: *len })
+                            && dst_ty == **pointee
+                            && pointee.is_supported_v2_data()
+                            && !elem.contains_unsafe_cell_or_atomic()
+                            && !elem.has_fn_ptr_v2()
+                            && pointee.v2_layout().is_some() => {}
+                        // `str::trim_end_matches::<char>(&self, pat: char) ->
+                        // &str`.
+                        (
+                            CoreCallOp::StrTrimEndMatchesChar,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, Ty::Char],
+                        ) if **pointee == Ty::Str
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(Ty::Str),
+                                } => {}
                         _ => {
                             return Err(format!(
                                 "invalid CoreCall {op:?} arguments {arg_tys:?} -> {dst_ty:?}"
@@ -3531,6 +3794,10 @@ impl Body {
                         | CoreCallOp::MaybeUninitWrite { .. } => {
                             check_move_disjoint(args, dst.local)?
                         }
+                        CoreCallOp::MemTake { .. }
+                        | CoreCallOp::SliceCopyFromSlice { .. }
+                        | CoreCallOp::SliceCopyWithin { .. }
+                        | CoreCallOp::SliceFill { .. } => check_move_disjoint(args, dst.local)?,
                         CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty } => {
                             if ty.has_heap_handle_v2()
@@ -3586,6 +3853,20 @@ impl Body {
                         | CoreCallOp::PtrWrappingByteOffset { .. }
                         | CoreCallOp::PtrWrappingByteAdd { .. }
                         | CoreCallOp::PtrWrappingByteSub { .. } => {
+                            check_move_definitely_disjoint(args, dst.local)?;
+                        }
+                        CoreCallOp::PtrWriteBytes { .. }
+                        | CoreCallOp::PtrCastMut { .. }
+                        | CoreCallOp::PtrCastConst { .. }
+                        | CoreCallOp::NonNullDangling { .. }
+                        | CoreCallOp::RawPtrEq { .. } => {
+                            check_move_definitely_disjoint(args, dst.local)?;
+                        }
+                        // Reference-taking `str` and array calls
+                        // (`Trusted.MirSemantics.coreCallOperandsAdmittedV2`).
+                        CoreCallOp::StrAsPtr
+                        | CoreCallOp::StrTrimEndMatchesChar
+                        | CoreCallOp::ArrayCopyClone { .. } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
                         _ => {}
@@ -4473,8 +4754,19 @@ impl Body {
                         | CoreCallOp::PtrCopyFrom { elem: ty }
                         | CoreCallOp::PtrSwap { ty }
                         | CoreCallOp::NonNullNewUnchecked { pointee: ty }
+                        | CoreCallOp::PtrWriteBytes { ty }
+                        | CoreCallOp::PtrCastMut { pointee: ty }
+                        | CoreCallOp::PtrCastConst { pointee: ty }
+                        | CoreCallOp::NonNullDangling { pointee: ty }
+                        | CoreCallOp::RawPtrEq { pointee: ty }
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::MemSwap { ty }
+                        | CoreCallOp::SliceCopyFromSlice { elem: ty }
+                        | CoreCallOp::SliceCopyWithin { elem: ty }
+                        | CoreCallOp::SliceFill { elem: ty }
+                        | CoreCallOp::MemTake { ty }
+                        | CoreCallOp::MemAlignOf { ty }
+                        | CoreCallOp::MemForget { ty }
                         | CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty }
                         | CoreCallOp::ManuallyDropDeref { ty, .. }
@@ -4498,8 +4790,11 @@ impl Body {
                         | CoreCallOp::MemAlignOfVal { pointee: ty }
                         | CoreCallOp::BoxNew { pointee: ty }
                         | CoreCallOp::ArrayEq { elem: ty, .. }
+                        | CoreCallOp::ArrayCopyClone { elem: ty, .. }
+                        | CoreCallOp::RangeInclusiveNew { idx: ty }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
                         | CoreCallOp::SliceIndexRangeFrom { elem: ty, .. }
+                        | CoreCallOp::SliceIndexRangeTo { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }
                         | CoreCallOp::SliceSplitAt { elem: ty, .. }
                         | CoreCallOp::SliceAsPtr { elem: ty }
@@ -4620,7 +4915,10 @@ impl Body {
                         | CoreCallOp::UnitPartialEq { .. }
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
-                        | CoreCallOp::SpinLoop => {}
+                        | CoreCallOp::SpinLoop
+                        | CoreCallOp::IntFromWiden { .. }
+                        | CoreCallOp::StrAsPtr
+                        | CoreCallOp::StrTrimEndMatchesChar => {}
                     }
                     for a in args {
                         a.for_each_ty(f);

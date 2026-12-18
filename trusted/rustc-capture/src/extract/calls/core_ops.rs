@@ -13,6 +13,8 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
 use crate::extract::Result;
+use crate::extract::atomic::raw_ptr_pointee_ty;
+use crate::extract::c_void::{address_pointee_ty, address_pointee_ty_nested};
 use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 
@@ -49,13 +51,39 @@ fn verify_v2_layout_matches<'tcx>(
 
 /// Translate `raw_ty` as a sized Profile v2 pointee type and verify that its
 /// modeled Profile v2 size and alignment agree with `rustc`'s `layout_of`.
+/// `raw_ty` is translated by value, so `core::ffi::c_void` is refused; this
+/// is the check for operations that read or write a typed value.
 pub(in crate::extract) fn verify_pointee_v2_layout<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     raw_ty: ty::Ty<'tcx>,
     path: &str,
 ) -> Result<ir::Ty> {
-    let ty_ir = ty(tcx, raw_ty)?;
+    verify_pointee_v2_layout_of(tcx, typing_env, raw_ty, path, ty(tcx, raw_ty)?)
+}
+
+/// [`verify_pointee_v2_layout`] for operations that only compute addresses
+/// or copy untyped bytes, which also admit the opaque one-byte
+/// `core::ffi::c_void` pointee (`extract::c_void`).
+fn verify_address_pointee_v2_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    raw_ty: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<ir::Ty> {
+    verify_pointee_v2_layout_of(tcx, typing_env, raw_ty, path, address_pointee_ty(tcx, raw_ty)?)
+}
+
+/// Verify that `ty_ir`, the translation of `raw_ty`, is a sized Profile v2
+/// pointee type whose modeled size and alignment agree with `rustc`'s
+/// `layout_of`.
+fn verify_pointee_v2_layout_of<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    raw_ty: ty::Ty<'tcx>,
+    path: &str,
+    ty_ir: ir::Ty,
+) -> Result<ir::Ty> {
     if !ty_ir.is_sized() || !ty_ir.is_supported_v2_pointee() {
         return Err(format!("unsupported {path} pointee type {ty_ir:?}"));
     }
@@ -409,6 +437,9 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   dereference or validity checks; `cast::<U>` preserves address and
 ///   provenance for thin-to-thin and wide-to-thin slice casts to a sized
 ///   pointee `U`);
+/// - `<[T]>::{copy_from_slice, copy_within}` (plain sized elements;
+///   `copy_within` over `Range`, `RangeFrom`, or `RangeTo` of `usize`) and
+///   `<[T]>::fill` (primitive scalar elements);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_{add, sub, mul}`,
@@ -418,6 +449,9 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   `{to, from}_{le, be, ne}_bytes`;
 /// - `core::cmp::{min, max}` and `core::cmp::Ord::{min, max, clamp}` on
 ///   primitive integers, `core::mem::{replace, swap}`,
+///   `core::mem::take` (integers, `bool`, and `Option<_>`, whose `Default`
+///   `core` provides), `core::mem::align_of` (sized Profile v2 layout types),
+///   `core::mem::forget` (types without drop glue or heap buffers),
 ///   `core::mem::size_of` (sized Profile v2 layout types),
 ///   `core::mem::zeroed` (sized non-heap-handle Profile v2 types; fails closed
 ///   with `.unsupported` on invalid all-zero values),
@@ -490,6 +524,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_maybe_uninit_core_call_op(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_int_from_widen_core_call_op(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_array_copy_clone_core_call_op(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_fmt_write_str_call(tcx, typing_env, def_id, fn_args)? {
@@ -698,6 +738,13 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                     mutability,
                     elem: *elem,
                 }),
+                (
+                    ir::Ty::Slice { elem } | ir::Ty::Array { elem, .. },
+                    ir::Ty::RangeTo { elem: idx_e },
+                ) if *idx_e == usize_ty => Ok(ir::CoreCallOp::SliceIndexRangeTo {
+                    mutability,
+                    elem: *elem,
+                }),
                 (s_ty, i_ty) => Err(format!(
                     "unsupported {path} receiver/index types ({s_ty:?}, {i_ty:?})"
                 )),
@@ -814,6 +861,107 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             }
         }
         "core::str::<impl str>::as_bytes" => Ok(ir::CoreCallOp::StrAsBytes),
+        // `copy_from_slice(&mut self, src: &[T]) where T: Copy`
+        // (`library/core/src/slice/mod.rs:4321-4327`),
+        // `copy_within<R>(&mut self, src: R, dest: usize) where T: Copy`
+        // (`mod.rs:4356-4373`), and
+        // `fill(&mut self, value: T) where T: Clone` (`mod.rs:4167-4172`).
+        "core::slice::<impl [T]>::copy_from_slice"
+        | "core::slice::<impl [T]>::copy_within"
+        | "core::slice::<impl [T]>::fill" => {
+            let elem_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing slice element type in {path}"))?;
+            let elem = verify_pointee_v2_layout(tcx, typing_env, elem_raw, &path)?;
+            if path.ends_with("::copy_from_slice") {
+                Ok(ir::CoreCallOp::SliceCopyFromSlice { elem })
+            } else if path.ends_with("::copy_within") {
+                // `R` must be a `Range`, `RangeFrom`, or `RangeTo` over
+                // `usize`; `ir::Body::try_new` checks the operand types.
+                let r_raw = fn_args
+                    .get(1)
+                    .and_then(|a| a.as_type())
+                    .ok_or_else(|| format!("missing range type argument in {path}"))?;
+                match ty(tcx, r_raw)? {
+                    ir::Ty::Range { elem: e }
+                    | ir::Ty::RangeFrom { elem: e }
+                    | ir::Ty::RangeTo { elem: e }
+                        if *e == usize_ty =>
+                    {
+                        Ok(ir::CoreCallOp::SliceCopyWithin { elem })
+                    }
+                    other => Err(format!("unsupported {path} range type {other:?}")),
+                }
+            } else {
+                // Only primitive scalars, whose `Clone` is a bitwise copy and
+                // whose `TrivialClone` `SpecFill` stores `value` into every
+                // element (`library/core/src/slice/specialize.rs:20-28`).
+                if !matches!(elem, ir::Ty::Int(_) | ir::Ty::Bool | ir::Ty::Char) {
+                    return Err(format!("unsupported {path} element type {elem:?}"));
+                }
+                Ok(ir::CoreCallOp::SliceFill { elem })
+            }
+        }
+        // `pub const fn take<T: [const] Default>(dest: &mut T) -> T {
+        //     replace(dest, T::default())
+        // }` (`library/core/src/mem/mod.rs:849-851`), admitted only for
+        // `T` whose `Default` impl `core` provides without calling user code.
+        "core::mem::take" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            let ty_ir = ty(tcx, arg_ty)?;
+            if !matches!(ty_ir, ir::Ty::Int(_) | ir::Ty::Bool | ir::Ty::Option { .. }) {
+                return Err(format!("unsupported {path} type {ty_ir:?}"));
+            }
+            Ok(ir::CoreCallOp::MemTake { ty: ty_ir })
+        }
+        // `pub const fn align_of<T>() -> usize { <T as SizedTypeProperties>::ALIGN }`
+        // (`library/core/src/mem/mod.rs:528-530`).
+        "core::mem::align_of" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            let ty_ir = ty(tcx, arg_ty)?;
+            if !ty_ir.is_sized() || !ty_ir.is_supported_v2_local() {
+                return Err(format!("unsupported {path} type {ty_ir:?}"));
+            }
+            let Some((_, align_log2)) = ty_ir.v2_layout() else {
+                return Err(format!("unsupported {path} type {ty_ir:?} lacks v2 layout"));
+            };
+            let layout = tcx
+                .layout_of(typing_env.as_query_input(arg_ty))
+                .map_err(|err| format!("failed to compute layout for {arg_ty:?}: {err}"))?;
+            if layout.is_unsized() || layout.align.abi.bytes().trailing_zeros() != align_log2 {
+                return Err(format!(
+                    "{path} alignment {} disagrees with modeled 2^{align_log2} for {ty_ir:?}",
+                    layout.align.abi.bytes()
+                ));
+            }
+            Ok(ir::CoreCallOp::MemAlignOf { ty: ty_ir })
+        }
+        // `pub const fn forget<T>(t: T) { let _ = ManuallyDrop::new(t); }`
+        // (`library/core/src/mem/mod.rs:189-191`), admitted only for `T`
+        // without drop glue, so no destructor or modeled heap buffer is
+        // skipped.
+        "core::mem::forget" => {
+            let arg_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing type argument in {path}"))?;
+            let ty_ir = ty(tcx, arg_ty)?;
+            if !ty_ir.is_sized()
+                || !ty_ir.is_supported_v2_local()
+                || ty_ir.has_heap_handle_v2()
+                || arg_ty.needs_drop(tcx, typing_env)
+            {
+                return Err(format!("unsupported {path} type {ty_ir:?}"));
+            }
+            Ok(ir::CoreCallOp::MemForget { ty: ty_ir })
+        }
         "core::intrinsics::simd::simd_splat"
         | "core::core_simd::vector::Simd::<T, N>::splat"
         | "core::simd::Simd::<T, N>::splat" => {
@@ -1035,7 +1183,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
             Ok(ir::CoreCallOp::PtrAdd {
                 mutability: ir::Mutability::Shared,
-                pointee: ty(tcx, pt)?,
+                pointee: address_pointee_ty(tcx, pt)?,
             })
         }
         "core::ptr::mut_ptr::<impl *mut T>::add" => {
@@ -1045,7 +1193,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
             Ok(ir::CoreCallOp::PtrAdd {
                 mutability: ir::Mutability::Mut,
-                pointee: ty(tcx, pt)?,
+                pointee: address_pointee_ty(tcx, pt)?,
             })
         }
         "core::ptr::const_ptr::<impl *const T>::offset"
@@ -1067,7 +1215,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
-            let pointee = ty(tcx, pt)?;
+            let pointee = address_pointee_ty(tcx, pt)?;
             verify_v2_layout_matches(tcx, typing_env, &path, pt, &pointee, "pointee")?;
             let method = path.rsplit("::").next().unwrap_or("");
             match method {
@@ -1102,7 +1250,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
-            let pointee = ty(tcx, pt)?;
+            let pointee = address_pointee_ty(tcx, pt)?;
             let method = path.rsplit("::").next().unwrap_or("");
             match method {
                 "byte_offset" => Ok(ir::CoreCallOp::PtrByteOffset { mutability, pointee }),
@@ -1133,7 +1281,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
             Ok(ir::CoreCallOp::PtrIsNull {
                 mutability,
-                pointee: ty(tcx, pt)?,
+                pointee: address_pointee_ty(tcx, pt)?,
             })
         }
         "core::ptr::null" | "core::ptr::null_mut" => {
@@ -1146,7 +1294,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             else {
                 return Err(format!("unexpected type arguments in {path}"));
             };
-            let pointee = ty_in(tcx, pt, &mut Vec::new())?;
+            let pointee = address_pointee_ty_nested(tcx, pt)?;
             if !pointee.is_sized() || !pointee.is_supported_v2_pointee() {
                 return Err(format!("unsupported {path} pointee type {pointee:?}"));
             }
@@ -1182,7 +1330,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
             Ok(ir::CoreCallOp::PtrIsAligned {
                 mutability,
-                pointee: verify_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+                pointee: verify_address_pointee_v2_layout(tcx, typing_env, pt, &path)?,
             })
         }
         "core::ptr::read_unaligned"
@@ -1225,7 +1373,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing element type in {path}"))?;
             Ok(ir::CoreCallOp::PtrCopyNonoverlapping {
                 src_mutability,
-                elem: verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
+                elem: verify_address_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
             })
         }
         "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping" => {
@@ -1234,7 +1382,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing element type in {path}"))?;
             Ok(ir::CoreCallOp::PtrCopyFromNonoverlapping {
-                elem: verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
+                elem: verify_address_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
             })
         }
         "core::ptr::read"
@@ -1277,7 +1425,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing element type in {path}"))?;
             Ok(ir::CoreCallOp::PtrCopy {
                 src_mutability,
-                elem: verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
+                elem: verify_address_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
             })
         }
         "core::ptr::mut_ptr::<impl *mut T>::copy_from" => {
@@ -1286,7 +1434,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing element type in {path}"))?;
             Ok(ir::CoreCallOp::PtrCopyFrom {
-                elem: verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
+                elem: verify_address_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
             })
         }
         "core::ptr::swap" | "core::ptr::mut_ptr::<impl *mut T>::swap" => {
@@ -1296,6 +1444,63 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .ok_or_else(|| format!("missing pointee type in {path}"))?;
             Ok(ir::CoreCallOp::PtrSwap {
                 ty: verify_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+            })
+        }
+        // `pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize)`
+        // (`library/core/src/ptr/mod.rs:701`) and
+        // `<*mut T>::write_bytes(self, val: u8, count: usize)`
+        // (`library/core/src/ptr/mut_ptr.rs:1432-1438`, which calls the free
+        // function).
+        "core::ptr::write_bytes" | "core::ptr::mut_ptr::<impl *mut T>::write_bytes" => {
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrWriteBytes {
+                ty: verify_address_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+            })
+        }
+        // `pub const fn cast_mut(self) -> *mut T { self as _ }`
+        // (`library/core/src/ptr/const_ptr.rs:145-147`) and
+        // `pub const fn cast_const(self) -> *const T { self as _ }`
+        // (`library/core/src/ptr/mut_ptr.rs:134-136`).
+        "core::ptr::const_ptr::<impl *const T>::cast_mut"
+        | "core::ptr::mut_ptr::<impl *mut T>::cast_const" => {
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            let pointee = raw_ptr_pointee_ty(tcx, pt, &mut Vec::new())?;
+            if path.ends_with("cast_mut") {
+                Ok(ir::CoreCallOp::PtrCastMut { pointee })
+            } else {
+                Ok(ir::CoreCallOp::PtrCastConst { pointee })
+            }
+        }
+        // `NonNull::<T>::dangling()`
+        // (`library/core/src/ptr/non_null.rs:126-129`) on the `*mut T` model
+        // of `NonNull<T>`, and
+        // `pub const fn dangling_mut<T>() -> *mut T`
+        // (`library/core/src/ptr/mod.rs:963`): both return the
+        // provenance-free address `align_of::<T>()`.
+        "core::ptr::non_null::NonNull::<T>::dangling" | "core::ptr::dangling_mut" => {
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::NonNullDangling {
+                pointee: verify_address_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+            })
+        }
+        // `pub fn eq<T: PointeeSized>(a: *const T, b: *const T) -> bool { a == b }`
+        // (`library/core/src/ptr/mod.rs:2465-2467`).
+        "core::ptr::eq" => {
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::RawPtrEq {
+                pointee: raw_ptr_pointee_ty(tcx, pt, &mut Vec::new())?,
             })
         }
         "core::cmp::PartialEq::eq" => {
@@ -1665,8 +1870,134 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 _ => unreachable!(),
             }
         }
+        // `self as *const str as *const u8`.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/str/mod.rs#L574-L576
+        "core::str::<impl str>::as_ptr" => Ok(ir::CoreCallOp::StrAsPtr),
+        // `trim_end_matches::<P: Pattern>` is modeled only for `P = char`
+        // (`CharSearcher`); every other pattern stays refused.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/str/mod.rs#L2627-L2638
+        "core::str::<impl str>::trim_end_matches" => {
+            match fn_args.first().and_then(|a| a.as_type()).map(|t| t.kind()) {
+                Some(ty::Char) => Ok(ir::CoreCallOp::StrTrimEndMatchesChar),
+                _ => Err(format!("unsupported `{path}` pattern type in {fn_args:?}: only `char`")),
+            }
+        }
+        // `Self { start, end, exhausted: false }` for data `Idx`, whose
+        // `RangeInclusive<Idx>` lowers to a `rustc`-verified synthetic struct
+        // (`extract::types`).
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L390-L392
+        "core::ops::range::RangeInclusive::<Idx>::new" => {
+            let idx_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing index type argument in {path}"))?;
+            let idx = ty(tcx, idx_raw)?;
+            if !idx.is_supported_v2_data() {
+                return Err(format!("unsupported {path} index type {idx:?}"));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, idx_raw, &idx, "index")?;
+            Ok(ir::CoreCallOp::RangeInclusiveNew { idx })
+        }
         _ => Err(format!("unsupported core/alloc call `{path}`")),
     }
+}
+
+/// Classify `<Dst as core::convert::From<Src>>::from` for primitive integers
+/// `Src` and `Dst` into [`ir::CoreCallOp::IntFromWiden`] when the call
+/// resolves to one of the lossless `impl_from!` impls in sysroot
+/// `core::convert::num` and the pair is a lossless widening
+/// ([`ir::int_widen_lossless`]). Every other integer `From` call (such as the
+/// reflexive `impl<T> From<T> for T`) fails closed.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/num.rs#L72-L130
+fn try_int_from_widen_core_call_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    if core_def_path(tcx, def_id).as_deref() != Some("core::convert::From::from") {
+        return Ok(None);
+    }
+    let (Some(dst_raw), Some(src_raw)) = (
+        fn_args.first().and_then(|a| a.as_type()),
+        fn_args.get(1).and_then(|a| a.as_type()),
+    ) else {
+        return Ok(None);
+    };
+    let is_int = |t: ty::Ty<'tcx>| matches!(t.kind(), ty::Int(_) | ty::Uint(_));
+    if !is_int(dst_raw) || !is_int(src_raw) {
+        return Ok(None);
+    }
+    let (ir::Ty::Int(dst), ir::Ty::Int(src)) = (ty(tcx, dst_raw)?, ty(tcx, src_raw)?) else {
+        return Err(format!("unsupported integer `From` conversion {src_raw:?} -> {dst_raw:?}"));
+    };
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) {
+        Ok(Some(inst)) => core_def_path(tcx, inst.def_id()),
+        _ => None,
+    };
+    if !resolved.as_deref().is_some_and(|p| p.starts_with("core::convert::num::"))
+        || !ir::int_widen_lossless(src, dst)
+    {
+        return Err(format!(
+            "unsupported integer `From` conversion {src_raw:?} -> {dst_raw:?} \
+             (resolved to {resolved:?}): only lossless widenings are modeled"
+        ));
+    }
+    Ok(Some(ir::CoreCallOp::IntFromWiden { src, dst }))
+}
+
+/// Classify `<[T; N] as core::clone::Clone>::clone` into
+/// [`ir::CoreCallOp::ArrayCopyClone`] when the call resolves to sysroot
+/// `core::array`'s impl and `T` is `TrivialClone`
+/// ([`implements_trivial_clone`]), so `SpecArrayClone` copies the array
+/// (`ptr::read(array)`), and when
+/// `[T; N]` is pointer-free data without interior mutability or function
+/// pointers whose modeled layout matches `rustc`'s. Other element types fail
+/// closed: their `clone` may run arbitrary `T::clone` code.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/mod.rs#L447-L488
+fn try_array_copy_clone_core_call_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    if core_def_path(tcx, def_id).as_deref() != Some("core::clone::Clone::clone") {
+        return Ok(None);
+    }
+    let Some(self_raw) = fn_args.first().and_then(|a| a.as_type()) else {
+        return Ok(None);
+    };
+    let ty::Array(elem_raw, _) = *self_raw.kind() else {
+        return Ok(None);
+    };
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) {
+        Ok(Some(inst)) => core_def_path(tcx, inst.def_id()),
+        _ => None,
+    };
+    if !resolved.as_deref().is_some_and(|p| p.starts_with("core::array::")) {
+        return Err(format!(
+            "unsupported array `Clone::clone` on {self_raw:?} (resolved to {resolved:?})"
+        ));
+    }
+    let Some(trivial_clone) = tcx.lang_items().get(rustc_hir::LangItem::TrivialClone) else {
+        return Err("missing `TrivialClone` lang item for array `Clone::clone`".into());
+    };
+    if !implements_trivial_clone(tcx, trivial_clone, elem_raw) {
+        return Err(format!(
+            "array `Clone::clone` on element type {elem_raw:?}, which is not `TrivialClone`, \
+             is unsupported"
+        ));
+    }
+    let ir::Ty::Array { elem, len } = ty(tcx, self_raw)? else {
+        return Err(format!("unsupported array `Clone::clone` type {self_raw:?}"));
+    };
+    let arr = ir::Ty::Array { elem: elem.clone(), len };
+    if !arr.is_supported_v2_data() || elem.contains_unsafe_cell_or_atomic() || elem.has_fn_ptr_v2()
+    {
+        return Err(format!("unsupported array `Clone::clone` type {arr:?}"));
+    }
+    verify_v2_layout_matches(tcx, typing_env, "array Clone::clone", self_raw, &arr, "array")?;
+    Ok(Some(ir::CoreCallOp::ArrayCopyClone { elem: *elem, len }))
 }
 
 /// `<Vec<T, A> as Index<I>>` is generic over every `I: SliceIndex<[T]>`

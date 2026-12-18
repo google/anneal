@@ -1258,6 +1258,126 @@ theorem refute_core_contract_ptr_write_copy_swap_guards :
     execPtrSwap memProv u8Ty p0 p1 = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Positive canary: `write_bytes::<c_void>(p, 0, 3)` on the one-byte opaque
+`c_void` model (a fieldless `u8`-tagged enum with discriminants `[0, 1]`)
+writes exactly 3 bytes, as native code and Miri do (`zlib-rs`'s
+`allocate.rs` zeroes allocations this way). Lowering `c_void` to a
+zero-sized type would make this a no-op. -/
+theorem canary_core_contract_ptr_write_bytes_c_void :
+    let u8Ty : MirTy := .int .i8 false
+    let cVoid : MirTy := .enum ⟨7, .i8, false, .scalar .i8 false, [0, 1]⟩
+    let mem3 : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4], live := true } ],
+        nextAllocId := 2 }
+    execCoreContractOpInfallible mem3 (.ptrWriteBytes cVoid)
+        [(.rawPtr .mut cVoid, .ptr ⟨some 1, 0, .isize⟩),
+         (u8Ty, .scalar ⟨.i8, false, BitVec.ofNat 128 0⟩),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 3⟩)] .unit =
+      .ok (.unit,
+        { allocations :=
+            [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+                bytes := [.init 0, .init 0, .init 0, .init 4], live := true } ],
+          nextAllocId := 2 }) :=
+  rfl
+
+/-- Guards `core_contract_ptr_write_bytes_zero_count_align`,
+`core_contract_ptr_write_bytes_no_prov`, and
+`core_contract_ptr_write_bytes_size_cap`: `ptrWriteBytes` faults `.undefined`
+on a misaligned pointer even when `count = 0` (the documented `write_bytes`
+precondition), on a non-zero write through a provenance-free pointer, and on a
+byte count of `isize::MAX + 1` or more, and fills `count * size_of::<T>()`
+bytes otherwise. -/
+theorem refute_core_contract_ptr_write_bytes_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let mem8 : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4,
+                        .init 5, .init 6, .init 7, .init 8], live := true } ],
+        nextAllocId := 2 }
+    let val : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 0xab⟩
+    let count (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+    execCoreContractOpInfallible mem8 (.ptrWriteBytes u32Ty)
+      [(.rawPtr .mut u32Ty, .ptr ⟨none, 1, .isize⟩), (u8Ty, val),
+       (.int .isize false, count 0)] .unit =
+      .error .undefined ∧
+    execCoreContractOpInfallible mem8 (.ptrWriteBytes u8Ty)
+      [(.rawPtr .mut u8Ty, .ptr ⟨none, 4, .isize⟩), (u8Ty, val),
+       (.int .isize false, count 1)] .unit =
+      .error .undefined ∧
+    execCoreContractOpInfallible mem8 (.ptrWriteBytes u32Ty)
+      [(.rawPtr .mut u32Ty, .ptr ⟨some 1, 0, .isize⟩), (u8Ty, val),
+       (.int .isize false, count (Nat.pow 2 62))] .unit =
+      .error .undefined ∧
+    execCoreContractOpInfallible mem8 (.ptrWriteBytes u8Ty)
+        [(.rawPtr .mut u8Ty, .ptr ⟨some 1, 1, .isize⟩), (u8Ty, val),
+         (.int .isize false, count 2)] .unit =
+      .ok (.unit,
+        { allocations :=
+            [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+                bytes := [.init 1, .init 0xab, .init 0xab, .init 4,
+                          .init 5, .init 6, .init 7, .init 8], live := true } ],
+          nextAllocId := 2 }) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `core_contract_slice_index_range_to_end`: `Index<RangeTo<usize>>`
+returns the prefix `[0, end)` of the slice and panics when `end > len`. -/
+theorem refute_core_contract_slice_index_range_to :
+    let u8Ty : MirTy := .int .i8 false
+    let p : PtrVal := ⟨some 1, 0, .isize⟩
+    let call (endOff : UInt64) : CoreCallOutcome :=
+      execCoreContractOpOutcome sharedInit2Mem (.sliceIndexRangeTo .shared u8Ty)
+        [(.ref .shared (.slice u8Ty), .slicePtr p 2),
+         (.rangeTo (.int .isize false), .rangeTo endOff)]
+        (.ref .shared (.slice u8Ty))
+    call 1 = .ok (.slicePtr p 1) sharedInit2Mem ∧
+    call 3 = .panicked :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `core_contract_slice_copy_from_slice_len` and
+`core_contract_slice_copy_within_dest`: `copy_from_slice` panics when the two
+lengths differ and otherwise copies `src` into `self`; `copy_within(0..2, dest)`
+panics when `dest > len - 2` and otherwise copies the (overlapping) range. -/
+theorem refute_core_contract_slice_copy_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let mem (b0 b1 b2 b3 : UInt8) : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init b0 none, .init b1 none, .init b2 none, .init b3 none],
+              live := true } ],
+        nextAllocId := 2 }
+    let cfs (srcLen : UInt64) : CoreCallOutcome :=
+      execCoreContractOpOutcome (mem 1 2 3 4) (.sliceCopyFromSlice u8Ty)
+        [(.ref .mut (.slice u8Ty), .slicePtr ⟨some 1, 0, .isize⟩ 2),
+         (.ref .shared (.slice u8Ty), .slicePtr ⟨some 1, 2, .isize⟩ srcLen)] .unit
+    let cw (dest : Nat) : CoreCallOutcome :=
+      execCoreContractOpOutcome (mem 1 2 3 4) (.sliceCopyWithin u8Ty)
+        [(.ref .mut (.slice u8Ty), .slicePtr ⟨some 1, 0, .isize⟩ 4),
+         (.range (.int .isize false), .range 0 2),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 dest⟩)] .unit
+    cfs 1 = .panicked ∧
+    cfs 2 = .ok .unit (mem 3 4 3 4) ∧
+    cw 3 = .panicked ∧
+    cw 1 = .ok .unit (mem 1 1 2 4) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `core_contract_mem_take_int_default`: `mem::take` on a `&mut u8`
+returns the old value and leaves `u8::default() = 0` behind. -/
+theorem refute_core_contract_mem_take_default :
+    let u8Ty : MirTy := .int .i8 false
+    let mem (b : UInt8) : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init b none], live := true } ],
+        nextAllocId := 2 }
+    execCoreContractOpInfallible (mem 7) (.memTake u8Ty)
+        [(.ref .mut u8Ty, .ptr ⟨some 1, 0, .isize⟩)] u8Ty =
+      .ok (.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩, mem 0) :=
+  rfl
+
 /-- `Result<(), core::fmt::Error>` payload enum type for `fmtWriteStr`
 refutations. -/
 noncomputable def fmtResTy : MirTy :=

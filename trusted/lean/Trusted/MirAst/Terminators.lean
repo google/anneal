@@ -205,6 +205,18 @@ Every other external `Call` remains `.unsupported`.
   and alignment from `VTableDesc` for `&dyn Trait`, from slice length for
   `&str` and `&[T]` (over sized-no-ref or owned-data elements whose layout
   matches `rustc`), and from `layoutOfTyV2` for sized Profile v2 pointees.
+- `.sliceCopyFromSlice elem`, `.sliceCopyWithin elem`, and `.sliceFill elem`
+  are `core::slice::<impl [T]>::copy_from_slice(&mut self, src: &[T])`,
+  `copy_within<R>(&mut self, src: R, dest: usize)` (for `R` one of
+  `Range<usize>`, `RangeFrom<usize>`, `RangeTo<usize>`), and
+  `fill(&mut self, value: T)` (`library/core/src/slice/mod.rs:4167-4172,
+  4321-4373`, same pin; see `execSliceCopyFromSliceOutcome`,
+  `execSliceCopyWithinOutcome`, and `execSliceFill`).
+- `.memTake ty`, `.memAlignOf ty`, and `.memForget ty` are
+  `core::mem::take<T: Default>(dest: &mut T) -> T`,
+  `core::mem::align_of<T>() -> usize`, and `core::mem::forget<T>(t: T)`
+  (`library/core/src/mem/mod.rs:189-191,528-530,849-851`, same pin; see
+  `execCoreContractOpInfallible` and `execCoreCallOp`).
 - `.strAsBytes` is `core::str::<impl str>::as_bytes(&self) -> &[u8]`
   (`library/core/src/str/mod.rs:498-501`, same pin).
 - `.fmtWriteStr` is `core::fmt::Formatter::<'_>::write_str(&mut self,
@@ -227,7 +239,8 @@ Every other external `Call` remains `.unsupported`.
   > "Arrays are compared element-wise, and don't add any padding between
   > elements, so when the elements are `BytewiseEq`, we can compare the entire
   > array at once."
-- `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIsEmpty`, `.sliceSplitAt`,
+- `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
+  `.sliceIsEmpty`, `.sliceSplitAt`,
   `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
   `.numSaturatingSub`, `.numSaturatingMul`, `.numWrappingShl`,
@@ -310,6 +323,21 @@ Every other external `Call` remains `.unsupported`.
   `core::ptr::NonNull::<T>::new_unchecked(ptr: *mut T)` on the `*mut T` model
   of `NonNull<T>` (`library/core/src/ptr/non_null.rs:230-239`, same pin; see
   `execCoreCallOp`).
+- `.ptrWriteBytes ty` models `core::ptr::write_bytes::<T>(dst: *mut T, val:
+  u8, count: usize)` and `<*mut T>::write_bytes(self, val, count)`
+  (`library/core/src/ptr/mod.rs:701`, `mut_ptr.rs:1432`, same pin; see
+  `execPtrWriteBytes`).
+- `.ptrCastMut pointee` and `.ptrCastConst pointee` model
+  `<*const T>::cast_mut(self) -> *mut T` and `<*mut T>::cast_const(self) ->
+  *const T` (`library/core/src/ptr/const_ptr.rs:145`, `mut_ptr.rs:134`, same
+  pin; see `execCoreCallOp`).
+- `.nonNullDangling pointee` models `core::ptr::NonNull::<T>::dangling()` on
+  the `*mut T` model of `NonNull<T>` and `core::ptr::dangling_mut::<T>()`
+  (`library/core/src/ptr/non_null.rs:126`, `mod.rs:963`, same pin; see
+  `execCoreCallOp`).
+- `.rawPtrEq pointee` models
+  `core::ptr::eq::<T>(a: *const T, b: *const T) -> bool`
+  (`library/core/src/ptr/mod.rs:2465`, same pin; see `ptrAddrEqInMem`).
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
@@ -338,6 +366,53 @@ Every other external `Call` remains `.unsupported`.
   pointer-free, `Freeze` data type `T = ty`. `MaybeUninit<T>` is the
   `.union_` with fields `[.unit, ManuallyDrop<T>]` and `T`'s layout (see
   `isMaybeUninitTyV2` and `execCoreCallOp`).
+- `.intFromWiden srcWidth srcSigned dstWidth dstSigned` models the lossless
+  integer widenings `core::convert::num::<impl From<Src> for Dst>::from`
+  (`impl_from!`, `library/core/src/convert/num.rs:72-86`, same pin), such as
+  `usize::from(u8)`:
+
+  > "fn from(small: $small) -> Self {"
+  > "    debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);"
+  > "    debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);"
+  > "    small as Self"
+  > "}"
+
+  Narrowing and lossy sign-changing pairs fail closed (`intWidenLosslessV2`).
+- `.rangeInclusiveNew idx` models `core::ops::range::RangeInclusive::<Idx>::new`
+  (`library/core/src/ops/range.rs:390-392`, same pin) for `Idx = idx`. The
+  result is the synthetic `.struct_` lowering of `RangeInclusive<Idx>`, whose
+  fields are `[start, end, exhausted]` (`isRangeInclusiveTyV2`):
+
+  > "pub const fn new(start: Idx, end: Idx) -> Self {"
+  > "    Self { start, end, exhausted: false }"
+  > "}"
+- `.strAsPtr` models `core::str::<impl str>::as_ptr`
+  (`library/core/src/str/mod.rs:574-576`, same pin):
+
+  > "pub const fn as_ptr(&self) -> *const u8 {"
+  > "    self as *const str as *const u8"
+  > "}"
+- `.arrayCopyClone elem len` models `<[T; N] as Clone>::clone` for
+  `T = elem`, `N = len`, when `T` is pointer-free `TrivialClone` data, whose
+  `SpecArrayClone` specialization copies the array
+  (`library/core/src/array/mod.rs:447-451,482-487`, same pin):
+
+  > "fn clone(&self) -> Self {"
+  > "    SpecArrayClone::clone(self)"
+  > "}"
+  > "impl<T: TrivialClone> SpecArrayClone for T {"
+  > "    fn clone<const N: usize>(array: &[T; N]) -> [T; N] {"
+  > "        unsafe { ptr::read(array) }"
+- `.strTrimEndMatchesChar` models `core::str::<impl str>::trim_end_matches`
+  with a `char` pattern (`P = char`, `library/core/src/str/mod.rs:2627-2638`,
+  same pin). Every other `Pattern` stays unsupported:
+
+  > "let mut j = 0;"
+  > "let mut matcher = pat.into_searcher(self);"
+  > "if let Some((_, b)) = matcher.next_reject_back() {"
+  > "    j = b;"
+  > "}"
+  > "unsafe { self.get_unchecked(0..j) }"
 
 Each semantic definition cited above quotes the corresponding `core` safety
 contract at `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
@@ -349,6 +424,7 @@ inductive CoreCallOp where
   | sliceGetUncheckedIndex
   | sliceIndexRange (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeFrom (mutability : Mutability) (elem : MirTy)
+  | sliceIndexRangeTo (mutability : Mutability) (elem : MirTy)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
   | sliceAsPtr (elem : MirTy)
@@ -409,6 +485,12 @@ inductive CoreCallOp where
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
   | memAlignOfVal (pointee : MirTy)
+  | sliceCopyFromSlice (elem : MirTy)
+  | sliceCopyWithin (elem : MirTy)
+  | sliceFill (elem : MirTy)
+  | memTake (ty : MirTy)
+  | memAlignOf (ty : MirTy)
+  | memForget (ty : MirTy)
   | strAsBytes
   | fmtWriteStr
   | ptrCast (mutability : Mutability)
@@ -450,6 +532,11 @@ inductive CoreCallOp where
   | ptrCopyFrom (elem : MirTy)
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
+  | ptrWriteBytes (ty : MirTy)
+  | ptrCastMut (pointee : MirTy)
+  | ptrCastConst (pointee : MirTy)
+  | nonNullDangling (pointee : MirTy)
+  | rawPtrEq (pointee : MirTy)
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
@@ -513,6 +600,12 @@ inductive CoreCallOp where
   | spinLoop
   | resultIsOk (okTy errTy : MirTy)
   | resultIsErr (okTy errTy : MirTy)
+  | intFromWiden (srcWidth : IntWidth) (srcSigned : Bool) (dstWidth : IntWidth)
+      (dstSigned : Bool)
+  | rangeInclusiveNew (idx : MirTy)
+  | strAsPtr
+  | arrayCopyClone (elem : MirTy) (len : Nat)
+  | strTrimEndMatchesChar
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s

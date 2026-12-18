@@ -64,7 +64,8 @@ noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
 /-- Operand admission for a `.coreCall`, checked by `evalTerminatorV2` before
 the operands are evaluated:
 - For operations that overwrite `*dest` in memory
-  (`.memReplace`, `.memSwap`, `.optionTake`, `.maybeUninitWrite`,
+  (`.memReplace`, `.memSwap`, `.optionTake`, `.maybeUninitWrite`, `.memTake`,
+  `.sliceCopyFromSlice`, `.sliceCopyWithin`, `.sliceFill`,
   `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
   - The moved operands and the destination must be pairwise distinct
     unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
@@ -79,10 +80,14 @@ the operands are evaluated:
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
   `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
   `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
-  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`), and the
+  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`,
+  `.ptrWriteBytes`, `.ptrCastMut`, `.ptrCastConst`, `.nonNullDangling`,
+  `.rawPtrEq`), and the
   reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
   `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
-  `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), which are
+  `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), and the
+  reference-taking `str` and array calls (`.strAsPtr`,
+  `.strTrimEndMatchesChar`, `.arrayCopyClone`), which are
   regular Rust functions
   (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
   and installs a `Mutable` protector on an `.indirect` destination in
@@ -102,6 +107,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       (match args with
        | [_, .move _] | [_, .constant _] => true
        | _ => !tyHasHeapHandleV2 ty)
+  | .memTake _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceFill _
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
   | .manuallyDropNew ty | .manuallyDropIntoInner ty =>
@@ -123,11 +129,20 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .strAsPtr | .strTrimEndMatchesChar | .arrayCopyClone _ _ =>
+    moveDefinitelyDisjoint args dst &&
+      !callInPlaceArgsV2 locals args &&
+      !localIsIndirectV2 locals dst.localId
   | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
   | .ptrOffset _ _ | .ptrSub _ _ | .ptrWrappingOffset _ _ | .ptrWrappingAdd _ _
   | .ptrWrappingSub _ _ | .ptrByteOffset _ _ | .ptrByteAdd _ _
   | .ptrByteSub _ _ | .ptrWrappingByteOffset _ _ | .ptrWrappingByteAdd _ _
   | .ptrWrappingByteSub _ _ =>
+    moveDefinitelyDisjoint args dst &&
+      !callInPlaceArgsV2 locals args &&
+      !localIsIndirectV2 locals dst.localId
+  | .ptrWriteBytes _ | .ptrCastMut _ | .ptrCastConst _ | .nonNullDangling _
+  | .rawPtrEq _ =>
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId

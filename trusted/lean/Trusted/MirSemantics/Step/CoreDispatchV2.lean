@@ -237,6 +237,57 @@ noncomputable def nonNullPtrNullInMem (m : MemoryState) (p : PtrVal) :
         if Nat.ble p.offsetBytes.toNat a.bytes.length then .ok false
         else .error .unsupported
 
+/-- Whether the thin (or slice data) pointers `p` and `q` have equal
+addresses, for `core::ptr::eq` (`.rawPtrEq`). Addresses are decided only when
+the model fixes them relative to each other:
+
+- Two provenance-free pointers, or two pointers into the same allocation,
+  compare their offsets.
+- Pointers into two distinct live allocations, each strictly in bounds
+  (`offset < size`), are unequal: distinct live allocations occupy disjoint
+  address ranges, so no in-bounds byte address is shared.
+- A provenance-free null pointer differs from a pointer that
+  `nonNullPtrNullInMem` decides is non-null.
+
+Every other pair fails closed with `.unsupported`: a provenance-free non-null
+address (such as `NonNull::dangling`, whose documentation notes that "the
+address of the returned pointer may potentially be that of a valid pointer")
+may coincide with any allocation's address, and a one-past-the-end pointer may
+coincide with the start of another allocation. Provenance is otherwise
+ignored, as `a == b` on raw pointers compares addresses
+(`library/core/src/ptr/mod.rs:2465-2467`, `non_null.rs:110-113`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+noncomputable def ptrAddrEqInMem (m : MemoryState) (p q : PtrVal) :
+    Except FaultKind Bool :=
+  if !IntWidth.beq p.width .isize || !IntWidth.beq q.width .isize then
+    .error .unsupported
+  else
+    match p.allocId, q.allocId with
+    | none, none => .ok (Nat.beq p.offsetBytes.toNat q.offsetBytes.toNat)
+    | some a, some b =>
+      if Nat.beq a b then
+        .ok (Nat.beq p.offsetBytes.toNat q.offsetBytes.toNat)
+      else
+        match findAllocation a m.allocations, findAllocation b m.allocations with
+        | some aa, some ab =>
+          if aa.live && ab.live && Nat.blt p.offsetBytes.toNat aa.bytes.length &&
+              Nat.blt q.offsetBytes.toNat ab.bytes.length then
+            .ok false
+          else .error .unsupported
+        | _, _ => .error .unsupported
+    | none, some _ =>
+      if Nat.beq p.offsetBytes.toNat 0 then
+        match nonNullPtrNullInMem m q with
+        | .ok false => .ok false
+        | _ => .error .unsupported
+      else .error .unsupported
+    | some _, none =>
+      if Nat.beq q.offsetBytes.toNat 0 then
+        match nonNullPtrNullInMem m p with
+        | .ok false => .ok false
+        | _ => .error .unsupported
+      else .error .unsupported
+
 /-- Whether `.struct_ lay fs` is a single-field transparent wrapper around
 `inner` (`fieldOffsets = [0]`, `fs = [inner]`, and its size and alignment agree
 with `layoutOfTyV2 inner`), matching `core::mem::ManuallyDrop<T>`
@@ -328,6 +379,86 @@ noncomputable def execMaybeUninitWrite (m : MemoryState) (inner muTy : MirTy)
       | some lay, none =>
         if Nat.blt 0 lay.size then .error .undefined else .ok m
       | some _, some aid => storeIndirectV2 m inner ⟨aid, p.offsetBytes.toNat⟩ v
+
+/-- Whether `core` implements `From<Src> for Dst` as a lossless integer
+widening for `Src = int srcW srcS` and `Dst = int dstW dstS`: every value of
+`Src` is a value of `Dst`. A same-signedness widening needs at least as many
+bits; an unsigned-to-signed widening needs strictly more. Signed-to-unsigned
+and narrowing pairs are lossy (`library/core/src/convert/num.rs:72-86`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, asserts both
+bounds):
+
+> "debug_assert!(<$large>::MIN as i128 <= <$small>::MIN as i128);
+> debug_assert!(<$small>::MAX as u128 <= <$large>::MAX as u128);" -/
+noncomputable def intWidenLosslessV2 (srcW : IntWidth) (srcS : Bool)
+    (dstW : IntWidth) (dstS : Bool) : Bool :=
+  if srcS == dstS then Nat.ble srcW.bitWidth dstW.bitWidth
+  else !srcS && Nat.blt srcW.bitWidth dstW.bitWidth
+
+/-- Whether `ty` is the synthetic `.struct_` lowering of
+`core::ops::range::RangeInclusive<Idx>` for `Idx = idx`, whose fields are
+`start: Idx, end: Idx, exhausted: bool` in declaration order
+(`library/core/src/ops/range.rs:357-371`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Capture checks the field offsets
+against `rustc`'s layout. -/
+noncomputable def isRangeInclusiveTyV2 (idx : MirTy) : MirTy → Bool
+  | .struct_ _ [f0, f1, f2] =>
+    MirTy.beq f0 idx && MirTy.beq f1 idx && MirTy.beq f2 .bool
+  | _ => false
+
+/-- The UTF-8 encoding of the Unicode scalar value `u` (one to four bytes),
+as `char::encode_utf8` produces it. -/
+noncomputable def utf8EncodeScalarV2 (u : Nat) : List UInt8 :=
+  match Nat.blt u 0x80 with
+  | true => [UInt8.ofNat u]
+  | false =>
+    let u1 := Nat.div u 64
+    let bLast := UInt8.ofNat (0x80 + Nat.mod u 64)
+    match Nat.blt u 0x800 with
+    | true => [UInt8.ofNat (0xC0 + u1), bLast]
+    | false =>
+      let u2 := Nat.div u1 64
+      let bMid := UInt8.ofNat (0x80 + Nat.mod u1 64)
+      match Nat.blt u 0x10000 with
+      | true => [UInt8.ofNat (0xE0 + u2), bMid, bLast]
+      | false =>
+        [UInt8.ofNat (0xF0 + Nat.div u2 64), UInt8.ofNat (0x80 + Nat.mod u2 64),
+          bMid, bLast]
+
+/-- Byte-wise equality of two byte lists. -/
+noncomputable def bytesEqV2 : List UInt8 → List UInt8 → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => x == y && bytesEqV2 xs ys
+  | _, _ => false
+
+/-- Length of the prefix of `bs[..len]` left after repeatedly removing a
+trailing copy of `needle`, with at most `fuel` removals. -/
+noncomputable def strTrimEndLenV2 (needle bs : List UInt8) : Nat → Nat → Nat
+  | 0, len => len
+  | fuel + 1, len =>
+    let n := needle.length
+    if Nat.beq n 0 || Nat.blt len n then
+      len
+    else if bytesEqV2 ((bs.take len).drop (len - n)) needle then
+      strTrimEndLenV2 needle bs fuel (len - n)
+    else
+      len
+
+/-- The `len` initialized bytes of the `&str` `(p, len)` in `m`, or `none` when
+any byte is uninitialized or out of bounds. -/
+noncomputable def strBytesInMemV2 (m : MemoryState) (p : PtrVal)
+    (len : UInt64) : Option (List UInt8) :=
+  if Nat.beq len.toNat 0 then
+    some []
+  else
+    match p.allocId with
+    | none => none
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => none
+      | some a =>
+        let slice := (a.bytes.drop p.offsetBytes.toNat).take len.toNat
+        if !Nat.beq slice.length len.toNat then none else initBytes? slice
 
 /-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
 `m`. Every argument and result is checked against the callee's `core`
@@ -503,6 +634,20 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn size_of<T>() -> usize {
   >     <T as SizedTypeProperties>::SIZE
   > }"
+- `.memAlignOf`: returns `2 ^ lay.alignLog2` from `layoutOfTyV2 ty` for sized
+  Profile v2 types, matching `library/core/src/mem/mod.rs:528-530` (same pin):
+
+  > "pub const fn align_of<T>() -> usize {
+  >     <T as SizedTypeProperties>::ALIGN
+  > }"
+- `.memForget`: consumes a valid `T` and returns `()` without running drop
+  glue, matching `library/core/src/mem/mod.rs:189-191` (same pin). Only types
+  that own no heap buffer (`!tyHasHeapHandleV2`) are admitted, so forgetting
+  never leaks a modeled allocation and no drop glue is skipped:
+
+  > "pub const fn forget<T>(t: T) {
+  >     let _ = ManuallyDrop::new(t);
+  > }"
 - `.memZeroed`: decodes `zeroLay.size` zero bytes
   (`List.replicate zeroLay.size 0`) via `decodeValV2 profileV2TargetEndian ty`
   for sized, non-heap-handle Profile v2 types. When all-zero bytes are valid
@@ -574,6 +719,58 @@ signature, and any mismatch is `.unsupported`.
 
   A failed check either aborts (`panic_nounwind`, when UB checks are enabled)
   or produces an invalid `NonNull`; both fault here.
+- `.ptrCastMut` / `.ptrCastConst`: `<*const T>::cast_mut` and
+  `<*mut T>::cast_const` change only the pointer's mutability, returning the
+  argument (address, provenance, and slice/`str` metadata) unchanged
+  (`library/core/src/ptr/const_ptr.rs:145-147`, `mut_ptr.rs:134-136`, same
+  pin):
+
+  > "pub const fn cast_mut(self) -> *mut T {
+  >     self as _
+  > }"
+  > "pub const fn cast_const(self) -> *const T {
+  >     self as _
+  > }"
+- `.nonNullDangling`: `NonNull::<T>::dangling()` (on the `*mut T` model of
+  `NonNull<T>`) and `ptr::dangling_mut::<T>()` return the provenance-free
+  address `align_of::<T>()`, which is non-null
+  (`library/core/src/ptr/non_null.rs:126-129`, `mod.rs:963-965`, same pin):
+
+  > "let align = crate::mem::Alignment::of::<T>();
+  > NonNull::without_provenance(align.as_nonzero_usize())"
+- `.rawPtrEq`: `core::ptr::eq(a, b)` compares addresses as `a == b` does, and
+  for slice and `str` pointers also lengths, deciding addresses with
+  `ptrAddrEqInMem` (`library/core/src/ptr/mod.rs:2465-2467`, same pin):
+
+  > "pub fn eq<T: PointeeSized>(a: *const T, b: *const T) -> bool {
+  >     a == b
+  > }"
+- `.intFromWiden srcW srcS dstW dstS`: `<Dst as From<Src>>::from` is
+  `small as Self` (`library/core/src/convert/num.rs:72-86`, same pin), so for
+  a lossless pair (`intWidenLosslessV2`) it is the `IntToInt` cast
+  `evalIntToIntCast`; every other pair is `.unsupported`.
+- `.rangeInclusiveNew idx`: returns `RangeInclusive { start, end, exhausted:
+  false }` (`library/core/src/ops/range.rs:390-392`, same pin) as the field
+  tuple of the synthetic struct `dstTy` (`isRangeInclusiveTyV2`), for `idx` in
+  the Profile v2 data fragment.
+- `.strAsPtr`: validates `&str` and returns its data pointer at `*const u8`,
+  preserving provenance (`self as *const str as *const u8`,
+  `library/core/src/str/mod.rs:574-576`, same pin).
+- `.arrayCopyClone elem len`: validates `&[elem; len]` and loads the array,
+  the `ptr::read(array)` of `SpecArrayClone`'s `TrivialClone` specialization
+  (`library/core/src/array/mod.rs:482-487`, same pin), for pointer-free data
+  elements without interior mutability or function pointers. Capture admits
+  only `TrivialClone` elements, whose `Clone` is a copy.
+- `.strTrimEndMatchesChar`: validates `&str` and returns the prefix left after
+  removing every trailing copy of the `char` pattern
+  (`library/core/src/str/mod.rs:2627-2638`, same pin). `CharSearcher`'s
+  `next_reject_back` returns the end of the last character that differs from
+  the needle (`library/core/src/str/pattern.rs:479-499`). On valid UTF-8, a
+  trailing occurrence of the needle's UTF-8 encoding always starts at a
+  character boundary, so removing trailing copies of the encoded bytes
+  (`strTrimEndLenV2`) gives the same index. Bytes that are not valid UTF-8
+  (`validUtf8Bytes`), on which the searcher's behavior is a library-level
+  precondition violation, fail closed with `.unsupported`.
 A failed `core` precondition faults with `.undefined` instead of panicking,
 so no call unwinds (see `UnwindAction`). -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
@@ -930,6 +1127,25 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         else
           .ok (.scalar ⟨.isize, false,
             truncateBits .isize (BitVec.ofNat 128 lay.size)⟩)
+  | .memAlignOf ty, [] =>
+    if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        if !Nat.blt (Nat.pow 2 lay.alignLog2) isizeMaxBytes then
+          .error .unsupported
+        else
+          .ok (.scalar ⟨.isize, false,
+            truncateBits .isize (BitVec.ofNat 128 (Nat.pow 2 lay.alignLog2))⟩)
+  | .memForget ty, [(argTy, v)] =>
+    if !MirTy.beq ty argTy || !MirTy.beq dstTy .unit ||
+        !isSupportedV2LocalTy ty || tyHasHeapHandleV2 ty || !checkValV2 v ty then
+      .error .unsupported
+    else
+      .ok .unit
   | .arrayEq elem len,
       [(.ref m1 (.array e1 n1), .ptr p1), (.ref m2 (.array e2 n2), .ptr p2)] =>
     if !MirTy.beq dstTy .bool || !MirTy.beq elem e1 || !MirTy.beq elem e2 ||
@@ -1112,6 +1328,56 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         | .error k => .error k
         | .ok true => .error .undefined
         | .ok false => .ok argV
+  | .ptrCastMut pointee, [(.rawPtr .shared argPt, argV)] =>
+    if !MirTy.beq pointee argPt || !MirTy.beq dstTy (.rawPtr .mut pointee) ||
+        !isSupportedV2LocalTy (.rawPtr .mut pointee) then
+      .error .unsupported
+    else
+      match isUnsizedTy pointee, pointee, argV with
+      | false, _, .ptr _ | true, .slice _, .slicePtr _ _ | true, .str, .slicePtr _ _ =>
+        .ok argV
+      | _, _, _ => .error .unsupported
+  | .ptrCastConst pointee, [(.rawPtr .mut argPt, argV)] =>
+    if !MirTy.beq pointee argPt || !MirTy.beq dstTy (.rawPtr .shared pointee) ||
+        !isSupportedV2LocalTy (.rawPtr .shared pointee) then
+      .error .unsupported
+    else
+      match isUnsizedTy pointee, pointee, argV with
+      | false, _, .ptr _ | true, .slice _, .slicePtr _ _ | true, .str, .slicePtr _ _ =>
+        .ok argV
+      | _, _, _ => .error .unsupported
+  | .nonNullDangling pointee, [] =>
+    if !MirTy.beq dstTy (.rawPtr .mut pointee) || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee then
+      .error .unsupported
+    else
+      match layoutOfTyV2 pointee with
+      | none => .error .unsupported
+      | some lay =>
+        if !Nat.blt (Nat.pow 2 lay.alignLog2) isizeMaxBytes then
+          .error .unsupported
+        else
+          .ok (.ptr ⟨none, UInt64.ofNat (Nat.pow 2 lay.alignLog2), .isize⟩)
+  | .rawPtrEq pointee, [(.rawPtr .shared aPt, aV), (.rawPtr .shared bPt, bV)] =>
+    if !MirTy.beq pointee aPt || !MirTy.beq pointee bPt || !MirTy.beq dstTy .bool ||
+        !isSupportedV2LocalTy (.rawPtr .shared pointee) then
+      .error .unsupported
+    else
+      match isUnsizedTy pointee, pointee, aV, bV with
+      | false, _, .ptr p, .ptr q =>
+        match ptrAddrEqInMem m p q with
+        | .error k => .error k
+        | .ok b => .ok (.bool b)
+      | true, .slice _, .slicePtr p lp, .slicePtr q lq
+      | true, .str, .slicePtr p lp, .slicePtr q lq =>
+        -- Wide pointers are equal iff both addresses and lengths are.
+        if !Nat.beq lp.toNat lq.toNat then
+          .ok (.bool false)
+        else
+          match ptrAddrEqInMem m p q with
+          | .error k => .error k
+          | .ok b => .ok (.bool b)
+      | _, _, _, _ => .error .unsupported
   -- `core::mem::ManuallyDrop::<T>::new(value: T) -> ManuallyDrop<T>`
   -- (`library/core/src/mem/manually_drop.rs:182-184`, `rust-lang/rust`
   -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -1323,6 +1589,57 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
       else
         .ok (.array vs)
     | _ => .error .unsupported
+  | .intFromWiden srcW srcS dstW dstS, [(.int argW argS, .scalar sv)] =>
+    if !IntWidth.beq argW srcW || argS != srcS || !IntWidth.beq sv.width srcW ||
+        sv.signed != srcS || !sv.wf || !MirTy.beq dstTy (.int dstW dstS) ||
+        !intWidenLosslessV2 srcW srcS dstW dstS then
+      .error .unsupported
+    else
+      evalIntToIntCast (.scalar sv) (.int dstW dstS)
+  | .rangeInclusiveNew idx, [(startTy, startV), (endTy, endV)] =>
+    let v : Val := .tuple [startV, endV, .bool false]
+    if !MirTy.beq startTy idx || !MirTy.beq endTy idx ||
+        !isRangeInclusiveTyV2 idx dstTy || !isSupportedV2DataTy idx ||
+        !checkValV2 v dstTy then
+      .error .unsupported
+    else
+      match layoutOfTyV2 dstTy with
+      | none => .error .unsupported
+      | some _ => .ok v
+  | .strAsPtr, [(.ref .shared .str, .slicePtr p len)] =>
+    if !MirTy.beq dstTy (.rawPtr .shared (.int .i8 false)) ||
+        !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match refValidInMem m .shared .str (.slicePtr p len) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p)
+  | .arrayCopyClone elem len, [(.ref .shared argTy, .ptr p)] =>
+    if !MirTy.beq argTy (.array elem len) || !MirTy.beq dstTy (.array elem len) ||
+        !isSupportedV2DataTy (.array elem len) || tyContainsUnsafeCellOrAtomic elem ||
+        tyHasFnPtrV2 elem || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match refValidInMem m .shared (.array elem len) (.ptr p) with
+      | .error k => .error k
+      | .ok () => loadRefPointeeV2 m (.array elem len) p
+  | .strTrimEndMatchesChar,
+      [(.ref .shared .str, .slicePtr p len), (.char, .char c)] =>
+    if !MirTy.beq dstTy (.ref .shared .str) || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match refValidInMem m .shared .str (.slicePtr p len) with
+      | .error k => .error k
+      | .ok () =>
+        match strBytesInMemV2 m p len with
+        | none => .error .unsupported
+        | some bs =>
+          if !validUtf8Bytes bs then
+            .error .unsupported
+          else
+            let newLen :=
+              strTrimEndLenV2 (utf8EncodeScalarV2 c.toNat) bs bs.length bs.length
+            .ok (.slicePtr p (UInt64.ofNat newLen))
   | _, _ => .error .unsupported
 
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
@@ -1356,6 +1673,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrNull _ _
   | .ptrSliceFromRawParts _ _
   | .ptrRead _ _
+  | .ptrCastMut _ | .ptrCastConst _ | .nonNullDangling _ | .rawPtrEq _
   | .manuallyDropNew _
   | .manuallyDropIntoInner _
   | .manuallyDropDeref _ _
@@ -1363,6 +1681,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInit _ | .maybeUninitAssumeInitRead _
   | .maybeUninitAssumeInitRef _ | .maybeUninitAssumeInitMut _
+  | .memAlignOf _ | .memForget _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _
@@ -1371,6 +1690,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     | .ok v => .ok v m
     | .error k => .fault k
   | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _
+  | .sliceIndexRangeTo _ _
+  | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceFill _ | .memTake _
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
   | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
   | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
@@ -1385,6 +1706,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memReplace _ | .memSwap _
   | .ptrWriteUnaligned _
+  | .ptrWriteBytes _
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
@@ -1400,6 +1722,11 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .atomicNew _ | .atomicAsPtr _ | .atomicGetMut _ | .atomicIntoInner _
   | .spinLoop | .resultIsOk _ _ | .resultIsErr _ _ =>
     execCoreContractOpOutcome m op args dstTy
+  | .intFromWiden _ _ _ _ | .rangeInclusiveNew _ | .strAsPtr
+  | .arrayCopyClone _ _ | .strTrimEndMatchesChar =>
+    match execCoreCallOp m op args dstTy with
+    | .ok v => .ok v m
+    | .error k => .fault k
   | .maybeUninitWrite ty =>
     match args with
     | [(.ref .mut muTy, .ptr p), (valTy, v)] =>
@@ -1616,6 +1943,7 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .maybeUninitAssumeInit _
   | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
+  | .intFromWiden _ _ _ _ | .rangeInclusiveNew _ => true
   | _ => false
 
 /-- Execute `CoreCallOp.ptrCopyNonoverlapping` / `ptrCopyFromNonoverlapping`
@@ -1652,6 +1980,37 @@ noncomputable def execPtrCopyTb (st : StateTb) (op : CoreCallOp)
                 tbClearMemTagsRange dAid dstPtr.offsetBytes.toNat totalBytes st2.memTags
               | Option.none => st2.memTags
             (.ok resVal mem2, .none, { st2 with mem := mem2, memTags := tags2 })
+
+/-- Execute `CoreCallOp.ptrWriteBytes` under Tree Borrows: delegates memory
+validation, alignment, and the byte fill to `execCoreCallOpWithMemOutcome`,
+then for non-zero fills (`count * size > 0`) runs a Tree Borrows `.write` on
+`dst` and clears the overwritten `memTags`, mirroring `execPtrCopyTb`'s
+destination side. -/
+noncomputable def execPtrWriteBytesTb (st : StateTb) (op : CoreCallOp)
+    (ty : MirTy) (dstPtr : PtrVal) (tDst : TbTagVal) (count : Nat)
+    (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  match layoutOfTyV2 ty with
+  | Option.none => (.fault .unsupported, .none, st)
+  | Option.some lay =>
+    match execCoreCallOpWithMemOutcome st.mem op args dstTy with
+    | .fault k => (.fault k, .none, st)
+    | .panicked => (.panicked, .none, st)
+    | .ok resVal mem2 =>
+      let totalBytes := count * lay.size
+      if Nat.beq totalBytes 0 then
+        (.ok resVal mem2, .none, { st with mem := mem2 })
+      else
+        match tbAccessMem st dstPtr.allocId (tbExtractPtrTag? tDst)
+            dstPtr.offsetBytes.toNat totalBytes .write with
+        | .error k => (.fault k, .none, st)
+        | .ok st2 =>
+          let tags2 :=
+            match dstPtr.allocId with
+            | Option.some dAid =>
+              tbClearMemTagsRange dAid dstPtr.offsetBytes.toNat totalBytes st2.memTags
+            | Option.none => st2.memTags
+          (.ok resVal mem2, .none, { st2 with mem := mem2, memTags := tags2 })
 
 /-- Whether `wrapperTy` is a single-field `#[repr(transparent)]` struct
 wrapping `inner` at offset `0` with identical size and alignment (matching
@@ -1899,7 +2258,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         | .ok resV => reborrowRes st1 resV st1.mem selfTag
     | _ => (.fault .unsupported, .none, st)
   | .sliceIndexRange reqMut elem, [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _
-  | .sliceIndexRangeFrom reqMut elem, [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
+  | .sliceIndexRangeFrom reqMut elem, [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _
+  | .sliceIndexRangeTo reqMut elem, [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
     if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
     else runSlice reqMut inMut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
       match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
@@ -1929,6 +2289,136 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
               let cleared := tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st1.memTags
               let tags2 := tbRecordValTags aid p.offsetBytes.toNat ty srcVal tSrc cleared
               (.ok oldVal mem2, oldTv, { st1 with mem := mem2, memTags := tags2 })
+  -- `mem::take` is `mem::replace(dest, T::default())` with a reference- and
+  -- pointer-free `T`, so neither the old nor the default value carries a tag.
+  | .memTake ty, [(.ref .mut argPt, .ptr p)], t0 :: _ =>
+    if !MirTy.beq ty argPt || !MirTy.beq ty dstTy || tyHasRefV2 ty ||
+        tyHasRawPtrTb ty then
+      (.fault .unsupported, .none, st)
+    else
+      match layoutOfTyV2 ty, p.allocId with
+      | Option.none, _ => (.fault .unsupported, .none, st)
+      | Option.some _, Option.none => execPure .none
+      | Option.some lay, Option.some aid =>
+        match tbAccessMem st (Option.some aid) (tbExtractPtrTag? t0)
+            p.offsetBytes.toNat lay.size .write with
+        | .error k => (.fault k, .none, st)
+        | .ok st1 =>
+          match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+          | .fault k => (.fault k, .none, st1)
+          | .panicked => (.panicked, .none, st1)
+          | .ok oldVal mem2 =>
+            let cleared := tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st1.memTags
+            (.ok oldVal mem2, .none, { st1 with mem := mem2, memTags := cleared })
+  -- `copy_from_slice(&mut self, src: &[T])`: both references get a
+  -- transient `FnEntry` retag in one protector frame, then the copy reads
+  -- `src` and writes `self` (`ptr::copy_nonoverlapping`). `T` is plain data,
+  -- so both pointees are `Freeze`.
+  | .sliceCopyFromSlice elem,
+      [(.ref .mut (.slice dElem), .slicePtr dstP dstLen),
+       (.ref .shared (.slice sElem), .slicePtr srcP srcLen)], tDst :: tSrc :: _ =>
+    if !MirTy.beq elem dElem || !MirTy.beq elem sElem || !recvFacts.isFreeze ||
+        !recvFacts.freezeSpans.isEmpty then
+      (.fault .unsupported, .none, st)
+    else
+      match layoutOfTyV2 elem,
+          tbBeginTransientSliceCall tmeta recvFacts st (.ref .mut (.slice elem))
+            (.slicePtr dstP dstLen) tDst vtables with
+      | Option.none, _ => (.fault .unsupported, .none, st)
+      | _, .error k => (.fault k, .none, st)
+      | Option.some lay, .ok (fid, st1, dTag) =>
+        match tbReborrowVal st1 (Option.some fid) .fnEntry tmeta.implicitWrites
+            (.ref .shared (.slice elem)) (.slicePtr srcP srcLen) tSrc recvFacts
+            Option.none vtables with
+        | .error k => (.fault k, .none, st1)
+        | .ok (st2, sTag) =>
+          tbEndTransientSliceCall fid (
+            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            | .fault k => (.fault k, .none, st2)
+            | .panicked => (.panicked, .none, st2)
+            | .ok resV mem2 =>
+              let total := dstLen.toNat * lay.size
+              if Nat.beq total 0 then
+                (.ok resV mem2, .none, { st2 with mem := mem2 })
+              else
+                match tbAccessMem st2 srcP.allocId (tbExtractPtrTag? sTag)
+                    srcP.offsetBytes.toNat total .read with
+                | .error k => (.fault k, .none, st2)
+                | .ok st3 =>
+                  match tbAccessMem st3 dstP.allocId (tbExtractPtrTag? dTag)
+                      dstP.offsetBytes.toNat total .write with
+                  | .error k => (.fault k, .none, st3)
+                  | .ok st4 =>
+                    let tags :=
+                      match dstP.allocId with
+                      | Option.some dAid =>
+                        tbClearMemTagsRange dAid dstP.offsetBytes.toNat total st4.memTags
+                      | Option.none => st4.memTags
+                    (.ok resV mem2, .none, { st4 with mem := mem2, memTags := tags }))
+  -- `copy_within(&mut self, src, dest)`: after the transient retag of
+  -- `self`, `ptr::copy` reads `count` elements at `src_start` and writes them
+  -- at `dest`, both through pointers derived from `self`.
+  | .sliceCopyWithin elem,
+      [(.ref .mut (.slice inElem), .slicePtr p len), rArg, _], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else
+      match layoutOfTyV2 elem, sliceCopyWithinRangeV2 len.toNat rArg, args with
+      | Option.some lay, Option.some (s, e), [_, _, (_, .scalar destSv)] =>
+        runSlice .mut .mut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
+          match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+          | .fault k => (.fault k, .none, st1)
+          | .panicked => (.panicked, .none, st1)
+          | .ok resV mem2 =>
+            let total := (e - s) * lay.size
+            let srcOff := p.offsetBytes.toNat + s * lay.size
+            let dstOff := p.offsetBytes.toNat +
+              (truncateBits .isize destSv.bits).toNat * lay.size
+            if Nat.beq total 0 then
+              (.ok resV mem2, .none, { st1 with mem := mem2 })
+            else
+              match tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag) srcOff total .read with
+              | .error k => (.fault k, .none, st1)
+              | .ok st2 =>
+                match tbAccessMem st2 p.allocId (tbExtractPtrTag? selfTag) dstOff total .write with
+                | .error k => (.fault k, .none, st2)
+                | .ok st3 =>
+                  let tags :=
+                    match p.allocId with
+                    | Option.some aid => tbClearMemTagsRange aid dstOff total st3.memTags
+                    | Option.none => st3.memTags
+                  (.ok resV mem2, .none, { st3 with mem := mem2, memTags := tags })
+      | _, _, _ => (.fault .unsupported, .none, st)
+  -- `fill(&mut self, value)`: after the transient retag of `self`, every
+  -- element is written through `self`. `value` is a primitive scalar.
+  | .sliceFill elem, [(.ref .mut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
+    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    else
+      match layoutOfTyV2 elem with
+      | Option.none => (.fault .unsupported, .none, st)
+      | Option.some lay =>
+        runSlice .mut .mut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
+          match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+          | .fault k => (.fault k, .none, st1)
+          | .panicked => (.panicked, .none, st1)
+          | .ok resV mem2 =>
+            let total := len.toNat * lay.size
+            if Nat.beq total 0 then
+              (.ok resV mem2, .none, { st1 with mem := mem2 })
+            else
+              match tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
+                  p.offsetBytes.toNat total .write with
+              | .error k => (.fault k, .none, st1)
+              | .ok st2 =>
+                let tags :=
+                  match p.allocId with
+                  | Option.some aid =>
+                    tbClearMemTagsRange aid p.offsetBytes.toNat total st2.memTags
+                  | Option.none => st2.memTags
+                (.ok resV mem2, .none, { st2 with mem := mem2, memTags := tags })
+  -- `mem::align_of` accesses no memory; `mem::forget` drops its argument,
+  -- and with it the argument's tag.
+  | .memAlignOf _, _, _
+  | .memForget _, _, _ => execPure .none
   | .ptrCopyNonoverlapping _ elem,
       [(.rawPtr _ _, .ptr srcPtr), (.rawPtr .mut _, .ptr dstPtr),
        (.int .isize false, .scalar countSv)], tSrc :: tDst :: _ =>
@@ -2103,12 +2593,54 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .ptrSliceFromRawParts _ _, _, t0 :: _
   | .ptrCast _, _, t0 :: _
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure t0
+  -- `cast_mut` / `cast_const` keep the argument's tag, like `.ptrCast`; a
+  -- dangling pointer carries no tag; `ptr::eq` reads no memory.
+  | .ptrCastMut _, _, t0 :: _
+  | .ptrCastConst _, _, t0 :: _ => execPure t0
+  | .nonNullDangling _, _, _ => execPure (.ptrTag Option.none)
+  | .rawPtrEq _, _, _ => execPure .none
+  | .ptrWriteBytes ty,
+      [(.rawPtr .mut _, .ptr dstPtr), (.int .i8 false, .scalar _),
+       (.int .isize false, .scalar countSv)], tDst :: _ =>
+    execPtrWriteBytesTb st op ty dstPtr tDst
+      (truncateBits .isize countSv.bits).toNat args dstTy
   | .ptrNull _ _, _, _ => execPure (.ptrTag Option.none)
   | .ptrIsNull _ _, _, _
   | .ptrIsAligned _ _, _, _ => execPure .none
   | .defaultVal _, _, _ =>
     if !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then execPure .none
     else (.fault .unsupported, .none, st)
+  -- `str::as_ptr` returns `self`'s data pointer with the transient `FnEntry`
+  -- retag of `self`, as `<[T]>::as_ptr` does.
+  | .strAsPtr, [(.ref .shared .str, .slicePtr p len)], t0 :: _ =>
+    runSlice .shared .shared .str (.slicePtr p len) t0 fun st1 selfTag =>
+      match execCoreCallOp st1.mem op args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok resV => (.ok resV st1.mem, selfTag, st1)
+  -- `trim_end_matches` reads `self` (covered by the shared `FnEntry` retag)
+  -- and returns a subslice reborrowed from `self`, as `get_unchecked` does.
+  | .strTrimEndMatchesChar, [(.ref .shared .str, .slicePtr p len), _], t0 :: _ =>
+    runSlice .shared .shared .str (.slicePtr p len) t0 fun st1 selfTag =>
+      match execCoreCallOp st1.mem op args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok resV => reborrowRes st1 resV st1.mem selfTag
+  -- `<[T; N] as Clone>::clone` reads the array through `self.as_ptr()` (a
+  -- Tree Borrows read access with `self`'s retagged tag). Pointer-free data
+  -- carries no tags.
+  | .arrayCopyClone elem len, [(.ref .shared argTy, .ptr p)], t0 :: _ =>
+    if !MirTy.beq argTy (.array elem len) then (.fault .unsupported, .none, st)
+    else runSlice .shared .shared argTy (.ptr p) t0 fun st1 selfTag =>
+      match execCoreCallOp st1.mem op args dstTy with
+      | .error k => (.fault k, .none, st1)
+      | .ok resV =>
+        match p.allocId, layoutOfTyV2 argTy with
+        | Option.none, _ => (.ok resV st1.mem, .none, st1)
+        | Option.some _, Option.none => (.fault .unsupported, .none, st1)
+        | Option.some aid, Option.some lay =>
+          match tbAccessMem st1 (Option.some aid) (tbExtractPtrTag? selfTag)
+              p.offsetBytes.toNat lay.size .read with
+          | .error k => (.fault k, .none, st1)
+          | .ok st2 => (.ok resV st2.mem, .none, st2)
   | _, _, _ =>
     if isPureValueCoreCallOpTb op && !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then
       execPure .none
