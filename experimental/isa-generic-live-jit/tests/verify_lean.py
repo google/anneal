@@ -81,6 +81,12 @@ EXP_MODULES: tuple[str, ...] = (
     "Generic.lean",
     "Riscv.lean",
     "RiscvStencil.lean",
+    "X86_64.lean",
+    "X86_64Stencil.lean",
+    "AArch64.lean",
+    "AArch64Stencil.lean",
+    "Arm32.lean",
+    "Arm32Stencil.lean",
 )
 
 AUDIT_MODULE = "Audit.lean"

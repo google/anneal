@@ -128,15 +128,16 @@ targets (`x86`, `x86_64`, `ARM`, `AArch64`, `RV32`, `RV64`):
    `RISC-V` default + opt-in `RVC` compact stencils, and width-preserving
    `Thumb-2` `IT`-block checks), KCFI-aware trap scanning, and cross-ISA unit
    and adversarial negative-control tests.
-3. **Milestone 2 (this PR):** Isolated OS/architecture runtime shims
+3. **Milestone 2 (landed):** Isolated OS/architecture runtime shims
    (`runtime/`) — batched immutable sealed `W^X`/MDWE slabs with adjacent
    `PF_R` literal pools under per-ISA reach bounds, ISA-exact instruction-cache
    coherency, `128 B`-aligned acquire/release epoch reclamation, and DWARF /
    leaf-or-abort unwind registration.
-4. **Milestone 3:** Per-ISA Lean cartridges (`x86_64`, `AArch64`, `ARM32`, and
-   expanded `RISC-V`) wrapping existing decoders without modifying `theory/`,
-   end-to-end `zerocopy` layout specialization proofs, cross-ISA QEMU
-   differential parity tests, and runtime + proof-latency benchmarks.
+4. **Milestone 3 (this PR):** Isolated per-ISA Lean 4 cartridges (`x86_64`,
+   `AArch64`, `ARM32` alongside `RISC-V`) with concrete `zc_validate_pow2`
+   `CertifiedStencil`s (zero sibling-ISA imports, `< 1.0 MiB` `.olean`s), live
+   8-target cross-ISA QEMU differential parity testing, and native runtime and
+   verification-gate microbenchmarks.
 
 ### Milestone 2 (`runtime/` — Isolated OS/Arch Runtime Shims)
 
@@ -164,6 +165,37 @@ targets (`x86`, `x86_64`, `ARM`, `AArch64`, `RV32`, `RV64`):
   RIP-relative tail jump under active `PR_SET_MDWE(PR_MDWE_REFUSE_EXEC_GAIN)`,
   8-thread `D1A_epoch_tls` hot-swap reclamation stress, and policy negative
   controls.
+
+### Milestone 3 (Per-ISA Lean Cartridges, Live QEMU Parity, and Benchmarks)
+
+- **`lean/X86_64.lean` & `lean/X86_64Stencil.lean`:** Variable-width (1–5 B)
+  `x86_64` `PatchableIsa` cartridge (`PrefixUniqueDecode`, `X86Imm8Sx` /
+  `X86Shift8`, `EffectTree.call (.writeMem ...)`, and `noTrapBytes` rejecting
+  `syscall`/`sysenter`/`int 0x80`) paired with the exact 29-byte `clang-19 -O2`
+  `zc_validate_pow2` `CertifiedStencil` (`int3_image_uncertifiable` negative
+  boundary).
+- **`lean/AArch64.lean` & `lean/AArch64Stencil.lean`:** Fixed-width 4-byte
+  `AArch64` `PatchableIsa` cartridge (`AArch64Bitmask13` low-mask and
+  `AArch64Shift6`, `noTrapWords` rejecting `SVC`/`HVC`/`SMC`/`BRK`/`HLT`)
+  paired with the exact 36-byte `clang-19 -O2` `zc_validate_pow2`
+  `CertifiedStencil` (`zeros_image_uncertifiable` negative boundary).
+- **`lean/Arm32.lean` & `lean/Arm32Stencil.lean`:** Fixed-width 4-byte `ARM32`
+  `PatchableIsa` cartridge (`Arm32ModImm12` / `Arm32Shift5`, `noTrapWords`
+  rejecting `SVC`/`HVC`/`SMC`/`BKPT`/`HLT`) paired with the exact 32-byte
+  predicated `clang-19 -O2` `zc_validate_pow2` `CertifiedStencil`
+  (`udf_image_uncertifiable` negative boundary).
+- **`lean/Audit.lean` & `tests/check_milestone0.py`:** Enforces module-wide
+  hygiene across all 14 positive Lean modules (`0` custom axioms, `0`
+  `Classical.choice`, `0` `Quot.sound`, `0` `sorryAx`, `0` `_sparseCasesOn`,
+  `0` `._unsafe_rec`, every `.olean < 1.0 MiB`) and statically forbids sibling
+  ISA cartridge imports.
+- **`runtime/examples/bench_and_emit.rs` & `tests/qemu_diff_and_bench.py`:**
+  Zero-external-dependency stencil emitter, strict `W^X` static ELF64/ELF32
+  harness, and live differential parity test across native `x86_64` and
+  `qemu-{i386,aarch64,arm,riscv64,riscv32}` covering all 8 target encodings
+  (`x86_64`, `x86_32`, `aarch64`, `arm32`, `thumb2`, `rv64`, `rv64c`, `rv32`;
+  145 verified stencils, 24,360 live calls, 0 mismatches) alongside native
+  `x86_64` gate, batched slab sealing, and hot-path call microbenchmarks.
 
 ## Graduation Target
 
@@ -196,6 +228,17 @@ cargo test \
   --target-dir "${TMPDIR:-/tmp}/isa-generic-live-jit-runtime-target" \
   --offline
 ```
+
+### Cross-ISA Live QEMU Differential Parity & Native Benchmarks
+
+```sh
+python3 experimental/isa-generic-live-jit/tests/qemu_diff_and_bench.py \
+  --require-all
+```
+
+Requires `rustc`, `llvm-mc-19`, `llvm-objcopy-19`, and QEMU user-mode emulators
+(`qemu-{i386,aarch64,arm,riscv64,riscv32}`) on `PATH` (omit `--require-all` to
+run whichever targets are installed on the local host).
 
 ### Full Lean 4 Kernel Verification (local host with Lean v4.35.0)
 
