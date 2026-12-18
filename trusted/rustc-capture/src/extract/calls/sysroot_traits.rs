@@ -694,13 +694,14 @@ pub(in crate::extract) fn try_verify_sysroot_partial_eq_call<'tcx>(
         return Ok(None);
     };
     let is_ne = trait_item_did == peq_ne;
-    // Preserve the existing structural `[T; N]` `ArrayEq` handler below.
+    // Preserve the existing structural `[T; N]` `ArrayEq` and `str` byte
+    // equality handlers in `core_call_op`.
     if !is_ne
         && def_id == peq_eq
         && fn_args
             .first()
             .and_then(|a| a.as_type())
-            .is_some_and(|t| matches!(t.kind(), ty::Array(..)))
+            .is_some_and(|t| matches!(t.kind(), ty::Array(..) | ty::Str))
     {
         return Ok(None);
     }

@@ -2630,6 +2630,13 @@ impl Body {
                             && **pt2 == (Ty::Array { elem: Box::new(elem.clone()), len: *len })
                             && dst_ty == Ty::Bool => {}
                         (
+                            CoreCallOp::StrEq,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee: pt1 },
+                             Ty::Ref { mutability: Mutability::Shared, pointee: pt2 }],
+                        ) if **pt1 == Ty::Str
+                            && **pt2 == Ty::Str
+                            && dst_ty == Ty::Bool => {}
+                        (
                             CoreCallOp::SliceIndexRange { mutability, elem },
                             [Ty::Ref { mutability: in_mut, pointee }, Ty::Range { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
@@ -4505,6 +4512,7 @@ impl Body {
                         | CoreCallOp::IntToNeBytes { .. }
                         | CoreCallOp::IntFromNeBytes { .. }
                         | CoreCallOp::StrAsBytes
+                        | CoreCallOp::StrEq
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::VecLen

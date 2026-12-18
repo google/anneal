@@ -440,7 +440,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         ) && fn_args
             .first()
             .and_then(|a| a.as_type())
-            .is_some_and(|t| matches!(t.kind(), ty::Slice(_) | ty::Array(..)));
+            .is_some_and(|t| {
+                matches!(t.kind(), ty::Slice(_) | ty::Array(..) | ty::Str)
+            });
     let (def_id, fn_args) = if !trait_level
         && tcx.trait_of_assoc(def_id).is_some()
         && core_or_alloc_def_path(tcx, def_id).is_some()
@@ -1252,6 +1254,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                         len: n1,
                     })
                 }
+                (ir::Ty::Str, ir::Ty::Str) => Ok(ir::CoreCallOp::StrEq),
                 (s, r) => Err(format!(
                     "unsupported PartialEq::eq types ({s:?}, {r:?})"
                 )),

@@ -1912,26 +1912,31 @@ UTF-16 surrogates (`U+D800..=U+DFFF`), and code points above `U+10FFFF`. -/
 noncomputable def validUtf8Bytes (bs : List UInt8) : Bool :=
   validUtf8Go 0 0x80 0xBF bs
 
+/-- Read the initialized bytes of an in-memory `&str` slice `(p, len)`. -/
+noncomputable def strSliceBytesInMem? (m : MemoryState) (p : PtrVal)
+    (len : UInt64) : Option (List UInt8) :=
+  if Nat.beq len.toNat 0 then
+    some []
+  else
+    match p.allocId with
+    | none => none
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => none
+      | some a =>
+        let slice := (a.bytes.drop p.offsetBytes.toNat).take len.toNat
+        if !Nat.beq slice.length len.toNat then
+          none
+        else
+          initBytes? slice
+
 /-- Check whether an already-validated `&str` slice `(p, len)` in `m` contains
 valid UTF-8 bytes. -/
 noncomputable def strSliceUtf8InMem (m : MemoryState) (p : PtrVal)
     (len : UInt64) : Bool :=
-  if Nat.beq len.toNat 0 then
-    true
-  else
-    match p.allocId with
-    | none => false
-    | some aid =>
-      match findAllocation aid m.allocations with
-      | none => false
-      | some a =>
-        let slice := (a.bytes.drop p.offsetBytes.toNat).take len.toNat
-        if !Nat.beq slice.length len.toNat then
-          false
-        else
-          match initBytes? slice with
-          | none => false
-          | some raw => validUtf8Bytes raw
+  match strSliceBytesInMem? m p len with
+  | none => false
+  | some raw => validUtf8Bytes raw
 
 /-- The access span `(isMut, allocId, offset, cap * size)` of the heap buffer
 `(p, cap)` of `elem` slots reachable with mutability `isMut`, or `[]` when the

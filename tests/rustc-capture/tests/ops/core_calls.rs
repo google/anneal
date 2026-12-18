@@ -808,6 +808,42 @@ fn profile_v2_captures_default_ref_int_unit_partial_eq_and_ordering_aggregates()
 }
 
 #[test]
+fn captures_str_literal_pattern_equality() {
+    let src = b"pub fn is_docx(format: &str) -> bool {\n\
+                  matches!(format, \"docx\")\n\
+              }\n";
+    let fixture = Capture::new(src);
+    let output = fixture.command().arg("--select=is_docx").output().unwrap();
+    assert!(
+        output.status.success(),
+        "string literal pattern equality should capture:\n{}\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+
+    let manifest = fixture.manifest();
+    let body_index = manifest["selected"][0]["body_index"].as_u64().unwrap() as usize;
+    let body = &manifest["program"]["bodies"][body_index];
+    assert!(
+        body["identity"].as_str().unwrap().ends_with("::is_docx"),
+        "unexpected selected body: {body}"
+    );
+    let ops: Vec<&str> = body["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|block| block["terminator"]["op"]["kind"].as_str())
+        .collect();
+    assert!(ops.contains(&"str_eq"), "expected str_eq core call, got {ops:?}");
+
+    let lean = fixture.lean_source();
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.strEq"), "{lean}");
+    compile_captured_lean_if_trusted_sources_present(
+        &fixture.output.join("Captured.lean"),
+    );
+}
+
+#[test]
 fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_ordering() {
     // A user `Default` impl is an ordinary crate-local call, and a local enum
     // named `Ordering` is a fieldless enum, not `core::cmp::Ordering`: both
