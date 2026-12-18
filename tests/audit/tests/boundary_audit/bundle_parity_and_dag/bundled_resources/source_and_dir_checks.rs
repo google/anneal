@@ -206,3 +206,43 @@ fn rejects_directory_sources_file_parents_and_bundled_content_drift() {
     fs::write(&mir_wp, &orig_mir_wp).unwrap();
     verify_bundled_resources(&root).unwrap();
 }
+
+#[test]
+fn rejects_provenance_pin_fields_duplicates_and_non_lean_errors() {
+    use anneal_audit::{bundle::*, verify_bundled_resources};
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    super::copy_canonical_bundle_tree(&repo_root(), r);
+    fs::write(r.join("correspondence/N.txt"), b"x").unwrap();
+    verify_bundled_resources(r).unwrap();
+    let chk = |p: &Path, b: &[u8], o: &[u8], nd: &str| {
+        fs::write(p, b).unwrap();
+        let e = verify_bundled_resources(r).unwrap_err();
+        fs::write(p, o).unwrap();
+        assert!(e.code == 1 && e.phase == "bundle-manifest" && e.message.contains(nd), "{nd}: {e}");
+    };
+    let (up, mp) = (r.join(UPSTREAM_PIN_PATH), r.join(MINIRUST_UPSTREAM_PIN_PATH));
+    let (ub, mb) = (fs::read(&up).unwrap(), fs::read(&mp).unwrap());
+    chk(&up, b"{bad", &ub, "malformed");
+    chk(&mp, b"{bad", &mb, "malformed");
+    let dup = String::from_utf8_lossy(&mb).replacen("\"README.md\"", "\"LICENSE-MIT\"", 1);
+    chk(&mp, dup.as_bytes(), &mb, "duplicate files");
+    for (u, ptr, w, nd) in [
+        (true, "/commit", json!(""), "empty provenance"),
+        (true, "/upstream_lean_toolchain", json!(""), "empty provenance"),
+        (true, "/build_lean_toolchain", json!(""), "empty provenance"),
+        (true, "/patched_files/0/path", json!(""), "invalid patched_files"),
+        (true, "/patched_files/0/patched_sha256", json!("zz"), "invalid patched_files"),
+        (false, "/upstream_repo", json!(""), "empty provenance"),
+        (false, "/commit", json!(""), "empty provenance"),
+        (false, "/tarball_sha256", json!("x"), "invalid SHA-256"),
+        (false, "/manifest_sha256", json!("x"), "invalid SHA-256"),
+        (false, "/file_count", json!(99), "invalid file_count"),
+        (false, "/files/README.md", json!("x"), "invalid files"),
+    ] {
+        let (p, o) = if u { (&up, &ub) } else { (&mp, &mb) };
+        let mut v: serde_json::Value = serde_json::from_slice(o).unwrap();
+        *v.pointer_mut(ptr).unwrap() = w;
+        chk(p, &serde_json::to_vec(&v).unwrap(), o, nd);
+    }
+}
