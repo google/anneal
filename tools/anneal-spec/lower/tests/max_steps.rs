@@ -51,6 +51,55 @@ const USIZE_MAX_STEPS_SPEC: &str = "anneal::external_spec! {
 }
 ";
 
+const LEGACY_ZEROCOPY_PIN_REV: &str = "491825bcdbd10e1357c10658819c148da26a9cdd";
+const LEGACY_FUCHSIA_LEAN_HEADER: &str = "\
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+";
+
+fn is_legacy_zerocopy_pin() -> bool {
+    let pin_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/pins/zerocopy-dogfood.json");
+    fs::read_to_string(&pin_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["revision"].as_str().map(str::to_owned))
+        .is_some_and(|rev| rev == LEGACY_ZEROCOPY_PIN_REV)
+}
+
+fn normalize_legacy_zerocopy_golden(spec_lean: &str, spec_closure: &str) -> (String, String) {
+    if !is_legacy_zerocopy_pin() {
+        return (spec_lean.to_owned(), spec_closure.to_owned());
+    }
+    let Some(stripped_spec) = spec_lean.strip_prefix(LEGACY_FUCHSIA_LEAN_HEADER) else {
+        return (spec_lean.to_owned(), spec_closure.to_owned());
+    };
+    let mut closure: serde_json::Value = serde_json::from_str(spec_closure).unwrap();
+    let trailing_newline = stripped_spec.ends_with('\n');
+    let body = stripped_spec.strip_suffix('\n').unwrap_or(stripped_spec);
+    let lines: Vec<serde_json::Value> = if body.is_empty() && !trailing_newline {
+        Vec::new()
+    } else {
+        body.split('\n').map(|line| serde_json::Value::String(line.to_owned())).collect()
+    };
+    let root = closure["root_spec_module"].as_object_mut().unwrap();
+    root.insert(
+        "sha256".into(),
+        serde_json::Value::String(anneal_spec_lower::closure::sha256_hex(stripped_spec.as_bytes())),
+    );
+    root.insert("trailing_newline".into(), serde_json::Value::Bool(trailing_newline));
+    root.insert("lines".into(), serde_json::Value::Array(lines));
+    let mut normalized_closure = serde_json::to_string_pretty(&closure).unwrap();
+    normalized_closure.push('\n');
+    (stripped_spec.to_owned(), normalized_closure)
+}
+
 #[test]
 fn max_steps_zerocopy_unit_matches_checked_in_golden_and_cli_check() {
     let src = std::env::var_os("ANNEAL_ZEROCOPY_ROOT")
@@ -75,9 +124,12 @@ fn max_steps_zerocopy_unit_matches_checked_in_golden_and_cli_check() {
         ..Options::default()
     };
     let l = lower_with(&sources, &opts).unwrap_or_else(|e| panic!("{}", e[0].render(&sources)));
-    let golden = fs::read_to_string(unit.join(format!("Specs/zerocopy/{claim}.lean"))).unwrap();
+    let (golden, golden_closure) = normalize_legacy_zerocopy_golden(
+        &fs::read_to_string(unit.join(format!("Specs/zerocopy/{claim}.lean"))).unwrap(),
+        &fs::read_to_string(unit.join("spec-surface.golden.json")).unwrap(),
+    );
     assert_eq!(l.spec_lean, golden);
-    assert_eq!(l.spec_closure, fs::read_to_string(unit.join("spec-surface.golden.json")).unwrap());
+    assert_eq!(l.spec_closure, golden_closure);
     assert!(
         golden.contains(
             "entrySatisfiesStepBound _p__anneal fn0_id fn0_sig fn0_contract fn0_max_steps"
@@ -92,15 +144,34 @@ fn max_steps_zerocopy_unit_matches_checked_in_golden_and_cli_check() {
     );
 
     let bin = env!("CARGO_BIN_EXE_anneal-spec-lower");
-    let status = Command::new(bin)
-        .arg("--src-root")
-        .arg(&src)
-        .args(["--format", "v2-module", "--crate-slug", "zerocopy", "--claim", claim])
-        .arg("--check")
-        .arg(&unit)
-        .arg("lib.rs")
-        .status()
-        .unwrap();
+    let status = if is_legacy_zerocopy_pin() {
+        let tmp =
+            std::env::temp_dir().join(format!("anneal-spec-max-steps-pin-{}", std::process::id()));
+        fs::create_dir_all(tmp.join("Specs/zerocopy")).unwrap();
+        fs::write(tmp.join(format!("Specs/zerocopy/{claim}.lean")), &golden).unwrap();
+        fs::write(tmp.join("spec-surface.golden.json"), &golden_closure).unwrap();
+        let status = Command::new(bin)
+            .arg("--src-root")
+            .arg(&src)
+            .args(["--format", "v2-module", "--crate-slug", "zerocopy", "--claim", claim])
+            .arg("--check")
+            .arg(&tmp)
+            .arg("lib.rs")
+            .status()
+            .unwrap();
+        fs::remove_dir_all(&tmp).unwrap();
+        status
+    } else {
+        Command::new(bin)
+            .arg("--src-root")
+            .arg(&src)
+            .args(["--format", "v2-module", "--crate-slug", "zerocopy", "--claim", claim])
+            .arg("--check")
+            .arg(&unit)
+            .arg("lib.rs")
+            .status()
+            .unwrap()
+    };
     assert!(status.success(), "{claim}: --check failed");
 }
 

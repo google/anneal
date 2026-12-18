@@ -70,11 +70,13 @@ class TestCheckFixturesLean(unittest.TestCase):
             captured_bytes=mod_cap,
             spec_bytes=mod_spec,
         )
-        self.assertIn(
-            "module\nprelude\npublic import Trusted.MirSemantics\n"
-            "public import Captured\npublic import Spec\n",
-            out_mod,
+        self.assertTrue(
+            out_mod.startswith(
+                "module\nprelude\npublic import Trusted.MirSemantics\n"
+                "public import Captured\npublic import Spec\n"
+            )
         )
+        self.assertNotIn("Copyright", out_mod)
         self.assertIn("Trusted.MirSemantics.CrateTheorem", out_mod)
 
         out_v2 = cfl.render_expected_lean(
@@ -85,6 +87,8 @@ class TestCheckFixturesLean(unittest.TestCase):
             captured_bytes=mod_cap,
             spec_bytes=prelude_spec,
         )
+        self.assertTrue(out_v2.startswith("prelude\n"))
+        self.assertNotIn("Copyright", out_v2)
         self.assertNotIn("\nmodule\n", out_v2)
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
