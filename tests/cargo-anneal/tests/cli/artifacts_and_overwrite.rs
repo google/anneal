@@ -228,3 +228,6 @@ fn early_fast_check_pre_stage_conflicts_and_human_override() {
     );
     assert!(!mt.exists() && !d.join("fc_r.json").exists() && !d.join("fc_art").exists());
 }
+
+#[path = "artifacts_and_overwrite/receipt_out_and_early_guards.rs"]
+mod receipt_out_and_early_guards;
