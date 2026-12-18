@@ -246,3 +246,6 @@ fn setup_subcommand_fails_closed_on_missing_or_corrupt_local_archive() {
         }
     }
 }
+
+#[path = "policy_taint_and_unstable_features/cli_dispatch_and_skill_edges.rs"]
+mod cli_dispatch_and_skill_edges;
