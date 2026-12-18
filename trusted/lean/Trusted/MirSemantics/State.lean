@@ -1392,6 +1392,10 @@ mutual
                 (match tval with | .some x => x | _ => .none) facts Option.none with
               | .error k => .error k | .ok (st1, pt') => .ok (st1, .some pt')
           | _ => .error .unsupported
+      -- Miri never retags inside a union (`MaybeUninit<&mut T>` included): a
+      -- reference in a union is retagged only once it is read out at its
+      -- own type.
+      | .bytes _, .union_ _ _ => .ok (st, tval)
       | _, _ => .error .unsupported
 
   noncomputable def tbReborrowValList (vtables : List VTableDesc)
@@ -1519,13 +1523,15 @@ noncomputable def isSupportedTbPointeeTy : MirTy → Bool
 `isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, and references and
 raw pointers to `isSupportedTbPointeeTy` pointees, which must be
 heap-handle-free behind a raw pointer (preserving Profile v2's `Vec`/`Box`
-handle encapsulation invariant). -/
+handle encapsulation invariant), and with pointer-bearing unions
+(`isPtrUnionTyTb`) and references and raw pointers to them. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
   isSupportedV2LocalTy ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
-    | .ref _ pt => isSupportedTbPointeeTy pt
-    | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
+    | .union_ _ _ => isPtrUnionTyTb ty
+    | .ref _ pt => isSupportedTbPointeeTy pt || isPtrUnionTyTb pt
+    | .rawPtr _ pt => (isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt) || isPtrUnionTyTb pt
     | _ => false
 
 /-- Check liveness, bounds, optional alignment, and optional mutability of
@@ -1696,6 +1702,14 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     match v, layoutOfTyV2 pointee with
     | .ptr p, Option.some lay => tbCheckOpaquePtrValid m reqMut lay p
     | _, _ => .error .unsupported
+  -- Miri does not validate union contents: any bytes, initialized or not and
+  -- with or without provenance, are a valid union, so `&MaybeUninit<S>` needs
+  -- only a live, in-bounds, aligned (and, for `&mut`, mutable) allocation.
+  | .union_ _ _ =>
+    if !isPtrUnionTyTb pointee then refValidInMem m reqMut pointee v
+    else match v, layoutOfTyV2 pointee with
+      | .ptr p, Option.some lay => tbCheckOpaquePtrValid m reqMut lay p
+      | _, _ => .error .unsupported
   | _ =>
     if (!facts.isFreeze || !facts.freezeSpans.isEmpty) &&
         (isSupportedV2PointeeTy pointee || isOwnedDataTyV2 pointee ||
@@ -1782,6 +1796,8 @@ mutual
         | Option.some vTy => refsValidInMemTbCore vtables sff m pv vTy { isFreeze := true }
         | Option.none => .error .unsupported
       else ownedValidInMem m true (.adtEnum l vs) (.adtVal vi pv)
+    -- Miri never validates references inside a union.
+    | .bytes _, .union_ _ _, _ => .ok ()
     | _, ty, _ => if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok () else .error .unsupported
 
   noncomputable def refsValidInMemTbList (vtables : List VTableDesc)
@@ -2210,6 +2226,10 @@ mutual
         | Option.some vTy => tbRecordValTags aid baseOff vTy pv it tags
         | Option.none => tags
       | _, _ => tags
+    | .bytes _, .union_ _ _ =>
+      match tval with
+      | .bytes ts => tbRecordByteTags aid baseOff ts tags
+      | _ => tags
     | _, _ => tags
 
   noncomputable def tbRecordFieldTags (aid baseOff : Nat) :
@@ -2261,6 +2281,7 @@ mutual
         | Option.some vTy => .some (tbReadValTags aid baseOff vTy pv tags)
         | Option.none => .none
       | _ => .none
+    | .bytes _, .union_ l _ => .bytes (tbCollectMemTagsRange aid baseOff l.size tags)
     | _, _ => .none
 
   noncomputable def tbReadFieldTags (aid baseOff : Nat) :
@@ -2278,6 +2299,35 @@ mutual
     | _, _ => []
 end
 
+mutual
+  /-- Byte-indexed tags (`TbTagVal.bytes` entries) of a value of type `ty`
+  with tag tree `tval` laid out at byte offset `baseOff`, prepended to `acc`:
+  thin raw pointers contribute their tag, and structs and fixed-size arrays
+  recurse into their fields and elements. Covers the field types of a
+  pointer-bearing union (`isPtrUnionFieldTyTb`); every other type has no
+  pointer slot there and contributes nothing. -/
+  noncomputable def tbTyByteTags (baseOff : Nat) :
+      MirTy → TbTagVal → List (Nat × Nat) → List (Nat × Nat)
+    | .rawPtr _ _, .ptrTag (Option.some t), acc => (baseOff, t) :: acc
+    | .struct_ l fs, .seq ts, acc => tbTyFieldByteTags baseOff fs l.fieldOffsets ts acc
+    | .array elem _, .seq ts, acc =>
+      match layoutOfTyV2 elem with
+      | Option.some lay => tbTyArrayByteTags baseOff elem lay.size ts acc
+      | Option.none => acc
+    | _, _, acc => acc
+
+  noncomputable def tbTyFieldByteTags (baseOff : Nat) :
+      List MirTy → List Nat → List TbTagVal → List (Nat × Nat) → List (Nat × Nat)
+    | f :: fs, off :: offs, t :: ts, acc =>
+      tbTyFieldByteTags baseOff fs offs ts (tbTyByteTags (baseOff + off) f t acc)
+    | _, _, _, acc => acc
+
+  noncomputable def tbTyArrayByteTags (baseOff : Nat) (elem : MirTy) (elemSize : Nat) :
+      List TbTagVal → List (Nat × Nat) → List (Nat × Nat)
+    | t :: ts, acc =>
+      tbTyArrayByteTags (baseOff + elemSize) elem elemSize ts (tbTyByteTags baseOff elem t acc)
+    | [], acc => acc
+end
 
 /-- Whether every byte in `bs` carries no pointer provenance
 (`OFFSET_IS_ADDR = false` CTFE check for non-pointer scalar/length words). -/
@@ -2345,6 +2395,9 @@ mutual
               tbValBytesProvOk bytes pv vTy
           | Option.none => false
         | _ => false
+      -- A pointer-bearing union may hold pointer bytes anywhere; reading a
+      -- field re-checks the field's bytes at the field type.
+      | .bytes _, .union_ l fs => isPtrUnionTyTb (.union_ l fs) || tbBytesHaveNoProv bytes
       | _, _ => tbBytesHaveNoProv bytes
 
   noncomputable def tbFieldBytesProvOk (bytes : List AllocByte) :
