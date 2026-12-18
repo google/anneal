@@ -104,3 +104,145 @@ fn rejects_authored_unchecked_compiler_override() {
     Fixture::new("prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\nunsafe def nativeHelper : Nat := 1\n@[implemented_by nativeHelper] def logicalHelper : Nat := 0\ntheorem Proof.verify : Expected.claim := And.intro rfl (by have h : logicalHelper = 0 := rfl; exact BitVec.and_self)\n")
         .reject("unchecked compiler override");
 }
+
+#[test]
+fn records_proof_admit_metadata_and_rejects_non_proof_admit() {
+    use serde_json::json;
+
+    let clean = Fixture::new(PROOF).run().unwrap();
+    assert_eq!(clean["sorryDeclarations"], json!([]), "{clean}");
+
+    // `allow_sorry_in_proof` admits proof-only stubs, records `sorryAx` in
+    // `axioms`, and returns sorted `sorryDeclarations`.
+    let mut f_ok = Fixture::new(
+        "prelude\nimport Expected\n\
+         theorem zHelper : True := by admit\n\
+         theorem aHelper : Expected.claim := by admit\n\
+         theorem Proof.verify : Expected.claim := by have _ := zHelper; exact aHelper\n",
+    );
+    f_ok.request.allow_sorry_in_proof = true;
+    let rep = f_ok.run().unwrap();
+    assert_eq!((&rep["replay"], &rep["exactType"]), (&json!(true), &json!(true)));
+    assert_eq!(rep["sorryDeclarations"], json!(["aHelper", "zHelper"]), "{rep}");
+    let axs: Vec<&str> =
+        rep["axioms"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(axs.contains(&"sorryAx"), "{rep}");
+
+    // Even with `allow_sorry_in_proof`, non-`Proof` targets still fail closed
+    // on `sorryAx`.
+    let mut f_cap = Fixture::new(PROOF);
+    f_cap.request.allow_sorry_in_proof = true;
+    f_cap.set(
+        "Captured",
+        TargetRole::Capture,
+        "prelude\nimport Model\ntheorem capStub : True := by admit\n\
+         def capFromStub (_ : True) : BitVec 8 := BitVec.ofNat 8 7\n\
+         def Captured.program : BitVec 8 := capFromStub capStub\n",
+    );
+    f_cap.reject_audit("sorryAx from Init.Prelude");
+}
+
+#[test]
+fn rejects_captured_and_module_private_compiler_overrides() {
+    for (cap_body, expected) in [
+        (
+            "def capRaw : Nat := 7\n@[implemented_by capRaw] def capImpl : Nat := 7\n\
+             def Captured.program : BitVec 8 := BitVec.ofNat 8 capImpl\n",
+            "unchecked compiler override on logical dependency capImpl",
+        ),
+        (
+            "@[extern \"anneal_cap_ext\"] def capExt (n : Nat) : Nat := n\n\
+             def Captured.program : BitVec 8 := BitVec.ofNat 8 (capExt 7)\n",
+            "unchecked compiler override on logical dependency capExt",
+        ),
+        (
+            "def capSlow (n : Nat) : Nat := n\ndef capFast (n : Nat) : Nat := n\n\
+             @[csimp] theorem capEq : @capSlow = @capFast := rfl\n\
+             def Captured.program : BitVec 8 := BitVec.ofNat 8 (capSlow 7)\n",
+            "authored compiler replacement on logical dependency capSlow",
+        ),
+    ] {
+        let mut f = Fixture::new(PROOF);
+        f.set("Captured", TargetRole::Capture, &format!("prelude\nimport Model\n{cap_body}"));
+        f.reject_audit(expected);
+    }
+
+    // Private `@[export]` compiler hooks in a Lean `module` Proof must still
+    // be rejected through `"target-export"` and `"target-audit"`.
+    let mh = "module\nprelude\npublic import";
+    let ms = "\n@[expose] public section\n";
+    let mut f_mod = Fixture::new(&format!(
+        "{mh} Expected\npublic import Init.Data.BitVec.Lemmas\n\
+         @[export anneal_proof_priv_exp] private def proofPrivExp (n : Nat) : Nat := n{ms}\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\nend\n"
+    ));
+    let m_b = format!(
+        "{mh} Init.Data.BitVec.Basic{ms}namespace Trusted.MirSemantics\nstructure Crate where\n  \
+         program : BitVec 8\n  specs : BitVec 8 → Prop\ndef UnitTheorem (c : Crate) : Prop := \
+         c.program.toNat = 7 ∧ c.specs c.program\nend Trusted.MirSemantics\nend\n"
+    );
+    let c_b = format!("{mh} Model{ms}def Captured.program : BitVec 8 := BitVec.ofNat 8 7\nend\n");
+    let s_b =
+        format!("{mh} Model{ms}def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\nend\n");
+    let e_b = format!(
+        "{mh} Model\npublic import Captured\npublic import Spec{ms}def Expected.claim : Prop := \
+         Trusted.MirSemantics.UnitTheorem (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\nend\n"
+    );
+    f_mod.set("Model", TargetRole::Model, &m_b);
+    f_mod.set("Captured", TargetRole::Capture, &c_b);
+    f_mod.set("Spec", TargetRole::Specification, &s_b);
+    f_mod.set("Expected", TargetRole::Expected, &e_b);
+    f_mod.reject_audit("unchecked compiler export override on _private.Proof.0.proofPrivExp");
+}
+
+#[test]
+fn rejects_spec_export_aliases_for_opaque_and_overrides() {
+    let mut f = Fixture::new(PROOF);
+    let model_base = fs::read_to_string(&f.request.modules[0].source).unwrap();
+    f.set(
+        "Model",
+        TargetRole::Model,
+        &format!(
+            "{model_base}end Trusted.MirSemantics\nnamespace ModelHelpers\n\
+             @[extern \"anneal_model_ext\"] def extFn (n : Nat) : Nat := n\n\
+             def implTarget : Nat := 1\n@[implemented_by implTarget] def implFn : Nat := 0\n\
+             opaque opaqueFn : Nat := 0\nend ModelHelpers\n"
+        ),
+    );
+    let mut chk = f.cargo_checker();
+    chk.run_target(&f.request).unwrap();
+
+    let mut check_spec_export = |alias_src: &str| {
+        let staged = chk.stage().join("ro/Spec.lean");
+        #[cfg(unix)]
+        for p in [&staged, &chk.stage().join("lib/Spec.olean")] {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o600));
+        }
+        fs::write(
+            &staged,
+            format!(
+                "prelude\nimport Model\nnamespace SpecAlias\n{alias_src}\nend SpecAlias\n\
+                 def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n"
+            ),
+        )
+        .unwrap();
+        let imp: anneal_audit::ImportEdge = serde_json::from_value(serde_json::json!({
+            "module": "Model", "importAll": false, "isExported": true, "isMeta": false
+        }))
+        .unwrap();
+        chk.compile_lean_module("Spec", &staged, vec![imp], false, "lib", false, true).unwrap();
+        chk.inspect_target(&f.request)
+    };
+
+    check_spec_export("export System.Platform (getNumBits)").unwrap();
+    for (item, needle) in [
+        ("opaqueFn", "opaque declaration ModelHelpers.opaqueFn"),
+        ("extFn", "compiler override declaration ModelHelpers.extFn"),
+        ("implFn", "compiler override declaration ModelHelpers.implFn"),
+    ] {
+        let err = check_spec_export(&format!("export ModelHelpers ({item})")).unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "target-audit"), "{item}: {err}");
+        assert!(err.message.contains(needle), "{item}: {err}");
+    }
+}
