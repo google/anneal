@@ -352,3 +352,6 @@ fn lean_limit_cli_validation_and_memory_flag_forwarding() {
         );
     }
 }
+
+#[path = "heartbeat/toolchain_dag_and_tier_edges.rs"]
+mod toolchain_dag_and_tier_edges;
