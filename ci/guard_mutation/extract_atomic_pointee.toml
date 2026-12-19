@@ -110,8 +110,8 @@ guard_id = "extract_c_void_pointee_value_read_refused"
 target_file = "trusted/rustc-capture/src/extract/calls/core_ops.rs"
 mode = "capture"
 description = "pointer operations on a typed value (ptr::read, write, their unaligned forms, and swap) translate their pointee by value, which refuses the opaque c_void pointee; swap returns no c_void local that would be refused anyway"
-anchor = "    verify_pointee_v2_layout_of(tcx, typing_env, raw_ty, path, ty(tcx, raw_ty)?)"
-replacement = "    verify_pointee_v2_layout_of(tcx, typing_env, raw_ty, path, address_pointee_ty(tcx, raw_ty)?)"
+anchor = "        ty(tcx, raw_ty)?,\n        ir::Ty::is_supported_v2_pointee,"
+replacement = "        address_pointee_ty(tcx, raw_ty)?,\n        ir::Ty::is_supported_v2_pointee,"
 negative_source = """
 pub unsafe fn selected(p: *mut core::ffi::c_void, q: *mut core::ffi::c_void) {
     unsafe { core::ptr::swap(p, q) }
