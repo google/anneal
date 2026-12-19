@@ -714,6 +714,7 @@ theorem_name = "refute_qualified"
                 "gen_stdlib_intrinsics.py",
                 "check_taxonomy_lockstep.py",
                 "audit_rustc_workarounds.py",
+                "generate_semantics_profile_card.py",
                 "check_fast_manifest_hygiene.py",
             ]):
                 body = (
@@ -731,7 +732,7 @@ theorem_name = "refute_qualified"
                 ci_dir=trusted_ci,
             )
             self.assertEqual(rc, 1, rep)
-            self.assertEqual(len(rep["lockstep"]), 4)
+            self.assertEqual(len(rep["lockstep"]), 5)
             self.assertEqual(
                 [e["code"] for e in rep["errors"]],
                 ["lockstep_check_taxonomy_lockstep_failed"],
