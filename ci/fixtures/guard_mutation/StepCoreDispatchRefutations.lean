@@ -628,6 +628,41 @@ theorem refute_step_v2_manually_drop_guards :
       .error .undefined :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guards `step_v2_core_call_maybe_uninit_shape`,
+`step_v2_core_call_maybe_uninit_assume_init_undef`, and
+`step_v2_core_call_maybe_uninit_assume_init_ref_valid`: `MaybeUninit<u32>`
+operations fail closed with `.error .unsupported` on a union that is not
+`[(), ManuallyDrop<u32>]`, `assume_init` faults `.error .undefined` on
+uninitialized bytes and on an invalid `bool` byte `2`, and
+`assume_init_ref` faults `.error .undefined` on uninitialized memory. -/
+theorem refute_step_v2_maybe_uninit_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let muU32 : MirTy :=
+      .union_ ⟨50, 4, 2, [0, 0]⟩ [.unit, .struct_ ⟨51, 4, 2, [0]⟩ [u32Ty]]
+    let notMu : MirTy :=
+      .union_ ⟨52, 4, 2, [0, 0]⟩
+        [.unit, .struct_ ⟨53, 4, 2, [0]⟩ [.int .i32 true]]
+    let muBool : MirTy :=
+      .union_ ⟨54, 1, 0, [0, 0]⟩ [.unit, .struct_ ⟨55, 1, 0, [0]⟩ [.bool]]
+    let v7 : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 7⟩
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.uninit, .uninit, .uninit, .uninit], live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.maybeUninitNew u32Ty) [(u32Ty, v7)] notMu =
+      .error .unsupported ∧
+    execCoreCallOp mem (.maybeUninitAssumeInit u32Ty)
+      [(muU32, .bytes [.uninit, .uninit, .uninit, .uninit])] u32Ty =
+      .error .undefined ∧
+    execCoreCallOp mem (.maybeUninitAssumeInit .bool)
+      [(muBool, .bytes [.init 2 none])] .bool =
+      .error .undefined ∧
+    execCoreCallOp mem (.maybeUninitAssumeInitRef u32Ty)
+      [(.ref .shared muU32, .ptr ⟨some 1, 0, .isize⟩)] (.ref .shared u32Ty) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- Guard `tb_ptr_arith_preserves_tag`: pure provenance-preserving pointer
 arithmetic (`ptrOffset`, `ptrByteAdd`, etc.) preserves the input pointer's
 Tree Borrows provenance tag in `execCoreCallTb`. -/
@@ -648,4 +683,177 @@ theorem refute_tb_ptr_arith_preserves_tag :
      | _ => false) = true :=
   ⟨rfl, rfl⟩
 
+/-- Guards `step_v2_core_call_simd_splat_arg_ty`,
+`step_v2_core_call_simd_from_array_len`, and
+`step_v2_core_call_simd_to_array_dst`: each portable SIMD `CoreCallOp` fails
+closed with `.error .unsupported` on lane type, array length, or destination
+type mismatches. -/
+theorem refute_step_v2_simd_core_call_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let i32Ty : MirTy := .int .i32 true
+    let simdTy : MirTy := .simd (.int .i32 false) 4 4
+    let v7 : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 7⟩
+    let v4 : Val := .array [v7, v7, v7, v7]
+    execCoreCallOp MemoryState.empty (.simdSplat simdTy)
+      [(i32Ty, v7)] simdTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.simdFromArray simdTy)
+      [(.array u32Ty 3, v4)] simdTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.simdToArray simdTy)
+      [(simdTy, v4)] (.array u32Ty 3) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_tb_adt_option_is_some_reborrows_tag`,
+`step_v2_tb_adt_option_take_writes_tb_access`,
+`step_v2_tb_adt_option_take_no_ref`,
+`step_v2_tb_adt_option_unwrap_preserves_tag`,
+`step_v2_tb_adt_option_unwrap_malformed_tag_unsupported`, and
+`step_v2_tb_adt_option_unwrap_reborrows_ref`: Profile v3 Tree Borrows
+`execCoreCallTb` reborrows `&Option<T>` on `is_some`/`is_none`, enforces TB
+write access and ref-free gating on `Option::take`, and preserves/validates
+provenance tags and reborrows references on `Option::unwrap` for payload-enum
+`Option<T>`. -/
+theorem refute_step_v2_tb_adt_option_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let nzTy : MirTy := .nonZero .i32 false
+    let optNzTy : MirTy :=
+      .adtEnum ⟨950, 4, 2, .isize, true, [0, 1], 0, .i32, false, 0, 4294967295,
+        .niche 1 0 0 0⟩
+        [.struct_ ⟨951, 4, 2, []⟩ [], .struct_ ⟨952, 4, 2, [0]⟩ [nzTy]]
+    let boxWrapTy : MirTy := .struct_ ⟨953, 8, 3, [0]⟩ [.box u8Ty]
+    let optBoxWrapTy : MirTy :=
+      .adtEnum ⟨954, 16, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+        [.struct_ ⟨955, 16, 3, []⟩ [], .struct_ ⟨956, 16, 3, [8]⟩ [boxWrapTy]]
+    let rawMutU8 : MirTy := .rawPtr .mut u8Ty
+    let optRawTy : MirTy :=
+      .adtEnum ⟨957, 8, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+        [.struct_ ⟨958, 8, 3, []⟩ [], .struct_ ⟨959, 8, 3, [0]⟩ [rawMutU8]]
+    let refU8 : MirTy := .ref .shared u8Ty
+    let optRefTy : MirTy :=
+      .adtEnum ⟨960, 8, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+        [.struct_ ⟨961, 8, 3, []⟩ [], .struct_ ⟨962, 8, 3, [0]⟩ [refU8]]
+    let nzAlloc : Allocation :=
+      { allocId := 1, alignLog2 := 2, mutability := .mut,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := true }
+    let nzMem : MemoryState := { nextAllocId := 2, allocations := [nzAlloc] }
+    let tbInit := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+    let stNz : StateTb :=
+      { frames := [], nextFrameId := 2, nextTag := 2, tbState := tbInit,
+        memTags := [], allocRootTags := [(1, 1)], callerMem := ⟨[nzAlloc]⟩,
+        mem := nzMem }
+    let stNzFrozen : StateTb :=
+      match miriReborrowTagRanged nzMem tbInit Option.none 1 2 1 .shared false
+          .default_ false { isFreeze := true } 0 4 with
+      | .ok (tb2, _) => { stNz with nextTag := 3, tbState := tb2 }
+      | .err _ _ => stNz
+    let boxAllocBytes : List AllocByte :=
+      match encodeValV2 profileV2TargetEndian optBoxWrapTy (.adtVal 0 (.tuple [])) with
+      | .ok bs => bs
+      | .error _ => List.replicate 16 (.init 0 none)
+    let boxAlloc : Allocation :=
+      { allocId := 1, alignLog2 := 3, mutability := .mut,
+        bytes := boxAllocBytes, live := true }
+    let boxMem : MemoryState := { nextAllocId := 2, allocations := [boxAlloc] }
+    let tbBox := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 16
+    let stBox : StateTb :=
+      { frames := [], nextFrameId := 2, nextTag := 2, tbState := tbBox,
+        memTags := [], allocRootTags := [(1, 1)], callerMem := ⟨[boxAlloc]⟩,
+        mem := boxMem }
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        stNz (.optionIsSome nzTy)
+        [(.ref .shared optNzTy, .ptr ⟨some 1, 0, .isize⟩)]
+        [.ptrTag (some 1)] .bool with
+     | (.ok (.bool true) _, .none, _) => true
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        stNz (.optionIsSome nzTy)
+        [(.ref .shared optNzTy, .ptr ⟨some 1, 0, .isize⟩)]
+        [.ptrTag none] .bool with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
+        stNzFrozen (.optionTake nzTy)
+        [(.ref .mut optNzTy, .ptr ⟨some 1, 0, .isize⟩)]
+        [.ptrTag (some 2)] optNzTy with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        stBox (.optionTake boxWrapTy)
+        [(.ref .mut optBoxWrapTy, .ptr ⟨some 1, 0, .isize⟩)]
+        [.ptrTag (some 1)] optBoxWrapTy with
+     | (.fault .unsupported, _, _) => true
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.optionUnwrap rawMutU8)
+        [(optRawTy, .adtVal 1 (.tuple [.ptr ⟨some 1, 0, .isize⟩]))]
+        [.some (.seq [.ptrTag (some 1)])] rawMutU8 with
+     | (.ok (.ptr _) _, .ptrTag (some 1), _) => true
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.optionUnwrap rawMutU8)
+        [(optRawTy, .adtVal 1 (.tuple [.ptr ⟨some 1, 0, .isize⟩]))]
+        [.none] rawMutU8 with
+     | (.fault .unsupported, _, _) => true
+     | _ => false) = true ∧
+    (match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        tbTwoAllocState (.optionUnwrap refU8)
+        [(optRefTy, .adtVal 1 (.tuple [.ptr ⟨some 1, 0, .isize⟩]))]
+        [.some (.seq [.ptrTag none])] refU8 with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_core_call_simd_lanewise_operand_ty`,
+`step_v2_core_call_simd_cmp_mask_width`, and
+`step_v2_core_call_simd_shl_unchecked`: a lane-wise SIMD intrinsic fails
+closed on a non-vector operand type or a comparison mask of another lane
+width, and `simd_shl` by the lane width is undefined behavior. -/
+theorem refute_step_v2_simd_lanewise_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let simdTy : MirTy := .simd (.int .i32 false) 4 4
+    let v7 : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 7⟩
+    let v32 : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 32⟩
+    let v4 : Val := .array [v7, v7, v7, v7]
+    execCoreCallOp MemoryState.empty (.simdAdd simdTy)
+      [(.array u32Ty 4, v4), (simdTy, v4)] simdTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.simdEq simdTy)
+      [(simdTy, v4), (simdTy, v4)] (.simd (.int .i16 true) 4 3) =
+      .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.simdShl simdTy)
+      [(simdTy, v4), (simdTy, .array [v7, v7, v7, v32])] simdTy =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_core_call_simd_{add, sub, mul, div, rem, shr, and, or,
+xor, eq, ne, lt, le, gt, ge}_binop`: each lane-wise SIMD intrinsic applies
+its own `BinOp` per lane, comparisons return `!0` / `0` masks, and
+`simd_shr` by the lane width is undefined behavior. -/
+theorem refute_step_v2_simd_lanewise_binop_map :
+    let uTy : MirTy := .simd (.int .i32 false) 4 4
+    let mTy : MirTy := .simd (.int .i32 true) 4 4
+    let u (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+    let i (n : Nat) : Val := .scalar ⟨.i32, true, BitVec.ofNat 128 n⟩
+    let t : Val := i 0xFFFFFFFF
+    let f : Val := i 0
+    let l : Val := .array [u 7, u 1, u 6, u 3]
+    let r : Val := .array [u 2, u 1, u 3, u 5]
+    let run (op : CoreCallOp) (dst : MirTy) : Except FaultKind Val :=
+      execCoreCallOp MemoryState.empty op [(uTy, l), (uTy, r)] dst
+    run (.simdAdd uTy) uTy = .ok (.array [u 9, u 2, u 9, u 8]) ∧
+    run (.simdSub uTy) uTy = .ok (.array [u 5, u 0, u 3, u 0xFFFFFFFE]) ∧
+    run (.simdMul uTy) uTy = .ok (.array [u 14, u 1, u 18, u 15]) ∧
+    run (.simdDiv uTy) uTy = .ok (.array [u 3, u 1, u 2, u 0]) ∧
+    run (.simdRem uTy) uTy = .ok (.array [u 1, u 0, u 0, u 3]) ∧
+    run (.simdAnd uTy) uTy = .ok (.array [u 2, u 1, u 2, u 1]) ∧
+    run (.simdOr uTy) uTy = .ok (.array [u 7, u 1, u 7, u 7]) ∧
+    run (.simdXor uTy) uTy = .ok (.array [u 5, u 0, u 5, u 6]) ∧
+    run (.simdEq uTy) mTy = .ok (.array [f, t, f, f]) ∧
+    run (.simdNe uTy) mTy = .ok (.array [t, f, t, t]) ∧
+    run (.simdLt uTy) mTy = .ok (.array [f, f, f, t]) ∧
+    run (.simdLe uTy) mTy = .ok (.array [f, t, f, t]) ∧
+    run (.simdGt uTy) mTy = .ok (.array [t, f, t, f]) ∧
+    run (.simdGe uTy) mTy = .ok (.array [t, t, t, f]) ∧
+    execCoreCallOp MemoryState.empty (.simdShr uTy)
+      [(uTy, l), (uTy, .array [u 0, u 0, u 0, u 32])] uTy = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 end GuardMutation

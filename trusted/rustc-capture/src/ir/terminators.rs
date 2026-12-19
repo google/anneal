@@ -10,10 +10,12 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use super::body::Body;
-use super::rvalues::{BinOp, Operand, Place};
-use super::serialize::serialize_switch_targets_decimal;
-use super::types::{IntTy, Mutability, Ty, is_unicode_scalar};
+use super::{
+    body::Body,
+    rvalues::{BinOp, Operand, Place},
+    serialize::serialize_switch_targets_decimal,
+    types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -38,21 +40,21 @@ pub enum UnwindTerminateReason {
     InCleanup,
 }
 
-/// Unwind action of a captured `Assert` or returning call, matching the
-/// non-cleanup constructors of `Trusted.MirAst.UnwindAction` 1:1 while
-/// preserving rustc's `UnwindTerminateReason` in the capture IR/JSON.
+/// Unwind action of a captured `Assert`, `Drop`, or `Call`, matching the
+/// constructors of `Trusted.MirAst.UnwindAction` 1:1 while preserving rustc's
+/// `UnwindTerminateReason` in the capture IR/JSON.
 ///
 /// Upstream `UnwindAction::Continue` is "No action is to be taken. Continue
 /// unwinding.", `Unreachable` "Triggers undefined behavior if unwind
-/// happens.", and `Terminate(UnwindTerminateReason)` "Terminates the
-/// execution if unwind happens." `Cleanup(BasicBlock)` is refused at capture
-/// time and has no variant here.
+/// happens.", `Terminate(UnwindTerminateReason)` "Terminates the execution if
+/// unwind happens.", and `Cleanup(BasicBlock)` names "Cleanups to be done."
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnwindAction {
     Continue,
     Unreachable,
     Terminate { reason: UnwindTerminateReason },
+    Cleanup { block: u32 },
 }
 
 impl Serialize for UnwindAction {
@@ -67,17 +69,24 @@ impl Serialize for UnwindAction {
                 map.serialize_entry("reason", reason)?;
                 map.end()
             }
+            Self::Cleanup { block } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("kind", "cleanup")?;
+                map.serialize_entry("block", block)?;
+                map.end()
+            }
         }
     }
 }
 
 impl UnwindAction {
-    /// The `Trusted.MirAst.UnwindAction` constructor name.
-    pub const fn lean_name(self) -> &'static str {
+    /// The Lean expression representing this `Trusted.MirAst.UnwindAction`.
+    pub fn lean_expr(self) -> String {
         match self {
-            Self::Continue => "continue_",
-            Self::Unreachable => "unreachable",
-            Self::Terminate { .. } => "terminate",
+            Self::Continue => "Trusted.MirAst.UnwindAction.continue_".into(),
+            Self::Unreachable => "Trusted.MirAst.UnwindAction.unreachable".into(),
+            Self::Terminate { .. } => "Trusted.MirAst.UnwindAction.terminate".into(),
+            Self::Cleanup { block } => format!("(Trusted.MirAst.UnwindAction.cleanup {block})"),
         }
     }
 }
@@ -108,6 +117,59 @@ impl AbiKind {
             Self::C { unwind: true } => "(Trusted.MirAst.AbiKind.c true)",
             Self::System { unwind: false } => "(Trusted.MirAst.AbiKind.system false)",
             Self::System { unwind: true } => "(Trusted.MirAst.AbiKind.system true)",
+        }
+    }
+
+    pub const fn lean_call_abi_expr(self) -> &'static str {
+        match self {
+            Self::Rust => "Trusted.MirAst.CallAbi.rust",
+            Self::C { unwind: false } => "(Trusted.MirAst.CallAbi.c false)",
+            Self::C { unwind: true } => "(Trusted.MirAst.CallAbi.c true)",
+            Self::System { unwind: false } => "(Trusted.MirAst.CallAbi.system false)",
+            Self::System { unwind: true } => "(Trusted.MirAst.CallAbi.system true)",
+        }
+    }
+}
+
+/// Futex effect of [`Terminator::OsSync`], matching
+/// `Trusted.MirAst.FutexEff` 1:1.
+///
+/// `extract::calls::os_sync_futex_eff` produces one only under `--concurrent`
+/// for a crate-local `unsafe extern "Rust"` declaration whose definition path
+/// ends in `sys::futex::futex_wait` or `sys::futex::futex_wake`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FutexEff {
+    /// `futex_wait` with parameters `futex: &Atomic<u32>`, `expected: u32`,
+    /// and `timeout: Option<u64>`, returning `bool`.
+    FutexWait,
+    /// `futex_wake` with parameter `futex: &Atomic<u32>`, returning `bool`.
+    FutexWake,
+}
+
+impl FutexEff {
+    pub const fn lean_expr(self) -> &'static str {
+        match self {
+            Self::FutexWait => "Trusted.MirAst.FutexEff.futexWait",
+            Self::FutexWake => "Trusted.MirAst.FutexEff.futexWake",
+        }
+    }
+
+    /// The exact argument types of the futex declaration that this effect
+    /// names. Both capture and IR validation compare against this list, and
+    /// the return type is always `bool`.
+    pub fn arg_tys(self) -> Vec<Ty> {
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let futex_ty = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Atomic { inner: Box::new(u32_ty.clone()) }),
+        };
+        match self {
+            Self::FutexWait => {
+                let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+                vec![futex_ty, u32_ty, Ty::Option { elem: Box::new(u64_ty) }]
+            }
+            Self::FutexWake => vec![futex_ty],
         }
     }
 }
@@ -194,6 +256,46 @@ pub enum CoreCallOp {
         mutability: Mutability,
         ty: Ty,
     },
+    /// `core::mem::MaybeUninit::<T>::uninit() -> MaybeUninit<T>`.
+    MaybeUninitUninit {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::new(val: T) -> MaybeUninit<T>`.
+    MaybeUninitNew {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::zeroed() -> MaybeUninit<T>`.
+    MaybeUninitZeroed {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::write(&mut self, val: T) -> &mut T`.
+    MaybeUninitWrite {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::as_ptr(&self) -> *const T`.
+    MaybeUninitAsPtr {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::as_mut_ptr(&mut self) -> *mut T`.
+    MaybeUninitAsMutPtr {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::assume_init(self) -> T`.
+    MaybeUninitAssumeInit {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::assume_init_read(&self) -> T`.
+    MaybeUninitAssumeInitRead {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::assume_init_ref(&self) -> &T`.
+    MaybeUninitAssumeInitRef {
+        ty: Ty,
+    },
+    /// `core::mem::MaybeUninit::<T>::assume_init_mut(&mut self) -> &mut T`.
+    MaybeUninitAssumeInitMut {
+        ty: Ty,
+    },
     MemSizeOf {
         ty: Ty,
     },
@@ -208,6 +310,83 @@ pub enum CoreCallOp {
     /// modeled as a 3-way demonic choice (`Ok(())`, `Err(fmt::Error)`, or
     /// panic/abort) after validating `&mut Formatter` and `&str`.
     FmtWriteStr,
+    /// `core::intrinsics::simd::simd_splat` or
+    /// `core::simd::Simd::<T, N>::splat`.
+    SimdSplat {
+        ty: Ty,
+    },
+    /// `core::simd::Simd::<T, N>::from_array`.
+    SimdFromArray {
+        ty: Ty,
+    },
+    /// `core::simd::Simd::<T, N>::to_array`.
+    SimdToArray {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_add` on two `ty` operands.
+    SimdAdd {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_sub` on two `ty` operands.
+    SimdSub {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_mul` on two `ty` operands.
+    SimdMul {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_div` on two `ty` operands.
+    SimdDiv {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_rem` on two `ty` operands.
+    SimdRem {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_shl` on two `ty` operands.
+    SimdShl {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_shr` on two `ty` operands.
+    SimdShr {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_and` on two `ty` operands.
+    SimdAnd {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_or` on two `ty` operands.
+    SimdOr {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_xor` on two `ty` operands.
+    SimdXor {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_eq` on two `ty` operands.
+    SimdEq {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_ne` on two `ty` operands.
+    SimdNe {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_lt` on two `ty` operands.
+    SimdLt {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_le` on two `ty` operands.
+    SimdLe {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_gt` on two `ty` operands.
+    SimdGt {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_ge` on two `ty` operands.
+    SimdGe {
+        ty: Ty,
+    },
     PtrCast {
         mutability: Mutability,
     },
@@ -384,15 +563,34 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     UsizeUncheckedSub,
-    IntToLeBytes { int_ty: IntTy },
-    IntFromLeBytes { int_ty: IntTy },
-    IntToBeBytes { int_ty: IntTy },
-    IntFromBeBytes { int_ty: IntTy },
-    IntToNeBytes { int_ty: IntTy },
-    IntFromNeBytes { int_ty: IntTy },
-    ArrayEq { elem: Ty, len: usize },
-    VecNew { elem: Ty },
-    VecWithCapacity { elem: Ty },
+    IntToLeBytes {
+        int_ty: IntTy,
+    },
+    IntFromLeBytes {
+        int_ty: IntTy,
+    },
+    IntToBeBytes {
+        int_ty: IntTy,
+    },
+    IntFromBeBytes {
+        int_ty: IntTy,
+    },
+    IntToNeBytes {
+        int_ty: IntTy,
+    },
+    IntFromNeBytes {
+        int_ty: IntTy,
+    },
+    ArrayEq {
+        elem: Ty,
+        len: usize,
+    },
+    VecNew {
+        elem: Ty,
+    },
+    VecWithCapacity {
+        elem: Ty,
+    },
     VecLen,
     VecPush,
     VecResize,
@@ -467,6 +665,115 @@ pub enum CoreCallOp {
     CellIntoInner {
         inner: Ty,
     },
+    /// `core::sync::atomic::Atomic::<T>::new(v: T) -> Atomic<T>`.
+    AtomicNew {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::load(&self, order: Ordering) -> T`.
+    AtomicLoad {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::store(&self, val: T, order: Ordering)`.
+    AtomicStore {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::swap(&self, val: T, order: Ordering) -> T`.
+    AtomicSwap {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::compare_exchange`.
+    AtomicCompareExchange {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::compare_exchange_weak`.
+    AtomicCompareExchangeWeak {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_add`.
+    AtomicFetchAdd {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_sub`.
+    AtomicFetchSub {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_and`.
+    AtomicFetchAnd {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_or`.
+    AtomicFetchOr {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_xor`.
+    AtomicFetchXor {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_max`.
+    AtomicFetchMax {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::fetch_min`.
+    AtomicFetchMin {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::as_ptr(&self) -> *mut T`.
+    AtomicAsPtr {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::get_mut(&mut self) -> &mut T`.
+    AtomicGetMut {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::Atomic::<T>::into_inner(self) -> T`.
+    AtomicIntoInner {
+        inner: Ty,
+    },
+    /// `core::sync::atomic::fence(order: Ordering)`.
+    AtomicFence,
+    /// `core::sync::atomic::compiler_fence(order: Ordering)`.
+    AtomicCompilerFence,
+    /// `core::hint::spin_loop()`.
+    SpinLoop,
+    /// `core::result::Result::<T, E>::is_ok(&self) -> bool`.
+    ResultIsOk {
+        ok_ty: Ty,
+        err_ty: Ty,
+    },
+    /// `core::result::Result::<T, E>::is_err(&self) -> bool`.
+    ResultIsErr {
+        ok_ty: Ty,
+        err_ty: Ty,
+    },
+}
+
+impl CoreCallOp {
+    /// For a lane-wise `core::intrinsics::simd` binary intrinsic
+    /// (`simd_{add, sub, mul, div, rem, shl, shr, and, or, xor}` and the
+    /// comparisons `simd_{eq, ne, lt, le, gt, ge}`), its operand vector type
+    /// and whether it is a comparison, which returns an integer mask vector
+    /// instead of the operand type.
+    pub fn simd_lanewise(&self) -> Option<(&Ty, bool)> {
+        match self {
+            CoreCallOp::SimdAdd { ty }
+            | CoreCallOp::SimdSub { ty }
+            | CoreCallOp::SimdMul { ty }
+            | CoreCallOp::SimdDiv { ty }
+            | CoreCallOp::SimdRem { ty }
+            | CoreCallOp::SimdShl { ty }
+            | CoreCallOp::SimdShr { ty }
+            | CoreCallOp::SimdAnd { ty }
+            | CoreCallOp::SimdOr { ty }
+            | CoreCallOp::SimdXor { ty } => Some((ty, false)),
+            CoreCallOp::SimdEq { ty }
+            | CoreCallOp::SimdNe { ty }
+            | CoreCallOp::SimdLt { ty }
+            | CoreCallOp::SimdLe { ty }
+            | CoreCallOp::SimdGt { ty }
+            | CoreCallOp::SimdGe { ty } => Some((ty, true)),
+            _ => None,
+        }
+    }
 }
 
 /// A `core::num` arithmetic method that Profile v1 calls through its pinned
@@ -612,6 +919,27 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
+    /// Indirect call through a `Ty::FnPtr` operand
+    /// (`Trusted.MirAst.TerminatorKind.callIndirect`).
+    CallIndirect {
+        #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
+        abi: AbiKind,
+        func: Operand,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
+    /// OS synchronization call to an authenticated crate-local futex
+    /// declaration (`Trusted.MirAst.TerminatorKind.osSync`), admitted only
+    /// under `AliasingMode::ConcurrentV2`.
+    OsSync {
+        eff: FutexEff,
+        args: Vec<Operand>,
+        dst: Place,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
     /// `Drop` of an unprojected local or `*r` dereference (`r: &mut Vec<T>` or
     /// `&mut Box<P>`) whose drop glue is admitted in Profile v2.
     Drop {
@@ -621,6 +949,7 @@ pub enum Terminator {
     },
     Ret,
     Unreachable,
+    UnwindResume,
     Unsupported,
 }
 
@@ -692,10 +1021,7 @@ pub(super) fn check_call_via_callee(
             let derefed: Vec<Option<Ty>> = args
                 .iter()
                 .map(|op| match arg_ty(op) {
-                    Some(Ty::Ref {
-                        mutability: Mutability::Shared,
-                        pointee,
-                    }) => Some(*pointee),
+                    Some(Ty::Ref { mutability: Mutability::Shared, pointee }) => Some(*pointee),
                     _ => None,
                 })
                 .collect();
@@ -729,10 +1055,8 @@ pub(super) fn check_call_via_callee(
         }
         // `T::clone(&T) -> T`, called with `&**self`.
         CallVia::BoxClone { pointee } => {
-            let param = Ty::Ref {
-                mutability: Mutability::Shared,
-                pointee: Box::new(pointee.clone()),
-            };
+            let param =
+                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee.clone()) };
             let params: Vec<&Ty> = params.collect();
             if params != [&param] || callee_body.local_tys[0] != *pointee {
                 return Err(format!(
@@ -748,7 +1072,11 @@ pub(super) fn check_call_via_callee(
 impl Terminator {
     pub(super) fn ast_nodes(&self) -> usize {
         match self {
-            Self::Goto { .. } | Self::Ret | Self::Unreachable | Self::Unsupported => 1,
+            Self::Goto { .. }
+            | Self::Ret
+            | Self::Unreachable
+            | Self::UnwindResume
+            | Self::Unsupported => 1,
             Self::SwitchInt { operand, targets, .. } => 2 + operand.ast_nodes() + targets.len(),
             Self::Assert { cond, .. } => 2 + cond.ast_nodes(),
             Self::CoreCall { op, args, dst, .. } => {
@@ -793,8 +1121,37 @@ impl Terminator {
                     | CoreCallOp::ManuallyDropNew { ty }
                     | CoreCallOp::ManuallyDropIntoInner { ty }
                     | CoreCallOp::ManuallyDropDeref { ty, .. }
+                    | CoreCallOp::MaybeUninitUninit { ty }
+                    | CoreCallOp::MaybeUninitNew { ty }
+                    | CoreCallOp::MaybeUninitZeroed { ty }
+                    | CoreCallOp::MaybeUninitWrite { ty }
+                    | CoreCallOp::MaybeUninitAsPtr { ty }
+                    | CoreCallOp::MaybeUninitAsMutPtr { ty }
+                    | CoreCallOp::MaybeUninitAssumeInit { ty }
+                    | CoreCallOp::MaybeUninitAssumeInitRead { ty }
+                    | CoreCallOp::MaybeUninitAssumeInitRef { ty }
+                    | CoreCallOp::MaybeUninitAssumeInitMut { ty }
                     | CoreCallOp::MemSizeOf { ty }
                     | CoreCallOp::MemZeroed { ty }
+                    | CoreCallOp::SimdSplat { ty }
+                    | CoreCallOp::SimdFromArray { ty }
+                    | CoreCallOp::SimdToArray { ty }
+                    | CoreCallOp::SimdAdd { ty }
+                    | CoreCallOp::SimdSub { ty }
+                    | CoreCallOp::SimdMul { ty }
+                    | CoreCallOp::SimdDiv { ty }
+                    | CoreCallOp::SimdRem { ty }
+                    | CoreCallOp::SimdShl { ty }
+                    | CoreCallOp::SimdShr { ty }
+                    | CoreCallOp::SimdAnd { ty }
+                    | CoreCallOp::SimdOr { ty }
+                    | CoreCallOp::SimdXor { ty }
+                    | CoreCallOp::SimdEq { ty }
+                    | CoreCallOp::SimdNe { ty }
+                    | CoreCallOp::SimdLt { ty }
+                    | CoreCallOp::SimdLe { ty }
+                    | CoreCallOp::SimdGt { ty }
+                    | CoreCallOp::SimdGe { ty }
                     | CoreCallOp::PtrReadUnaligned { ty, .. }
                     | CoreCallOp::PtrWriteUnaligned { ty }
                     | CoreCallOp::PtrRead { ty, .. }
@@ -820,9 +1177,27 @@ impl Terminator {
                     | CoreCallOp::CellSet { inner }
                     | CoreCallOp::CellReplace { inner }
                     | CoreCallOp::CellGetMut { inner }
-                    | CoreCallOp::CellIntoInner { inner } => 1 + inner.ast_nodes(),
+                    | CoreCallOp::CellIntoInner { inner }
+                    | CoreCallOp::AtomicNew { inner }
+                    | CoreCallOp::AtomicLoad { inner }
+                    | CoreCallOp::AtomicStore { inner }
+                    | CoreCallOp::AtomicSwap { inner }
+                    | CoreCallOp::AtomicCompareExchange { inner }
+                    | CoreCallOp::AtomicCompareExchangeWeak { inner }
+                    | CoreCallOp::AtomicFetchAdd { inner }
+                    | CoreCallOp::AtomicFetchSub { inner }
+                    | CoreCallOp::AtomicFetchAnd { inner }
+                    | CoreCallOp::AtomicFetchOr { inner }
+                    | CoreCallOp::AtomicFetchXor { inner }
+                    | CoreCallOp::AtomicFetchMax { inner }
+                    | CoreCallOp::AtomicFetchMin { inner }
+                    | CoreCallOp::AtomicAsPtr { inner }
+                    | CoreCallOp::AtomicGetMut { inner }
+                    | CoreCallOp::AtomicIntoInner { inner } => 1 + inner.ast_nodes(),
                     CoreCallOp::TryBranchResult { ok, err }
-                    | CoreCallOp::FromResidualResult { ok, err } => {
+                    | CoreCallOp::FromResidualResult { ok, err }
+                    | CoreCallOp::ResultIsOk { ok_ty: ok, err_ty: err }
+                    | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err } => {
                         1 + ok.ast_nodes() + err.ast_nodes()
                     }
                     CoreCallOp::SliceLen
@@ -891,17 +1266,91 @@ impl Terminator {
                     | CoreCallOp::BoxClone
                     | CoreCallOp::RefIntPartialEq { .. }
                     | CoreCallOp::RefIntOrdCmp { .. }
-                    | CoreCallOp::UnitPartialEq { .. } => 1,
+                    | CoreCallOp::UnitPartialEq { .. }
+                    | CoreCallOp::AtomicFence
+                    | CoreCallOp::AtomicCompilerFence
+                    | CoreCallOp::SpinLoop => 1,
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
             }
-            Self::Call { args, .. } | Self::SysrootCall { args, .. } | Self::CallNe { args, .. } => {
-                2 + args.iter().map(Operand::ast_nodes).sum::<usize>()
-            }
+            Self::Call { args, .. }
+            | Self::SysrootCall { args, .. }
+            | Self::CallNe { args, .. } => 2 + args.iter().map(Operand::ast_nodes).sum::<usize>(),
             Self::CallVia { args, .. } | Self::VtableCall { args, .. } => {
                 3 + args.iter().map(Operand::ast_nodes).sum::<usize>()
             }
+            Self::CallIndirect { func, args, .. } => {
+                2 + func.ast_nodes() + args.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
+            Self::OsSync { args, dst, .. } => {
+                2 + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
+            }
             Self::Drop { place, .. } => 2 + place.ast_nodes(),
+        }
+    }
+
+    pub(crate) fn try_visit_fn_ptr_callees_mut<E>(
+        &mut self,
+        f: &mut impl FnMut(&mut usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::SwitchInt { operand, .. } => operand.try_visit_fn_ptr_callees_mut(f),
+            Self::Assert { cond, .. } => cond.try_visit_fn_ptr_callees_mut(f),
+            Self::CoreCall { args, .. }
+            | Self::OsSync { args, .. }
+            | Self::Call { args, .. }
+            | Self::SysrootCall { args, .. }
+            | Self::CallNe { args, .. }
+            | Self::CallVia { args, .. }
+            | Self::VtableCall { args, .. } => {
+                for a in args {
+                    a.try_visit_fn_ptr_callees_mut(f)?;
+                }
+                Ok(())
+            }
+            Self::CallIndirect { func, args, .. } => {
+                func.try_visit_fn_ptr_callees_mut(f)?;
+                for a in args {
+                    a.try_visit_fn_ptr_callees_mut(f)?;
+                }
+                Ok(())
+            }
+            Self::Goto { .. }
+            | Self::Drop { .. }
+            | Self::Ret
+            | Self::Unreachable
+            | Self::UnwindResume
+            | Self::Unsupported => Ok(()),
+        }
+    }
+
+    pub(crate) fn for_each_fn_ptr_callee(&self, f: &mut impl FnMut(usize)) {
+        match self {
+            Self::SwitchInt { operand, .. } => operand.for_each_fn_ptr_callee(f),
+            Self::Assert { cond, .. } => cond.for_each_fn_ptr_callee(f),
+            Self::CoreCall { args, .. }
+            | Self::OsSync { args, .. }
+            | Self::Call { args, .. }
+            | Self::SysrootCall { args, .. }
+            | Self::CallNe { args, .. }
+            | Self::CallVia { args, .. }
+            | Self::VtableCall { args, .. } => {
+                for a in args {
+                    a.for_each_fn_ptr_callee(f);
+                }
+            }
+            Self::CallIndirect { func, args, .. } => {
+                func.for_each_fn_ptr_callee(f);
+                for a in args {
+                    a.for_each_fn_ptr_callee(f);
+                }
+            }
+            Self::Goto { .. }
+            | Self::Drop { .. }
+            | Self::Ret
+            | Self::Unreachable
+            | Self::UnwindResume
+            | Self::Unsupported => {}
         }
     }
 }
@@ -952,6 +1401,7 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::Ordering
         | Ty::Enum(_)
         | Ty::Struct(_)
+        | Ty::Union(_)
         | Ty::Array { .. }
         | Ty::Tuple { .. }
         | Ty::Ref { .. }
@@ -959,6 +1409,7 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::Slice { .. }
         | Ty::Str
         | Ty::FmtFormatter
+        | Ty::Simd { .. }
         | Ty::Vec { .. }
         | Ty::Box { .. }
         | Ty::RangeTo { .. }
@@ -971,8 +1422,12 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::Float { .. }
         | Ty::DynTrait { .. }
         | Ty::DynMetadata { .. }
-        | Ty::AdtEnum(_) => Err(format!(
-            "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
-        )),
+        | Ty::FnDef { .. }
+        | Ty::FnPtr { .. }
+        | Ty::AdtEnum(_)
+        | Ty::UnsafeCell { .. }
+        | Ty::Atomic { .. } => {
+            Err(format!("SwitchInt operand type {discr_ty:?} is not primitive-switchable"))
+        }
     }
 }

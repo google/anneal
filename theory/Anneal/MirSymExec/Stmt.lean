@@ -519,7 +519,8 @@ theorem symCastIntToInt_sound {v res : SymVal} {castTy : MirTy}
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
+      | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
         cases h
 
 /-- Symbolic local slot (uninitialized/initialized immediate or dead; indirect
@@ -552,7 +553,8 @@ theorem liveSymUninitSlot_eval (env : SymEnv) (ty : MirTy) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => rfl
+  | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
+  | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
 
 /-- Symbolic single-frame MIR execution state (always at `defId = 0`, `mem =
 entryMemory`, `callerMem = ⟨[]⟩`). -/
@@ -780,10 +782,10 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
   | aggregateArray _ _
   | repeat_ _ _ _ | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | unsupported | aggregateOption _ _ _ | aggregateRange _ _ _
-  | aggregateStruct _ _ | aggregateOrdering _ | aggregateAdtEnum _ _ _ => cases h
+  | aggregateStruct _ _ | aggregateOrdering _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => cases h
   | cast ck a castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | unsupported | boxAsRef | transmute => cases h
+    | ptrToPtr | intToPtr | ptrToInt | unsize | unsupported | boxAsRef | transmute | unsafeFnPointer => cases h
     | intToInt =>
       dsimp only [symRvalue] at h
       cases ho : symOperand tys ls a with
@@ -1006,7 +1008,8 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                 | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
                 | unsupported | option _ | range _ | box _ | vec _
                 | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+                | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
+                | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                   rw [ht, hs] at h; cases h
 
 /-- Symbolic `evalStatement`. -/
@@ -1044,7 +1047,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
             | _ => none
           else none
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => none
+  | .setDiscriminant _ _ | .unsupported => none
 
 private theorem deallocateLocal_symSlot (slot : SymSlot) (env : SymEnv) :
     deallocateLocal entryMemory (slot.eval env) = .ok entryMemory := by
@@ -1057,7 +1060,7 @@ theorem symStatement_sound {body : Body} {s s' : SymState}
       .step (s'.toState env) := by
   cases stmt with
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases h
+  | setDiscriminant _ _ | unsupported => cases h
   | nop =>
     cases h
     rfl

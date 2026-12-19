@@ -39,7 +39,7 @@ Zero-hypothesis constructive positive and negative canaries for
 2. **Fail-closed topological guards:** Verifies `composeDagGaps` returns
    `none` on back-edges, in-range back-edges, self-loops, out-of-range callers,
    and empty graphs (`canary_invalid_graphs_fail_closed`).
-3. **Diamond DAG 11-constructor deduplication:** Verifies shared-callee
+3. **Diamond DAG 12-constructor deduplication:** Verifies shared-callee
    payload gaps AND nullary gaps (`.selectedUnitScope`, `.rawLegacySpec`)
    deduplicate cleanly (`canary_diamond_dedup_payload_and_nullary`) while
    distinct payloads and constructors are never conflated
@@ -132,7 +132,7 @@ theorem canary_invalid_graphs_fail_closed :
     composeDagGaps 2 backGaps [] = none :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-! ## 3. Diamond DAG 11-Constructor Deduplication -/
+/-! ## 3. Diamond DAG 12-Constructor Deduplication -/
 
 @[expose] def diamondGaps : Nat → List DisclosedGap
   | 3 => [.assumedExternalCallee "branch_a", .assumedExternalCallee "branch_b"]
@@ -287,7 +287,9 @@ private theorem ne_str_len {a b : String}
     wellFormed       := fun _ _ => True
     produces         := fun _ _ out => out = .returned () ()
     diverges         := fun _ _ => False
-    faultsUB         := fun _ _ => False }
+    faultsUB         := fun _ _ => False
+    hasUnsafeCall    := fun _ => false
+    callSafetyAt     := fun _ _ _ => True }
 
 @[expose] def dagCalleeModel : ExecutionModel Unit Unit Unit Unit Unit Unit :=
   { profileId        := "dag_leaf_v1"
@@ -314,7 +316,9 @@ private theorem ne_str_len {a b : String}
     wellFormed       := fun _ _ => True
     produces         := fun _ _ out => out = .returned () ()
     diverges         := fun _ _ => False
-    faultsUB         := fun _ _ => False }
+    faultsUB         := fun _ _ => False
+    hasUnsafeCall    := fun _ => false
+    callSafetyAt     := fun _ _ _ => True }
 
 @[expose] def dagSim : SimConv Unit Unit Unit Unit Unit Unit Unit Unit Unit :=
   { convId    := "dag_abi_v1"
@@ -772,7 +776,9 @@ theorem canary_stubDischarged_withUnwindCatch :
     wellFormed       := fun _ _ => True
     produces         := fun _ _ out => out = .returned 0 () ∨ out = .unwound ()
     diverges         := fun _ _ => False
-    faultsUB         := fun _ _ => False }
+    faultsUB         := fun _ _ => False
+    hasUnsafeCall    := fun _ => false
+    callSafetyAt     := fun _ _ _ => True }
 
 @[expose] def unwindCatchCallerModel :
     ExecutionModel Unit Unit Unit Unit Nat Unit :=
@@ -800,7 +806,9 @@ theorem canary_stubDischarged_withUnwindCatch :
     wellFormed       := fun _ _ => True
     produces         := fun _ _ out => out = .returned 0 ()
     diverges         := fun _ _ => False
-    faultsUB         := fun _ _ => False }
+    faultsUB         := fun _ _ => False
+    hasUnsafeCall    := fun _ => false
+    callSafetyAt     := fun _ _ _ => True }
 
 private theorem not_mem_singleton_of_ne {α : Type} {a b : α} (hNe : a ≠ b) :
     ¬ (a ∈ [b]) := by
@@ -953,7 +961,9 @@ theorem canary_unwindCatch_unbridged_base_gaps_survive :
     wellFormed       := fun _ _ => True
     produces         := fun _ _ out => out = .returned 0 ()
     diverges         := fun _ _ => False
-    faultsUB         := fun _ _ => False }
+    faultsUB         := fun _ _ => False
+    hasUnsafeCall    := fun _ => false
+    callSafetyAt     := fun _ _ _ => True }
 
 @[expose] def unwindCatchRootEntry : VerifiedEntry Unit Unit Nat Unit :=
   { identity := "caller_root"

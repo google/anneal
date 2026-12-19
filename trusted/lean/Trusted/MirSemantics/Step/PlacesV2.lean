@@ -286,6 +286,31 @@ noncomputable def projectOneElemV2 (ty : MirTy) (v : Val)
             .ok (elemTy, elemVal)
         | _, _ => .error .unsupported
       | _ => .error .unsupported
+    | .union_ l fs =>
+      match v with
+      | .bytes bs =>
+        if !isSupportedV2DataTy (.union_ l fs) then
+          .error .unsupported
+        else
+          match layoutOfTyV2 (.union_ l fs), getElem? fs idx with
+          | some uLay, some elemTy =>
+            if !Nat.beq bs.length uLay.size || !unionBytesNoProv bs ||
+                !MirTy.beq elemTy fTy then
+              .error .unsupported
+            else
+              match layoutOfTyV2 elemTy with
+              | none => .error .unsupported
+              | some fLay =>
+                if !Nat.ble fLay.size bs.length then
+                  .error .unsupported
+                else
+                  match decodeValV2 profileV2TargetEndian elemTy
+                      (bs.take fLay.size) with
+                  | .ok (some dv) => .ok (elemTy, dv)
+                  | .ok none => .error .undefined
+                  | .error k => .error k
+          | _, _ => .error .unsupported
+      | _ => .error .unsupported
     -- A recursive struct's fields have the types of its one-step unfolding,
     -- in which `Box<Self>` is the closed `Box<.recAdt id defn>`.
     | .recAdt id defn =>
@@ -389,6 +414,17 @@ noncomputable def projectMemoryLayoutV2 :
         | .error k => .error k
         | .ok (leafTy, subOff) => .ok (leafTy, off + subOff)
     | _, _ => .error .unsupported
+  | .union_ l fs, .field idx fTy :: rest =>
+    if !isSupportedV2DataTy (.union_ l fs) then
+      .error .unsupported
+    else
+      match layoutOfTyV2 (.union_ l fs), getElem? fs idx with
+      | some _, some elemTy =>
+        if !MirTy.beq elemTy fTy then
+          .error .unsupported
+        else
+          projectMemoryLayoutV2 elemTy rest
+      | _, _ => .error .unsupported
   | .recAdt id defn, .field idx fTy :: rest =>
     match unfoldRecV2 id defn with
     | .struct_ l fs =>
@@ -799,7 +835,8 @@ noncomputable def stepProjectedTyV2 : MirTy → List ProjectionElem → Option M
     match getElem? fs idx with
     | some t => if MirTy.beq t fTy then stepProjectedTyV2 t rest else none
     | none => none
-  | .struct_ _ fs, .field idx fTy :: rest =>
+  | .struct_ _ fs, .field idx fTy :: rest
+  | .union_ _ fs, .field idx fTy :: rest =>
     match getElem? fs idx with
     | some t => if MirTy.beq t fTy then stepProjectedTyV2 t rest else none
     | none => none
@@ -1645,6 +1682,14 @@ for reference types. Mutable `&mut`/`*mut` constants into read-only memory and
 out-of-range sizes, alignments, offsets, or lengths fail closed with
 `.unsupported`.
 
+The one mutable constant admitted is the zero-sized `&mut []` that `rustc`
+promotes (`compiler/rustc_mir_transform/src/promote_consts.rs:414-418`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), typed
+`&mut [T; 0]` or, once unsized, `&mut [T]` of length zero. It is checked by
+`refValidInMem` at `.mut`, which accepts a zero-byte span in a `.shared`
+allocation because such a reference can neither read nor write a byte; every
+non-zero-sized `&mut` constant still fails closed.
+
 A shared `&str` constant must additionally hold valid UTF-8
 (`strSliceUtf8InMem`). The Reference requires only that a `str` value be
 initialized (`src/behavior-considered-undefined.md:180-181`,
@@ -1665,6 +1710,19 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
     let (mem1, aid) := allocRodataMemory mem allocBytes alignLog2
     let ptr : PtrVal := ⟨some aid, UInt64.ofNat offsetBytes, .isize⟩
     match ty, sliceLen with
+    | .ref .mut (.slice elem), some 0 =>
+      let v : Val := .slicePtr ptr 0
+      match refValidInMem mem1 .mut (.slice elem) v with
+      | .error k => .error k
+      | .ok () => .ok (ty, some v, locals, mem1)
+    | .ref .mut (.array elem 0), none =>
+      if !rodataPointeeOkV2 (.array elem 0) allocBytes offsetBytes then
+        .error .unsupported
+      else
+        let v : Val := .ptr ptr
+        match refValidInMem mem1 .mut (.array elem 0) v with
+        | .error k => .error k
+        | .ok () => .ok (ty, some v, locals, mem1)
     | .ref reqMut (.slice elem), some len =>
       if !Nat.blt len (Nat.pow 2 64) then
         .error .unsupported
@@ -1830,6 +1888,8 @@ noncomputable def tbUpdateTagAtProj :
       | Option.some fTy =>
         tbUpdateChildTag (fun s => tbUpdateTagAtProj fTy s rest newT) fs.length idx ts rest newT
     | _ => .error .unsupported
+  | .union_ _ _, _, .field _ _ :: _, _ =>
+    .ok .none
   | .rangeTo (.int .isize false), _, .field 0 (.int .isize false) :: [], _
   | .rangeFrom (.int .isize false), _, .field 0 (.int .isize false) :: [], _
   | .range (.int .isize false), _, .field 0 (.int .isize false) :: [], _

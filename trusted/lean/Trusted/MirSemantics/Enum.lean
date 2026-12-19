@@ -500,18 +500,74 @@ noncomputable def isIntLikeTy : MirTy → Bool
 /- Profile v2 static local and pointee type admission and runtime value checks.
 -/
 
+/-- Return `true` when `MirTy.simd elem lanes alignLog2` has a valid packed
+fixed-width SIMD layout with zero trailing padding: `1 ≤ lanes ≤ 32768`
+(`rustc` `MAX_SIMD_LANES`), byte size below `2^61`
+(`TargetDataLayout::obj_size_bound`), alignment at least the lane's natural
+alignment and at most `2^29` (`rustc_abi::Align::MAX`), and byte size a
+multiple of alignment. -/
+noncomputable def simdAdmitted (elem : SimdElemTy)
+    (lanes alignLog2 : Nat) : Bool :=
+  let size := lanes * elem.byteSize
+  Nat.blt 0 lanes &&
+    Nat.ble lanes 32768 &&
+    Nat.blt size (Nat.pow 2 61) &&
+    Nat.ble elem.alignLog2 alignLog2 &&
+    Nat.ble alignLog2 29 &&
+    Nat.beq (Nat.mod size (Nat.pow 2 alignLog2)) 0
+
+/-- Validate a single SIMD lane value `v` against `elem : SimdElemTy`. -/
+noncomputable def checkSimdLaneVal : SimdElemTy → Val → Bool
+  | .int w s, .scalar sv => checkVal (.scalar sv) (.int w s)
+  | .float w, .scalar sv => checkVal (.scalar sv) (.int w.bitsWidth false)
+  | _, _ => false
+
+mutual
+  /-- Whether `ty` contains a `MirTy.fnPtr` anywhere in its runtime value
+  representation (so its encoded bytes may carry reserved symbolic provenance
+  `some 0` or data provenance under `tbValBytesProvOk`). -/
+  noncomputable def tyHasFnPtrV2 : MirTy → Bool
+    | .fnPtr _ => true
+    | .array e _ | .option e | .recAdt _ e | .unsafeCell e => tyHasFnPtrV2 e
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListHasFnPtrV2 fs
+    | _ => false
+
+  noncomputable def tyListHasFnPtrV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasFnPtrV2 t || tyListHasFnPtrV2 ts
+end
+
+/-- Return `true` when `ty` is a provenance-free atomic scalar element (`bool`
+or primitive integer). -/
+noncomputable def isAtomicDataElemTyV2 : MirTy → Bool
+  | .bool | .int _ _ => true
+  | _ => false
+
 mutual
   /-- Return `true` when `ty` is a fixed-size data type (without nested
   references or raw pointers) whose memory layout and byte representation are
   modeled in Profile v2: Profile v1 scalar types other than overflow pairs,
-  admitted fieldless enums, fixed-size arrays, structs, and payload enums whose
-  fields/variants are all data types. (A struct or payload enum must also have a
-  valid layout, `layoutOfTyV2`, before any memory access at its type.) -/
+  admitted fieldless enums, admitted packed SIMD vectors, fixed-size arrays,
+  structs, and payload enums whose fields/variants are all data types. (A
+  struct or payload enum must also have a valid layout, `layoutOfTyV2`, before
+  any memory access at its type.)
+
+  A union must not have a field containing a function pointer
+  (`tyListHasFnPtrV2`). Writing a reified function pointer (reserved symbolic
+  provenance `some 0`, offset `callee + 1`) into one field and reading another
+  field as an integer would observe the symbolic body index rather than the
+  address Miri reports. -/
   noncomputable def isSupportedV2DataTy : MirTy → Bool
-    | .nonZero _ _ | .float _ => true
+    | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _ => true
+    | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
+    | .union_ _ fs =>
+      !fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs
     | .adtEnum _ vs => isSupportedV2DataTyList vs
+    | .unsafeCell inner => isSupportedV2DataTy inner
+    | .atomic inner => isAtomicDataElemTyV2 inner
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty
 
   noncomputable def isSupportedV2DataTyList : List MirTy → Bool
@@ -570,7 +626,7 @@ mutual
   noncomputable def tyHasNestedRefV2 : MirTy → Bool
     | .ref _ (.ref _ _) => true
     | .tuple fs => tyListHasNestedRefV2 fs
-    | .option inner => tyHasNestedRefV2 inner
+    | .option inner | .unsafeCell inner => tyHasNestedRefV2 inner
     | _ => false
 
   noncomputable def tyListHasNestedRefV2 : List MirTy → Bool
@@ -607,14 +663,27 @@ by `univariant`. `.option inner` additionally requires
 layout comes from `rustc` (`Trusted.MirAst.StructLayout`), and
 `isSupportedV2PointeeTy` admits them through `isSupportedV2DataTy`. -/
 noncomputable def isSizedNoRefV2Ty : MirTy → Bool
-  | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit
-  | .never => true
+  | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
+  | .char | .ordering | .unit | .never => true
+  | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
   | .enum ety => enumAdmitted ety
   | .option inner => isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner
   | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
-  | .unsupported | .str | .fmtFormatter | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ | .adtEnum _ _
-  | .dynTrait _ | .dynMetadata _ => false
+  | .unsupported
+  | .str
+  | .rangeTo _
+  | .rangeFrom _
+  | .range _
+  | .struct_ _ _
+  | .recAdt _ _
+  | .recSelf _
+  | .adtEnum _ _
+  | .dynTrait _
+  | .dynMetadata _
+  | .fmtFormatter
+  | .union_ _ _
+  | .unsafeCell _
+  | .atomic _ => false
 
 mutual
   /-- Return `true` when `ty` is structurally inhabited in Rust (has at least
@@ -640,15 +709,18 @@ mutual
   - primitives (`.bool`, `.int`, `.char`, `.ordering`, `.unit`), `.rawPtr`, and
     `Range`/`RangeTo`/`RangeFrom` over `usize` are inhabited. -/
   noncomputable def isInhabitedV2Ty : MirTy → Bool
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit
-    | .dynMetadata _ => true
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
+    | .char | .ordering | .unit | .dynMetadata _ => true
+    | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
     | .never | .slice _ | .str | .fmtFormatter | .dynTrait _ | .unsupported => false
     | .enum ety => enumAdmitted ety
     | .array elem n => Nat.beq n 0 || isInhabitedV2Ty elem
     | .tuple fs => isInhabitedV2TyList fs
     | .struct_ _ fs => isInhabitedV2TyList fs
+    | .union_ _ fs => isInhabitedV2TyAny fs
     | .adtEnum _ vs => isInhabitedV2TyAny vs
     | .recAdt _ defn => isInhabitedV2Ty defn
+    | .unsafeCell inner | .atomic inner => isInhabitedV2Ty inner
     -- A back edge is the pointee of a `Box` or `Vec` (`recTyWfV2`), which
     -- `rustc` treats as inhabited whatever the pointee.
     | .recSelf _ => true
@@ -674,12 +746,21 @@ mutual
     | t :: ts => isInhabitedV2Ty t || isInhabitedV2TyAny ts
 end
 
+/-- Return `true` when `ty` is an admitted atomic element type (`bool`,
+primitive integer, or raw pointer to a sized-no-ref or Profile v2 data
+pointee). -/
+noncomputable def isAtomicElemTyV2 : MirTy → Bool
+  | .bool | .int _ _ => true
+  | .rawPtr _ pt => isSizedNoRefV2Ty pt || isSupportedV2DataTy pt
+  | _ => false
+
 /-- Profile v2 sized pointee admission for thin references and raw pointers:
 the union of the ref-free sized types handled by the core contracts
 (`isSizedNoRefV2Ty`) and the fixed-size array data types
 (`isSupportedV2DataTy`). -/
-noncomputable def isSupportedV2PointeeTy (pt : MirTy) : Bool :=
-  isSizedNoRefV2Ty pt || isSupportedV2DataTy pt
+noncomputable def isSupportedV2PointeeTy : MirTy → Bool
+  | .atomic inner => isAtomicElemTyV2 inner
+  | pt => isSizedNoRefV2Ty pt || isSupportedV2DataTy pt
 
 /-- Owned `Vec`/`Box` heap-handle types, which `&Vec<T>` / `&Box<T>`
 references point to (their element admission is checked by
@@ -727,6 +808,7 @@ mutual
     | .recAdt _ defn => isOwnedDataTyV2 defn
     -- A payload enum is owned data when every variant's payload struct is.
     | .adtEnum _ vs => isOwnedDataTyListV2 vs
+    | .unsafeCell inner => isOwnedDataTyV2 inner
     | ty => isSupportedV2DataTy ty
 
   noncomputable def isOwnedDataTyListV2 : List MirTy → Bool
@@ -739,8 +821,9 @@ mutual
   or in a field, tuple component, array element, or `Option` payload). -/
   noncomputable def tyHasHeapHandleV2 : MirTy → Bool
     | .vec _ | .box _ => true
-    | .array elem _ | .option elem => tyHasHeapHandleV2 elem
-    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasHeapHandleV2 fs
+    | .array elem _ | .option elem | .unsafeCell elem => tyHasHeapHandleV2 elem
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      tyListHasHeapHandleV2 fs
     | .recAdt _ defn => tyHasHeapHandleV2 defn
     | _ => false
 
@@ -807,13 +890,14 @@ noncomputable def isRefEnumTyV2 : MirTy → Bool
 
 mutual
   noncomputable def tyHasPtrOrRefLeafV2 : MirTy → Bool
-    | .ref _ _ | .rawPtr _ _ => true
+    | .ref _ _ | .rawPtr _ _ | .dynTrait _ | .dynMetadata _ => true
     | .array elem _ => tyHasPtrOrRefLeafV2 elem
     | .option elem | .rangeTo elem | .rangeFrom elem | .range elem =>
       tyHasPtrOrRefLeafV2 elem
-    | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
       tyListHasPtrOrRefLeafV2 fs
     | .recAdt _ defn => tyHasPtrOrRefLeafV2 defn
+    | .unsafeCell elem | .atomic elem => tyHasPtrOrRefLeafV2 elem
     | _ => false
 
   noncomputable def tyListHasPtrOrRefLeafV2 : List MirTy → Bool
@@ -843,6 +927,8 @@ mutual
     | .rawPtr _ pointee => isSupportedV2PointeeTy pointee
     | .struct_ _ fs => isPtrOrRefStructFieldsV2 fs
     | .array (.struct_ _ fs) _ => isPtrOrRefStructFieldsV2 fs
+    | .unsafeCell inner => isPtrOrRefStructFieldTyV2 inner
+    | .atomic inner => isAtomicElemTyV2 inner
     | otherTy => isOwnedDataTyV2 otherTy && !tyHasHeapHandleV2 otherTy
 
   noncomputable def isPtrOrRefStructFieldsV2 : List MirTy → Bool
@@ -873,9 +959,11 @@ mutual
     | .box pt => tyHasHeapHandleV2 pt
     | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
     | .ref _ pt => tyHasHeapHandleV2 pt
-    | .array elem _ | .option elem => tyHasNestedHeapHandleV2 elem
+    | .array elem _ | .option elem | .unsafeCell elem =>
+      tyHasNestedHeapHandleV2 elem
     | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
       tyListHasNestedHeapHandleV2 fs
+    | .union_ _ fs => tyListHasNestedHeapHandleV2 fs
     | .recAdt _ defn => tyHasHeapHandleV2 defn
     | _ => false
 
@@ -928,8 +1016,9 @@ mutual
   address (`Rvalue.ref`, `Rvalue.addressOf`) or casting to a pointer to it
   (`CastKind.ptrToPtr`) needs a local of a rejected pointer type. -/
   noncomputable def isSupportedV2LocalTy : MirTy → Bool
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .char | .ordering | .unit
-    | .never => true
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .fnDef _ | .fnPtr _
+    | .char | .ordering | .unit | .never => true
+    | .simd elem lanes alignLog2 => simdAdmitted elem lanes alignLog2
     | .enum ety => enumAdmitted ety
     | .array elem _ =>
       isSupportedV2DataTy elem || isOwnedDataTyV2 elem ||
@@ -972,9 +1061,12 @@ mutual
         isOwnedDataTyV2 (.option inner)
     | .struct_ l fs =>
       isOwnedDataTyV2 (.struct_ l fs) || isPtrOrRefStructTyV2 (.struct_ l fs)
+    | .union_ l fs => isSupportedV2DataTy (.union_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | .adtEnum l vs =>
       isOwnedDataTyV2 (.adtEnum l vs) || isRefEnumTyV2 (.adtEnum l vs)
+    | .unsafeCell inner => isSupportedV2LocalTy inner
+    | .atomic inner => isAtomicElemTyV2 inner
     | _ => false
 
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool
@@ -1002,7 +1094,10 @@ mutual
     | .range e => .range (substRecSelfV2 id r e)
     | .option e => .option (substRecSelfV2 id r e)
     | .struct_ l fs => .struct_ l (substRecSelfListV2 id r fs)
+    | .union_ l fs => .union_ l (substRecSelfListV2 id r fs)
     | .adtEnum l vs => .adtEnum l (substRecSelfListV2 id r vs)
+    | .unsafeCell e => .unsafeCell (substRecSelfV2 id r e)
+    | .atomic e => .atomic (substRecSelfV2 id r e)
     | t => t
 
   /-- Elementwise `substRecSelfV2`. -/
@@ -1068,13 +1163,28 @@ mutual
     | .recAdt j defn =>
       !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn
     | .tuple fs => recTyWfListV2 scope fs
-    | .struct_ _ fs => recTyWfListV2 scope fs
+    | .struct_ _ fs | .union_ _ fs => recTyWfListV2 scope fs
     | .adtEnum _ vs => recTyWfListV2 scope vs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
-    | .rangeTo p | .rangeFrom p | .range p | .option p => recTyWfV2 scope p
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .str | .fmtFormatter | .ordering | .enum _ | .dynTrait _ | .dynMetadata _
-    | .unsupported => true
+    | .rangeTo p | .rangeFrom p | .range p | .option p
+    | .unsafeCell p | .atomic p => recTyWfV2 scope p
+    | .bool
+    | .int _ _
+    | .nonZero _ _
+    | .float _
+    | .simd _ _ _
+    | .unit
+    | .never
+    | .char
+    | .str
+    | .ordering
+    | .enum _
+    | .dynTrait _
+    | .dynMetadata _
+    | .unsupported
+    | .fmtFormatter
+    | .fnDef _
+    | .fnPtr _ => true
 
   noncomputable def recTyWfListV2 (scope : Option Nat) : List MirTy → Bool
     | [] => true
@@ -1187,6 +1297,16 @@ mutual
           match plain.insert? recKeyFuelV2 l.id () with
           | none => none
           | some plain' => recAdmitWalkListV2 scope fs (defs, plain')
+    | .union_ l ufs, (defs, plain) =>
+      match defs.find? recKeyFuelV2 l.id with
+      | some _ => none
+      | none =>
+        match plain.find? recKeyFuelV2 l.id with
+        | some _ => recAdmitWalkListV2 scope ufs (defs, plain)
+        | none =>
+          match plain.insert? recKeyFuelV2 l.id () with
+          | none => none
+          | some plain' => recAdmitWalkListV2 scope ufs (defs, plain')
     | .adtEnum l vs, (defs, plain) =>
       match defs.find? recKeyFuelV2 l.id with
       | some _ => none
@@ -1200,9 +1320,22 @@ mutual
     | .tuple fs, st => recAdmitWalkListV2 scope fs st
     | .ref _ p, st | .rawPtr _ p, st | .slice p, st | .array p _, st
     | .vec p, st | .box p, st | .rangeTo p, st | .rangeFrom p, st
-    | .range p, st | .option p, st => recAdmitWalkV2 scope p st
-    | .bool, st | .int _ _, st | .nonZero _ _, st | .float _, st | .unit, st
-    | .never, st | .char, st | .str, st | .fmtFormatter, st | .ordering, st | .enum _, st
+    | .range p, st | .option p, st
+    | .unsafeCell p, st | .atomic p, st => recAdmitWalkV2 scope p st
+    | .bool, st
+    | .int _ _, st
+    | .nonZero _ _, st
+    | .float _, st
+    | .simd _ _ _, st
+    | .unit, st
+    | .never, st
+    | .char, st
+    | .str, st
+    | .ordering, st
+    | .enum _, st
+    | .fmtFormatter, st
+    | .fnDef _, st
+    | .fnPtr _, st
     | .dynTrait _, st | .dynMetadata _, st | .unsupported, st => some st
 
   noncomputable def recAdmitWalkListV2 (scope : Option Nat) :
@@ -1255,6 +1388,14 @@ noncomputable def checkValUniformV2 (check : Val → Bool) : List Val → Bool
   | [] => true
   | v :: vs => check v && checkValUniformV2 check vs
 
+/-- Return `true` when every `AllocByte` in a union value carries no
+provenance. -/
+noncomputable def unionBytesNoProv : List AllocByte → Bool
+  | [] => true
+  | .uninit :: bs => unionBytesNoProv bs
+  | .init _ none :: bs => unionBytesNoProv bs
+  | .init _ (some _) :: _ => false
+
 mutual
   /-- Validate runtime value `v` against Profile v2 static type `ty`, matching
   Profile v1 `checkVal` on scalar/enum/unit types and adding thin pointers,
@@ -1268,6 +1409,20 @@ mutual
     -- A float value is its raw bit pattern, stored like the unsigned integer
     -- of the same width (`FloatWidth.bitsWidth`).
     | .scalar sv, .float w => checkVal (.scalar sv) (.int w.bitsWidth false)
+    | .unit, .fnDef _ => true
+    -- A function pointer is either an opaque non-null pointer-sized address
+    -- (`Val.scalar`, provenance-free) or a provenance-bearing pointer
+    -- (`Val.ptr` with reserved symbolic provenance `some 0` and non-zero
+    -- 1-based body index `callee + 1`, or non-null data provenance `some aid`
+    -- with `aid ≥ 1`).
+    | .scalar sv, .fnPtr _ =>
+      checkVal (.scalar sv) (.int .isize false) && !Nat.beq sv.bits.toNat 0
+    | .ptr p, .fnPtr _ =>
+      IntWidth.beq p.width .isize &&
+      match p.allocId with
+      | some 0 => !Nat.beq p.offsetBytes.toNat 0
+      | some _ => true
+      | none => false
     | .bool b, .bool => checkVal (.bool b) .bool
     | .char c, .char => checkVal (.char c) .char
     | .ordering ord, .ordering => checkVal (.ordering ord) .ordering
@@ -1300,13 +1455,22 @@ mutual
     | .rangeFrom _, .rangeFrom (.int .isize false) => true
     | .array vs, .array elem len =>
       Nat.beq vs.length len && checkValUniformV2 (fun v => checkValV2 v elem) vs
+    | .array vs, .simd elem lanes alignLog2 =>
+      simdAdmitted elem lanes alignLog2 && Nat.beq vs.length lanes &&
+        checkValUniformV2 (checkSimdLaneVal elem) vs
     | .range _ _, .range (.int .isize false) => true
     | .optionVal none, .option _ => true
     | .optionVal (some v), .option inner => checkValV2 v inner
     | .tuple vs, .tuple ts => checkValV2List vs ts
     | .tuple vs, .struct_ _ fs => checkValV2List vs fs
+    | .bytes data, .union_ l fs =>
+      isSupportedV2DataTy (.union_ l fs) &&
+        Nat.beq data.length l.size &&
+        unionBytesNoProv data
     | v, .recAdt _ defn => checkValV2 v defn
     | .adtVal i p, .adtEnum _ vs => checkValV2Nth p i vs
+    | v, .unsafeCell inner => checkValV2 v inner
+    | v, .atomic inner => checkValV2 v inner
     | _, _ => false
 
   noncomputable def checkValV2List : List Val → List MirTy → Bool
@@ -1333,12 +1497,25 @@ mutual
   /-- Whether `ty` contains any `MirTy.dynTrait` or `MirTy.dynMetadata`. -/
   noncomputable def tyHasDynV2 : MirTy → Bool
     | .dynTrait _ | .dynMetadata _ => true
-    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasDynV2 fs
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs => tyListHasDynV2 fs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
-    | .rangeTo p | .rangeFrom p | .range p | .option p => tyHasDynV2 p
+    | .rangeTo p | .rangeFrom p | .range p | .option p
+    | .unsafeCell p | .atomic p => tyHasDynV2 p
     | .recAdt _ defn => tyHasDynV2 defn
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
-    | .fmtFormatter | .ordering | .enum _ | .recSelf _ | .unsupported => false
+    | .bool
+    | .int _ _
+    | .nonZero _ _
+    | .float _
+    | .simd _ _ _ | .unit
+    | .never
+    | .char
+    | .str | .ordering
+    | .enum _
+    | .recSelf _
+    | .unsupported
+    | .fmtFormatter
+    | .fnDef _
+    | .fnPtr _ => false
 
   /-- Elementwise `tyHasDynV2`. -/
   noncomputable def tyListHasDynV2 : List MirTy → Bool

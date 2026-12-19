@@ -13,8 +13,20 @@ those terms.
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ config.title }}</title>
+  <meta name="description" content="{{ config.description }}">
+  <link rel="canonical" href="{{ current_url }}">
+  <meta property="og:site_name" content="{{ config.title }}">
+  <meta property="og:title" content="{{ config.title }}">
+  <meta property="og:description" content="{{ config.description }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ current_url }}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{{ config.title }}">
+  <meta name="twitter:description" content="{{ config.description }}">
   <link rel="icon" type="image/svg+xml" href="{{ get_url(path='favicon.svg') }}">
   <link rel="alternate" type="text/markdown" href="{{ get_url(path='llms.txt') }}" title="LLM Documentation Index">
+  <link rel="alternate" type="application/atom+xml" href="{{ get_url(path='blog/atom.xml') }}" title="Anneal Blog (Atom)">
+  <link rel="alternate" type="application/rss+xml" href="{{ get_url(path='blog/rss.xml') }}" title="Anneal Blog (RSS)">
   <link rel="stylesheet" href="{{ get_url(path='bookplate-border.css') }}">
   <link rel="stylesheet" href="{{ get_url(path='meander-border.css') }}">
   <link rel="stylesheet" href="{{ get_url(path='library-frame.css') }}">
@@ -90,6 +102,12 @@ those terms.
             <span class="toc-leader" aria-hidden="true"></span>
             <span class="toc-page">{{ entry.page }}</span>
           </a>
+          {%- elif entry.path is defined %}
+          <a class="toc-entry" href="{{ get_url(path=entry.path) }}">
+            <span class="toc-title">{{ entry.title }}</span>
+            <span class="toc-leader" aria-hidden="true"></span>
+            <span class="toc-page">{{ entry.page }}</span>
+          </a>
           {%- else %}
           <span class="toc-entry">
             <span class="toc-title">{{ entry.title }}</span>
@@ -132,7 +150,7 @@ those terms.
   <section id="field-reports" class="field-reports meander"
     aria-labelledby="field-reports-heading">
     <h2 id="field-reports-heading">Field Reports</h2>
-    <p>Coming Soon</p>
+    <p><a href="{{ get_url(path='@/blog/_index.md') }}">Coming Soon</a></p>
   </section>
   <section id="promise" class="chapter chapter-art-right"
     aria-labelledby="promise-heading">

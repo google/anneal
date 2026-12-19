@@ -326,3 +326,63 @@ fn capture_experimental_tree_borrows_opt_in_forwards_flag_and_authenticates_v3()
     );
     assert!(!e.0.path().join("lean.ran").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn capture_concurrent_opt_in_forwards_flag_and_authenticates_configuration() {
+    let e = Cap::new();
+    let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
+    let diff = "capture differs from the requested compilation or scope";
+    let ok = (0, r#"{"status":"captured"}"#, "");
+    let conc_flags = &["--select", "id", "--concurrent"];
+
+    // When opted into `--concurrent`, every capture other than Profile v2
+    // fails closed as an unsupported MIR profile version.
+    for v in [0, 1, 3, 4] {
+        e.chk(
+            Route::Direct,
+            conc_flags,
+            &Cap::json(5, true, v, r#","concurrent":true"#, sc, ""),
+            ok,
+            (2, "tool_failed", &format!("unsupported captured MIR profile version {v}")),
+        );
+    }
+    let forwarded = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+    assert!(
+        forwarded.lines().any(|arg| arg == "--concurrent"),
+        "expected --concurrent in capture argv:\n{forwarded}"
+    );
+
+    // Profile v2 without `configuration.concurrent = true` (either omitted or
+    // false) fails closed.
+    for cfg in ["", r#","concurrent":false"#] {
+        e.chk(
+            Route::Direct,
+            conc_flags,
+            &Cap::json(5, true, 2, cfg, sc, ""),
+            ok,
+            (2, "tool_failed", diff),
+        );
+    }
+
+    // A request that did not opt in never accepts a concurrent capture.
+    e.chk(
+        Route::Direct,
+        &["--select", "id"],
+        &Cap::json(5, true, 2, r#","concurrent":true"#, sc, ""),
+        ok,
+        (2, "tool_failed", diff),
+    );
+
+    // Profile v2 with matching `configuration.concurrent = true` crosses the
+    // capture authentication gate (then fails downstream on missing
+    // `Captured.lean` because the stub capture does not emit Lean files).
+    e.chk(
+        Route::Direct,
+        conc_flags,
+        &Cap::json(5, true, 2, r#","concurrent":true"#, sc, ""),
+        ok,
+        (2, "tool_failed", "No such file or directory"),
+    );
+    assert!(!e.0.path().join("lean.ran").exists());
+}

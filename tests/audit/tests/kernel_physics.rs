@@ -142,7 +142,32 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `500 -> 503`: adding `&mut str`/range, uninhabited/overaligned enum, and
 ///   float negation/comparison semantics adds 3 `_sparseCasesOn` splitters
 ///   across the bundled theory (verified by `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 503;
+/// - `503 -> 501`: adding `MirTy.fnDef`/`MirTy.fnPtr`/`MirTy.union_`,
+///   `Rvalue.aggregateUnion`/`Rvalue.aggregateRawPtr`, and function-pointer
+///   comparisons removes 2 `_sparseCasesOn` splitters net across the bundled
+///   theory (observed by `bundled_theory_kernel_physics_ratchet`).
+/// - `501 -> 496`: replacing wildcard `match elem` in `sliceNonIntBody`/
+///   `sliceNonIntFromBody` with explicit `isDirectCellOrAtomic`, replacing
+///   `eq_def`-realizing `unfold` calls (`refsValidInMemWithVTables`,
+///   `refAccessSpans`, `refsValidInMem`, `refPointeeBytesValidV2`,
+///   `refStructFieldsValidV2`, `recOwnedWalkV2`, `recOwnedWalkListV2`,
+///   `nestedOwnedWalkSpansV2`) in `V2Memory.{Refs,InitPlaces}` and `Values`,
+///   and expanding wildcard matches in `retagDefId`/`EvalAssignVal`/
+///   `EvalAssignWith`/`isCallTerminatorV2` removes 5 `_sparseCasesOn`
+///   splitters net vs `main` while adding `MirTy.unsafeCell`/`MirTy.atomic`
+///   and ORC11 concurrency support (observed by
+///   `bundled_theory_kernel_physics_ratchet`).
+/// - `496 -> 498`: bundling `Anneal.MirWp.CallSafety`, the modular
+///   call-site safety theory for intra-crate `unsafe fn` callees, adds 2
+///   `_sparseCasesOn` splitters across the bundled theory (observed by
+///   `bundled_theory_kernel_physics_ratchet`).
+/// - `498 -> 517`: modeling `Option::is_some`/`is_none`/`take`/`unwrap` on
+///   payload-enum Options (`MirTy.adtEnum`) in the trusted core-call
+///   contracts and Tree Borrows core dispatch, and in the symbolic executor
+///   and its soundness proofs in `Anneal.MirSymExec.V2`, adds 19
+///   `_sparseCasesOn` splitters across the bundled theory (observed by
+///   `bundled_theory_kernel_physics_ratchet`).
+const MAX_SPARSE_CASES_ON: usize = 517;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

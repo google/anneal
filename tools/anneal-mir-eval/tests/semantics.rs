@@ -5664,14 +5664,38 @@ fn panic_abort_str_mirrors_eval_core_panic_abort() {
     ));
     aborted(&mk_panic_abort_prog(b"", PanicStrategy::Abort, false, UnwindAction::Continue));
 
-    // Fails closed under `-Cpanic=unwind`, with a crate-local
-    // `#[panic_handler]`, or on a cleanup unwind.
+    // Under `-Cpanic=unwind` without a crate-local `#[panic_handler]`,
+    // `Continue` unwinds, `Terminate` aborts, and `Unreachable` faults UB.
+    assert!(matches!(
+        run(&mk_panic_abort_prog(b"boom", PanicStrategy::Unwind, false, UnwindAction::Continue))
+            .outcome,
+        Outcome::Returned(TerminalOut::Unwound { .. })
+    ));
+    aborted(&mk_panic_abort_prog(b"boom", PanicStrategy::Unwind, false, UnwindAction::Terminate));
+    assert_fault(
+        &run(&mk_panic_abort_prog(
+            b"boom",
+            PanicStrategy::Unwind,
+            false,
+            UnwindAction::Unreachable,
+        )),
+        FaultKind::Undefined,
+    );
+
+    // Fails closed with a crate-local `#[panic_handler]`, or on a cleanup
+    // unwind under `-Cpanic=abort` or targeting a non-cleanup block.
     for prog in [
-        mk_panic_abort_prog(b"boom", PanicStrategy::Unwind, false, UnwindAction::Continue),
         mk_panic_abort_prog(b"boom", PanicStrategy::Abort, true, UnwindAction::Continue),
+        mk_panic_abort_prog(b"boom", PanicStrategy::Unwind, true, UnwindAction::Continue),
         mk_panic_abort_prog(
             b"boom",
             PanicStrategy::Abort,
+            false,
+            UnwindAction::Cleanup { block: 0 },
+        ),
+        mk_panic_abort_prog(
+            b"boom",
+            PanicStrategy::Unwind,
             false,
             UnwindAction::Cleanup { block: 0 },
         ),

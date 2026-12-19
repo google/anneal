@@ -200,6 +200,10 @@ mutual
       change (StructLayout.beq l l && MirTy.beqList fs fs) = true
       rw [StructLayout.beq_refl, MirTy.beqList_refl fs]
       rfl
+    | union_ l fs =>
+      change (StructLayout.beq l l && MirTy.beqList fs fs) = true
+      rw [StructLayout.beq_refl, MirTy.beqList_refl fs]
+      rfl
     | recAdt i d =>
       change (Nat.beq i i && MirTy.beq d d) = true
       rw [Nat.beq_refl, MirTy.beq_refl d]
@@ -219,6 +223,27 @@ mutual
     | dynTrait tid => exact Nat.beq_refl tid
     | dynMetadata tid => exact Nat.beq_refl tid
     | fmtFormatter => rfl
+    | simd e n a =>
+      change (SimdElemTy.beq e e && Nat.beq n n && Nat.beq a a) = true
+      have he : SimdElemTy.beq e e = true := by
+        cases e with
+        | int w s =>
+          change (IntWidth.beq w w && (s == s)) = true
+          rw [IntWidth.beq_refl]
+          cases s <;> rfl
+        | float w =>
+          change FloatWidth.beq w w = true
+          cases w <;> rfl
+      rw [he, Nat.beq_refl, Nat.beq_refl]
+      rfl
+    | fnDef i => exact Nat.beq_refl i
+    | fnPtr i => exact Nat.beq_refl i
+    | unsafeCell inner =>
+      change MirTy.beq inner inner = true
+      exact MirTy.beq_refl inner
+    | atomic inner =>
+      change MirTy.beq inner inner = true
+      exact MirTy.beq_refl inner
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -335,6 +360,14 @@ mutual
         · cases h
         · rw [StructLayout.eq_of_beq h_l, MirTy.eq_of_beqList h]
       | _ => cases h
+    | union_ l₁ fs₁ =>
+      cases b with
+      | union_ l₂ fs₂ =>
+        change (StructLayout.beq l₁ l₂ && MirTy.beqList fs₁ fs₂) = true at h
+        cases h_l : StructLayout.beq l₁ l₂ <;> rw [h_l] at h
+        · cases h
+        · rw [StructLayout.eq_of_beq h_l, MirTy.eq_of_beqList h]
+      | _ => cases h
     | recAdt i₁ d₁ =>
       cases b with
       | recAdt i₂ d₂ =>
@@ -385,6 +418,59 @@ mutual
         rw [Nat.eq_of_beq_eq_true h]
       | _ => cases h
     | fmtFormatter => cases b <;> first | rfl | cases h
+    | simd e₁ n₁ a₁ =>
+      cases b with
+      | simd e₂ n₂ a₂ =>
+        change (SimdElemTy.beq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂) = true at h
+        cases h_e : SimdElemTy.beq e₁ e₂ <;> rw [h_e] at h
+        · cases h
+        · change (Nat.beq n₁ n₂ && Nat.beq a₁ a₂) = true at h
+          cases h_n : Nat.beq n₁ n₂ <;> rw [h_n] at h
+          · cases h
+          · change Nat.beq a₁ a₂ = true at h
+            have h_e_eq : e₁ = e₂ := by
+              cases e₁ with
+              | int w₁ s₁ =>
+                cases e₂ with
+                | int w₂ s₂ =>
+                  change (IntWidth.beq w₁ w₂ && (s₁ == s₂)) = true at h_e
+                  cases h_w : IntWidth.beq w₁ w₂ <;> rw [h_w] at h_e
+                  · cases h_e
+                  · rw [IntWidth.eq_of_beq h_w]
+                    cases s₁ <;> cases s₂ <;> first | rfl | cases h_e
+                | float _ => cases h_e
+              | float w₁ =>
+                cases e₂ with
+                | float w₂ =>
+                  change FloatWidth.beq w₁ w₂ = true at h_e
+                  cases w₁ <;> cases w₂ <;> first | rfl | cases h_e
+                | int _ _ => cases h_e
+            rw [h_e_eq, Nat.eq_of_beq_eq_true h_n, Nat.eq_of_beq_eq_true h]
+      | _ => cases h
+    | fnDef i₁ =>
+      cases b with
+      | fnDef i₂ =>
+        change Nat.beq i₁ i₂ = true at h
+        rw [Nat.eq_of_beq_eq_true h]
+      | _ => cases h
+    | fnPtr i₁ =>
+      cases b with
+      | fnPtr i₂ =>
+        change Nat.beq i₁ i₂ = true at h
+        rw [Nat.eq_of_beq_eq_true h]
+      | _ => cases h
+    | unsafeCell t₁ =>
+      cases b with
+      | unsafeCell t₂ =>
+        change MirTy.beq t₁ t₂ = true at h
+        rw [MirTy.eq_of_beq h]
+      | _ => cases h
+    | atomic t₁ =>
+      cases b with
+      | atomic t₂ =>
+        change MirTy.beq t₁ t₂ = true at h
+        rw [MirTy.eq_of_beq h]
+      | _ => cases h
     | unsupported => cases b <;> first | rfl | cases h
 
   theorem MirTy.eq_of_beqList {xs ys : List MirTy}
@@ -521,7 +607,8 @@ theorem encodeRvalue_binaryOp_iff_base : EncodeRvalueBinaryOpIffClaim := by
   | aggregateTuple _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | aggregateAdtEnum _ _ _
+  | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | reifyFnPtr _ _ _
   | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
@@ -551,7 +638,8 @@ theorem encodeRvalue_unaryOp_iff_base : EncodeRvalueUnaryOpIffClaim := by
   | aggregateTuple _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | aggregateAdtEnum _ _ _
+  | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _
+  | reifyFnPtr _ _ _
   | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
@@ -576,7 +664,8 @@ theorem encodeStmt_assign_iff_base : EncodeStmtAssignIffClaim := by
       dsimp only [encodeStmt]
       rw [h_dst, h_rv]
   | storageLive _ | storageDead _ | nop | placeMention _
-  | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _ | unsupported =>
+  | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
+  | setDiscriminant _ _ | unsupported =>
     constructor
     · intro h; cases h
     · intro h
@@ -830,6 +919,12 @@ mutual
       exact ⟨SubTable.trans h_sub_fs
           (subTable_insertTy (.struct_ l fs) (collectTyList acc fs)),
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | union_ l fs =>
+      dsimp only [collectTy]
+      let ⟨h_sub_fs, _⟩ := collectTyList_spec acc fs
+      exact ⟨SubTable.trans h_sub_fs
+          (subTable_insertTy (.union_ l fs) (collectTyList acc fs)),
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
     | recAdt i d =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy (.recAdt i d) acc,
@@ -861,6 +956,26 @@ mutual
     | fmtFormatter =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy .fmtFormatter acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | simd e n a =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.simd e n a) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | fnDef id =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.fnDef id) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | fnPtr id =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.fnPtr id) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | unsafeCell inner =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.unsafeCell inner) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | atomic inner =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.atomic inner) acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
@@ -1208,6 +1323,24 @@ theorem collectRvalue_spec (acc : List MirTy) (rv : Rvalue) :
     dsimp only [encodeRvalue, decodeRvalue]
     rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
     rfl
+  | aggregateUnion unionTy fieldIdx val =>
+    let ⟨h_sub₁, h_dec₁⟩ := collectOperand_spec acc val
+    let ⟨h_sub₂, h_dec₂⟩ := collectTy_spec (collectOperand acc val) unionTy
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeRvalue, decodeRvalue]
+    rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
+    rfl
+  | aggregateRawPtr pointeeTy mutability dataPtr metadata =>
+    let ⟨h_sub₁, h_dec₁⟩ := collectOperand_spec acc dataPtr
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectOperand_spec (collectOperand acc dataPtr) metadata
+    let ⟨h_sub₃, h_dec₃⟩ :=
+      collectTy_spec (collectOperand (collectOperand acc dataPtr) metadata) pointeeTy
+    refine ⟨SubTable.trans (SubTable.trans h_sub₁ h_sub₂) h_sub₃, fun ts h_s => ?_⟩
+    dsimp only [encodeRvalue, decodeRvalue]
+    rw [h_dec₃ ts h_s,
+      h_dec₂ ts (SubTable.trans h_sub₃ h_s),
+      h_dec₁ ts (SubTable.trans h_sub₂ (SubTable.trans h_sub₃ h_s))]
   | aggregateAdtEnum enumTy vi ops =>
     let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
       encodeOperand decodeOperand collectOperand_spec acc ops
@@ -1218,6 +1351,13 @@ theorem collectRvalue_spec (acc : List MirTy) (rv : Rvalue) :
     rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
     rfl
   | aggregateOrdering _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
+  | reifyFnPtr _ opnd ty =>
+    let ⟨h_sub₁, h_dec₁⟩ := collectOperand_spec acc opnd
+    let ⟨h_sub₂, h_dec₂⟩ := collectTy_spec (collectOperand acc opnd) ty
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeRvalue, decodeRvalue]
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
   | unsupported => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
 
 theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
@@ -1233,6 +1373,12 @@ theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
   | placeMention p =>
+    let ⟨h_sub, h_dec⟩ := collectPlace_spec acc p
+    refine ⟨h_sub, fun ts h_s => ?_⟩
+    dsimp only [encodeStmt, decodeStmt]
+    rw [h_dec ts h_s]
+    rfl
+  | setDiscriminant p vi =>
     let ⟨h_sub, h_dec⟩ := collectPlace_spec acc p
     refine ⟨h_sub, fun ts h_s => ?_⟩
     dsimp only [encodeStmt, decodeStmt]
@@ -1339,6 +1485,25 @@ theorem collectTerminator_spec (acc : List MirTy) (term : TerminatorKind) :
     dsimp only [encodeTerminator, decodeTerminator]
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
     rfl
+  | osSync eff args dst t u =>
+    let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
+      encodeOperand decodeOperand collectOperand_spec acc args
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectPlace_spec (args.foldl collectOperand acc) dst
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeTerminator, decodeTerminator]
+    rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
+  | callIndirect abi func args dst t u =>
+    let ⟨h_sub₀, h_dec₀⟩ := collectOperand_spec acc func
+    let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
+      encodeOperand decodeOperand collectOperand_spec (collectOperand acc func) args
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectPlace_spec (args.foldl collectOperand (collectOperand acc func)) dst
+    refine ⟨SubTable.trans (SubTable.trans h_sub₀ h_sub₁) h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeTerminator, decodeTerminator]
+    rw [h_dec₀ ts (SubTable.trans h_sub₁ (SubTable.trans h_sub₂ h_s)),
+      h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
   | drop place t u =>
     let ⟨h_sub, h_dec⟩ := collectPlace_spec acc place
     refine ⟨h_sub, fun ts h_s => ?_⟩
@@ -1396,7 +1561,7 @@ theorem collectBody_spec (acc : List MirTy) (b : Body) :
     (∀ ts, SubTable (collectBody acc b) ts →
       decodeBody ts (encodeBody ts b) = some b) := by
   cases b with
-  | mk argCount locals bbs isUnsafe identity isExternal abi vtables =>
+  | mk argCount locals bbs isUnsafe identity isExternal abi vtables tbMeta =>
     let ⟨h_sub₁, h_dec₁⟩ := collectTyList_spec acc locals
     let ⟨h_sub₂, h_dec₂⟩ := foldl_collect_mapOption_spec collectBasicBlock
       encodeBasicBlock decodeBasicBlock collectBasicBlock_spec
@@ -1509,6 +1674,10 @@ mutual
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.struct_ l fs) (collectTyList acc fs)
         (collectTyList_canonical acc fs h)
+    | union_ l fs =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.union_ l fs) (collectTyList acc fs)
+        (collectTyList_canonical acc fs h)
     | recAdt i d =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.recAdt i d) acc h
@@ -1533,6 +1702,21 @@ mutual
     | fmtFormatter =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy .fmtFormatter acc h
+    | simd e n a =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.simd e n a) acc h
+    | fnDef id =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.fnDef id) acc h
+    | fnPtr id =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.fnPtr id) acc h
+    | unsafeCell inner =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.unsafeCell inner) acc h
+    | atomic inner =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.atomic inner) acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :
@@ -1610,7 +1794,17 @@ theorem collectRvalue_canonical (acc : List MirTy) (rv : Rvalue)
     exact collectTy_canonical (ops.foldl collectOperand acc) ty
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical ops h)
+  | aggregateUnion ty _ val =>
+    exact collectTy_canonical (collectOperand acc val) ty
+      (collectOperand_canonical acc val h)
+  | aggregateRawPtr ty _ dataPtr metadata =>
+    exact collectTy_canonical (collectOperand (collectOperand acc dataPtr) metadata) ty
+      (collectOperand_canonical (collectOperand acc dataPtr) metadata
+        (collectOperand_canonical acc dataPtr h))
   | aggregateOrdering _ => exact h
+  | reifyFnPtr _ opnd ty =>
+    exact collectTy_canonical (collectOperand acc opnd) ty
+      (collectOperand_canonical acc opnd h)
   | unsupported => exact h
 
 theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)
@@ -1621,6 +1815,7 @@ theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)
     exact collectRvalue_canonical (collectPlace acc dst) rv
       (collectPlace_canonical acc dst h)
   | placeMention p => exact collectPlace_canonical acc p h
+  | setDiscriminant p _ => exact collectPlace_canonical acc p h
   | intrinsicAssume cond => exact collectOperand_canonical acc cond h
   | intrinsicCopyNonoverlapping elemTy src dst count =>
     exact collectTy_canonical _ elemTy
@@ -1637,10 +1832,15 @@ theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)
   | switchInt d _ | assert d _ _ _ _ => exact collectOperand_canonical acc d h
   | drop place _ _ => exact collectPlace_canonical acc place h
   | call _ args dst _ _ | coreCall _ args dst _ _ | callNe _ args dst _ _
-  | callVia _ _ args dst _ _ | vtableCall _ _ args dst _ _ =>
+  | callVia _ _ args dst _ _ | vtableCall _ _ args dst _ _
+  | osSync _ args dst _ _ =>
     exact collectPlace_canonical (args.foldl collectOperand acc) dst
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical args h)
+  | callIndirect _ func args dst _ _ =>
+    exact collectPlace_canonical (args.foldl collectOperand (collectOperand acc func)) dst
+      (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
+        collectOperand_canonical args (collectOperand_canonical acc func h))
   | sysrootCall op args dst _ _ =>
     exact collectPlace_canonical
       (args.foldl collectOperand (collectTy acc (.int op.width op.signed))) dst

@@ -820,3 +820,46 @@ replacement = """
 fixture_module = "StateRefutations"
 theorem_name = "refute_state_v2_init_vtable_coherence"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_rejects_fn_ptr_prov_and_raw_ptrs"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "bodyMixesRefsAndRawPtrsV2 treats a source of provenance-carrying function pointers like a reference local"
+anchor = '''
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+    bodyHasRawPtrLocalV2 body'''
+replacement = '''
+  (tyListHasRefV2 body.locals || false) &&
+    bodyHasRawPtrLocalV2 body'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_rejects_fn_ptr_prov_and_raw_ptrs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_reify_fn_ptr_is_prov_source"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "rvalueHasFnPtrProvSourceV2 counts Rvalue.reifyFnPtr as a source of provenance-carrying function pointers"
+anchor = '''
+  | .reifyFnPtr _ _ _ => true
+  | .cast .transmute op ty =>'''
+replacement = '''
+  | .reifyFnPtr _ _ _ => false
+  | .cast .transmute op ty =>'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_reify_fn_ptr_is_prov_source"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_transmute_to_fn_ptr_is_prov_source"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "rvalueHasFnPtrProvSourceV2 counts a transmute into a function-pointer-bearing type as a source of provenance-carrying function pointers"
+anchor = '''
+  | .cast .transmute op ty => tyHasFnPtrV2 ty || operandIsFnPtrConstV2 op'''
+replacement = '''
+  | .cast .transmute op ty => false || operandIsFnPtrConstV2 op'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_transmute_to_fn_ptr_is_prov_source"
+needs_wf_helper = false

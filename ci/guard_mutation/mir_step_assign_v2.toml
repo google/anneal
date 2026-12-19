@@ -648,3 +648,79 @@ fixture_module = "StepAssignRefutations"
 theorem_name = "refute_tb_intrinsic_copy_nonoverlapping_checks_tb_access"
 sanity_module = "StepAssignSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_set_discriminant_uninhabited_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "planSetDiscriminantV2 faults .undefined when writing an uninhabited enum variant"
+anchor = '''
+      | some vStruct =>
+        if !isInhabitedV2Ty vStruct then
+          .error .undefined
+        else
+          match l.encoding with'''
+replacement = '''
+      | some vStruct =>
+        if false then
+          .error .undefined
+        else
+          match l.encoding with'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_set_discriminant_uninhabited_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_set_discriminant_niche_untagged_validates"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "execSetDiscrMemV2 .checkUntaggedAdt faults .undefined when the niche tag does not decode to variantIdx"
+anchor = '''
+          | .ok (some w) =>
+            if Nat.beq w variantIdx then .ok mem else .error .undefined'''
+replacement = '''
+          | .ok (some _) =>
+            .ok mem'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_set_discriminant_niche_untagged_validates"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_set_discriminant_write_readonly_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "execSetDiscrMemV2 .writeTag faults .undefined on read-only or misaligned allocations"
+anchor = '''
+      if !a.live || !Mutability.beq a.mutability .mut ||
+          !isAligned a baseOff placeAlignLog2 then
+        .error .undefined'''
+replacement = '''
+      if !a.live || !Mutability.beq a.mutability .mut || false then
+        .error .undefined'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_set_discriminant_write_readonly_ub"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_set_discriminant_checks_tb_access"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "execSetDiscrMemTb enforces Tree Borrows .write access on tagged writes and .read access on untagged niche checks"
+anchor = '''
+    | .writeTag tagOff _ tagBytes =>
+      match tbAccessMem st (Option.some aid) tagOpt (baseOff + tagOff)
+          tagBytes.length .write with
+      | .error k => .error k
+      | .ok st1 =>
+        let tags1 := tbClearMemTagsRange aid (baseOff + tagOff) tagBytes.length st1.memTags
+        .ok { st1 with mem := mem1, memTags := tags1 }'''
+replacement = '''
+    | .writeTag _ _ _ =>
+      .ok { st with mem := mem1 }'''
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_tb_set_discriminant_checks_tb_access"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false

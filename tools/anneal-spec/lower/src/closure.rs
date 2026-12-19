@@ -23,11 +23,67 @@ pub enum Scope {
     Crate,
 }
 
+/// Structural shape of a captured MIR type used to validate file-local
+/// `SpecFn` signatures (including nested structs without guessing
+/// `StructLayout` offsets) against `capture.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CapturedTyShape {
+    Bool,
+    Unit,
+    Never,
+    Int(crate::ast::IntTy),
+    Struct(Vec<CapturedTyShape>),
+    Other,
+}
+
+impl CapturedTyShape {
+    pub(crate) fn matches_spec_ty(
+        &self,
+        ty: crate::ast::Ty,
+        structs: &crate::ast::StructTable,
+    ) -> bool {
+        use crate::ast::Ty;
+        match (self, ty) {
+            (CapturedTyShape::Bool, Ty::Bool)
+            | (CapturedTyShape::Unit, Ty::Unit)
+            | (CapturedTyShape::Never, Ty::Never) => true,
+            (CapturedTyShape::Int(a), Ty::Int(b)) => *a == b,
+            (CapturedTyShape::Struct(cap_fields), Ty::Struct(id)) => {
+                let def = structs.get(id);
+                cap_fields.len() == def.fields.len()
+                    && cap_fields
+                        .iter()
+                        .zip(&def.fields)
+                        .all(|(cf, sf)| cf.matches_spec_ty(sf.ty, structs))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Lean-rendered `MirSignature` parameter and return types for a captured body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedSignature {
     pub params_lean: Vec<String>,
     pub ret_lean: String,
+    pub(crate) params_shape: Vec<CapturedTyShape>,
+    pub(crate) ret_shape: CapturedTyShape,
+}
+
+impl CapturedSignature {
+    pub(crate) fn matches_spec(
+        &self,
+        f: &crate::ast::SpecFn,
+        structs: &crate::ast::StructTable,
+    ) -> bool {
+        self.params_shape.len() == f.params.len()
+            && self
+                .params_shape
+                .iter()
+                .zip(&f.params)
+                .all(|(cap, param)| cap.matches_spec_ty(param.ty, structs))
+            && self.ret_shape.matches_spec_ty(f.ret, structs)
+    }
 }
 
 /// Summary of one body from `capture.json` used to synthesize UB-freedom
@@ -365,14 +421,46 @@ fn lower_captured_signature(
 ) -> Result<CapturedSignature, String> {
     let ret_lean = capture_ty_to_lean(&local_tys[0])
         .map_err(|e| format!("capture body `{identity}` return type: {e}"))?;
+    let ret_shape = capture_ty_shape(&local_tys[0]);
     let mut params_lean = Vec::with_capacity(arg_count);
+    let mut params_shape = Vec::with_capacity(arg_count);
     for (p_idx, ty_val) in local_tys[1..=arg_count].iter().enumerate() {
         params_lean.push(
             capture_ty_to_lean(ty_val)
                 .map_err(|e| format!("capture body `{identity}` param #{p_idx}: {e}"))?,
         );
+        params_shape.push(capture_ty_shape(ty_val));
     }
-    Ok(CapturedSignature { params_lean, ret_lean })
+    Ok(CapturedSignature { params_lean, ret_lean, params_shape, ret_shape })
+}
+
+fn capture_ty_shape(v: &Value) -> CapturedTyShape {
+    match v.get("kind").and_then(Value::as_str) {
+        Some("bool") => CapturedTyShape::Bool,
+        Some("unit") => CapturedTyShape::Unit,
+        Some("never") => CapturedTyShape::Never,
+        Some("int") => {
+            let signed = match v.get("signed").and_then(Value::as_bool) {
+                Some(s) => s,
+                None => return CapturedTyShape::Other,
+            };
+            let (bits, pointer_sized) = match v.get("width").and_then(Value::as_str) {
+                Some("i8") => (8, false),
+                Some("i16") => (16, false),
+                Some("i32") => (32, false),
+                Some("i64") => (64, false),
+                Some("i128") => (128, false),
+                Some("isize") => (64, true),
+                _ => return CapturedTyShape::Other,
+            };
+            CapturedTyShape::Int(crate::ast::IntTy { bits, signed, pointer_sized })
+        }
+        Some("struct") => match v.get("fields").and_then(Value::as_array) {
+            Some(fields) => CapturedTyShape::Struct(fields.iter().map(capture_ty_shape).collect()),
+            None => CapturedTyShape::Other,
+        },
+        _ => CapturedTyShape::Other,
+    }
 }
 
 fn parse_int_width(v: &Value) -> Result<&'static str, String> {
@@ -405,15 +493,16 @@ fn ty_contains_raw_ptr(v: &Value) -> bool {
         Some("array" | "option" | "range_to" | "range_from" | "range" | "vec") => {
             v.get("elem").is_some_and(ty_contains_raw_ptr)
         }
-        Some("tuple" | "struct") => v
+        Some("tuple" | "struct" | "union") => v
             .get("fields")
             .and_then(Value::as_array)
             .is_some_and(|fs| fs.iter().any(ty_contains_raw_ptr)),
         Some("box") => v.get("pointee").is_some_and(ty_contains_raw_ptr),
         Some("rec_adt") => v.get("defn").is_some_and(ty_contains_raw_ptr),
         Some(
-            "bool" | "int" | "non_zero" | "float" | "overflow_pair" | "unit" | "never" | "char"
-            | "str" | "fmt_formatter" | "ordering" | "enum" | "ref" | "slice" | "rec_self",
+            "bool" | "int" | "non_zero" | "float" | "simd" | "fn_def" | "fn_ptr" | "overflow_pair"
+            | "unit" | "never" | "char" | "str" | "fmt_formatter" | "ordering" | "enum" | "ref"
+            | "slice" | "rec_self",
         ) => false,
         _ => false,
     }
@@ -768,6 +857,48 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
             Some("f64") => Ok(".float .f64".into()),
             other => Err(format!("unknown float width {other:?}")),
         },
+        "simd" => {
+            let elem = v.get("elem").ok_or_else(|| "simd type missing `elem`".to_string())?;
+            let elem_lean = match elem.get("kind").and_then(Value::as_str) {
+                Some("int") => {
+                    let w = parse_int_width(elem.get("width").unwrap_or(&Value::Null))?;
+                    let signed = elem
+                        .get("signed")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| "simd int elem missing `signed`".to_string())?;
+                    format!("(.int {w} {signed})")
+                }
+                Some("float") => match elem.get("width").and_then(Value::as_str) {
+                    Some("f32") => "(.float .f32)".into(),
+                    Some("f64") => "(.float .f64)".into(),
+                    other => return Err(format!("unknown simd float width {other:?}")),
+                },
+                other => return Err(format!("unknown simd elem kind {other:?}")),
+            };
+            let lanes = v
+                .get("lanes")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "simd type missing `lanes`".to_string())?;
+            let align_log2 = v
+                .get("align_log2")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "simd type missing `align_log2`".to_string())?;
+            Ok(format!(".simd {elem_lean} {lanes} {align_log2}"))
+        }
+        "fn_def" => {
+            let id = v
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "fn_def type missing `id`".to_string())?;
+            Ok(format!(".fnDef {id}"))
+        }
+        "fn_ptr" => {
+            let id = v
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "fn_ptr type missing `id`".to_string())?;
+            Ok(format!(".fnPtr {id}"))
+        }
         "overflow_pair" => {
             let w = parse_int_width(v.get("width").unwrap_or(&Value::Null))?;
             let signed = v
@@ -803,39 +934,40 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 discrs.join(", ")
             ))
         }
-        "struct" => {
+        "struct" | "union" => {
+            let ctor = if kind == "struct" { ".struct_" } else { ".union_" };
             let layout = v
                 .get("layout")
                 .and_then(Value::as_object)
-                .ok_or_else(|| "struct type missing `layout`".to_string())?;
+                .ok_or_else(|| format!("{kind} type missing `layout`"))?;
             let id = layout
                 .get("id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "struct layout missing `id`".to_string())?;
+                .ok_or_else(|| format!("{kind} layout missing `id`"))?;
             let size = layout
                 .get("size")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "struct layout missing `size`".to_string())?;
+                .ok_or_else(|| format!("{kind} layout missing `size`"))?;
             let align_log2 = layout
                 .get("align_log2")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "struct layout missing `align_log2`".to_string())?;
+                .ok_or_else(|| format!("{kind} layout missing `align_log2`"))?;
             let raw_offsets = layout
                 .get("field_offsets")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "struct layout missing `field_offsets`".to_string())?;
+                .ok_or_else(|| format!("{kind} layout missing `field_offsets`"))?;
             let mut offsets = Vec::with_capacity(raw_offsets.len());
             for off in raw_offsets {
-                let n = off.as_u64().ok_or_else(|| format!("invalid struct field offset {off}"))?;
+                let n = off.as_u64().ok_or_else(|| format!("invalid {kind} field offset {off}"))?;
                 offsets.push(n.to_string());
             }
             let raw_fields = v
                 .get("fields")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "struct type missing `fields`".to_string())?;
+                .ok_or_else(|| format!("{kind} type missing `fields`"))?;
             if offsets.len() != raw_fields.len() {
                 return Err(format!(
-                    "struct layout has {} field_offsets for {} fields",
+                    "{kind} layout has {} field_offsets for {} fields",
                     offsets.len(),
                     raw_fields.len()
                 ));
@@ -845,7 +977,7 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 fields.push(capture_ty_to_lean(f)?);
             }
             Ok(format!(
-                ".struct_ (StructLayout.mk {id} {size} {align_log2} [{}]) [{}]",
+                "{ctor} (StructLayout.mk {id} {size} {align_log2} [{}]) [{}]",
                 offsets.join(", "),
                 fields.join(", ")
             ))
@@ -923,6 +1055,15 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 .and_then(Value::as_u64)
                 .ok_or_else(|| "rec_self type missing `id`".to_string())?;
             Ok(format!(".recSelf {id}"))
+        }
+        "unsafe_cell" => {
+            let inner =
+                v.get("inner").ok_or_else(|| "unsafe_cell type missing `inner`".to_string())?;
+            Ok(format!(".unsafeCell ({})", capture_ty_to_lean(inner)?))
+        }
+        "atomic" => {
+            let inner = v.get("inner").ok_or_else(|| "atomic type missing `inner`".to_string())?;
+            Ok(format!(".atomic ({})", capture_ty_to_lean(inner)?))
         }
         other => Err(format!("unsupported captured MIR type kind `{other}`")),
     }

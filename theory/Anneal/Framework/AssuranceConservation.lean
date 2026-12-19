@@ -1369,7 +1369,10 @@ mandatory proof witness `hValid : BoundaryBridgeValid isPinnedRef M tr kind`:
    can ever be erased; and
 5. Gates `ClaimShape.termination` via `boundaryClaimShapeGaps` so `.forwardSim`
    guests or `.forwardSim` boundary bridges disclose their unreflected
-   termination assumptions when composed with an `.unbridged` partner. -/
+   termination assumptions when composed with an `.unbridged` partner.
+
+The wrapped model states no call-site safety obligation: it does not forward
+`M.hasUnsafeCall` or `M.callSafetyAt`. -/
 @[expose] def withAttributedBoundary
     {Prog Body Sig Query Ret Ret' Mem : Type}
     (isPinnedRef : BoundaryRefOracle Prog Query Ret' Mem → Prop)
@@ -1409,7 +1412,9 @@ mandatory proof witness `hValid : BoundaryBridgeValid isPinnedRef M tr kind`:
     wellFormed       := boundaryWellFormed M kind
     produces         := boundaryProduces M tr kind
     diverges         := boundaryDiverges M tr kind
-    faultsUB         := boundaryFaultsUB M kind }
+    faultsUB         := boundaryFaultsUB M kind
+    hasUnsafeCall    := fun _ => false
+    callSafetyAt     := fun _ _ _ => True }
 
 /-- Standard unbridged outcome-boundary wrapper
 (`isPinnedRef := noPinnedBoundaryRef`, `kind := .unbridged`). -/
@@ -2151,12 +2156,13 @@ theorem extAssumption_eq_of_beq {a b : ExtAssumption}
   dsimp only at hKind hId hSha
   rw [hKind, hId, hSha]
 
-/-- Exhaustive 11-arm classifier distinguishing Ring-0 scope/profile disclosures
+/-- Exhaustive 12-arm classifier distinguishing Ring-0 scope/profile disclosures
 (`false`) from undischarged boundary assumptions (`.assumedExternalCallee`,
 `.waivedInhabitation`) that block `.coreVerified` (`true`). -/
 @[expose] def isBoundaryGap : DisclosedGap → Bool
   | .unbridgedSemantics _          => false
   | .callerRawPtrAliasing _        => false
+  | .callerNestedRefAliasing _     => false
   | .callerMemoryThreadIsolation _ => false
   | .configuredReferenceScope _    => false
   | .assumedExternalCallee _       => true
@@ -2522,6 +2528,7 @@ private theorem eraseDischargedStubGap_not_mem_local (sym : String) :
           exact eraseDischargedStubGap_not_mem_local sym rest hTl
     | unbridgedSemantics _
     | callerRawPtrAliasing _
+    | callerNestedRefAliasing _
     | callerMemoryThreadIsolation _
     | configuredReferenceScope _
     | waivedInhabitation _
@@ -2554,6 +2561,7 @@ private theorem eraseDischargedStubGap_preserves_other_local (sym : String)
         | false => exact List.Mem.head _
       | unbridgedSemantics _
       | callerRawPtrAliasing _
+      | callerNestedRefAliasing _
       | callerMemoryThreadIsolation _
       | configuredReferenceScope _
       | waivedInhabitation _
@@ -2575,6 +2583,7 @@ private theorem eraseDischargedStubGap_preserves_other_local (sym : String)
         | false => exact List.Mem.tail _ hRec
       | unbridgedSemantics _
       | callerRawPtrAliasing _
+      | callerNestedRefAliasing _
       | callerMemoryThreadIsolation _
       | configuredReferenceScope _
       | waivedInhabitation _
@@ -2968,6 +2977,7 @@ private theorem eraseDischargedStubGap_sub (sym : String) (g : DisclosedGap) :
           exact List.Mem.tail _ (eraseDischargedStubGap_sub sym g tl hT)
     | unbridgedSemantics _
     | callerRawPtrAliasing _
+    | callerNestedRefAliasing _
     | callerMemoryThreadIsolation _
     | configuredReferenceScope _
     | waivedInhabitation _

@@ -545,12 +545,12 @@ class TestFastChecks(unittest.TestCase):
             self.assertTrue(any("actions: write" in e for e in errs_rr), errs_rr)
             rerun_wf.unlink()
 
-            # 2. ci-core-trusted.yml passes under merge_group + push(main),
+            # 2. ci-trusted.yml passes under merge_group + push(main),
             # fails under pull_request_target or push with tags.
-            trusted_wf = wf_dir / "ci-core-trusted.yml"
+            trusted_wf = wf_dir / "ci-trusted.yml"
             trusted_wf.write_text(
                 "name: Trusted\non:\n  merge_group:\n  push:\n    branches: [main]\n"
-                "permissions: {}\njobs:\n  ci-core:\n    permissions:\n"
+                "permissions: {}\njobs:\n  ci-trusted:\n    permissions:\n"
                 "      contents: read\n      packages: write\n      id-token: write\n"
                 "    steps:\n      - run: echo ok\n"
             )
@@ -558,7 +558,7 @@ class TestFastChecks(unittest.TestCase):
 
             trusted_wf.write_text(
                 "name: Trusted\non:\n  merge_group:\n  push:\n    branches: [main]\n"
-                "    tags: ['v*']\npermissions: {}\njobs:\n  ci-core:\n    permissions:\n"
+                "    tags: ['v*']\npermissions: {}\njobs:\n  ci-trusted:\n    permissions:\n"
                 "      contents: read\n      packages: write\n      id-token: write\n"
                 "    steps:\n      - run: echo bad\n"
             )
@@ -568,7 +568,7 @@ class TestFastChecks(unittest.TestCase):
 
             trusted_wf.write_text(
                 "name: Trusted\non: pull_request_target\npermissions: {}\njobs:\n"
-                "  ci-core:\n    permissions:\n      contents: read\n"
+                "  ci-trusted:\n    permissions:\n      contents: read\n"
                 "      packages: write\n      id-token: write\n"
                 "    steps:\n      - run: echo bad\n"
             )

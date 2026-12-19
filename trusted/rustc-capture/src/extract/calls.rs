@@ -8,6 +8,7 @@
 
 mod box_clone;
 mod callees;
+mod cell_map_split;
 mod core_ops;
 mod core_paths;
 mod non_null;
@@ -29,20 +30,22 @@ use crate::ir;
 use super::atomic::check_core_call;
 use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
-    check_drop_glue_tree, lower_validated_drop_terminator, model_needs_drop_ignoring_manually_drop,
-    unwind_action,
+    UnwindMode, check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
+    map_unwind_terminate_reason, model_needs_drop_ignoring_manually_drop, unwind_action,
+    unwind_terminate_terminator, verify_sysroot_mem_drop_mir,
 };
 use super::generics::{
     LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
     is_uninstantiated_callable, item_identity,
 };
 use super::places::{local, place};
-use super::rvalues::{bin_op, operand};
-use super::types::ty;
-use super::{CalleeRef, RawTerminator, Result};
+use super::rvalues::{bin_op, operand, operand_with_fn_ptrs};
+use super::types::{current_aliasing_mode, ty};
+use super::{CalleeRef, FnPtrCollector, RawTerminator, Result};
 
 pub(super) use self::box_clone::*;
 pub(super) use self::callees::*;
+pub(super) use self::cell_map_split::*;
 pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
@@ -79,20 +82,109 @@ pub(super) fn check_call_source(call_source: mir::CallSource) -> Result<()> {
     }
 }
 
-/// Whether capture should lower admitted diverging `core::panicking::*` calls
-/// (`panic` and `panic_nounwind` with a shared `&str` operand, and
-/// literal-message `panic_fmt` panics admitted by
-/// `compute_panic_abort_lowering`) into Profile v2
-/// [`ir::CoreCallOp::PanicAbort`] terminators. Enabled only under
-/// `-Cpanic=abort` without a crate-local `#[panic_handler]`; otherwise
-/// `evalCorePanicAbort` would always fault `.unsupported`, so keeping
-/// `Terminator::Unsupported` avoids forcing Profile v2 on Profile v1 programs
-/// (including those with intra-crate calls).
+/// Classify a direct call to a crate-local futex declaration as an
+/// [`ir::FutexEff`] under `--concurrent` (`AliasingMode::ConcurrentV2`).
+///
+/// A callee is recognized by its definition path alone: it must be a
+/// crate-local foreign item whose path is, or ends at a `::` boundary in,
+/// `sys::futex::futex_wait` or `sys::futex::futex_wake`. Any other callee,
+/// and every callee outside `--concurrent`, returns `Ok(None)` and takes the
+/// ordinary call paths, which refuse a foreign call unless it is explicitly
+/// stubbed.
+///
+/// A recognized callee must then be a non-generic, non-variadic
+/// `extern "Rust"` declaration whose signature is exactly
+/// `futex_wait(&Atomic<u32>, u32, Option<u64>) -> bool` or
+/// `futex_wake(&Atomic<u32>) -> bool` ([`ir::FutexEff::arg_tys`]). A
+/// recognized callee with any other signature is an error rather than
+/// `Ok(None)`, so that an explicit stub cannot stand in for a futex
+/// declaration whose shape the model does not describe.
+fn os_sync_futex_eff<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    callee_did: DefId,
+) -> Result<Option<ir::FutexEff>> {
+    if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        || !callee_did.is_local()
+        || !tcx.is_foreign_item(callee_did)
+    {
+        return Ok(None);
+    }
+    let path = canonical_def_path(tcx, callee_did);
+    let Some(eff) = futex_eff_for_path(&path) else {
+        return Ok(None);
+    };
+    if !matches!(tcx.def_kind(callee_did), DefKind::Fn) {
+        return Err(format!("futex declaration `{path}` is not a function"));
+    }
+    if !tcx.generics_of(callee_did).own_params.is_empty() {
+        return Err(format!("generic futex declaration `{path}` is unsupported"));
+    }
+    let bound_sig = tcx.fn_sig(callee_did).instantiate_identity();
+    let normalized_sig = tcx
+        .try_normalize_erasing_regions(typing_env, bound_sig)
+        .map_err(|_| format!("failed to normalize futex declaration signature for `{path}`"))?;
+    let sig = tcx.instantiate_bound_regions_with_erased(normalized_sig);
+    if sig.abi() != ExternAbi::Rust || sig.c_variadic() {
+        return Err(format!(
+            "futex declaration `{path}` must be a non-variadic `extern \"Rust\"` function, got \
+             ABI {:?}",
+            sig.abi()
+        ));
+    }
+    let arg_tys = sig.inputs().iter().map(|input| ty(tcx, *input)).collect::<Result<Vec<_>>>()?;
+    let ret_ty = ty(tcx, sig.output())?;
+    let expected = eff.arg_tys();
+    if arg_tys != expected || ret_ty != ir::Ty::Bool {
+        return Err(format!(
+            "futex declaration `{path}` has signature {arg_tys:?} -> {ret_ty:?}, expected \
+             {expected:?} -> Bool"
+        ));
+    }
+    Ok(Some(eff))
+}
+
+/// Map a canonical definition path to the futex effect it names, matching
+/// `sys::futex::futex_wait` and `sys::futex::futex_wake` either exactly or as
+/// a suffix that starts at a `::` path-segment boundary.
+pub(super) fn futex_eff_for_path(path: &str) -> Option<ir::FutexEff> {
+    [
+        ("sys::futex::futex_wait", ir::FutexEff::FutexWait),
+        ("sys::futex::futex_wake", ir::FutexEff::FutexWake),
+    ]
+    .into_iter()
+    .find(|(suffix, _)| {
+        path.strip_suffix(suffix).is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("::"))
+    })
+    .map(|(_, eff)| eff)
+}
+
+/// Whether the current crate has no crate-local `#[panic_handler]` so
+/// admitted diverging `core::panicking::*` calls can lower to
+/// [`ir::CoreCallOp::PanicAbort`].
+///
+/// Under `-Cpanic=abort`, `panic`, `panic_nounwind`, and literal-message
+/// `panic_fmt` lower to `PanicAbort`. Under `-Cpanic=unwind`, only unwinding
+/// panic entry points (`panic` and literal-message `panic_fmt`) lower to
+/// `PanicAbort` so they follow their `unwind` edge; `panic_nounwind` stays
+/// `Terminator::Unsupported` (because its MIR unwind edge is `Unreachable`,
+/// which must not be misclassified as UB).
 pub(super) fn admit_core_panicking_abort(tcx: TyCtxt<'_>) -> bool {
-    tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
-        && !tcx.lang_items().iter().any(|(lang_item, def)| {
-            def.is_local() && matches!(lang_item, rustc_hir::LangItem::PanicImpl)
-        })
+    !tcx.lang_items().iter().any(|(lang_item, def)| {
+        def.is_local() && matches!(lang_item, rustc_hir::LangItem::PanicImpl)
+    })
+}
+
+/// Whether `path` is an admitted diverging `core::panicking::*` call for the
+/// current crate's panic strategy.
+pub(super) fn is_admitted_panicking_call_path(tcx: TyCtxt<'_>, path: &str) -> bool {
+    match path {
+        "core::panicking::panic" => true,
+        "core::panicking::panic_nounwind" => {
+            tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+        }
+        _ => false,
+    }
 }
 
 /// Whether a diverging call is `core::hint::unreachable_unchecked()`, which
@@ -153,7 +245,10 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// dereferences (`r: &mut Vec<T>` or `&mut Box<P>`) whose drop glue contains
 /// only `Vec`, `Box` (`Global` allocator), structs/tuples/arrays, and `Option`
 /// over admitted owned data, with no user `Drop` impls, `ManuallyDrop`, or
-/// self-recursive structs ([`check_drop_glue_tree`]).
+/// self-recursive structs ([`check_drop_glue_tree`]). Under `-Cpanic=abort`, a
+/// `Drop` of a struct whose whole drop glue is its crate-local `Drop::drop`
+/// instead lowers to the call of that function
+/// ([`direct_user_drop_callee`]).
 /// `FalseEdge { real_target, .. }` and `FalseUnwind { real_target, .. }` are
 /// operationally unconditional jumps to `real_target` ("At runtime this is
 /// semantically just a goto"; `CleanupPostBorrowck` lowers both to `Goto`), so
@@ -176,14 +271,101 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// first.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L692-L740
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L800-L821
+/// Resolve a `FnDef` or `GlobalAlloc::Function` target being reified into a
+/// callable function pointer (`Rvalue::ReifyFnPtr` or `ConstLit::FnPtr`).
+///
+/// Admits only crate-local `Fn`/`AssocFn` items (or monomorphic instances /
+/// local trait impl methods) with an admitted non-variadic non-unwinding ABI
+/// (`extern "Rust"`, `extern "C"`, or Linux `extern "system"`), no
+/// `#[track_caller]` attribute, and direct `InstanceKind::Item` resolution
+/// (refusing shims, foreign items, constructors, and external functions).
+pub(super) fn resolve_reifiable_fn_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    callee_did: DefId,
+    generic_args: ty::GenericArgsRef<'tcx>,
+    instances: &mut Vec<ty::Instance<'tcx>>,
+) -> Result<(CalleeRef, ir::AbiKind)> {
+    let check_item = |def_id: DefId, args: ty::GenericArgsRef<'tcx>| -> Result<ir::AbiKind> {
+        let path = canonical_def_path(tcx, def_id);
+        if tcx.is_foreign_item(def_id) {
+            return Err(format!(
+                "reifying foreign function `{path}` into a fn pointer is unsupported"
+            ));
+        }
+        if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+            return Err(format!(
+                "reifying non-function item `{path}` ({:?}) into a fn pointer is unsupported",
+                tcx.def_kind(def_id)
+            ));
+        }
+        if tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+            return Err(format!(
+                "reifying #[track_caller] function `{path}` into a fn pointer is unsupported"
+            ));
+        }
+        let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, args);
+        let norm_sig = tcx
+            .try_normalize_erasing_regions(typing_env, bound_sig)
+            .map_err(|_| format!("failed to normalize reified function signature for `{path}`"))?;
+        let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
+        super::admitted_fn_ptr_abi(tcx, sig.abi(), sig.c_variadic()).map_err(|reason| {
+            format!("reifying function `{path}` into a fn pointer is unsupported: {reason}")
+        })
+    };
+
+    if let Some(callee) = local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)? {
+        return match callee {
+            LocalCallTarget::Def(local_callee) => {
+                let abi = check_item(
+                    local_callee.to_def_id(),
+                    ty::GenericArgs::identity_for_item(tcx, local_callee.to_def_id()),
+                )?;
+                Ok((CalleeRef::Local(local_callee), abi))
+            }
+            LocalCallTarget::Instance(instance) => {
+                if !matches!(instance.def, ty::InstanceKind::Item(_)) {
+                    return Err(format!(
+                        "reifying shim instance `{instance:?}` into a fn pointer is unsupported"
+                    ));
+                }
+                let abi = check_item(instance.def_id(), instance.args)?;
+                Ok((CalleeRef::Instance(instance_slot(instances, instance)), abi))
+            }
+        };
+    }
+
+    let path = canonical_def_path(tcx, callee_did);
+    let Some(local_callee) = callee_did.as_local() else {
+        return Err(format!(
+            "reifying external function `{path}` into a fn pointer is unsupported"
+        ));
+    };
+    if !is_uninstantiated_callable(tcx, callee_did) {
+        let instance = generic_call_instance(tcx, callee_did, generic_args, &path)?;
+        if !matches!(instance.def, ty::InstanceKind::Item(_)) {
+            return Err(format!(
+                "reifying shim instance `{instance:?}` into a fn pointer is unsupported"
+            ));
+        }
+        let abi = check_item(instance.def_id(), instance.args)?;
+        return Ok((CalleeRef::Instance(instance_slot(instances, instance)), abi));
+    }
+    let abi = check_item(callee_did, ty::GenericArgs::identity_for_item(tcx, callee_did))?;
+    Ok((CalleeRef::Local(local_callee), abi))
+}
+
 pub(super) fn terminator<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
+    cur_bb: mir::BasicBlock,
+    in_cleanup: bool,
     term: &mir::TerminatorKind<'tcx>,
     instances: &mut Vec<ty::Instance<'tcx>>,
-    erased_cleanup_blocks: Option<&[bool]>,
-    closure_temps: &mut ClosureTemps,
+    fn_ptr_refs: &mut Vec<CalleeRef>,
+    unwind_mode: UnwindMode<'_>,
+    closure_temps: &mut ClosureTemps<'tcx>,
 ) -> Result<RawTerminator> {
     let local_decls = &body.local_decls;
     Ok(match term {
@@ -215,7 +397,7 @@ pub(super) fn terminator<'tcx>(
             target,
             unwind,
         } => {
-            let unwind = unwind_action(*unwind, "assert", erased_cleanup_blocks)?;
+            let unwind = unwind_action(*unwind, "assert", unwind_mode)?;
             let msg_ir = match &**msg {
                 mir::AssertMessage::Overflow(op, ..) => ir::AssertKind::Overflow {
                     op: bin_op(*op)?,
@@ -240,6 +422,21 @@ pub(super) fn terminator<'tcx>(
         }
         mir::TerminatorKind::Return => RawTerminator::Resolved(ir::Terminator::Ret),
         mir::TerminatorKind::Unreachable => RawTerminator::Resolved(ir::Terminator::Unreachable),
+        mir::TerminatorKind::UnwindResume => {
+            if !in_cleanup {
+                return Err("UnwindResume terminator in non-cleanup block is unsupported".into());
+            }
+            RawTerminator::Resolved(ir::Terminator::UnwindResume)
+        }
+        mir::TerminatorKind::UnwindTerminate(reason) => {
+            if !in_cleanup {
+                return Err("UnwindTerminate terminator in non-cleanup block is unsupported".into());
+            }
+            RawTerminator::Resolved(unwind_terminate_terminator(
+                cur_bb.as_u32(),
+                map_unwind_terminate_reason(*reason),
+            ))
+        }
         mir::TerminatorKind::Call {
             func,
             args,
@@ -255,13 +452,10 @@ pub(super) fn terminator<'tcx>(
                     && destination.projection.is_empty()
                     && body.local_decls[destination.local].ty.is_never()
                     && args.len() == 1
-                    && let Ok(uw) = unwind_action(*unwind, "call", erased_cleanup_blocks)
+                    && let Ok(uw) = unwind_action(*unwind, "call", unwind_mode)
                     && let Some((_, generic_args, path)) = direct_core_call_callee(tcx, func)
                     && generic_args.is_empty()
-                    && matches!(
-                        path.as_str(),
-                        "core::panicking::panic" | "core::panicking::panic_nounwind"
-                    )
+                    && is_admitted_panicking_call_path(tcx, &path)
                     && matches!(
                         ty(tcx, args[0].node.ty(body, tcx)),
                         Ok(ir::Ty::Ref {
@@ -285,6 +479,36 @@ pub(super) fn terminator<'tcx>(
                 }
                 return Ok(RawTerminator::Resolved(ir::Terminator::Unsupported));
             };
+            let func_raw_ty = func.ty(body, tcx);
+            let func_norm_ty = tcx
+                .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(func_raw_ty))
+                .unwrap_or(func_raw_ty);
+            if let ty::FnPtr(_sig_tys, hdr) = *func_norm_ty.kind() {
+                let abi =
+                    super::admitted_fn_ptr_abi(tcx, hdr.abi(), hdr.c_variadic()).map_err(
+                        |reason| {
+                            format!(
+                                "indirect call with unsupported ABI ({func_norm_ty:?}): {reason}"
+                            )
+                        },
+                    )?;
+                let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
+                let func_ir = operand_with_fn_ptrs(tcx, typing_env, func, Some(&mut fn_ptrs))?;
+                let args_ir = args
+                    .iter()
+                    .map(|spanned| {
+                        operand_with_fn_ptrs(tcx, typing_env, &spanned.node, Some(&mut fn_ptrs))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(RawTerminator::Resolved(ir::Terminator::CallIndirect {
+                    abi,
+                    func: func_ir,
+                    args: args_ir,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "indirect call", unwind_mode)?,
+                }));
+            }
             let mir::Operand::Constant(const_op) = func else {
                 return Err(format!("indirect calls are unsupported: {func:?}"));
             };
@@ -306,13 +530,16 @@ pub(super) fn terminator<'tcx>(
             // `-Cpanic=abort` (`rustc_middle::ty::layout::fn_can_unwind`
             // returns `true` for foreign unwinding ABIs), so
             // `AbortUnwindingCalls` retains live `UnwindAction::Cleanup` edges
-            // on calls to them. Pass `None` for all `tcx.is_foreign_item`
-            // callees so live `Cleanup` edges on foreign calls fail closed
-            // immediately while admitted `extern "Rust"`, `extern "C"`, and
-            // `extern "system"` foreign stubs (whose `unwind` is `Unreachable`
-            // under `-Cpanic=abort`) stay admitted.
-            let call_erased_cleanup =
-                erased_cleanup_blocks.filter(|_| !tcx.is_foreign_item(callee_did));
+            // on calls to them. Pass `UnwindMode::RefuseCleanup` for all
+            // `tcx.is_foreign_item` callees so live `Cleanup` edges on foreign
+            // calls fail closed immediately while admitted `extern "Rust"`,
+            // `extern "C"`, and `extern "system"` foreign stubs (whose `unwind`
+            // is `Unreachable` under `-Cpanic=abort`) stay admitted.
+            let call_unwind_mode = if tcx.is_foreign_item(callee_did) {
+                UnwindMode::RefuseCleanup
+            } else {
+                unwind_mode
+            };
             // A `Fn*` trait call on a static closure is a direct call of the
             // closure body with its argument tuple untupled.
             if let Some(call) = closure_call(
@@ -331,13 +558,114 @@ pub(super) fn terminator<'tcx>(
                     args: call.args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 });
             }
-            let args = args
-                .iter()
-                .map(|spanned| operand(tcx, typing_env, &spanned.node))
-                .collect::<Result<Vec<_>>>()?;
+            // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
+            // and runs `T`'s drop glue (`bb0: drop(_1) -> bb1; bb1: return`),
+            // verified against `tcx.instance_mir`.
+            if core_def_path(tcx, callee_did).as_deref() == Some("core::mem::drop")
+                && generic_args.len() == 1
+                && args.len() == 1
+                && let Some(arg_raw_ty) = generic_args[0].as_type()
+            {
+                verify_sysroot_mem_drop_mir(tcx, callee_did)?;
+                let unwind_ir = unwind_action(*unwind, "call", call_unwind_mode)?;
+                let dst_local = local(destination)?;
+                let dst_ty = ty(tcx, body.local_decls[destination.local].ty)?;
+                if dst_ty != ir::Ty::Unit {
+                    return Err(format!(
+                        "core::mem::drop destination type {dst_ty:?} must be ()"
+                    ));
+                }
+                let dropped_ty = tcx
+                    .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(arg_raw_ty))
+                    .map_err(|_| {
+                        format!("core::mem::drop of unnormalizable type {arg_raw_ty:?} is unsupported")
+                    })?;
+                if dropped_ty.has_non_region_param()
+                    || dropped_ty.has_non_region_infer()
+                    || dropped_ty.references_error()
+                {
+                    return Err(format!(
+                        "core::mem::drop of generic type {dropped_ty:?} is unsupported"
+                    ));
+                }
+                let model_ty = ty(tcx, dropped_ty)?;
+                let arg_ir = {
+                    let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
+                    operand_with_fn_ptrs(tcx, typing_env, &args[0].node, Some(&mut fn_ptrs))?
+                };
+                let tmp = closure_temps.push_uninit_with_raw(model_ty, Some(dropped_ty))?;
+                let mut prelude = vec![
+                    ir::Statement::Assign {
+                        local: tmp,
+                        value: ir::Rvalue::Use { operand: arg_ir, with_retag: false },
+                    },
+                    ir::Statement::Assign {
+                        local: dst_local,
+                        value: ir::Rvalue::Use {
+                            operand: ir::Operand::Constant {
+                                ty: ir::Ty::Unit,
+                                lit: ir::ConstLit::ZeroSized,
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ];
+                let (drop_stmts, drop_term) = elaborate_drop(
+                    tcx,
+                    typing_env,
+                    body,
+                    ir::Place { local: tmp, projection: Vec::new() },
+                    dropped_ty,
+                    target_bb.as_u32(),
+                    unwind_ir,
+                    in_cleanup,
+                    instances,
+                    closure_temps,
+                    0,
+                )?;
+                prelude.extend(drop_stmts);
+                closure_temps.push_prelude_stmts(prelude);
+                return Ok(drop_term);
+            }
+            // Sysroot `core::cell::{Ref, RefMut}::map_split` lowers under
+            // `--experimental-tree-borrows` and `-Cpanic=abort` after
+            // verifying `tcx.instance_mir`.
+            if let Some(map_split_term) = lower_cell_map_split_call(
+                tcx,
+                typing_env,
+                body,
+                callee_did,
+                generic_args,
+                args,
+                *destination,
+                target_bb.as_u32(),
+                *unwind,
+                call_unwind_mode,
+                instances,
+                closure_temps,
+            )? {
+                return Ok(map_split_term);
+            }
+            let args = {
+                let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
+                args.iter()
+                    .map(|spanned| {
+                        operand_with_fn_ptrs(tcx, typing_env, &spanned.node, Some(&mut fn_ptrs))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            if let Some(eff) = os_sync_futex_eff(tcx, typing_env, callee_did)? {
+                return Ok(RawTerminator::Resolved(ir::Terminator::OsSync {
+                    eff,
+                    args,
+                    dst: place(tcx, destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
+                }));
+            }
             if let Some(callee) =
                 local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)?
             {
@@ -347,14 +675,14 @@ pub(super) fn terminator<'tcx>(
                         args,
                         dst: local(destination)?,
                         target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                     },
                     LocalCallTarget::Instance(instance) => RawTerminator::InstanceCall {
                         slot: instance_slot(instances, instance),
                         args,
                         dst: local(destination)?,
                         target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                     },
                 }
             } else if let Some(eq_callee) =
@@ -365,7 +693,7 @@ pub(super) fn terminator<'tcx>(
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 }
             } else if let Some((callee, greater, or_equal)) =
                 default_partial_ord(tcx, typing_env, callee_did, generic_args)?
@@ -376,7 +704,7 @@ pub(super) fn terminator<'tcx>(
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 }
             } else if let Some(forwarded) =
                 ref_forwarded_local_partial_eq(tcx, typing_env, callee_did, generic_args)?
@@ -391,7 +719,7 @@ pub(super) fn terminator<'tcx>(
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 }
             } else if let Some((callee, pointee)) =
                 local_box_clone(tcx, typing_env, callee_did, generic_args)?
@@ -402,7 +730,7 @@ pub(super) fn terminator<'tcx>(
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 }
             } else if let Some((trait_id, slot_idx)) =
                 virtual_trait_call(tcx, typing_env, callee_did, generic_args)?
@@ -413,7 +741,7 @@ pub(super) fn terminator<'tcx>(
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 })
             } else if let Some(path) = core_or_alloc_def_path(tcx, callee_did) {
                 // `core_or_alloc_def_path` pins the callee to the authenticated
@@ -425,10 +753,13 @@ pub(super) fn terminator<'tcx>(
                 // sysroot path (both profiles), where `verify_sysroot_num_call`
                 // re-checks the callee's `instance_mir` shape.
                 match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {
-                    check_core_call(tcx, callee_did, generic_args, &op).map(|()| op)
+                    if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 {
+                        check_core_call(tcx, callee_did, generic_args, &op)?;
+                    }
+                    Ok(op)
                 }) {
                     Ok(op) => {
-                        let unwind = unwind_action(*unwind, "call", call_erased_cleanup)?;
+                        let unwind = unwind_action(*unwind, "call", call_unwind_mode)?;
                         RawTerminator::Resolved(ir::Terminator::CoreCall {
                             op,
                             args,
@@ -452,7 +783,7 @@ pub(super) fn terminator<'tcx>(
                             args,
                             dst: local(destination)?,
                             target: Some(target_bb.as_u32()),
-                            unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                            unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                         })
                     }
                 }
@@ -468,7 +799,7 @@ pub(super) fn terminator<'tcx>(
                         args,
                         dst: local(destination)?,
                         target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                     });
                 }
                 RawTerminator::LocalCall {
@@ -476,7 +807,7 @@ pub(super) fn terminator<'tcx>(
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
                 }
             }
         }
@@ -493,7 +824,7 @@ pub(super) fn terminator<'tcx>(
             if drop.is_some() || async_fut.is_some() {
                 return Err("async drop terminators are unsupported".into());
             }
-            let unwind_ir = unwind_action(*unwind, "drop", erased_cleanup_blocks)?;
+            let unwind_ir = unwind_action(*unwind, "drop", unwind_mode)?;
             // After drop elaboration, "`Drop` terminators are a complete nop
             // for types that have no drop glue. For other types, `Drop`
             // terminators behave exactly like a call to
@@ -536,16 +867,43 @@ pub(super) fn terminator<'tcx>(
             let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
             let model_ty = ty(tcx, dropped_ty)?;
             if needs_drop {
-                check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new())?;
-                // A live `Terminator::Drop` executes Lean's `tyNeedsDropV2` /
-                // `dropGlueV2` on `model_ty`, so `model_ty.needs_drop_v2()`
-                // must agree with `rustc`.
-                if !model_ty.needs_drop_v2() {
-                    return Err(format!(
-                        "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
-                         model's drop-glue predicate disagrees"
-                    ));
+                // Fast path: pure modeled drop glue (`Vec`/`Box`/composites
+                // with no user `Drop` and no `ManuallyDrop<drop-bearing>`).
+                if check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new()).is_ok() {
+                    // A live `Terminator::Drop` runs Lean's `tyNeedsDropV2` /
+                    // `dropGlueV2` on `model_ty`, so `needs_drop_v2()` must
+                    // must agree with `rustc`.
+                    if !model_ty.needs_drop_v2() {
+                        return Err(format!(
+                            "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
+                             model's drop-glue predicate disagrees"
+                        ));
+                    }
+                    let place_ir = place(tcx, dropped)?;
+                    return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(
+                        true, place_ir, *target, unwind_ir,
+                    )));
                 }
+                // Elaborate user `Drop::drop` impls (crate-local or sysroot
+                // `core::cell::{BorrowRef, BorrowRefMut}`), recursive/field
+                // glue (structs, tuples, arrays, enums), and composite
+                // `ManuallyDrop<drop-bearing>` beside live siblings.
+                let place_ir = place(tcx, dropped)?;
+                let (drop_stmts, drop_term) = elaborate_drop(
+                    tcx,
+                    typing_env,
+                    body,
+                    place_ir,
+                    dropped_ty,
+                    target.as_u32(),
+                    unwind_ir,
+                    in_cleanup,
+                    instances,
+                    closure_temps,
+                    0,
+                )?;
+                closure_temps.push_prelude_stmts(drop_stmts);
+                return Ok(drop_term);
             } else {
                 if !matches!(
                     ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,

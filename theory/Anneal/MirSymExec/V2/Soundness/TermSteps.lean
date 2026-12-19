@@ -215,11 +215,22 @@ theorem evalStepV2_sysrootCall_ok {p : Program} {body : Body}
       some l2) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
+  have hSysAdm : sysrootCallTargetAdmittedV2 body (sysrootNumBody op) args
+      ⟨dstLid, []⟩ (some target) unwind p.panicStrategy = true := by
+    unfold callTargetAdmitted at hAdm
+    unfold sysrootCallTargetAdmittedV2
+    cases hc : bb.cleanup <;> rw [hc] at hAdm
+    · cases uw : unwind with
+      | cleanup _ => rw [uw] at hAdm; cases hAdm
+      | continue_ | unreachable | terminate =>
+        rw [uw] at hAdm
+        exact hAdm
+    · cases hAdm
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   unfold evalTerminatorV2
   rw [hTerm]
   dsimp only
-  rw [hAdm, Bool.not_true, ite_bool_false rfl]
+  rw [hSysAdm, Bool.not_true, ite_bool_false rfl]
   rw [hArgs]
   dsimp only
   rw [hBin]

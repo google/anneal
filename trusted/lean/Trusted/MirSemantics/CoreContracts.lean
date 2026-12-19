@@ -628,14 +628,19 @@ noncomputable def adtControlFlowV2 (cont : MirTy) (isResidual : MirTy → Bool) 
   | _ => false
 
 /-- Validate `&ty` for a payload enum `ty` via pointer `p` and read the
-variant it holds. -/
+variant it holds, decoding empty bytes for zero-sized payload enums behind a
+non-null aligned provenance-free pointer. -/
 noncomputable def loadAdtRefVariantV2 (m : MemoryState) (reqMut : Mutability)
     (ty : MirTy) (p : PtrVal) : Except FaultKind Nat :=
   match refValidInMem m reqMut ty (.ptr p) with
   | .error k => .error k
   | .ok () =>
     match p.allocId with
-    | none => .error .undefined
+    | none =>
+      match decodeValV2 profileV2TargetEndian ty [] with
+      | .error k => .error k
+      | .ok (some (.adtVal i _)) => .ok i
+      | .ok _ => .error .undefined
     | some aid =>
       match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
       | .error k => .error k
@@ -1372,6 +1377,12 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       .error .unsupported
     else
       execMemReplace m (.option inner) p (.optionVal none)
+  | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
+    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
+        (layoutOfTyV2 (.option inner)).isSome then
+      .error .unsupported
+    else
+      execMemReplace m (.adtEnum l vs) p (.adtVal 0 (.tuple []))
   -- `<Result<ok, err> as Try>::branch` (`library/core/src/result.rs:2177-2182`,
   -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
   -- "Ok(v) => ControlFlow::Continue(v), Err(e) => ControlFlow::Break(Err(e))".
@@ -1628,7 +1639,137 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       .error .unsupported
     else
       execPtrSwap m ty xPtr yPtr
+  | .unsafeCellNew inner, [(argTy, v)] =>
+    if !MirTy.beq inner argTy || !MirTy.beq dstTy (.unsafeCell inner) then
+      .error .unsupported
+    else
+      .ok (v, m)
+  | .unsafeCellIntoInner inner, [(.unsafeCell argInner, v)] =>
+    if !MirTy.beq inner argInner || !MirTy.beq dstTy inner then
+      .error .unsupported
+    else
+      .ok (v, m)
+  | .unsafeCellGet inner, [(.ref .shared (.unsafeCell argInner), .ptr p)] =>
+    if !MirTy.beq inner argInner || !MirTy.beq dstTy (.rawPtr .mut inner) then
+      .error .unsupported
+    else
+      match refValidInMem m .shared (.unsafeCell inner) (.ptr p) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p, m)
+  | .unsafeCellRawGet inner, [(.rawPtr .shared (.unsafeCell argInner), .ptr p)] =>
+    if !MirTy.beq inner argInner || !MirTy.beq dstTy (.rawPtr .mut inner) then
+      .error .unsupported
+    else
+      .ok (.ptr p, m)
+  | .unsafeCellGetMut inner, [(.ref .mut (.unsafeCell argInner), .ptr p)] =>
+    if !MirTy.beq inner argInner || !MirTy.beq dstTy (.ref .mut inner) then
+      .error .unsupported
+    else
+      match refValidInMem m .mut inner (.ptr p) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p, m)
+  | .atomicNew inner, [(argTy, v)] =>
+    if !isAtomicElemTyV2 inner || !MirTy.beq inner argTy ||
+        !MirTy.beq dstTy (.atomic inner) then
+      .error .unsupported
+    else
+      .ok (v, m)
+  | .atomicIntoInner inner, [(.atomic argInner, v)] =>
+    if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+        !MirTy.beq dstTy inner then
+      .error .unsupported
+    else
+      .ok (v, m)
+  | .atomicAsPtr inner, [(.ref .shared (.atomic argInner), .ptr p)] =>
+    if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+        !MirTy.beq dstTy (.rawPtr .mut inner) then
+      .error .unsupported
+    else
+      match refValidInMem m .shared (.atomic inner) (.ptr p) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p, m)
+  | .atomicGetMut inner, [(.ref .mut (.atomic argInner), .ptr p)] =>
+    if !isAtomicElemTyV2 inner || !MirTy.beq inner argInner ||
+        !MirTy.beq dstTy (.ref .mut inner) then
+      .error .unsupported
+    else
+      match refValidInMem m .mut inner (.ptr p) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p, m)
+  | .spinLoop, [] =>
+    if !MirTy.beq dstTy .unit then .error .unsupported else .ok (.unit, m)
+  | .resultIsOk okTy errTy, [(.ref reqMut (.adtEnum l vs), .ptr p)] =>
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match loadAdtRefVariantV2 m reqMut (.adtEnum l vs) p with
+      | .error k => .error k
+      | .ok i => .ok (.bool (Nat.beq i 0), m)
+  | .resultIsErr okTy errTy, [(.ref reqMut (.adtEnum l vs), .ptr p)] =>
+    if !adtResultShapeV2 okTy errTy vs || !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match loadAdtRefVariantV2 m reqMut (.adtEnum l vs) p with
+      | .error k => .error k
+      | .ok i => .ok (.bool (Nat.beq i 1), m)
   | _, _ => .error .unsupported
+
+/-- Decode `core::sync::atomic::Ordering` enum value (`[0, 1, 2, 3, 4]`). -/
+noncomputable def decodeAtomicOrdV2 : Val → Except FaultKind AtomicOrdering
+  | .enumVal ety idx =>
+    if !enumAdmitted ety || !natListBeq ety.discriminants [0, 1, 2, 3, 4] then
+      .error .unsupported
+    else
+      match idx with
+      | 0 => .ok .relaxed
+      | 1 => .ok .release
+      | 2 => .ok .acquire
+      | 3 => .ok .acqRel
+      | 4 => .ok .seqCst
+      | _ => .error .undefined
+  | _ => .error .unsupported
+
+/-- Compare two `Atomic<T>` values (`bool`, `int`, or `rawPtr`) bitwise. -/
+noncomputable def atomicValsEqual : Val → Val → Option Bool
+  | .bool b1, .bool b2 => some (b1 == b2)
+  | .scalar s1, .scalar s2 =>
+    if IntWidth.beq s1.width s2.width && (s1.signed == s2.signed) then
+      some (truncateBits s1.width s1.bits == truncateBits s2.width s2.bits)
+    else
+      none
+  | .ptr p1, .ptr p2 =>
+    let allocEq := match p1.allocId, p2.allocId with
+      | none, none => true
+      | some a1, some a2 => Nat.beq a1 a2
+      | _, _ => false
+    some (allocEq && p1.offsetBytes == p2.offsetBytes &&
+      IntWidth.beq p1.width p2.width)
+  | _, _ => none
+
+/-- Primitive integer atomic RMW operation
+(`fetch_{add,sub,and,or,xor,max,min}`). -/
+inductive AtomicRmwBinOp where
+  | add | sub | bitAnd | bitOr | bitXor | max | min
+
+/-- Compute the updated integer scalar for an atomic fetch-RMW operation. -/
+noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
+    (s : Bool) (cur rhs : ScalarVal) : Except FaultKind ScalarVal :=
+  match op with
+  | .add =>
+    match truncateScalar w s (decodeScalar cur + decodeScalar rhs) with
+    | .error k => .error k
+    | .ok (sv, _) => .ok sv
+  | .sub =>
+    match truncateScalar w s (decodeScalar cur - decodeScalar rhs) with
+    | .error k => .error k
+    | .ok (sv, _) => .ok sv
+  | .bitAnd => .ok ⟨w, s, truncateBits w (bvAnd cur.bits rhs.bits)⟩
+  | .bitOr => .ok ⟨w, s, truncateBits w (bvOr cur.bits rhs.bits)⟩
+  | .bitXor => .ok ⟨w, s, truncateBits w (bvXor cur.bits rhs.bits)⟩
+  | .max =>
+    .ok (if decide (decodeScalar cur < decodeScalar rhs) then rhs else cur)
+  | .min =>
+    .ok (if decide (decodeScalar rhs < decodeScalar cur) then rhs else cur)
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
@@ -1706,14 +1847,14 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
         else
           .ok v m
       | none => .panicked
-  | .optionUnwrap (.nonZero w s), [(.adtEnum _ vs, .adtVal i p)] =>
-    if !adtOptionShapeV2 (.nonZero w s) vs ||
-        !MirTy.beq (.nonZero w s) dstTy then
+  | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
+    if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
+        (layoutOfTyV2 (.option inner)).isSome then
       .fault .unsupported
     else
       match i, p with
       | 1, .tuple [v] =>
-        if !checkValV2 v (.nonZero w s) then
+        if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
           .fault .undefined
         else
           .ok v m
@@ -1843,6 +1984,22 @@ noncomputable def execCoreContractOpWithVTablesOutcome
             else
               .ok v m
           | none => .panicked
+      | [(.adtEnum _ vs, .adtVal i p)] =>
+        if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
+            (layoutOfTyV2 (.option inner)).isSome then
+          .fault .unsupported
+        else
+          match i, p with
+          | 1, .tuple [v] =>
+            if !refsValidInMemWithVTables vtables m inner v ||
+                !spansPairwiseDisjoint
+                  (valueAccessSpansWithVTables vtables m inner v) ||
+                !checkValV2 v inner then
+              .fault .undefined
+            else
+              .ok v m
+          | 0, .tuple [] => .panicked
+          | _, _ => .fault .undefined
       | _ => .fault .unsupported
   | .tryBranchOption inner =>
     if !tyHasDynV2 inner then

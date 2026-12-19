@@ -101,11 +101,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith rejects invalid entry references as UB"
 anchor = """
-          let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
+          let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
           if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
             .error .undefined"""
 replacement = """
-          let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
+          let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
           if false then
             .error .undefined"""
 fixture_module = "TreeBorrowsExecRefutations"
@@ -176,7 +176,7 @@ description = "evalTerminatorTb root return retags returned references/boxes und
 anchor = """
               match tbReborrowVal st2 Option.none .default_ false retTy retVal
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
-                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables with
+                  (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
               | .ok _ =>"""
 replacement = """
@@ -494,4 +494,130 @@ replacement = """
       .ok { isFreeze := true }"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_core_recv_facts_rejects_projected_ref"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_forged_scalar_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb faults .undefined on forged provenance-free integer fn pointers"
+anchor = """
+              match funcVal with
+              | .scalar _ => .fault .undefined
+              | .ptr fp =>
+                match fp.allocId with
+                | Option.none => .fault .undefined"""
+replacement = """
+              match funcVal with
+              | .scalar _ => .fault .unsupported
+              | .ptr fp =>
+                match fp.allocId with
+                | Option.none => .fault .undefined"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_protects_params"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb retags callee parameters under fresh calleeFid FnEntry protector"
+anchor = """
+                                  match tbRetagParamsLoop calleeMeta st2 (Option.some calleeFid)
+                                      1 paramTys argVals argTags p.vtables with"""
+replacement = """
+                                  match (.ok (st2, argTags) : Except FaultKind (StateTb × List TbTagVal)) with"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_abi_mismatch_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb enforces fnPtrAbiCheckV2 between call-site ABI and calleeBody.abi"
+anchor = """
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                            (f :: rest).any (fun fr =>
+                              match getElem? p.bodies fr.frame.defId with
+                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.none => true)) then
+                        .fault .unsupported
+                      else
+                        match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
+                        | .error k => .fault k
+                        | .ok () =>"""
+replacement = """
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                            (f :: rest).any (fun fr =>
+                              match getElem? p.bodies fr.frame.defId with
+                              | Option.some b => bodyHasRawPtrLocalTb b
+                              | Option.none => true)) then
+                        .fault .unsupported
+                      else
+                        match (.ok () : Except FaultKind Unit) with
+                        | .error k => .fault k
+                        | .ok () =>"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_call_indirect_unwinding_call_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallIndirectTb rejects unwinding call-site ABIs fail-closed via abiAdmittedV2"
+anchor = """
+    if !abiAdmittedV2 abi.toAbiKind ||
+        !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 f.frame.locals (func :: args) ||"""
+replacement = """
+    if false ||
+        !dst.projection.isEmpty ||
+        !moveDefinitelyDisjoint (func :: args) dst ||
+        callInPlaceArgsV2 f.frame.locals (func :: args) ||"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_body_call_admitted_rejects_unwinding_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedTb rejects callees with unwinding foreign ABIs (C-unwind / system-unwind)"
+anchor = """
+noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
+  !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&"""
+replacement = """
+noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
+  !callee.isExternal && !callee.basicBlocks.isEmpty &&"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_call_indirect_guards"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_entry_refs_follow_nested_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "entryRefsValidTb validates references stored behind entry references"
+anchor = """
+        if Nat.ble (tyRefNestDepthTb ty) 1 then true"""
+replacement = """
+        if true then true"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_entry_refs_follow_nested_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_struct_field_refuses_ref_to_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isSupportedTbStructFieldTy refuses reference fields to references or raw pointers"
+anchor = """
+    | .ref _ (.ref _ _) | .ref _ (.rawPtr _ _) => false"""
+replacement = """
+    | .ref _ (.ref _ _) | .ref _ (.rawPtr _ _) => true"""
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_tb_struct_field_refuses_ref_to_pointer"
 needs_wf_helper = false

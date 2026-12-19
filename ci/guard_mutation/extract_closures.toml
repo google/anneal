@@ -187,7 +187,7 @@ pub fn selected() -> u32 {
 }
 """
 expected_baseline_diagnostic = "closure value escapes through"
-expected_fallback_diagnostic = "unsupported type"
+expected_fallback_diagnostic = "unsupported cast kind: PointerCoercion(ClosureFnPointer"
 allow_downstream_fallback = true
 panic_strategy = "abort"
 

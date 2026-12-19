@@ -35,6 +35,7 @@ negative_source = """
 #[lang = "copy"] pub trait Copy {}
 impl Copy for u8 {}
 #[lang = "freeze"] pub unsafe auto trait Freeze {}
+#[lang = "unpin"] pub auto trait Unpin {}
 #[lang = "Option"] pub enum Option<T> { None, Some(T) }
 pub fn selected(x: &Option<u8>) -> u8 { match x { Option::Some(v) => *v, Option::None => 0 } }
 """
@@ -64,10 +65,12 @@ mode = "capture"
 description = "local_instance_key refuses instantiations whose arguments remain generic"
 anchor = """
     if t.has_non_region_param()
-        || t.has_non_region_infer()"""
+        || t.has_non_region_infer()
+        || t.has_aliases()"""
 replacement = """
     if false
-        || t.has_non_region_infer()"""
+        || t.has_non_region_infer()
+        || t.has_aliases()"""
 negative_source = """
 pub enum G<T> { A(T), N }
 """

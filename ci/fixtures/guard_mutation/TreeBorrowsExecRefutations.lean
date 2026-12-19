@@ -109,11 +109,19 @@ private def coreCallIndirectFrame : FrameTb :=
     }
     localTags := [.none, .none, .none] }
 
+private def dummyTbProg (b : Body) : Program :=
+  { scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 3
+    entryDefId := 0
+    bodies := [b] }
+
 /-- Guard `tb_core_call_operands_admitted`: `evalTerminatorTb` `.coreCall`
 fails closed `.fault .unsupported` when `coreCallOperandsAdmittedV2` is false
 (here `mem::replace` copying a `Box<u8>` operand). -/
 theorem refute_tb_core_call_operands_admitted :
-    evalTerminatorTb { localFacts := [] } coreCallIndirectDstBody
+    evalTerminatorTb (dummyTbProg coreCallIndirectDstBody) { localFacts := [] }
+        coreCallIndirectDstBody
         { statements := []
           terminator :=
             .coreCall (.memReplace (.box (.int .i8 false)))
@@ -167,7 +175,7 @@ private noncomputable def overlapRetState : StateTb :=
 /-- Guard `tb_root_return_rejects_overlapping_mut`: returning overlapping
 `(&mut u8, &mut u8)` from root `.return_` must fault `.undefined`. -/
 theorem refute_tb_root_return_rejects_overlapping_mut :
-    evalTerminatorTb { localFacts := [] } overlapRetBody
+    evalTerminatorTb (dummyTbProg overlapRetBody) { localFacts := [] } overlapRetBody
         { statements := [], terminator := .return_ }
         overlapRetFrame [] overlapRetState .unwind false false =
       .fault .undefined :=
@@ -193,7 +201,7 @@ private def unitRetFrame : FrameTb :=
 /-- Guard `tb_root_return_exits_call_frame`: root `.return_` with a missing
 protector frame id must fault `.undefined` via `miriExitCallFrame`. -/
 theorem refute_tb_root_return_exits_call_frame :
-    evalTerminatorTb { localFacts := [] } unitRetBody
+    evalTerminatorTb (dummyTbProg unitRetBody) { localFacts := [] } unitRetBody
         { statements := [], terminator := .return_ }
         unitRetFrame [] emptyTbState .unwind false false =
       .fault .undefined :=
@@ -246,7 +254,7 @@ private noncomputable def disabledRetState : StateTb :=
 /-- Guard `tb_root_return_retags_ret_val`: returning a `.disabled` `&mut u8`
 from root `.return_` must fault `.undefined` via `tbReborrowVal`. -/
 theorem refute_tb_root_return_retags_ret_val :
-    evalTerminatorTb { localFacts := [] } disabledRetBody
+    evalTerminatorTb (dummyTbProg disabledRetBody) { localFacts := [] } disabledRetBody
         { statements := [], terminator := .return_ }
         disabledRetFrame [] disabledRetState .unwind false false =
       .fault .undefined :=
@@ -347,7 +355,8 @@ private def sliceLenIndirectFrame : FrameTb :=
 fails closed `.fault .unsupported` when `dst` is an `.indirect` stack slot
 (even for ops admitted by `coreCallOperandsAdmittedV2` such as `.sliceLen`). -/
 theorem refute_tb_core_call_rejects_indirect_dst :
-    evalTerminatorTb { localFacts := [] } sliceLenIndirectDstBody
+    evalTerminatorTb (dummyTbProg sliceLenIndirectDstBody) { localFacts := [] }
+        sliceLenIndirectDstBody
         { statements := []
           terminator :=
             .coreCall .sliceLen [.copy ⟨1, []⟩] ⟨0, []⟩ (some 0) .continue_ }
@@ -381,7 +390,8 @@ private def sysrootInPlaceFrame : FrameTb :=
 `.sysrootCall` fails closed `.fault .unsupported` when an argument moves an
 `.indirect` local (`callInPlaceArgsV2`). -/
 theorem refute_tb_sysroot_call_rejects_inplace_args :
-    evalTerminatorTb { localFacts := [] } sysrootInPlaceBody
+    evalTerminatorTb (dummyTbProg sysrootInPlaceBody) { localFacts := [] }
+        sysrootInPlaceBody
         { statements := []
           terminator :=
             .sysrootCall { kind := .wrappingAdd, width := .i8, signed := false }
@@ -620,5 +630,149 @@ theorem refute_tb_core_recv_facts_rejects_projected_ref :
         [(.ref .shared tbUnsafeCellU32Ty, .ptr ⟨some 1, 0, .isize⟩)] =
       .error .unsupported :=
   rfl
+
+/-- Guards `tb_call_indirect_forged_scalar_ub`,
+`tb_call_indirect_protects_params`, `tb_call_indirect_abi_mismatch_ub`,
+`tb_call_indirect_unwinding_call_abi`, and
+`tb_body_call_admitted_rejects_unwinding_abi`: `evalCallIndirectTb` faults
+`.undefined` on a forged integer fn pointer and on Rust <-> C ABI mismatches,
+fails closed `.unsupported` on unwinding call-site ABIs (even on forged
+scalars) and on unwinding callee bodies in `bodyCallAdmittedTb`, and retags
+reference parameters under the fresh callee `FnEntry` protector (advancing
+`nextTag` from `2` to `3`) for both `.rust` and matching `.c false` indirect
+calls. -/
+theorem refute_tb_call_indirect_guards :
+    let u32Ty : MirTy := .int .i32 false
+    let refMutU32 : MirTy := .ref .mut u32Ty
+    let callee : Body := {
+      argumentCount := 1
+      locals := [u32Ty, refMutU32]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      identity := "guard_mutation::tb_indirect_callee"
+    }
+    let cCallee : Body := { callee with
+      identity := "guard_mutation::tb_indirect_callee_c"
+      abi := .c false
+    }
+    let cUnwindCallee : Body := { callee with
+      identity := "guard_mutation::tb_indirect_callee_c_unwind"
+      abi := .c true
+    }
+    let sysUnwindCallee : Body := { callee with
+      identity := "guard_mutation::tb_indirect_callee_sys_unwind"
+      abi := .system true
+    }
+    let caller : Body := {
+      argumentCount := 2
+      locals := [u32Ty, .fnPtr 1, refMutU32]
+      basicBlocks := [{
+        statements := []
+        terminator :=
+          .callIndirect .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_
+      }]
+      identity := "guard_mutation::tb_indirect_caller"
+    }
+    let prog : Program := {
+      bodies := [callee, cCallee, caller]
+      entryDefId := 2
+      pointerWidthBits := 64
+      mirProfileVersion := 3
+      scope := .crate
+    }
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 2
+      tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 4
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[tbDynSmallAlloc]⟩
+      mem := { allocations := [tbDynSmallAlloc], nextAllocId := 2 }
+    }
+    let frForged : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 2, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none,
+                   .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)),
+                   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .none, .ptrTag (some 1)]
+    }
+    let frOk : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 2, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none,
+                   .immediate (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)),
+                   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .none, .ptrTag (some 1)]
+    }
+    let frC : FrameTb := {
+      frameId := 1
+      frame := {
+        defId := 2, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none,
+                   .immediate (some (.ptr ⟨some 0, UInt64.ofNat 2, .isize⟩)),
+                   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      }
+      localTags := [.none, .none, .ptrTag (some 1)]
+    }
+    evalCallIndirectTb { bodyMeta := [] } prog caller frForged [] st
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectTb { bodyMeta := [] } prog caller frForged [] st
+      (.c true) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .unsupported ∧
+    evalCallIndirectTb { bodyMeta := [] } prog caller frC [] st
+      .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    evalCallIndirectTb { bodyMeta := [] } prog caller frOk [] st
+      (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ =
+      .fault .undefined ∧
+    (match evalCallIndirectTb { bodyMeta := [] } prog caller frOk [] st
+        .rust (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+     | .step st' => st'.nextTag = 3
+     | _ => False) ∧
+    (match evalCallIndirectTb { bodyMeta := [] } prog caller frC [] st
+        (.c false) (.copy ⟨1, []⟩) [.copy ⟨2, []⟩] ⟨0, []⟩ (some 0) .continue_ with
+     | .step st' => st'.nextTag = 3
+     | _ => False) ∧
+    bodyCallAdmittedTb cUnwindCallee = false ∧
+    bodyCallAdmittedTb sysUnwindCallee = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `struct RefPair { r: &mut i64, x: i64 }`. -/
+private def nestedRefPairTy : MirTy :=
+  .struct_ { id := 9910, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+    [.ref .mut (.int .i64 false), .int .i64 false]
+
+/-- Allocation `2` holds a `RefPair` whose `r` points into allocation `3`,
+which does not exist. -/
+private def danglingNestedRefMem : MemoryState :=
+  { nextAllocId := 3
+    allocations := [{
+      allocId := 2
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (AllocByte.init 0 (some 3)) ++
+        List.replicate 8 (AllocByte.init 0 none)
+      live := true }] }
+
+/-- Guard `tb_entry_refs_follow_nested_refs`: an entry `&mut RefPair` whose
+stored reference dangles is not valid, because entry validity follows
+references behind references (`tbEntryNestedRefsValid`). -/
+theorem refute_tb_entry_refs_follow_nested_refs :
+    entryRefsValidTb {} danglingNestedRefMem 1 [.ref .mut nestedRefPairTy]
+      [.ptr ⟨some 2, 0, .isize⟩] = false :=
+  rfl
+
+/-- Guard `tb_struct_field_refuses_ref_to_pointer`: a Tree Borrows struct
+field may not be a reference to a reference or to a raw pointer. -/
+theorem refute_tb_struct_field_refuses_ref_to_pointer :
+    isSupportedTbStructFieldTy (.ref .mut (.ref .mut (.int .i64 false))) = false ∧
+    isSupportedTbStructFieldTy (.ref .shared (.rawPtr .mut (.int .i64 false))) = false :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

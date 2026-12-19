@@ -1373,4 +1373,171 @@ theorem refute_tb_intrinsic_copy_nonoverlapping_checks_tb_access :
      | _ => False) :=
   ⟨rfl, trivial⟩
 
+/-- Direct-tag `#[repr(C, u8)]` enum `{ A(u32), B(u32) }` (size 8, align 4,
+tag `u8` at offset 0, payload `u32` at offset 4). -/
+private noncomputable def sdDirectEnumTy : MirTy :=
+  .adtEnum ⟨701, 8, 2, .i8, false, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨702, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨703, 8, 2, [4]⟩ [.int .i32 false]]
+
+/-- Direct-tag enum with an uninhabited second variant `{ Live(u8), Dead(!) }`
+(size 2, align 1, direct `u8` tag at offset 0). -/
+private noncomputable def sdUninhabEnumTy : MirTy :=
+  .adtEnum ⟨704, 2, 0, .i8, false, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨705, 2, 0, [1]⟩ [.int .i8 false],
+     .struct_ ⟨706, 2, 0, [0]⟩ [.never]]
+
+/-- Niche-encoded `Option<NonZeroU32>` (`None` = 0 niche at 0, `Some` = 1
+untagged, size 4, align 4). -/
+private noncomputable def sdNicheOptNzTy : MirTy :=
+  .adtEnum ⟨707, 4, 2, .isize, true, [0, 1], 0, .i32, false, 0, 4294967295, .niche 1 0 0 0⟩
+    [.struct_ ⟨708, 4, 2, []⟩ [],
+     .struct_ ⟨709, 4, 2, [0]⟩ [.nonZero .i32 false]]
+
+/-- Guard `step_v2_set_discriminant_uninhabited_ub`: `evalStatementV2` faults
+`.undefined` when `SetDiscriminant` targets an uninhabited enum variant. -/
+theorem refute_step_v2_set_discriminant_uninhabited_ub :
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit, sdUninhabEnumTy]
+      basicBlocks := []
+    }
+    let frame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate (some .unit), .immediate none]
+    }
+    evalStatementV2 body frame emptyMemory {} (.setDiscriminant ⟨1, []⟩ 1) =
+      .fault .undefined :=
+  rfl
+
+/-- Guard `step_v2_set_discriminant_niche_untagged_validates`: `SetDiscriminant`
+for the untagged variant of a niche-encoded enum (`Option<NonZeroU32>` `Some`)
+succeeds when the niche bytes decode to `Some` (non-zero) and faults
+`.undefined` when they encode `None` (`0`) or are uninitialized. -/
+theorem refute_step_v2_set_discriminant_niche_untagged_validates :
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit, .rawPtr .mut sdNicheOptNzTy]
+      basicBlocks := []
+    }
+    let memNone : MemoryState := {
+      nextAllocId := 2
+      allocations := [{
+        allocId := 1, alignLog2 := 2, mutability := .mut, live := true
+        bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none]
+      }]
+    }
+    let memSome : MemoryState := {
+      nextAllocId := 2
+      allocations := [{
+        allocId := 1, alignLog2 := 2, mutability := .mut, live := true
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none]
+      }]
+    }
+    let frame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate (some .unit), .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    }
+    evalStatementV2 body frame memNone {} (.setDiscriminant ⟨1, [.deref]⟩ 1) =
+      .fault .undefined ∧
+    (match evalStatementV2 body frame memSome {} (.setDiscriminant ⟨1, [.deref]⟩ 1) with
+     | .step s' =>
+       match s'.frames with
+       | [f'] => f'.stmtIdx = 1
+       | _ => False
+     | _ => False) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_set_discriminant_write_readonly_ub`: `SetDiscriminant`
+through a misaligned pointer to a 4-aligned direct-tag enum faults `.undefined`
+(`CheckAlignMsg::BasedOn`) even though the tag itself is a 1-byte `u8`, while an
+aligned mutable pointer overwrites ONLY byte 0 and leaves payload bytes 4..8
+intact. -/
+theorem refute_step_v2_set_discriminant_write_readonly_ub :
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit, .rawPtr .mut sdDirectEnumTy]
+      basicBlocks := []
+    }
+    let mem : MemoryState := {
+      nextAllocId := 2
+      allocations := [{
+        allocId := 1, alignLog2 := 2, mutability := .mut, live := true
+        bytes := [
+          .init 0 none, .uninit, .uninit, .uninit,
+          .init 42 none, .init 0 none, .init 0 none, .init 0 none,
+          .uninit
+        ]
+      }]
+    }
+    let frameMisaligned : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate (some .unit), .immediate (some (.ptr ⟨some 1, 1, .isize⟩))]
+    }
+    let frameAligned : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate (some .unit), .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    }
+    evalStatementV2 body frameMisaligned mem {} (.setDiscriminant ⟨1, [.deref]⟩ 1) =
+      .fault .undefined ∧
+    (match evalStatementV2 body frameAligned mem {} (.setDiscriminant ⟨1, [.deref]⟩ 1) with
+     | .step s' =>
+       match readBytes s'.mem ⟨1, 0⟩ 1 0, readBytes s'.mem ⟨1, 4⟩ 4 2 with
+       | .ok [.init 1 none], .ok [.init 42 none, .init 0 none, .init 0 none, .init 0 none] => True
+       | _, _ => False
+     | _ => False) :=
+  ⟨rfl, trivial⟩
+
+/-- Guard `tb_set_discriminant_checks_tb_access`: `evalStatementTb` enforces
+Tree Borrows `.write` access on tagged `SetDiscriminant` writes, faulting
+`.undefined` when the pointer carries no provenance tag while succeeding when
+its tag is valid. -/
+theorem refute_tb_set_discriminant_checks_tb_access :
+    let body : Body := {
+      argumentCount := 0
+      locals := [.unit, .rawPtr .mut sdDirectEnumTy]
+      basicBlocks := []
+    }
+    let alloc1 : Allocation := {
+      allocId := 1, alignLog2 := 2, mutability := .mut, live := true
+      bytes := [
+        .init 0 none, .uninit, .uninit, .uninit,
+        .init 42 none, .init 0 none, .init 0 none, .init 0 none
+      ]
+    }
+    let mem : MemoryState := { nextAllocId := 2, allocations := [alloc1] }
+    let tb1 := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 8
+    let st : StateTb := {
+      frames := []
+      nextFrameId := 2
+      nextTag := 2
+      tbState := tb1
+      memTags := []
+      allocRootTags := [(1, 1)]
+      callerMem := ⟨[alloc1]⟩
+      mem := mem
+    }
+    let baseFrame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate (some .unit), .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    }
+    let fMissingTag : FrameTb := {
+      frameId := 1, frame := baseFrame
+      localTags := [.none, .ptrTag none]
+    }
+    let fValidTag : FrameTb := {
+      frameId := 1, frame := baseFrame
+      localTags := [.none, .ptrTag (some 1)]
+    }
+    evalStatementTb { implicitWrites := true } body fMissingTag [] st
+        (.setDiscriminant ⟨1, [.deref]⟩ 1) = .fault .undefined ∧
+    (match evalStatementTb { implicitWrites := true } body fValidTag [] st
+        (.setDiscriminant ⟨1, [.deref]⟩ 1) with
+     | .step s' =>
+       match readBytes s'.mem ⟨1, 0⟩ 1 0 with
+       | .ok [.init 1 none] => True
+       | _ => False
+     | _ => False) :=
+  ⟨rfl, trivial⟩
+
 end GuardMutation

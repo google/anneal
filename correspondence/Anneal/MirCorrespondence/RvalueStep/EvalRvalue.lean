@@ -360,6 +360,39 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
           | some _ =>
             rw [h_ty, h_ops] at h_rv; injection h_rv with h_eq; subst h_eq
             exact ⟨_, _, h_copy_for_deref_err, rfl⟩
+      | aggregateUnion tyId _ rval =>
+        dsimp only [decodeRvalue, optMap2] at h_rv
+        cases h_ty : MirSemantics.getElem? rp.types tyId with
+        | none => rw [h_ty] at h_rv; cases h_rv
+        | some _ =>
+          cases h_val : decodeOperand rp.types rval with
+          | none => rw [h_ty, h_val] at h_rv; cases h_rv
+          | some _ =>
+            rw [h_ty, h_val] at h_rv; injection h_rv with h_eq; subst h_eq
+            exact ⟨_, _, h_copy_for_deref_err, rfl⟩
+      | aggregateRawPtr tyId _ rdata rmeta =>
+        dsimp only [decodeRvalue] at h_rv
+        cases h_ty : MirSemantics.getElem? rp.types tyId with
+        | none => rw [h_ty] at h_rv; cases h_rv
+        | some _ =>
+          cases h_d : decodeOperand rp.types rdata with
+          | none => rw [h_ty, h_d] at h_rv; cases h_rv
+          | some _ =>
+            cases h_m : decodeOperand rp.types rmeta with
+            | none => rw [h_ty, h_d, h_m] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_ty, h_d, h_m] at h_rv; injection h_rv with h_eq; subst h_eq
+              exact ⟨_, _, h_copy_for_deref_err, rfl⟩
+      | reifyFnPtr _ rop tyId =>
+        dsimp only [decodeRvalue] at h_rv
+        cases h_o : decodeOperand rp.types rop with
+        | none => rw [h_o] at h_rv; cases h_rv
+        | some _ =>
+          cases h_ty : MirSemantics.getElem? rp.types tyId with
+          | none => rw [h_o, h_ty] at h_rv; cases h_rv
+          | some _ =>
+            rw [h_o, h_ty] at h_rv; injection h_rv with h_eq; subst h_eq
+            exact ⟨_, _, h_copy_for_deref_err, rfl⟩
       | aggregateOrdering _ =>
         injection h_rv with h_eq; subst h_eq
         exact ⟨_, _, h_copy_for_deref_err, rfl⟩
@@ -376,7 +409,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
           | some castTy =>
             rw [h_op, h_ct] at h_rv; injection h_rv with h_eq; subst h_eq
             cases k with
-            | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute =>
+            | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer =>
               exact ⟨_, _, h_copy_for_deref_err, rfl⟩
             | intToInt =>
               have h_dst_eq : dstTy = castTy :=
@@ -384,20 +417,17 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
               subst h_dst_eq
               have h_canon : canonicalTyId rp.types rtid = tyIdFor rp.types dstTy :=
                 (canonicalTyId_of_some h_ct).1
-              have h_ev := operandMachine_evalOperandAt_eq rp c ctx rbody blockIdx
+              have h_ev := operandMachine_evalOperand_eq rp c ctx rbody blockIdx
                 stmtIdx body.locals slots cache₁ amem mem ctrl cm
-                (Miri.Interpreter.OperandPath.rvalue "operand") rop opnd
-                isIntLikeTy none h_locs h_c1_len
-                (refConstantAt_eq_of_ne_fn rp c _ (by decide) (fun _ _ _ => rfl))
+                rop opnd isIntLikeTy none h_locs h_c1_len
                 h_inv h_op (operandKnownOk_none _ _ _ _)
               have h_res_step :
                   res =
                     EStateM.bind
-                      (Miri.Interpreter.OperandMachine.evalOperandAt
+                      (Miri.Interpreter.OperandMachine.evalOperand
                         (Miri.Interpreter.ExecutionMachine.operandHooks
                           (refExecCfg rp))
-                        c (Miri.Interpreter.OperandPath.rvalue "operand")
-                        (toMiriOperand rp.types rop) none)
+                        c (toMiriOperand rp.types rop) none)
                       (fun srcOp =>
                         Miri.Interpreter.Cast.cast
                           (Miri.Interpreter.ExecutionMachine.castHooks
@@ -475,20 +505,18 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
               dsimp only [mirAssignStmtOk] at h_st
               rw [h_dpe, ite_true_eq, h_dty] at h_st
               exact operandKnownOk_of_localOperandMatchesTy _ _ _ _ _ h_st
-          have h_ev := operandMachine_evalOperandAt_eq rp c ctx rbody blockIdx
+          have h_ev := operandMachine_evalOperand_eq rp c ctx rbody blockIdx
             stmtIdx body.locals slots cache₁ amem mem ctrl cm
-            (Miri.Interpreter.OperandPath.rvalue "operand") rop op
+            rop op
             (fun srcTy => MirTy.beq srcTy dstTy)
             (some (refLocalLayoutForTy rp.types dstTy)) h_locs h_c1_len
-            (refConstantAt_eq_of_ne_fn rp c _ (by decide) (fun _ _ _ => rfl))
             h_inv h_op h_known
           have h_res_step :
               res =
                 EStateM.bind
-                  (Miri.Interpreter.OperandMachine.evalOperandAt
+                  (Miri.Interpreter.OperandMachine.evalOperand
                     (Miri.Interpreter.ExecutionMachine.operandHooks (refExecCfg rp))
-                    c (Miri.Interpreter.OperandPath.rvalue "operand")
-                    (toMiriOperand rp.types rop)
+                    c (toMiriOperand rp.types rop)
                     (some (refLocalLayoutForTy rp.types dstTy)))
                   (fun srcOp =>
                     Miri.Interpreter.MachineHooks.withRetagMode .None
@@ -572,10 +600,9 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
             have h_res_step :
                 res =
                   EStateM.bind
-                    (Miri.Interpreter.OperandMachine.evalOperandAt
+                    (Miri.Interpreter.OperandMachine.evalOperand
                       (Miri.Interpreter.ExecutionMachine.operandHooks (refExecCfg rp))
-                      c (Miri.Interpreter.OperandPath.rvalue "left")
-                      (toMiriOperand rp.types rlhs)
+                      c (toMiriOperand rp.types rlhs)
                       (if (toMiriBinOp op).leftHomogeneous then
                         some (refLocalLayoutForTy rp.types dstTy) else none))
                     (fun leftOp =>
@@ -583,10 +610,9 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                         (Miri.Interpreter.PlaceMachine.readImmediate refAccessConfig leftOp)
                         (fun leftImm =>
                           EStateM.bind
-                            (Miri.Interpreter.OperandMachine.evalOperandAt
+                            (Miri.Interpreter.OperandMachine.evalOperand
                               (Miri.Interpreter.ExecutionMachine.operandHooks (refExecCfg rp))
-                              c (Miri.Interpreter.OperandPath.rvalue "right")
-                              (toMiriOperand rp.types rrhs)
+                              c (toMiriOperand rp.types rrhs)
                               (if (toMiriBinOp op).rightHomogeneous then
                                 some leftImm.layout else none))
                             (fun rightOp =>
@@ -639,11 +665,10 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                   exact operandKnownOk_of_localOperandMatchesTy _ _ _ _ _ h_st'
             have h_evL := evalPrimitiveOperand_ref_eq rp c ctx rbody blockIdx
               stmtIdx body.locals slots cache₁ amem mem ctrl cm
-              (Miri.Interpreter.OperandPath.rvalue "left") rlhs lhs
+              rlhs lhs
               (if (toMiriBinOp op).leftHomogeneous then
                 some (refLocalLayoutForTy rp.types dstTy) else none)
               h_locs h_c1_len
-              (refConstantAt_eq_of_ne_fn rp c _ (by decide) (fun _ _ _ => rfl))
               h_inv h_l h_knownL h_loc_res
             cases h_pL : evalPrimitiveOperand body.locals slots amem lhs with
             | error k =>
@@ -681,11 +706,10 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                     exact operandKnownOk_of_localOperandMatchesTy _ _ _ _ _ h_st'
               have h_evR := evalPrimitiveOperand_ref_eq rp c ctx rbody blockIdx
                 stmtIdx body.locals slots₁ cache₂ amem₁ mem ctrl cm
-                (Miri.Interpreter.OperandPath.rvalue "right") rrhs rhs
+                rrhs rhs
                 (if (toMiriBinOp op).rightHomogeneous then
                   some (refLocalLayoutForTy rp.types lTy) else none)
                 h_locs h_c2_len
-                (refConstantAt_eq_of_ne_fn rp c _ (by decide) (fun _ _ _ => rfl))
                 h_inv₁ h_r h_knownR h_loc_res
               cases h_pR : evalPrimitiveOperand body.locals slots₁ amem₁ rhs with
               | error k =>
@@ -731,10 +755,9 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
           have h_res_step :
               res =
                 EStateM.bind
-                  (Miri.Interpreter.OperandMachine.evalOperandAt
+                  (Miri.Interpreter.OperandMachine.evalOperand
                     (Miri.Interpreter.ExecutionMachine.operandHooks (refExecCfg rp))
-                    c (Miri.Interpreter.OperandPath.rvalue "operand")
-                    (toMiriOperand rp.types rop)
+                    c (toMiriOperand rp.types rop)
                     (if (toMiriUnOp op).homogeneous then
                       some (refLocalLayoutForTy rp.types dstTy) else none))
                   (fun opVal =>
@@ -786,11 +809,10 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                 exact operandKnownOk_of_localOperandMatchesTy _ _ _ _ _ h_st
           have h_evO := evalPrimitiveOperand_ref_eq rp c ctx rbody blockIdx
             stmtIdx body.locals slots cache₁ amem mem ctrl cm
-            (Miri.Interpreter.OperandPath.rvalue "operand") rop opnd
+            rop opnd
             (if (toMiriUnOp op).homogeneous then
               some (refLocalLayoutForTy rp.types dstTy) else none)
             h_locs h_c1_len
-            (refConstantAt_eq_of_ne_fn rp c _ (by decide) (fun _ _ _ => rfl))
             h_inv h_op h_knownO h_loc_res
           cases h_pO : evalPrimitiveOperand body.locals slots amem opnd with
           | error k =>
@@ -1038,7 +1060,8 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
                   | rangeFrom _ | range _ | option _ | unsupported
                   | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-                  | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+                  | nonZero _ _ | float _ | dynTrait _ | dynMetadata _
+                  | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                     rw [eStateM_bind_err (h_dl_non_enum _ rfl h_src_res)]
                     exact ⟨_, _, rfl, rfl⟩
                   | ordering =>

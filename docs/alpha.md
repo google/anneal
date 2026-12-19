@@ -641,7 +641,7 @@ toolchain integration:
 - `--lean-memory-mb <MB>`: sets Lean's `-M<MB>` memory limit (`resolve-imports`
   enforces a `4096` MiB floor).
 - `--max-inspector-output-bytes <BYTES>`: sets the maximum Lean inspector
-  `result.json` output size in bytes (`67108864` / `64 MiB` by default, up to
+  `result.json` output size in bytes (`134217728` / `128 MiB` by default, up to
   `1073741824` / `1 GiB`; also raises child `RLIMIT_FSIZE` when set above
   `256 MiB`).
 - `--child-timeout-secs <SECS>`: sets the wall-clock limit for each

@@ -47,6 +47,11 @@ theorem refStmtHasStorageMarker_eq {ts : List MirTy} {localId : LocalId}
     cases h₁ : decodePlace ts rp with
     | none => rw [h₁] at h; cases h
     | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
+  | setDiscriminant rp _ =>
+    dsimp only [decodeStmt] at h
+    cases h₁ : decodePlace ts rp with
+    | none => rw [h₁] at h; cases h
+    | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
   | intrinsicAssume rop =>
     dsimp only [decodeStmt] at h
     cases h₁ : decodeOperand ts rop with
@@ -111,6 +116,11 @@ theorem refStmtInBounds_eq {ts : List MirTy} {n : Nat}
   | storageDead id => injection h with h_eq; subst h_eq; rfl
   | nop => injection h with h_eq; subst h_eq; rfl
   | placeMention rp =>
+    dsimp only [decodeStmt] at h
+    cases h₁ : decodePlace ts rp with
+    | none => rw [h₁] at h; cases h
+    | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
+  | setDiscriminant rp _ =>
     dsimp only [decodeStmt] at h
     cases h₁ : decodePlace ts rp with
     | none => rw [h₁] at h; cases h
@@ -368,6 +378,26 @@ private theorem decodeTerminator_callNe_inv {types : List MirTy}
       injection h with h_eq
       exact ⟨args, dst, rfl, rfl, h_eq.symm⟩
 
+private theorem decodeTerminator_osSync_inv {types : List MirTy}
+    {eff : FutexEff} {rargs : List RefOperand} {rdst : RefPlace}
+    {tgt : Option BasicBlockId} {unwind : UnwindAction} {t : TerminatorKind}
+    (h : decodeTerminator types (.osSync eff rargs rdst tgt unwind) = some t) :
+    ∃ args dst,
+      mapOption (decodeOperand types) rargs = some args ∧
+      decodePlace types rdst = some dst ∧
+      t = .osSync eff args dst tgt unwind := by
+  dsimp only [decodeTerminator, optMap2] at h
+  cases h_a : mapOption (decodeOperand types) rargs with
+  | none => rw [h_a] at h; cases h
+  | some args =>
+    rw [h_a] at h
+    cases h_d : decodePlace types rdst with
+    | none => rw [h_d] at h; cases h
+    | some dst =>
+      rw [h_d] at h
+      injection h with h_eq
+      exact ⟨args, dst, rfl, rfl, h_eq.symm⟩
+
 private theorem decodeTerminator_callVia_inv {types : List MirTy}
     {via : CallVia} {callee : DefId}
     {rargs : List RefOperand} {rdst : RefPlace}
@@ -411,6 +441,33 @@ private theorem decodeTerminator_vtableCall_inv {types : List MirTy}
       rw [h_d] at h
       injection h with h_eq
       exact ⟨args, dst, rfl, rfl, h_eq.symm⟩
+
+private theorem decodeTerminator_callIndirect_inv {types : List MirTy}
+    {abi : CallAbi} {rfunc : RefOperand}
+    {rargs : List RefOperand} {rdst : RefPlace}
+    {tgt : Option BasicBlockId} {unwind : UnwindAction} {t : TerminatorKind}
+    (h : decodeTerminator types
+      (.callIndirect abi rfunc rargs rdst tgt unwind) = some t) :
+    ∃ func args dst,
+      decodeOperand types rfunc = some func ∧
+      mapOption (decodeOperand types) rargs = some args ∧
+      decodePlace types rdst = some dst ∧
+      t = .callIndirect abi func args dst tgt unwind := by
+  dsimp only [decodeTerminator] at h
+  cases h_f : decodeOperand types rfunc with
+  | none => rw [h_f] at h; cases h
+  | some func =>
+    rw [h_f] at h
+    cases h_a : mapOption (decodeOperand types) rargs with
+    | none => rw [h_a] at h; cases h
+    | some args =>
+      rw [h_a] at h
+      cases h_d : decodePlace types rdst with
+      | none => rw [h_d] at h; cases h
+      | some dst =>
+        rw [h_d] at h
+        injection h with h_eq
+        exact ⟨func, args, dst, rfl, rfl, rfl, h_eq.symm⟩
 
 private theorem decodeTerminator_drop_inv {types : List MirTy}
     {rplace : RefPlace} {tgt : BasicBlockId} {unwind : UnwindAction}
@@ -712,9 +769,17 @@ private theorem refCallsAdmitted_eq {rp : RefProg} {p : Program}
     rw [h_rt] at h_term
     let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_vtableCall_inv h_term
     rw [h_bt]
+  | callIndirect _ rfunc rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, _, _, h_bt⟩ := decodeTerminator_callIndirect_inv h_term
+    rw [h_bt]
   | drop rplace tgt uw =>
     rw [h_rt] at h_term
     let ⟨_, _, h_bt⟩ := decodeTerminator_drop_inv h_term
+    rw [h_bt]
+  | osSync eff rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_osSync_inv h_term
     rw [h_bt]
   | switchInt discr targets =>
     rw [h_rt] at h_term
@@ -763,9 +828,17 @@ private theorem refBodyHasAnyCall_eq {ts : List MirTy} {rbody : RefBody}
     rw [h_rt] at h_term
     let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_vtableCall_inv h_term
     rw [h_bt]
+  | callIndirect _ rfunc rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, _, _, h_bt⟩ := decodeTerminator_callIndirect_inv h_term
+    rw [h_bt]
   | drop rplace tgt uw =>
     rw [h_rt] at h_term
     let ⟨_, _, h_bt⟩ := decodeTerminator_drop_inv h_term
+    rw [h_bt]
+  | osSync eff rargs rdst tgt uw =>
+    rw [h_rt] at h_term
+    let ⟨_, _, _, _, h_bt⟩ := decodeTerminator_osSync_inv h_term
     rw [h_bt]
   | switchInt discr _ =>
     rw [h_rt] at h_term; dsimp only [decodeTerminator, optMap] at h_term
@@ -1200,7 +1273,7 @@ private theorem evalStatement_preserves_meta {body : Body} {f f' : FrameState}
             have h_f := (List.cons.inj hfs).1
             rw [← h_f]; exact ⟨rfl, rfl, rfl⟩
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases h
+  | setDiscriminant _ _ | unsupported => cases h
 
 private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
     {f f' : FrameState} {amem mem' : MemoryState} {cm cm' : CallerMemory}
@@ -1238,7 +1311,8 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
     · cases h
   | unreachable | unwindResume | call _ _ _ _ _ | sysrootCall _ _ _ _ _
   | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ => cases h
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+  | drop _ _ _ | osSync _ _ _ _ _ => cases h
   | assert cond expected _ _ _ =>
     dsimp only [evalTerminator] at h
     cases h_c : evalPrimitiveOperand body.locals f.locals amem cond with
@@ -2810,7 +2884,7 @@ private theorem evalNonRootReturn_callers_aux {rp : RefProg} {p : Program}
           exact h_c_act_rb0
         exact refResolveCalleeBody_crate rp caller.defId cRbody₀ callerBody.locals
           h_get_rb (decodeBody_inv h_c_bdec).2.1
-    have h_c_fi : rcaller.functionInstance.kind = .Item cFnTag := by
+    have h_c_fi : rcaller.functionInstance = cFnTag := by
       rw [h_c_rf]; rfl
     have h_dst_c : MirSemantics.getElem? cCache dst.localId = some true := by
       let ⟨ls, h_ls, h_is⟩ := h_rc_cached
@@ -2843,7 +2917,6 @@ private theorem evalNonRootReturn_callers_aux {rp : RefProg} {p : Program}
       h_popped_back, h_frdst]
     dsimp only
     rw [h_c_fi]
-    dsimp only
     rw [h_c_res]
     dsimp only
     rw [h_c_loc, h_upd, h_popped_pop, h_popped_sz]
@@ -2869,7 +2942,8 @@ private theorem evalNonRootReturn_callers_aux {rp : RefProg} {p : Program}
     have h_rev_new : newFrames.toList.reverse = rcaller' :: rgrand :: rgrest := by
       dsimp only [newFrames]
       simp [Array.push, List.concat_eq_append]
-    refine ⟨newFrames, some (grest.length + 2 - 1), rfl, newFrames, retTy,
+    refine ⟨newFrames, some (grest.length + 2 - 1),
+      by dsimp only [newFrames, rcaller']; rw [h_c_fi], newFrames, retTy,
       mem, nextRefControlForStep body f ctrl, some (grest.length + 2 - 1),
       h_dec, rfl, h_m_eq.trans h_smem, h_ert, h_rty, h_init,
       refControlValid_nextRefControlForStep h_ctrl,
@@ -3249,7 +3323,9 @@ theorem evalStep_step_preserves {rp : RefProg} {p : Program} {c : Choice}
             exact evalNonRootReturn_step_preserves h_dec h_sim hs h_body h_rbody h_es'
         | goto _ | unreachable | unwindResume | switchInt _ _
         | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-        | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+        | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _
+        | unsupported =>
           rw [h_bt] at h_es'; dsimp only at h_es'
           cases h_evt : evalTerminator body bb f s.mem s.callerMem
               p.panicStrategy p.hasLocalPanicHandler with

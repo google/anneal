@@ -180,6 +180,10 @@ end BinOp
   (`isCoerceSharedStructPairV2`, validating both source and target references;
   see `evalTransmuteV2`); every other transmute fails closed with
   `FaultKind.unsupported`.
+- `.unsafeFnPointer` corresponds to
+  `CastKind::PointerCoercion(PointerCoercion::UnsafeFnPointer, _)` (Profile v2),
+  widening a safe `fn(...) -> ...` pointer into an `unsafe fn(...) -> ...`
+  pointer with identical runtime value and provenance.
 - `.unsupported` represents every other `CastKind` variant, causing
   $M_{\text{anneal}}$ to fail closed with `FaultKind.unsupported`. -/
 inductive CastKind where
@@ -190,6 +194,7 @@ inductive CastKind where
   | unsize
   | boxAsRef
   | transmute
+  | unsafeFnPointer
   | unsupported
 
 /-- MIR unary operators (`rustc_middle::mir::UnOp` in
@@ -299,6 +304,16 @@ Constructor correspondence:
 
   > "/// The second field is the variant index. It's equal to 0 for struct
   > /// and union expressions."
+- `.aggregateUnion unionTy fieldIdx val` corresponds to
+  `Rvalue::Aggregate(AggregateKind::Adt(def, 0, args, None, Some(fieldIdx)), [val])`
+  on a concrete pointer-free union `unionTy = .union_ ..`, initializing the
+  prefix bytes from `val` at `fieldIdx` and leaving any trailing bytes
+  `.uninit` (Profile v2).
+- `.aggregateRawPtr pointeeTy mutability dataPtr metadata` corresponds to
+  `Rvalue::Aggregate(AggregateKind::RawPtr(pointeeTy, mutability), [dataPtr, metadata])`
+  constructing a thin or wide raw pointer from a thin raw data pointer and its
+  pointer metadata (`()` for sized pointees, `usize` for `[T]` and `str`;
+  Profile v2).
 - `.aggregateAdtEnum enumTy variantIdx fields` corresponds to
   `Rvalue::Aggregate(kind, fields)` with
   `kind = AggregateKind::Adt(def, variantIdx, args, None, None)`,
@@ -328,6 +343,12 @@ Constructor correspondence:
   (or same-type shared `Reborrow`) on a reference-bearing struct, or a
   same-lowered-type equal-layout `CastKind::Subtype` on a reference-bearing
   type.
+- `.reifyFnPtr callee opnd ty` corresponds to
+  `Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _), opnd, ty)`
+  (Profile v2), evaluating `opnd` of type `MirTy.fnDef _` and reifying the
+  resolved crate-local function `Program.bodies[callee]` into a callable
+  non-null function pointer of type `ty = MirTy.fnPtr _` carrying reserved
+  symbolic provenance `some 0` and target index `callee + 1`.
 - `.unsupported` represents all other `Rvalue` variants (`ThreadLocalRef`,
   other `Aggregate`s not listed above, pre-runtime `CopyForDeref`, and
   incomplete `WrapUnsafeBinder`). -/
@@ -350,9 +371,13 @@ inductive Rvalue where
   | aggregateOption (variantIdx : Nat) (innerTy : MirTy)
       (payload : Option Operand)
   | aggregateStruct (structTy : MirTy) (fields : List Operand)
+  | aggregateUnion (unionTy : MirTy) (fieldIdx : FieldIdx) (val : Operand)
+  | aggregateRawPtr (pointeeTy : MirTy) (mutability : Mutability)
+      (dataPtr : Operand) (metadata : Operand)
   | aggregateAdtEnum (enumTy : MirTy) (variantIdx : Nat)
       (fields : List Operand)
   | aggregateOrdering (tagBits : Nat)
+  | reifyFnPtr (callee : DefId) (opnd : Operand) (ty : MirTy)
   | unsupported
 
 end Trusted.MirAst

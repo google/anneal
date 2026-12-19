@@ -669,11 +669,12 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
   cases ty with
   | unit | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _
   | array _ _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
+  | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases lit <;> rfl
   | char =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit]
       rw [tryFromUInt_i32_eq]
@@ -691,7 +692,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
         cases isUnicodeScalar bits.toNat <;> rfl
   | ordering =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       have h_adm : (!refEnumAdmitted refOrderingEnumTy) = false := by
         rw [refEnumAdmitted_eq]
@@ -714,14 +715,14 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
         exact refOrderingVariantLookup_eq bits
   | int w s =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit]
       exact @match_tryFromUInt_eq (Except FaultKind Val) w bits
         (fun d => .ok (.scalar ⟨w, s, d⟩)) (.error .unsupported)
   | bool =>
     cases lit with
-    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit]
       exact @match_tryFromUInt_tryToBool_eq (Except FaultKind Val) bits
@@ -732,7 +733,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
       dsimp only [evalRefConstLit, evalConstLit, refAsEnumTy?,
         refValOfEnumVariant?]
       rw [refIsZstEnumTy_eq]
-    | rodataBytes _ | rodataRef _ _ _ _ => rfl
+    | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => rfl
     | scalar bits =>
       dsimp only [evalRefConstLit, evalConstLit, refAsEnumTy?,
         refValOfEnumVariant?]
@@ -886,7 +887,7 @@ theorem checkRefVal_eq (v : Val) (ty : MirTy) :
       cases ty with
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
-      | adtEnum _ _ | nonZero _ _ | float _ | fmtFormatter
+      | adtEnum _ _ | nonZero _ _ | float _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
       | dynTrait _ | dynMetadata _ | unsupported =>
         dsimp only [checkRefVal, checkVal, Val.ty?]
@@ -1896,6 +1897,11 @@ private theorem refDiscrStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | setDiscriminant rp _ =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace ts rp with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
   | intrinsicAssume rop =>
     dsimp only [decodeStmt] at h_dec
     cases h_o : decodeOperand ts rop with
@@ -2090,6 +2096,36 @@ private theorem refDiscrStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
             | none => rw [h_t, h_os] at h_rv; cases h_rv
             | some _ =>
               rw [h_t, h_os] at h_rv; injection h_rv with h; subst h; rfl
+        | aggregateUnion rty _ rval =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_t : MirSemantics.getElem? ts rty with
+          | none => rw [h_t] at h_rv; cases h_rv
+          | some _ =>
+            cases h_v : decodeOperand ts rval with
+            | none => rw [h_t, h_v] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_t, h_v] at h_rv; injection h_rv with h; subst h; rfl
+        | aggregateRawPtr rty _ rdata rmeta =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_t : MirSemantics.getElem? ts rty with
+          | none => rw [h_t] at h_rv; cases h_rv
+          | some _ =>
+            cases h_d : decodeOperand ts rdata with
+            | none => rw [h_t, h_d] at h_rv; cases h_rv
+            | some _ =>
+              cases h_m : decodeOperand ts rmeta with
+              | none => rw [h_t, h_d, h_m] at h_rv; cases h_rv
+              | some _ =>
+                rw [h_t, h_d, h_m] at h_rv; injection h_rv with h; subst h; rfl
+        | reifyFnPtr _ rop rty =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_o : decodeOperand ts rop with
+          | none => rw [h_o] at h_rv; cases h_rv
+          | some _ =>
+            cases h_t : MirSemantics.getElem? ts rty with
+            | none => rw [h_o, h_t] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_o, h_t] at h_rv; injection h_rv with h; subst h; rfl
         | aggregateOrdering _ => injection h_rv with h; subst h; rfl
         | unsupported => injection h_rv with h; subst h; rfl
 
@@ -2102,6 +2138,11 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
   | storageLive _ => injection h_dec with h; subst h; rfl
   | storageDead _ => injection h_dec with h; subst h; rfl
   | placeMention rp =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace ts rp with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | setDiscriminant rp _ =>
     dsimp only [decodeStmt] at h_dec
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
@@ -2159,7 +2200,7 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
               subst h_rv_eq
               let ⟨h_did, h_demp⟩ := decodePlace_inv h_d
               cases k with
-              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute => rfl
+              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer => rfl
               | intToInt =>
                 dsimp only [refCastStmtOk, castStmtOk]
                 rw [h_demp, h_did, h_t]
@@ -2279,6 +2320,36 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
             | none => rw [h_t, h_os] at h_rv; cases h_rv
             | some _ =>
               rw [h_t, h_os] at h_rv; injection h_rv with h; subst h; rfl
+        | aggregateUnion rty _ rval =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_t : MirSemantics.getElem? ts rty with
+          | none => rw [h_t] at h_rv; cases h_rv
+          | some _ =>
+            cases h_v : decodeOperand ts rval with
+            | none => rw [h_t, h_v] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_t, h_v] at h_rv; injection h_rv with h; subst h; rfl
+        | aggregateRawPtr rty _ rdata rmeta =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_t : MirSemantics.getElem? ts rty with
+          | none => rw [h_t] at h_rv; cases h_rv
+          | some _ =>
+            cases h_d : decodeOperand ts rdata with
+            | none => rw [h_t, h_d] at h_rv; cases h_rv
+            | some _ =>
+              cases h_m : decodeOperand ts rmeta with
+              | none => rw [h_t, h_d, h_m] at h_rv; cases h_rv
+              | some _ =>
+                rw [h_t, h_d, h_m] at h_rv; injection h_rv with h; subst h; rfl
+        | reifyFnPtr _ rop rty =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_o : decodeOperand ts rop with
+          | none => rw [h_o] at h_rv; cases h_rv
+          | some _ =>
+            cases h_t : MirSemantics.getElem? ts rty with
+            | none => rw [h_o, h_t] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_o, h_t] at h_rv; injection h_rv with h; subst h; rfl
         | aggregateOrdering _ => injection h_rv with h; subst h; rfl
         | unsupported => injection h_rv with h; subst h; rfl
 
@@ -2459,6 +2530,11 @@ private theorem refAssignStmtOk_eq {ts localTys : List MirTy}
     cases h_p : decodePlace ts rp with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
+  | setDiscriminant rp _ =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace ts rp with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; injection h_dec with h; subst h; rfl
   | intrinsicAssume rop =>
     dsimp only [decodeStmt] at h_dec
     cases h_o : decodeOperand ts rop with
@@ -2624,6 +2700,39 @@ private theorem refAssignStmtOk_eq {ts localTys : List MirTy}
             | some _ =>
               rw [h_t, h_os] at h_rv; injection h_rv with h; subst h
               dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
+        | aggregateUnion rty _ rval =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_t : MirSemantics.getElem? ts rty with
+          | none => rw [h_t] at h_rv; cases h_rv
+          | some _ =>
+            cases h_v : decodeOperand ts rval with
+            | none => rw [h_t, h_v] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_t, h_v] at h_rv; injection h_rv with h; subst h
+              dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
+        | aggregateRawPtr rty _ rdata rmeta =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_t : MirSemantics.getElem? ts rty with
+          | none => rw [h_t] at h_rv; cases h_rv
+          | some _ =>
+            cases h_d : decodeOperand ts rdata with
+            | none => rw [h_t, h_d] at h_rv; cases h_rv
+            | some _ =>
+              cases h_m : decodeOperand ts rmeta with
+              | none => rw [h_t, h_d, h_m] at h_rv; cases h_rv
+              | some _ =>
+                rw [h_t, h_d, h_m] at h_rv; injection h_rv with h; subst h
+                dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
+        | reifyFnPtr _ rop rty =>
+          dsimp only [decodeRvalue] at h_rv
+          cases h_o : decodeOperand ts rop with
+          | none => rw [h_o] at h_rv; cases h_rv
+          | some _ =>
+            cases h_t : MirSemantics.getElem? ts rty with
+            | none => rw [h_o, h_t] at h_rv; cases h_rv
+            | some _ =>
+              rw [h_o, h_t] at h_rv; injection h_rv with h; subst h
+              dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
         | unsupported =>
           injection h_rv with h; subst h
           dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
@@ -2780,7 +2889,8 @@ private theorem refAssertBbOk_eq {ts localTys : List MirTy}
       dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
   | call _ rargs rdst _ _ | sysrootCall _ rargs rdst _ _
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _
+  | osSync _ rargs rdst _ _ =>
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap2] at h_term_dec
     cases h_a : mapOption (decodeOperand ts) rargs with
@@ -2791,6 +2901,20 @@ private theorem refAssertBbOk_eq {ts localTys : List MirTy}
       | some _ =>
         rw [h_a, h_d] at h_term_dec; injection h_term_dec with h
         dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
+  | callIndirect _ rfunc rargs rdst _ _ =>
+    rw [h_rt] at h_term_dec
+    dsimp only [decodeTerminator] at h_term_dec
+    cases h_f : decodeOperand ts rfunc with
+    | none => rw [h_f] at h_term_dec; cases h_term_dec
+    | some _ =>
+      cases h_a : mapOption (decodeOperand ts) rargs with
+      | none => rw [h_f, h_a] at h_term_dec; cases h_term_dec
+      | some _ =>
+        cases h_d : decodePlace ts rdst with
+        | none => rw [h_f, h_a, h_d] at h_term_dec; cases h_term_dec
+        | some _ =>
+          rw [h_f, h_a, h_d] at h_term_dec; injection h_term_dec with h
+          dsimp only [refAssertBbOk, assertBbOk]; rw [h_rt, ← h]
   | drop rp _ _ =>
     rw [h_rt] at h_term_dec
     dsimp only [decodeTerminator, optMap] at h_term_dec
@@ -2966,8 +3090,7 @@ private theorem callFrameSimInv_left_inj {rp : RefProg} {p : Program}
   have h_fn : fnTag₁ = fnTag₂ := by
     have h_fi := congrArg Miri.Interpreter.Frame.functionInstance h_rf_eq
     dsimp only [mkRefMiriCallFrame] at h_fi
-    injection h_fi with h_kind
-    injection h_kind
+    exact h_fi
   have h_rp := congrArg Miri.Interpreter.Frame.returnPlace h_rf_eq
   dsimp only [mkRefMiriCallFrame] at h_rp
   injection h_rp with _ h_d_eq

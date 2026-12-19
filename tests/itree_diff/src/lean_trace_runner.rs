@@ -2297,8 +2297,11 @@ def operandHasDeref : Operand → Bool
 def rvalueHasDeref : Rvalue → Bool
   | .use op | .unaryOp _ op | .cast _ op _ | .useRetag op
   | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op
   | .repeat_ op _ _ => operandHasDeref op
   | .aggregateRange _ startOp endOp => operandHasDeref startOp || operandHasDeref endOp
+  | .aggregateRawPtr _ _ dataOp metaOp => operandHasDeref dataOp || operandHasDeref metaOp
+  | .reifyFnPtr _ op _ => operandHasDeref op
   | .aggregateOption _ _ (some op) => operandHasDeref op
   | .aggregateOption _ _ none => false
   | .binaryOp _ l r => operandHasDeref l || operandHasDeref r
@@ -2369,6 +2372,14 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               match coreOp with
               | .usizeUncheckedSub =>
                 "unchecked arithmetic overflow: Trusted.MirSemantics.FaultKind.undefined"
+              | .simdShl _ | .simdShr _ =>
+                "unchecked shift overflow: Trusted.MirSemantics.FaultKind.undefined"
+              | .simdDiv _ | .simdRem _ =>
+                "division or remainder by zero: Trusted.MirSemantics.FaultKind.undefined"
+              | .simdAdd _ | .simdSub _ | .simdMul _ | .simdAnd _ | .simdOr _
+              | .simdXor _ | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _
+              | .simdGt _ | .simdGe _ =>
+                "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
@@ -2391,7 +2402,15 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
-              | .cellGetMut _ | .fmtWriteStr =>
+              | .cellGetMut _ | .fmtWriteStr
+              | .maybeUninitWrite _ | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
+              | .maybeUninitAssumeInitRead _ | .maybeUninitAssumeInitRef _
+              | .maybeUninitAssumeInitMut _
+              | .atomicLoad _ | .atomicStore _ | .atomicSwap _
+              | .atomicCompareExchange _ | .atomicCompareExchangeWeak _
+              | .atomicFetchAdd _ | .atomicFetchSub _ | .atomicFetchAnd _
+              | .atomicFetchOr _ | .atomicFetchXor _ | .atomicFetchMax _
+              | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _
@@ -2406,9 +2425,15 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .nonZeroGet _ _ | .nonZeroNew _ _ | .nonZeroNewUnchecked _ _
               | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .memZeroed _
+              | .simdSplat _ | .simdFromArray _ | .simdToArray _
               | .manuallyDropNew _ | .manuallyDropIntoInner _
+              | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
+              | .maybeUninitAssumeInit _
               | .unsafeCellNew _ | .unsafeCellIntoInner _
               | .cellNew _ | .cellIntoInner _
+              | .atomicNew _ | .atomicIntoInner _
+              | .atomicFence | .atomicCompilerFence | .spinLoop
+              | .resultIsOk _ _ | .resultIsErr _ _
               | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
@@ -2424,6 +2449,15 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
         | .callNe _ argOps dstPlace _ _ | .callVia _ _ argOps dstPlace _ _
         | .vtableCall _ _ argOps dstPlace _ _ =>
           match evalCallArgs body.locals argOps frame.locals mem with
+          | .ok _ =>
+            if isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
+              "dead local write undefined: Trusted.MirSemantics.FaultKind.undefined"
+            else
+              "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
+          | .error _ =>
+            "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
+        | .callIndirect _ funcOp argOps dstPlace _ _ =>
+          match evalCallArgs body.locals (funcOp :: argOps) frame.locals mem with
           | .ok _ =>
             if isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
               "dead local write undefined: Trusted.MirSemantics.FaultKind.undefined"
@@ -2545,6 +2579,14 @@ def inspectStrictPreAction (prog : Program) (extCallees : List String) (st : Sta
             -- vtable, which the call-event bookkeeping does not model.
             | .vtableCall _ _ _ _ _ _ =>
               .unsupportedTerminator "vtableCall unsupported in StrictVerbatim"
+            -- Fail closed: `callIndirect` dispatches dynamically through a
+            -- function pointer, which the call-event bookkeeping does not model.
+            | .callIndirect _ _ _ _ _ _ =>
+              .unsupportedTerminator "callIndirect unsupported in StrictVerbatim"
+            -- Fail closed: `osSync` requires the concurrent futex machine, which
+            -- the sequential StrictVerbatim runner does not model.
+            | .osSync _ _ _ _ _ =>
+              .unsupportedTerminator "osSync unsupported in StrictVerbatim"
             | .return_ =>
               if callers.isEmpty then
                 .none
@@ -3211,6 +3253,18 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
           | .vtableCall _ _ _ _ _ _ =>
             finishJson "fault_unsupported" "null"
               "vtableCall unsupported in CompositionalITree"
+              origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+          -- Fail closed: `callIndirect` dispatches dynamically through a
+          -- function pointer, which `PendingCall` bookkeeping does not model.
+          | .callIndirect _ _ _ _ _ _ =>
+            finishJson "fault_unsupported" "null"
+              "callIndirect unsupported in CompositionalITree"
+              origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+          -- Fail closed: `osSync` requires the concurrent futex machine, which
+          -- the sequential CompositionalITree runner does not model.
+          | .osSync _ _ _ _ _ =>
+            finishJson "fault_unsupported" "null"
+              "osSync unsupported in CompositionalITree"
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
 
 end

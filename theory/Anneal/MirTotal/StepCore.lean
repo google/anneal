@@ -62,7 +62,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .int w1 s1 =>
         match b with
         | .int w2 s2 => intWidthBeqComp w1 w2 && boolBeqComp s1 s2
@@ -70,7 +70,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .unit =>
         match b with
         | .unit => true
@@ -78,7 +78,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .never =>
         match b with
         | .never => true
@@ -86,7 +86,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .char =>
         match b with
         | .char => true
@@ -94,7 +94,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .ordering =>
         match b with
         | .ordering => true
@@ -102,7 +102,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .enum e1 =>
         match b with
         | .enum e2 => enumTyBeqComp e1 e2
@@ -110,7 +110,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .tuple fs1 =>
         match b with
         | .tuple fs2 =>
@@ -125,7 +125,7 @@ exceeds `fuel`. -/
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .ref m1 p1 =>
         match b with
         | .ref m2 p2 => mutabilityBeqComp m1 m2 && ih p1 p2
@@ -133,7 +133,7 @@ exceeds `fuel`. -/
         | .tuple _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .rawPtr m1 p1 =>
         match b with
         | .rawPtr m2 p2 => mutabilityBeqComp m1 m2 && ih p1 p2
@@ -141,7 +141,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .slice p1 =>
         match b with
         | .slice p2 => ih p1 p2
@@ -150,7 +150,7 @@ exceeds `fuel`. -/
         | .rangeTo _
         | .rangeFrom _ | .unsupported | .option _ | .range _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .str =>
         match b with
         | .str => true
@@ -159,7 +159,7 @@ exceeds `fuel`. -/
         | .vec _ | .box _
         | .rangeFrom _ | .unsupported | .option _ | .range _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .vec p1 =>
         match b with
         | .vec p2 => ih p1 p2
@@ -167,7 +167,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .box _
         | .rangeTo _ | .rangeFrom _ | .unsupported | .array _ _ | .option _ | .range _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .box p1 =>
         match b with
         | .box p2 => ih p1 p2
@@ -175,7 +175,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _
         | .rangeTo _ | .rangeFrom _ | .unsupported | .option _ | .range _ | .array _ _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .array p1 n1 =>
         match b with
         | .array p2 n2 => Nat.beq n1 n2 && ih p1 p2
@@ -183,7 +183,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .rangeTo _
         | .rangeFrom _ | .range _ | .option _ | .unsupported | .box _ | .vec _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .rangeTo p1 =>
         match b with
         | .rangeTo p2 => ih p1 p2
@@ -191,14 +191,14 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _
         | .box _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .rangeFrom p1 =>
         match b with
         | .rangeFrom p2 => ih p1 p2
         | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .rangeTo _
         | .range _ | .option _ | .unsupported | .box _ | .vec _ | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .range p1 =>
         match b with
         | .range p2 => ih p1 p2
@@ -206,14 +206,14 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _
         | .rangeTo _
         | .rangeFrom _ | .option _ | .unsupported | .array _ _ | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .option p1 =>
         match b with
         | .option p2 => ih p1 p2
         | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .rangeTo _
         | .rangeFrom _ | .range _ | .unsupported | .array _ _ | .box _ | .vec _ | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .struct_ l1 fs1 =>
         match b with
         | .struct_ l2 fs2 =>
@@ -229,10 +229,10 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
         | .rangeTo _ | .rangeFrom _
         | .range _ | .option _ | .box _ | .vec _ | .unsupported
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       -- Self-recursive structs are Profile v2 only; this mirror conservatively
       -- treats them as unequal.
-      | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false
+      | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
       | .unsupported =>
         match b with
         | .unsupported => true
@@ -240,7 +240,7 @@ exceeds `fuel`. -/
         | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _
         | .array _ _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter => false)
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false)
     fuel
 
 /-! ## `tyEq`-Parameterized Value Encoding and Indirect Stores -/
@@ -391,14 +391,14 @@ theorem encodeValBy_eq (tyEq : MirTy → MirTy → Bool)
             | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
             | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
             | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-            | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => rfl
+            | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
         | bool | char | ordering | unit | never | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _ | rangeFrom _
         | range _ | option _ | unsupported | struct_ _ _
-        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => rfl
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
     | bool | unit | never | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
     | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => cases v <;> rfl
+    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases v <;> rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.storeIndirect` parameterized by
 `tyEq`. -/
@@ -782,7 +782,7 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
         cases evalUnOp op v <;> rfl
   | cast ck opnd castTy =>
     cases ck with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => rfl
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => rfl
     | intToInt =>
       dsimp only [evalRvalueBy, evalRvalue]
       rw [evalOperandToSlotComp_eq bodyLocals locals mem isIntLikeTyComp isIntLikeTy
@@ -846,12 +846,12 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
             | bool | int _ _ | char | unit | never | tuple _ | ref _ _ | rawPtr _ _
             | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
             | range _ | option _ | unsupported | struct_ _ _
-            | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => rfl
+            | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _ | aggregateTuple _
   | aggregateArray _ _ | repeat_ _ _ _ | aggregateRangeTo _
   | aggregateRangeFrom _ | aggregateRange _ _ _ | aggregateOption _ _ _
   | aggregateOrdering _
-  | unsupported | aggregateStruct _ _ | aggregateAdtEnum _ _ _ => rfl
+  | unsupported | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.writePlace` parameterized by
 `tyEq`. -/
@@ -950,7 +950,7 @@ theorem writePlaceBy_eq (tyEq : MirTy → MirTy → Bool)
                       [{ frame with stmtIdx := frame.stmtIdx + 1, locals := localsAfterWrite }],
                     callerMem, mem := memAfterWrite }
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => .fault .unsupported
+  | .setDiscriminant _ _ | .unsupported => .fault .unsupported
 
 /-- Agreement between `evalStatementBy` and `evalStatement` when `tyEq` agrees
 with `MirTy.beq`. -/
@@ -962,7 +962,7 @@ theorem evalStatementBy_eq (tyEq : MirTy → MirTy → Bool)
       evalStatement body frame mem callerMem stmt := by
   cases stmt with
   | nop | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | storageLive localId =>
     dsimp only [evalStatementBy, evalStatement]
     rw [compGetElem?_eq, compGetElem?_eq]
@@ -1230,7 +1230,8 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .drop _ _ _
+  | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _
+  | .osSync _ _ _ _ _ | .drop _ _ _
   | .unsupported =>
     .fault .unsupported
 
@@ -1247,7 +1248,8 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
   cases bb.terminator with
   | goto _ | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+  | osSync _ _ _ _ _ | drop _ _ _ => rfl
   | assert cond expected _ _ _ =>
     dsimp only
     rw [evalPrimitiveOperandComp_eq]
@@ -1564,7 +1566,8 @@ theorem callsAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
   cases bb.terminator with
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+  | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+  | osSync _ _ _ _ _ | drop _ _ _
   | unsupported => rfl
   | call callee args dst target unwind =>
     dsimp only
@@ -1918,7 +1921,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | assign dst rv =>
     cases rv with
     | use _ | useRetag _ | binaryOp _ _ _ | unaryOp _ _ | cast _ _ _ | ref _ _
@@ -1926,7 +1929,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
     | aggregateOrdering _
-    | aggregateAdtEnum _ _ _
+    | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
     | aggregateStruct _ _ => rfl
     | discriminant src =>
       dsimp only
@@ -1955,7 +1958,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
           | bool | int _ _ | char | unit | never | tuple _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
           | range _ | option _ | unsupported | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => rfl
+          | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.castTypesValid` parameterized by
 `tyEq`. -/
@@ -1984,7 +1987,7 @@ theorem castTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | assign dst rv =>
     cases rv with
     | use _ | useRetag _ | binaryOp _ _ _ | unaryOp _ _ | discriminant _ | ref _ _
@@ -1992,11 +1995,11 @@ theorem castTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
     | aggregateOrdering _
-    | aggregateAdtEnum _ _ _
+    | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
     | aggregateStruct _ _ => rfl
     | cast ck _ castTy =>
       cases ck with
-      | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => rfl
+      | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => rfl
       | intToInt =>
         dsimp only
         cases dst.projection.isEmpty with
@@ -2131,7 +2134,7 @@ theorem assignTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => rfl
+  | setDiscriminant _ _ | unsupported => rfl
   | assign dst rv =>
     dsimp only
     cases dst.projection.isEmpty with
@@ -2148,7 +2151,7 @@ theorem assignTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
         | aggregateRangeFrom _ _ | aggregateArray _ _ | repeat_ _ _ _
         | aggregateOption _ _ _ | aggregateRange _ _ _
         | aggregateOrdering _
-        | aggregateStruct _ _ | aggregateAdtEnum _ _ _ => rfl
+        | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ => rfl
         | use opnd => exact localOperandMatchesTyBy_eq tyEq hTyEq body.locals opnd dstTy
         | binaryOp op lhs rhs =>
           dsimp only
@@ -2204,7 +2207,8 @@ theorem assertConditionTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | constant c => exact hTyEq c.ty .bool
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+  | osSync _ _ _ _ _ | drop _ _ _ | unsupported => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.checkArgsMatch` parameterized by
 `tyEq`. -/
@@ -2665,7 +2669,8 @@ theorem evalMirStepBy_eq (tyEq : MirTy → MirTy → Bool)
                   rest s.mem s.callerMem
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+            | osSync _ _ _ _ _
             | drop _ _ _ | unsupported =>
               dsimp only
               rw [attachCallersComp_eq,

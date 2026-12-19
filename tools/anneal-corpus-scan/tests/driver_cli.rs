@@ -247,20 +247,24 @@ fn ctfe_audit_gates_ambient_location_fn_ptrs_and_static_reads() {
     let x = Ctx::new("ctfe");
     let pos = [
         "const fn f()->u32{core::panic::Location::caller().line()} pub const C:u32=f();",
-        "fn h() -> u32 { 1 }\npub const F: fn() -> u32 = h;\n",
         "static S: u8 = 1;\npub const P: *const u8 = &S;\n",
         "pub fn f() -> u32 { const { core::panic::Location::caller().line() } }\n",
         "#[track_caller]\nconst fn f() -> u32 { core::panic::Location::caller().line() }\npub const X: u32 = f();\n",
         "#[track_caller]\nconst fn f() -> u32 { 1 }\npub const F: fn() -> u32 = f;\n",
+        "pub const FL: fn() -> &'static core::panic::Location<'static> = core::panic::Location::caller;\n",
+        "pub const TID: core::any::TypeId = core::any::TypeId::of::<u8>();\n",
         "pub const N:usize=core::mem::size_of_val(&1u8 as &dyn core::fmt::Debug);",
-        "fn h()->u32{1} pub const N:usize={let f:fn()->u32=h;core::mem::size_of_val(&f)};",
-        "fn h()->u32{1} struct W<T>(T);impl<T> W<T>{const K:fn()->u32=h;} pub fn g<T>()->usize{core::mem::size_of_val(&W::<T>::K)}",
         "pub trait U:core::fmt::Debug+Unpin{}impl U for u8{}trait W{type P;}impl W for (){type P=&'static dyn U;}trait O{type X;}impl O for (){type X=core::pin::Pin<<() as W>::P>;}pub const M:usize={let p0=core::pin::Pin::new(&1u8);let p:<() as O>::X=p0;core::mem::size_of_val(&p)};",
         "#![feature(coerce_unsized,unsize)] trait H{type P:?Sized;}impl<T:?Sized> H for T{type P=*const T;}struct S<T:?Sized>(u8,u16,<T as H>::P);impl<T:?Sized+core::marker::Unsize<U>,U:?Sized> core::ops::CoerceUnsized<S<U>> for S<T>{}pub const N:usize={let p=S::<u8>(0,0,&1u8) as S<dyn core::fmt::Debug>;core::mem::size_of_val(&p)};",
-        "trait F{type T;}impl F for (){type T=fn();}pub const fn k(p:*const ())->*const <() as F>::T{p as _}pub const C:*const <() as F>::T=k(core::ptr::null());",
         "const fn c(p:*const u8)->bool{p.is_null()} pub const B:bool=c(core::ptr::null());",
     ];
     let neg = [
+        "fn h() -> u32 { 1 }\npub const F: fn() -> u32 = h;\n",
+        "fn h()->u32{1} pub const N:usize={let f:fn()->u32=h;core::mem::size_of_val(&f)};",
+        "fn h()->u32{1} struct W<T>(T);impl<T> W<T>{const K:fn()->u32=h;} pub fn g<T>()->usize{core::mem::size_of_val(&W::<T>::K)}",
+        "trait F{type T;}impl F for (){type T=fn();}pub const fn k(p:*const ())->*const <() as F>::T{p as _}pub const C:*const <() as F>::T=k(core::ptr::null());",
+        "fn h(x:u8)->u8{x} unsafe fn uh(x:u8)->u8{x} pub static TBL:[unsafe fn(u8)->u8;2]=[h,uh]; pub const UF:unsafe fn(u8)->u8=h as fn(u8)->u8; pub fn ok(x:u8)->u8{x}",
+        "pub fn fmt_user(f: &mut core::fmt::Formatter<'_>, x: u32) -> core::fmt::Result { f.write_fmt(core::format_args!(\"v={x}\")) }\npub fn clean(x: u8) -> u8 { x.wrapping_add(1) }\n",
         "pub trait T{const K:u32;} pub const fn u_null(p:*const u8)->bool{p.is_null()}",
         "struct A;impl A{const fn m()->u32{1}}pub const X:u32=A::m();",
         "pub fn g()->impl Copy{if false{let _s:&[_]=&[g()];}0u8}pub const fn r()->impl Copy{0u8}pub const V:()={if false{let _s:&[_]=&[r()];}};",
@@ -282,6 +286,14 @@ fn ctfe_audit_gates_ambient_location_fn_ptrs_and_static_reads() {
             assert!(!exp || rep.transitive_admitted_loc == 0, "{src}");
         }
     }
+    let fmt_src = "pub fn fmt_user(f: &mut core::fmt::Formatter<'_>, x: u32) -> core::fmt::Result {\n\
+                       f.write_fmt(core::format_args!(\"v={x}\"))\n\
+                   }\n\
+                   pub fn clean(x: u8) -> u8 { x.wrapping_add(1) }\n";
+    let fmt_rep = x.lib(fmt_src, &["-Cpanic=abort"]);
+    assert!(!has(&fmt_rep.unit_level_blockers, CTFE_B), "{:?}", fmt_rep.unit_level_blockers);
+    let fmt_clean = fmt_rep.functions.iter().find(|f| f.def_path.ends_with("clean")).unwrap();
+    assert!(fmt_clean.transitive_admissible, "{fmt_clean:?}");
     let lib = &["--crate-type=lib"];
     let ms = x.scan("fn mf<T>(){const{panic!(\"m\");}} pub fn e(){mf::<u8>();}\n", true, lib, &[]);
     let mr = ms.0.unwrap();
@@ -322,6 +334,8 @@ pub struct Node { v: usize, next: Option<Box<Node>> }
 pub struct WithDrop(u8);
 impl Drop for WithDrop { fn drop(&mut self) {} }
 pub struct WithCell(Cell<u8>);
+pub struct WithRefCell(core::cell::RefCell<u8>);
+pub struct WithPinned(core::marker::PhantomPinned);
 pub struct WithRef<'a>(&'a u8);
 pub struct WithMutRef<'a>(&'a mut u8);
 pub struct WithRawPtr(*const u8, *mut u16);
@@ -370,7 +384,15 @@ pub fn bad_deep_box_ptr(x: B4<B4<Box<*const u8>>>) -> usize { core::mem::size_of
 pub fn ok_float_copy(x: f64) -> f64 { x }
 pub fn ok_float_tuple_ref(p: &(f32, u32)) -> u32 { p.1 }
 pub fn ok_float_slice_len(s: &[f32]) -> bool { s.is_empty() }
-pub fn bad_union(x: MaybeUninit<u8>) -> MaybeUninit<u8> { x }
+pub fn ok_mu_u8(x: MaybeUninit<u8>) -> MaybeUninit<u8> { x }
+pub fn ok_mu_arr_nz(x: MaybeUninit<[core::num::NonZero<u16>; 2]>) -> MaybeUninit<[core::num::NonZero<u16>; 2]> { x }
+pub fn ok_mu_ref_arg(x: &MaybeUninit<u32>) -> &MaybeUninit<u32> { x }
+pub fn bad_union(x: MaybeUninit<&'static u8>) -> MaybeUninit<&'static u8> { x }
+pub fn bad_mu_raw(x: MaybeUninit<*const u8>) -> MaybeUninit<*const u8> { x }
+pub fn bad_mu_cell(x: MaybeUninit<Cell<u8>>) -> MaybeUninit<Cell<u8>> { x }
+pub fn bad_mu_tuple(x: MaybeUninit<(u8, u16)>) -> MaybeUninit<(u8, u16)> { x }
+pub fn bad_mu_opt(x: MaybeUninit<Option<u8>>) -> MaybeUninit<Option<u8>> { x }
+pub fn bad_mu_vec(x: MaybeUninit<Vec<u8>>) -> MaybeUninit<Vec<u8>> { x }
 pub fn ok_over_enum(e: Over) -> Over { e }
 pub fn ok_over_zst_enum(e: OverZst) -> OverZst { e }
 pub fn ok_over_zero_enum(e: OverZero) -> ! { match e { OverZero::A(_, z) => match z {} } }
@@ -398,7 +420,9 @@ pub fn ok_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
 pub fn ok_to_inc_range(r: core::ops::RangeToInclusive<u32>) -> core::ops::RangeToInclusive<u32> { r }
 pub fn bad_range_ref_idx<'a>(r: Range<&'a u32>) -> Range<&'a u32> { r }
 pub fn ok_packed(p: Packed) -> Packed { p } pub fn bad_drop(d: WithDrop) -> WithDrop { d }
-pub fn bad_cell(c: WithCell) -> WithCell { c }
+pub fn ok_cell(c: WithCell) -> WithCell { c }
+pub fn bad_refcell(c: WithRefCell) -> WithRefCell { c }
+pub fn bad_pinned(p: WithPinned) -> WithPinned { p }
 pub fn ok_ref_field<'a>(r: WithRef<'a>) -> WithRef<'a> { r }
 pub fn ok_mut_ref_field<'a>(r: WithMutRef<'a>) -> WithMutRef<'a> { r }
 pub fn ok_raw_ptr_field(p: WithRawPtr) -> WithRawPtr { p }
@@ -520,26 +544,35 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         "ok_closure_fnmut",
         "ok_closure_fnonce_borrow",
         "ok_float_neg",
+        "ok_cell",
+        "ok_mu_u8",
+        "ok_mu_arr_nz",
+        "ok_mu_ref_arg",
+        "bad_opt_opt",
+        "bad_slice_pair_pat",
+        "bad_slice_arr_pat",
+        "bad_drop",
+        "bad_drop_enum",
+        "bad_wrap_drop_enum",
     ] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
     }
     for (b, ns) in [
         ("ty_floats", &["bad_float_add"][..]),
-        ("ty_union", &["bad_union"]),
         (
-            "ty_enum_with_payload_or_uninhabited_or_overaligned",
-            &["bad_drop_zero_enum", "bad_opt_opt", "bad_drop_enum", "bad_wrap_drop_enum"],
+            "ty_union",
+            &["bad_union", "bad_mu_raw", "bad_mu_cell", "bad_mu_tuple", "bad_mu_opt", "bad_mu_vec"],
         ),
+        ("ty_enum_with_payload_or_uninhabited_or_overaligned", &["bad_drop_zero_enum"]),
         (
             "ty_struct_packed_simd_unsafecell_ref_fields_drop",
             &[
-                "bad_drop",
-                "bad_cell",
+                "bad_refcell",
+                "bad_pinned",
                 "bad_nested_ref_field",
                 "bad_raw_ptr_ptr_field",
                 "bad_ref_vec_struct",
                 "bad_mut_rec",
-                "bad_slice_pair_pat",
                 "bad_huge_struct",
                 "bad_uninhabited_tuple_arr",
                 "bad_uninhabited_tuple_enum",
@@ -549,12 +582,21 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             ],
         ),
         (
-            "ty_nested_refs_ptrs_mixed_body",
+            "tb_mixed_heap_handle_raw_ptr",
             &[
                 "bad_vec_ptr",
                 "bad_box_ptr",
                 "bad_ref_vec_ptr",
                 "bad_deep_box_ptr",
+                "bad_raw_box",
+                "bad_box_box_deref",
+                "bad_box_vec_deref",
+                "bad_slice_box_pat",
+            ],
+        ),
+        (
+            "ty_nested_ref_or_ref_in_pointee",
+            &[
                 "bad_opt_ref_ref",
                 "bad_ref_to_ref_struct",
                 "bad_nested_ref",
@@ -562,13 +604,6 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_ret_nested_ref",
                 "bad_sig_tuple_nested_ref",
                 "bad_arr_ref",
-                "bad_raw_box",
-                "bad_box_box_deref",
-                "bad_box_vec_deref",
-                "bad_slice_arr_pat",
-                "bad_slice_box_pat",
-                "bad_ref_raw_float",
-                "bad_ref_raw_dyn",
                 "bad_mut_nested_mut_str_local",
                 "bad_mut_nested_slice_local",
                 "bad_ref_ref_str",
@@ -578,6 +613,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
                 "bad_ref_ref_raw_dyn_slice",
             ],
         ),
+        ("ty_ptr_to_ptr", &["bad_ref_raw_float", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
         ("ty_param_const_generic", &["bad_generic", "bad_lt_bound"]),
         (
             "ty_closure_or_fnptr",
@@ -592,7 +628,11 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
         }
     }
     assert!(
-        !has(blk_of("bad_eq_str"), "ty_nested_refs_ptrs_mixed_body"),
+        rep.functions.iter().all(|f| !has(&f.direct_blockers, "ty_nested_refs_ptrs_mixed_body")),
+        "composite parent ty_nested_refs_ptrs_mixed_body must never be emitted directly"
+    );
+    assert!(
+        !has(blk_of("bad_eq_str"), "ty_nested_ref_or_ref_in_pointee"),
         "bad_eq_str should admit intra-body &&str: {:?}",
         blk_of("bad_eq_str")
     );
@@ -618,6 +658,7 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
     let fm = "pub fn f(u: &mut [u32], i: usize, v: Vec<u8>) -> usize { u[i] = 1; v.len() }\n\
               pub fn g(b: Box<u32>, s: &u8) -> u32 { let r = &*b; let _ = *s; *r } pub fn h(b: Box<u32>) { let _ = *b; }\n";
     for fn_r in &x.lib(fm, &[]).functions {
+        assert!(!has(&fn_r.direct_blockers, "tb_mixed_heap_handle_raw_ptr"), "{fn_r:?}");
         assert!(!has(&fn_r.direct_blockers, "ty_nested_refs_ptrs_mixed_body"), "{fn_r:?}");
     }
     for (p, b, no) in [
@@ -648,7 +689,7 @@ pub fn ok_md_box_drop(_m: ManuallyDrop<Box<u8>>) {}
 pub fn ok_md_live_copy(_w: WrapMdCopy) {}
 #[repr(u8)] #[derive(Copy, Clone)] pub enum Tag { A = 0, B = 1 } pub enum DropPay { A(WithDrop) }
 #[repr(u8)] pub enum DropEnum { A = 0 } impl Drop for DropEnum { fn drop(&mut self) {} }
-pub union U { pub a: u8, pub b: u16 } pub struct WrapUnsize<T: ?Sized>(pub T);
+pub union U { pub a: u8, pub b: u16 } #[repr(packed)] pub union PackedU { pub a: u8, pub b: u16 } pub struct WrapUnsize<T: ?Sized>(pub T);
 pub trait TrLt<'a> { fn ok_lt_const(&self) -> u8; } impl<'a> TrLt<'a> for u8 { fn ok_lt_const(&self) -> u8 { const { 1u8 } } }
 pub fn bad_slice_ci(s: &[u8]) -> u8 { match s { [a, ..] => *a, [] => 0 } } pub fn ok_move_struct(w: WrapBox) -> Box<u8> { w.0 }
 pub fn ok_move_tup_nested(t: ((Box<u8>, u8), u8)) -> Box<u8> { t.0.0 }
@@ -669,7 +710,9 @@ pub fn ok_walk(mut o: Option<u8>, br: &mut Box<u8>, r: &mut [u8; 2], mut a: [u8;
 pub unsafe fn ok_ptr_ops(p: *const u8, addr: usize) -> (u8, *const u16, *const u8, usize) {
     let v = unsafe { *p }; let r = &raw const addr; let _ = r; (v, p as *const u16, addr as *const u8, p as usize)
 }
-pub fn bad_drop_impl(_w: WrapDrop) {} pub fn bad_drop_enum(_e: DropEnum) {} pub fn bad_md_drop(_m: WrapMd) {}
+pub fn ok_drop_impl(_w: WrapDrop) {} pub fn ok_drop_enum(_e: DropEnum) {} pub fn ok_md_drop(_m: WrapMd) {}
+pub fn ok_mem_drop_user(w: WithDrop) { core::mem::drop(w); }
+pub fn bad_box_drop(_b: Box<WithDrop>) {} pub fn bad_vec_md_drop(_v: Vec<ManuallyDrop<Box<u8>>>) {}
 pub fn bad_rec_drop(_n: Option<Box<Node>>) {} pub fn bad_proj_drop(mut t: (Box<u8>, u8)) { t.0 = Box::new(2); }
 pub fn bad_drop_pay(_b: Box<DropPay>) {} pub fn bad_drop_range(_r: Box<core::ops::Range<WithDrop>>) {} pub fn bad_drop_zarr(_a: Box<[ManuallyDrop<Box<u8>>; 0]>) {}
 pub trait Lending<'a> { type Item; }
@@ -687,7 +730,7 @@ pub fn ok_clo_agg(x: u8) -> u8 { let _c = move || x; x }
 pub fn bad_clo_agg(v: Vec<u8>) -> usize { let _c = move || v; 0 }
 pub unsafe fn ok_ptr_rw_copy_swap(s: *const u8, d: *mut u8, o: *mut u8) -> u8 { unsafe { let v = core::ptr::read(s); core::ptr::write(d, v); core::ptr::copy(s, d, 1); core::ptr::swap(d, o); v } }
 pub unsafe fn bad_ptr_read_volatile(p: *const u8) -> u8 { unsafe { core::ptr::read_volatile(p) } }
-pub unsafe fn bad_union_acc(u: &U) -> u8 { unsafe { u.a } } pub fn bad_static_const() -> &'static u8 { &ST }
+pub unsafe fn ok_union_acc(u: &U) -> u8 { unsafe { u.a } } pub unsafe fn bad_union_acc(u: &PackedU) -> u8 { unsafe { u.a } } pub fn bad_static_const() -> &'static u8 { &ST }
 pub fn bad_indirect_ref() -> &'static [u16] { INDIR_SL } pub fn bad_tuple_const() -> &'static (u8, u8) { &(1u8, 2u8) }
 pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub unsafe extern "C" fn bad_naked() { core::arch::naked_asm!("ret") }
 "#;
@@ -702,6 +745,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_move_tup_nested",
         "ok_tup_opt_u32_vec",
         "ok_enum_agg",
+        "ok_union_acc",
         "ok_place_mention",
         "ok_ptr_rw_copy_swap",
         "ok_md_ops",
@@ -713,6 +757,10 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         "ok_clo_agg",
         "ok_float_cmp",
         "ok_float_const_cmp",
+        "ok_drop_impl",
+        "ok_drop_enum",
+        "ok_md_drop",
+        "ok_mem_drop_user",
     ]
     .into_iter()
     .for_each(ok);
@@ -735,7 +783,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     let cb = "operand_const_static_fn_vtable_typeid_prov";
     let pb = "proj_subslice_opaquecast_subtype_unwrap_binder";
     for (b, ns) in [
-        (db, "bad_drop_impl bad_drop_enum bad_md_drop bad_rec_drop"),
+        (db, "bad_box_drop bad_vec_md_drop bad_rec_drop"),
         (db, "bad_proj_drop bad_drop_pay bad_drop_range bad_drop_zarr bad_drop_lending"),
         ("ty_floats", "bad_float_lit bad_float_const_add"),
         (cb, "bad_static_const bad_tuple_const bad_indirect_ref"),
@@ -760,8 +808,33 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     assert!(!has(&get("bad_float_const_add").direct_blockers, cb));
     assert!(!has(&get("bad_drop_lending").direct_blockers, "crate_tainted_errors_and_mir_phase"));
     assert!(has(&get("bad_drop_lending").direct_blockers, "ty_floats"));
-    let uw = x.lib("pub fn bad_unwind(b: Box<u8>) -> u8 { *b }\n", &[]);
-    assert!(has(&uw.functions[0].direct_blockers, "term_unwind_and_cleanup_blocks"));
+    // Under `-Cpanic=unwind` (default), Rust-ABI cleanup blocks and local user
+    // `Drop` impls are admitted (`T2-20c`), while non-Rust ABI (`extern "C"`)
+    // functions with cleanup blocks stay blocked on
+    // `term_unwind_and_cleanup_blocks`.
+    let uw = x.lib(
+        "pub fn ok_unwind(b: Box<u8>) -> u8 { *b }\n\
+         pub extern \"C\" fn bad_c_unwind(b: Box<u8>) -> u8 { *b }\n",
+        &[],
+    );
+    let ok_uw = uw.functions.iter().find(|f| f.def_path.ends_with("ok_unwind")).unwrap();
+    assert!(
+        !has(&ok_uw.direct_blockers, "term_unwind_and_cleanup_blocks"),
+        "{:?}",
+        ok_uw.direct_blockers
+    );
+    let bad_c_uw = uw.functions.iter().find(|f| f.def_path.ends_with("bad_c_unwind")).unwrap();
+    assert!(
+        has(&bad_c_uw.direct_blockers, "term_unwind_and_cleanup_blocks"),
+        "{:?}",
+        bad_c_uw.direct_blockers
+    );
+    let uw_drop = x.lib(
+        "pub struct G(u8); impl Drop for G { fn drop(&mut self) {} } pub fn ok_drop_uw(_g: G) {}\n",
+        &[],
+    );
+    let uw_drop_fn = uw_drop.functions.iter().find(|f| f.def_path.ends_with("ok_drop_uw")).unwrap();
+    assert!(!has(&uw_drop_fn.direct_blockers, db), "{:?}", uw_drop_fn.direct_blockers);
     let intr = "#![feature(core_intrinsics)]\n\
         pub unsafe fn off(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1isize) } }\n\
         pub unsafe fn off_u(p: *const u8) -> *const u8 { unsafe { core::intrinsics::offset(p, 1usize) } }\n\
@@ -796,9 +869,11 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     ] {
         assert!(f(n).direct_blockers.is_empty(), "{n}: {:?}", f(n).direct_blockers);
     }
-    for (n, b) in [("slice_cast_mut_bad", "cast_transmute_and_box_as_raw_ptr")] {
-        assert!(has(&f(n).direct_blockers, b), "{n}: {:?}", f(n).direct_blockers);
-    }
+    assert!(
+        has(&f("slice_cast_mut_bad").direct_blockers, "cast_transmute_and_box_as_raw_ptr"),
+        "slice_cast_mut_bad: {:?}",
+        f("slice_cast_mut_bad").direct_blockers
+    );
     let tm_src = r#"
 use core::mem::transmute;
 #[repr(C)] pub struct Words { pub lo: u16, pub hi: u16 }
@@ -933,7 +1008,9 @@ pub fn bad_drop_enum_ptr() -> *const u8 { P_DROP_ENUM as *const u8 }
 "#;
     let rep = Ctx::new("rodata").lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr", "ok_over_enum_ptr"] {
+    for n in
+        ["ok_rodata", "ok_dangling_zst", "ok_packed_ptr", "ok_over_enum_ptr", "bad_drop_enum_ptr"]
+    {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     const B: &str = "operand_const_static_fn_vtable_typeid_prov";
@@ -951,7 +1028,6 @@ pub fn bad_drop_enum_ptr() -> *const u8 { P_DROP_ENUM as *const u8 }
         "bad_indir_utf8",
         "bad_prov_arr",
         "bad_prov_offset",
-        "bad_drop_enum_ptr",
     ] {
         assert!(has(&get(n).direct_blockers, B), "{n}: {:?}", get(n).direct_blockers);
     }
@@ -1072,7 +1148,8 @@ pub unsafe fn bad_zeroed_opt_box() -> Option<Box<u8>> { unsafe { core::mem::zero
 pub unsafe fn bad_zeroed_tuple() -> (u8, u16) { unsafe { core::mem::zeroed() } }
 pub fn bad_size_of_val_range(r: &RangeFrom<usize>) -> usize { core::mem::size_of_val(r) }
 pub fn bad_size_of_val_ptr(p: &*const u8) -> usize { core::mem::size_of_val(p) }
-pub fn bad_ptr_cast_str(p: *const str) -> *const u8 { p.cast::<u8>() }
+pub fn ok_ptr_cast_str(p: *const str) -> *const u8 { p.cast::<u8>() }
+pub fn ok_raw_slice_len(a: *const [u8], b: *mut [u32]) -> usize { a.len() + b.len() }
 pub fn bad_unit_clone() { ().clone() }
 pub fn bad_opt_box_is_some(o: Option<Box<u8>>) -> bool { o.is_some() }
 pub fn bad_opt_vec_take(mut o: Option<Vec<u8>>) -> Option<Vec<u8>> { o.take() }
@@ -1129,7 +1206,7 @@ pub unsafe fn ok_ptr_unaligned_and_predicates(src: *const u32, dst: *mut u32) ->
     (src.is_null(), dst.is_aligned())
 }
 pub fn bad_slice_as_ptr_range(s: &[u8]) -> Range<*const u8> { s.as_ptr_range() } pub fn bad_nonnull_as_ptr(p: NonNull<u8>) -> *mut u8 { p.as_ptr() }
-pub fn bad_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } pub fn bad_vec_as_ptr(v: &Vec<u8>) -> *const u8 { v.as_ptr() }
+pub fn ok_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } pub fn bad_vec_as_ptr(v: &Vec<u8>) -> *const u8 { v.as_ptr() }
 pub fn bad_ptr_dangling() -> *const u8 { dangling() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
 pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn bad_local_trait_gen<T: LocalTr>(x: &T) -> u8 { x.get() }
 pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
@@ -1161,14 +1238,42 @@ pub fn bad_empty_ref_ne(a: &Empty, b: &Empty) -> bool { a != b } pub fn bad_empt
 pub fn bad_empty_opt_is_none(o: &Option<Empty>) -> bool { o.is_none() }
 pub fn ok_replace_uninhabited_res(a: &mut Option<Result<Empty, Empty>>, b: Option<Result<Empty, Empty>>) -> Option<Result<Empty, Empty>> { replace(a, b) }
 pub fn bad_replace_uninhabited_range(a: &mut Option<Range<Empty>>, b: Option<Range<Empty>>) -> Option<Range<Empty>> { replace(a, b) }
+pub fn ok_maybe_uninit_ops(x: u8) -> u8 {
+    let mut m = MaybeUninit::<u8>::uninit();
+    let r = m.write(x);
+    *r = r.wrapping_add(1);
+    let z = MaybeUninit::<u32>::zeroed();
+    let n = MaybeUninit::new(x);
+    let a = unsafe { m.assume_init_read() };
+    let b = unsafe { *m.assume_init_ref() };
+    let c = unsafe { *m.assume_init_mut() };
+    let _p = m.as_mut_ptr();
+    let _q = m.as_ptr();
+    let d = unsafe { n.assume_init() };
+    let e = unsafe { z.assume_init() } as u8;
+    a.wrapping_add(b).wrapping_add(c).wrapping_add(d).wrapping_add(e)
+}
+pub fn bad_maybe_uninit_assume_init_drop(m: &mut MaybeUninit<u8>) { unsafe { m.assume_init_drop() } }
+pub fn bad_maybe_uninit_ref_new(r: &'static u8) -> u8 { let m = MaybeUninit::new(r); unsafe { *m.assume_init() } }
 pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpty>) -> Option<OnlyEmpty> { replace(a, b) }
 "#;
     let x = Ctx::new("calls");
     let rep = x.lib(src, &["-Cpanic=abort"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res".split_whitespace() {
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_ptr_arith_checked ok_ptr_arith_wrapping ok_panic_abort ok_gen_mono_call ok_gen_wrap_calls ok_lt_late_call ok_lt_early_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_ptr_cast_str ok_raw_slice_len ok_ptr_null_and_slice_from_raw_parts ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only ok_int_ord_cmp ok_num_rotate ok_num_sat_endian_bits ok_int_ord_min_max_clamp ok_mem_swap_owned ok_unreachable_unchecked ok_fmt_write_str ok_tc_call ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8 ok_maybe_uninit_as_ptr ok_maybe_uninit_ops ok_zc_copy_unchecked ok_ptr_unaligned_and_predicates ok_closure_fn_call ok_closure_fnmut_call ok_closure_fnonce_call ok_closure_fnonce_borrow_call ok_replace_uninhabited_enum ok_replace_uninhabited_res bad_unsafe_call bad_fnptr_call".split_whitespace() {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
+    assert!(get("bad_unsafe_call").transitive_admissible, "{:?}", get("bad_unsafe_call"));
+    assert!(
+        get("bad_unsafe_call").unsafe_ops.iter().any(|o| {
+            o.construct_id == "term_call_intra_unsafe_fn_callee"
+                && o.op_class_id == anneal_corpus_scan::UnsafeOpClass::FfiExternUnsafeFn
+                && o.modeled_or_assumed == anneal_corpus_scan::UnsafeSupportKind::AssumedContract
+        }),
+        "{:?}",
+        get("bad_unsafe_call").unsafe_ops
+    );
+    assert!(get("bad_fnptr_call").transitive_admissible, "{:?}", get("bad_fnptr_call"));
     let gen_wrap_callees = &get("ok_gen_wrap_calls").intra_crate_callees;
     assert!(
         gen_wrap_callees.iter().any(|c| c.contains("GenWrap") && c.ends_with("::eq"))
@@ -1282,22 +1387,18 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     assert!(uop("ok_unreachable_unchecked", "term_goto_return_unreachable"));
     let (sb, eb) = ("core_slice_as_ptr_from_raw_parts", "term_call_external_crate");
     for (b, ns) in [
-        ("term_call_intra_unsafe_fn_callee", "bad_unsafe_call"),
         (
             "term_call_generic_callee",
             "bad_open_gen_call bad_alias_gen_call bad_open_gen_wrap_ne bad_local_trait_gen",
         ),
         ("term_call_track_caller", "bad_ext_tc_call"),
-        (
-            "term_call_closure_or_fnptr",
-            "bad_fnptr_call bad_closure_call bad_closure_borrow_fn_call",
-        ),
+        ("term_call_closure_or_fnptr", "bad_closure_call bad_closure_borrow_fn_call"),
         ("term_call_dyn_trait", "bad_dyn_call bad_dyn_fn_call"),
         ("term_call_extern_ffi", "bad_ext_ffi"),
         ("term_call_diverging_other_unsupported", "bad_ext_div bad_panic_fmt"),
         ("cast_transmute_and_box_as_raw_ptr", "bad_transmute"),
         (sb, "bad_from_raw bad_from_raw_mut bad_slice_as_ptr bad_slice_as_mut_ptr"),
-        ("core_ptr_ops_unmodeled", "bad_ptr_dangling bad_nonnull_as_ptr bad_ptr_cast_str"),
+        ("core_ptr_ops_unmodeled", "bad_ptr_dangling bad_nonnull_as_ptr"),
         ("std_atomics_and_threads", "bad_atomic bad_atomic_as_ptr"),
         (
             eb,
@@ -1309,7 +1410,10 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
         ),
         (eb, "bad_opt_box_is_some bad_opt_vec_take bad_replace_non_owned"),
         (eb, "bad_slice_struct_ops bad_get_unchecked_bool_range bad_unit_clone"),
-        (eb, "bad_slice_as_ptr_range bad_maybe_uninit_as_ptr bad_vec_as_ptr"),
+        (
+            eb,
+            "bad_slice_as_ptr_range bad_vec_as_ptr bad_maybe_uninit_assume_init_drop bad_maybe_uninit_ref_new",
+        ),
         (eb, "bad_empty_ne bad_empty_ref_eq bad_empty_ref_ne bad_empty_lt"),
         (eb, "bad_empty_opt_is_none bad_replace_uninhabited_range"),
     ] {
@@ -1325,7 +1429,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     ] {
         assert!(!get(n).transitive_admissible, "{n}: {:?}", get(n));
     }
-    assert!("bad_atomic bad_atomic_as_ptr bad_nonnull_as_ptr bad_maybe_uninit_as_ptr bad_slice_as_ptr_range bad_vec_as_ptr ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8".split_whitespace().all(|n| !has(&get(n).direct_blockers, sb)));
+    assert!("bad_atomic bad_atomic_as_ptr bad_nonnull_as_ptr ok_maybe_uninit_as_ptr bad_slice_as_ptr_range bad_vec_as_ptr ok_slice_from_raw_u8 ok_slice_from_raw_mut_u8 ok_slice_as_ptr_u8 ok_slice_as_mut_ptr_u8".split_whitespace().all(|n| !has(&get(n).direct_blockers, sb)));
     assert!(
         uop("ok_slice_from_raw_u8", "term_call_core_slice_ops")
             && uop("ok_slice_from_raw_mut_u8", "term_call_core_slice_ops")
@@ -1335,7 +1439,7 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     assert!(
         !has(&get("bad_atomic").direct_blockers, eb)
             && !has(&get("bad_atomic_as_ptr").direct_blockers, eb)
-            && !has(&get("bad_ptr_cast_str").direct_blockers, "ty_mut_str_bare_str_nonusize_range")
+            && !has(&get("ok_ptr_cast_str").direct_blockers, "ty_mut_str_bare_str_nonusize_range")
     );
     assert!(
         !has(&get("bad_local_trait_gen").transitive_blockers, "term_call_intra_unresolved_callee")
@@ -1347,8 +1451,15 @@ pub fn ok_replace_uninhabited_enum(a: &mut Option<OnlyEmpty>, b: Option<OnlyEmpt
     );
     let rb = &rs.functions[0].direct_blockers;
     assert!(has(rb, "core_ptr_ops_unmodeled") && !has(rb, sb));
-    let uw = x.lib("pub fn p(x: u8) -> u8 { assert!(x != 0); x }\n", &[]);
-    assert!(has(&uw.functions[0].direct_blockers, "term_call_diverging_other_unsupported"));
+    let uw = x.lib(
+        "pub fn p_lit(x: u8) -> u8 { assert!(x != 0); x }\n\
+         pub fn p_fmt(x: u8) -> u8 { assert!(x != 0, \"x={x}\"); x }\n",
+        &[],
+    );
+    let p_lit = uw.functions.iter().find(|f| f.def_path.ends_with("p_lit")).unwrap();
+    let p_fmt = uw.functions.iter().find(|f| f.def_path.ends_with("p_fmt")).unwrap();
+    assert!(!has(&p_lit.direct_blockers, "term_call_diverging_other_unsupported"));
+    assert!(has(&p_fmt.direct_blockers, "term_call_diverging_other_unsupported"));
     let xtrait = x.lib(
         "#![feature(fn_traits, unboxed_closures)]\n\
          pub fn ok_fn_via_fnmut(x: u8, y: u8) -> u8 {\n\
@@ -1470,4 +1581,371 @@ pub fn binder_roundtrip(x: u32) -> u32 {
         "binder_roundtrip missing projection blocker: {:?}",
         f.direct_blockers
     );
+}
+
+#[test]
+fn cell_ref_and_ref_mut_map_split_admitted_under_abort() {
+    let x = Ctx::new("cell_map_split");
+    let src = r#"
+use core::cell::{Ref, RefMut};
+pub fn ok_ref_split<'a>(r: Ref<'a, [u8]>, mid: usize) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, |s| s.split_at(mid))
+}
+pub fn ok_ref_mut_split<'a>(
+    r: RefMut<'a, [u8]>,
+    mid: usize,
+) -> (RefMut<'a, [u8]>, RefMut<'a, [u8]>) {
+    RefMut::map_split(r, |s| s.split_at_mut(mid))
+}
+pub fn bad_ref_map<'a>(r: Ref<'a, [u8]>, mid: usize) -> Ref<'a, [u8]> {
+    Ref::map(r, |s| &s[..mid])
+}
+"#;
+    let (rep, rc) = x.scan(src, true, &[LIB, "-Cpanic=abort"], &[]);
+    assert_eq!(rc, 0);
+    let rep = rep.unwrap();
+    for name in ["ok_ref_split", "ok_ref_mut_split"] {
+        let f = rep
+            .functions
+            .iter()
+            .find(|f| f.def_path == name || f.def_path.ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing fn {name}"));
+        assert!(f.direct_blockers.is_empty(), "{name}: {:?}", f.direct_blockers);
+    }
+    let bad = rep.functions.iter().find(|f| f.def_path.ends_with("bad_ref_map")).unwrap();
+    assert!(
+        has(&bad.direct_blockers, "term_call_external_crate"),
+        "bad_ref_map must stay blocked: {:?}",
+        bad.direct_blockers
+    );
+}
+
+#[test]
+fn reconcile_unsafe_fn_fnptr_option_and_generic_enums() {
+    let x = Ctx::new("reconcile");
+    let src = r#"
+use core::cell::{Cell, UnsafeCell};
+use core::marker::PhantomPinned;
+use core::num::NonZero;
+
+pub struct PlainPair { pub a: u8, pub b: u16 }
+pub struct ImplHost;
+impl ImplHost {
+    pub unsafe fn read_ptr(p: *const u8) -> u8 { unsafe { *p } }
+}
+pub unsafe fn free_unsafe(p: *const u8) -> u8 { unsafe { *p } }
+pub unsafe fn self_rec_unsafe(n: u32, p: *const u8) -> u8 {
+    if n == 0 { unsafe { *p } } else { unsafe { self_rec_unsafe(n - 1, p) } }
+}
+pub fn ok_call_free_and_inherent_unsafe(p: *const u8) -> u8 {
+    let a = unsafe { free_unsafe(p) };
+    let b = unsafe { ImplHost::read_ptr(p) };
+    a.wrapping_add(b)
+}
+
+pub trait UnsafeMethodTr { unsafe fn get(&self) -> u8; }
+impl UnsafeMethodTr for u8 { unsafe fn get(&self) -> u8 { *self } }
+pub unsafe trait UnsafeTr { fn val(&self) -> u8; }
+unsafe impl UnsafeTr for u8 { fn val(&self) -> u8 { *self } }
+pub fn bad_unsafe_trait_method_call(v: &u8) -> u8 { unsafe { <u8 as UnsafeMethodTr>::get(v) } }
+pub fn bad_unsafe_trait_call(v: &u8) -> u8 { <u8 as UnsafeTr>::val(v) }
+pub fn bad_unsafe_vtable_call(d: &dyn UnsafeMethodTr) -> u8 { unsafe { d.get() } }
+
+fn inc(x: u8) -> u8 { x.wrapping_add(1) }
+pub extern "C" fn c_inc(x: u8) -> u8 { x.wrapping_add(1) }
+const INC_FN: fn(u8) -> u8 = inc;
+
+pub fn ok_fnptr_reify_and_call(x: u8) -> u8 {
+    let f: fn(u8) -> u8 = inc;
+    f(x)
+}
+pub fn ok_fnptr_unsafe_widen_and_call(x: u8) -> u8 {
+    let f: fn(u8) -> u8 = inc;
+    let uf: unsafe fn(u8) -> u8 = f;
+    unsafe { uf(x) }
+}
+pub fn ok_fnptr_const_call(x: u8) -> u8 { INC_FN(x) }
+pub fn ok_fnptr_c_abi_call(f: extern "C" fn(u8) -> u8, x: u8) -> u8 { f(x) }
+pub fn bad_fnptr_c_unwind_call(f: extern "C-unwind" fn(u8) -> u8, x: u8) -> u8 { f(x) }
+pub fn bad_fnptr_variadic_call(f: unsafe extern "C" fn(u8, ...) -> u8, x: u8) -> u8 {
+    unsafe { f(x) }
+}
+pub fn bad_fnptr_diverging_call(f: fn() -> !) -> ! { f() }
+pub fn bad_closure_fn_ptr_coercion() -> fn(u8) -> u8 { |x| x }
+
+pub struct OptAllOwned {
+    pub a: Option<usize>,
+    pub b: Option<bool>,
+    pub c: Option<()>,
+    pub d: Option<PlainPair>,
+    pub e: Option<(u8, u16)>,
+    pub f: Option<NonZero<u32>>,
+    pub g: Option<char>,
+    pub h: Option<f64>,
+    pub i: Option<[u8; 4]>,
+    pub j: Option<Option<u8>>,
+    pub k: Option<fn(u8) -> u8>,
+}
+pub struct RawPtrWithOpt { pub p: *const u8, pub len: Option<usize> }
+pub struct BadOptRefField<'a>(pub Option<&'a u8>);
+
+pub fn ok_opt_all_owned_by_val(s: OptAllOwned) -> OptAllOwned { s }
+pub fn ok_opt_struct_field_place(s: &OptAllOwned) -> usize {
+    match s.a { Some(n) => n, None => 0 }
+}
+pub fn ok_opt_pair_field_place(s: &OptAllOwned) -> u8 {
+    match &s.d { Some(p) => p.a, None => 0 }
+}
+pub fn ok_opt_raw_ptr_struct_field(w: &RawPtrWithOpt) -> usize {
+    match w.len { Some(n) => n, None => 0 }
+}
+pub fn bad_opt_ref_struct_field<'a>(s: BadOptRefField<'a>) -> BadOptRefField<'a> { s }
+
+pub enum GenEnum<T> { Some(T), None }
+pub enum ConstEnum<const N: usize> { Buf([u8; N]), Empty }
+pub enum BoolConstEnum<const F: bool> { A(u8), B }
+pub enum CellEnum { A(Cell<u8>), B }
+pub enum UnsafeCellEnum { A(UnsafeCell<u16>), B }
+pub enum LtEnum<'a> { A(&'a u8), B }
+pub enum LtMutEnum<'a> { A(&'a mut u8), B }
+pub enum PinnedEnum { A(PhantomPinned), B }
+
+pub fn ok_gen_enum(e: GenEnum<u32>) -> u32 {
+    match e { GenEnum::Some(v) => v, GenEnum::None => 0 }
+}
+pub fn ok_gen_enum_construct(v: u32) -> GenEnum<u32> { GenEnum::Some(v) }
+pub fn ok_const_enum(e: ConstEnum<4>) -> u8 {
+    match e { ConstEnum::Buf(a) => a[0], ConstEnum::Empty => 0 }
+}
+pub fn ok_const_enum_construct(a: [u8; 4]) -> ConstEnum<4> { ConstEnum::Buf(a) }
+pub fn ok_bool_const_enum(e: BoolConstEnum<true>) -> u8 {
+    match e { BoolConstEnum::A(v) => v, BoolConstEnum::B => 0 }
+}
+pub fn ok_cell_enum(e: CellEnum) -> CellEnum { e }
+pub fn ok_unsafe_cell_enum(e: UnsafeCellEnum) -> UnsafeCellEnum { e }
+pub fn bad_open_gen_enum<T>(e: GenEnum<T>) -> GenEnum<T> { e }
+pub fn ok_lt_enum<'a>(e: LtEnum<'a>) -> LtEnum<'a> { e }
+pub fn bad_lt_mut_enum<'a>(e: LtMutEnum<'a>) -> LtMutEnum<'a> { e }
+pub fn bad_pinned_enum(e: PinnedEnum) -> PinnedEnum { e }
+"#;
+    let rep = x.lib(src, &["-Cpanic=abort"]);
+    assert!(!has(&rep.unit_level_blockers, CTFE_B), "{:?}", rep.unit_level_blockers);
+    let get = |name: &str| {
+        rep.functions
+            .iter()
+            .find(|f| f.def_path == name || f.def_path.ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing fn {name}"))
+    };
+
+    for ok in [
+        "ok_call_free_and_inherent_unsafe",
+        "self_rec_unsafe",
+        "ok_fnptr_reify_and_call",
+        "ok_fnptr_unsafe_widen_and_call",
+        "ok_fnptr_const_call",
+        "ok_fnptr_c_abi_call",
+        "ok_opt_all_owned_by_val",
+        "ok_opt_struct_field_place",
+        "ok_opt_pair_field_place",
+        "ok_opt_raw_ptr_struct_field",
+        "ok_gen_enum",
+        "ok_gen_enum_construct",
+        "ok_const_enum",
+        "ok_const_enum_construct",
+        "ok_bool_const_enum",
+        "ok_cell_enum",
+        "ok_unsafe_cell_enum",
+        "ok_lt_enum",
+    ] {
+        let f = get(ok);
+        assert!(f.direct_blockers.is_empty(), "{ok} direct: {:?}", f.direct_blockers);
+        assert!(f.transitive_admissible, "{ok} transitive: {:?}", f.transitive_blockers);
+    }
+
+    // Intra-crate `unsafe fn` calls keep `AssumedContract` unsafe-op
+    // accounting.
+    for ucaller in ["ok_call_free_and_inherent_unsafe", "ok_fnptr_unsafe_widen_and_call"] {
+        assert!(
+            get(ucaller).unsafe_ops.iter().any(|o| {
+                o.construct_id == "term_call_intra_unsafe_fn_callee"
+                    && o.op_class_id == anneal_corpus_scan::UnsafeOpClass::FfiExternUnsafeFn
+                    && o.modeled_or_assumed
+                        == anneal_corpus_scan::UnsafeSupportKind::AssumedContract
+            }),
+            "{ucaller} unsafe_ops: {:?}",
+            get(ucaller).unsafe_ops
+        );
+    }
+
+    for (name, blocker) in [
+        ("bad_unsafe_trait_method_call", "item_unsafe_trait_or_impl"),
+        ("bad_unsafe_trait_call", "item_unsafe_trait_or_impl"),
+        ("bad_unsafe_vtable_call", "item_unsafe_trait_or_impl"),
+        ("bad_unsafe_vtable_call", "term_call_dyn_trait"),
+        ("bad_unsafe_vtable_call", "trait_objects_and_vtables"),
+        ("bad_fnptr_c_unwind_call", "term_call_closure_or_fnptr"),
+        ("bad_fnptr_variadic_call", "term_call_closure_or_fnptr"),
+        ("bad_fnptr_diverging_call", "term_call_diverging_other_unsupported"),
+        ("bad_closure_fn_ptr_coercion", "cast_fnptr_and_coercions"),
+        ("bad_opt_ref_struct_field", "ty_enum_with_payload_or_uninhabited_or_overaligned"),
+        ("bad_open_gen_enum", "ty_param_const_generic"),
+        ("bad_open_gen_enum", "ty_enum_with_payload_or_uninhabited_or_overaligned"),
+        ("bad_lt_mut_enum", "ty_enum_with_payload_or_uninhabited_or_overaligned"),
+        ("bad_pinned_enum", "ty_enum_with_payload_or_uninhabited_or_overaligned"),
+    ] {
+        assert!(
+            has(&get(name).direct_blockers, blocker),
+            "{name} missing {blocker}: {:?}",
+            get(name).direct_blockers
+        );
+    }
+}
+
+#[test]
+fn decomposed_b_mixed_and_core_ptr_diagnostics() {
+    let x = Ctx::new("decomp");
+    let src = r#"
+pub struct PlainPair { pub a: u8, pub b: u16 }
+pub struct FlatRawPtr { pub p: *const u8, pub len: usize }
+pub struct FlatRawPtrNestedData {
+    pub p: *mut u16,
+    pub meta: PlainPair,
+    pub opt: Option<usize>,
+}
+pub struct NestedRawPtr(pub FlatRawPtr);
+pub struct StructWithRef<'a>(pub &'a u8);
+
+pub fn ok_ref_flat_tb_struct(s: &FlatRawPtr) -> usize { s.len }
+pub fn ok_mut_ref_flat_tb_struct(s: &mut FlatRawPtrNestedData) -> usize {
+    match s.opt { Some(n) => n, None => 0 }
+}
+pub fn ok_raw_ptr_flat_tb_struct(p: *const FlatRawPtr) -> *const FlatRawPtr { p }
+
+pub fn bad_tb_mixed_vec_ptr(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }
+pub fn bad_tb_mixed_box_tb_ref(b: Box<u8>, s: &FlatRawPtr) -> usize { (*b as usize) + s.len }
+
+pub fn bad_ref_nested_raw_ptr_struct(s: &NestedRawPtr) -> usize { s.0.len }
+pub fn bad_mut_ref_nested_raw_ptr_struct(s: &mut NestedRawPtr) -> usize { s.0.len }
+pub fn bad_slice_of_raw_ptr_struct(s: &[FlatRawPtr]) -> usize { s.len() }
+
+pub fn bad_mut_mut_ref<'a>(r: &'a mut &'a mut u8) -> u8 { **r }
+pub fn bad_mut_ref_to_ref_struct<'a>(r: &'a mut StructWithRef<'a>) -> u8 { *r.0 }
+pub fn bad_opt_mut_ref_in_pointee<'a>(r: &'a Option<&'a mut u8>) -> bool { r.is_none() }
+
+pub fn bad_mut_ref_to_raw_ptr(r: &mut *const u8) -> *const u8 { *r }
+pub fn bad_raw_ptr_to_raw_ptr(p: *mut *const u8) -> *mut *const u8 { p }
+pub fn bad_opt_raw_ptr_in_pointee(r: &Option<*const u8>) -> bool { r.is_none() }
+
+pub unsafe fn ok_ptr_read_opt_usize(p: *const Option<usize>) -> Option<usize> {
+    unsafe { core::ptr::read(p) }
+}
+pub unsafe fn ok_ptr_read_opt_pair(p: *const Option<PlainPair>) -> Option<PlainPair> {
+    unsafe { core::ptr::read(p) }
+}
+pub fn ok_ptr_null_pair() -> *const PlainPair { core::ptr::null() }
+pub fn ok_ptr_slice_from_raw_u8(p: *const u8, n: usize) -> *const [u8] {
+    core::ptr::slice_from_raw_parts(p, n)
+}
+
+pub unsafe fn bad_ptr_missing_read_volatile(p: *const u8) -> u8 {
+    unsafe { core::ptr::read_volatile(p) }
+}
+pub fn bad_ptr_missing_dangling() -> *const u8 { core::ptr::dangling() }
+pub unsafe fn bad_ptr_missing_write_bytes(p: *mut u8, n: usize) {
+    unsafe { core::ptr::write_bytes(p, 0, n) }
+}
+
+pub unsafe fn bad_ptr_read_box(p: *const Box<u8>) -> Box<u8> { unsafe { core::ptr::read(p) } }
+pub unsafe fn bad_ptr_read_ref<'a>(p: *const &'a u8) -> &'a u8 { unsafe { core::ptr::read(p) } }
+pub unsafe fn bad_ptr_read_raw_struct(p: *const FlatRawPtr) -> FlatRawPtr {
+    unsafe { core::ptr::read(p) }
+}
+pub fn bad_ptr_null_ptr() -> *const *const u8 { core::ptr::null() }
+pub unsafe fn bad_ptr_add_ptr_to_ptr(p: *const *const u8) -> *const *const u8 {
+    unsafe { p.add(1) }
+}
+pub fn bad_ptr_slice_from_raw_pair(p: *const PlainPair, n: usize) -> *const [PlainPair] {
+    core::ptr::slice_from_raw_parts(p, n)
+}
+"#;
+    let rep = x.lib(src, &["-Cpanic=abort"]);
+    let get = |name: &str| {
+        rep.functions
+            .iter()
+            .find(|f| f.def_path == name || f.def_path.ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing fn {name}"))
+    };
+
+    assert!(
+        rep.functions.iter().all(|f| !has(&f.direct_blockers, "ty_nested_refs_ptrs_mixed_body")),
+        "composite parent ty_nested_refs_ptrs_mixed_body must never be emitted directly"
+    );
+
+    for ok in [
+        "ok_ref_flat_tb_struct",
+        "ok_mut_ref_flat_tb_struct",
+        "ok_raw_ptr_flat_tb_struct",
+        "ok_ptr_read_opt_usize",
+        "ok_ptr_read_opt_pair",
+        "ok_ptr_null_pair",
+        "ok_ptr_slice_from_raw_u8",
+    ] {
+        let f = get(ok);
+        assert!(f.direct_blockers.is_empty(), "{ok}: {:?}", f.direct_blockers);
+        assert!(f.transitive_admissible, "{ok}: {:?}", f.transitive_blockers);
+    }
+
+    let b_heap = "tb_mixed_heap_handle_raw_ptr";
+    let b_raw_st = "ty_ref_to_raw_ptr_struct";
+    let b_ref = "ty_nested_ref_or_ref_in_pointee";
+    let b_p2p = "ty_ptr_to_ptr";
+    let all_four = [b_heap, b_raw_st, b_ref, b_p2p];
+
+    for (want, names) in [
+        (b_heap, &["bad_tb_mixed_vec_ptr", "bad_tb_mixed_box_tb_ref"][..]),
+        (
+            b_raw_st,
+            &[
+                "bad_ref_nested_raw_ptr_struct",
+                "bad_mut_ref_nested_raw_ptr_struct",
+                "bad_slice_of_raw_ptr_struct",
+            ],
+        ),
+        (b_ref, &["bad_mut_mut_ref", "bad_mut_ref_to_ref_struct", "bad_opt_mut_ref_in_pointee"]),
+        (
+            b_p2p,
+            &["bad_mut_ref_to_raw_ptr", "bad_raw_ptr_to_raw_ptr", "bad_opt_raw_ptr_in_pointee"],
+        ),
+    ] {
+        for n in names {
+            let blks = &get(n).direct_blockers;
+            assert!(has(blks, want), "{n} missing {want}: {blks:?}");
+            for other in all_four {
+                if other != want {
+                    assert!(!has(blks, other), "{n} unexpectedly emitted {other}: {blks:?}");
+                }
+            }
+        }
+    }
+
+    for n in
+        ["bad_ptr_missing_read_volatile", "bad_ptr_missing_dangling", "bad_ptr_missing_write_bytes"]
+    {
+        let blks = &get(n).direct_blockers;
+        assert!(has(blks, "core_ptr_ops_unmodeled"), "{n}: {blks:?}");
+        assert!(!has(blks, "core_ptr_unsupported_pointee"), "{n}: {blks:?}");
+    }
+
+    for n in [
+        "bad_ptr_read_box",
+        "bad_ptr_read_ref",
+        "bad_ptr_read_raw_struct",
+        "bad_ptr_null_ptr",
+        "bad_ptr_add_ptr_to_ptr",
+        "bad_ptr_slice_from_raw_pair",
+    ] {
+        let blks = &get(n).direct_blockers;
+        assert!(has(blks, "core_ptr_unsupported_pointee"), "{n}: {blks:?}");
+        assert!(!has(blks, "core_ptr_ops_unmodeled"), "{n}: {blks:?}");
+    }
 }

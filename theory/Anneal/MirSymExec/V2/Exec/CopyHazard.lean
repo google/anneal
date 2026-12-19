@@ -133,7 +133,7 @@ and index locals differ from `dstLid`. -/
                                 | .rawPtr _ _ | .slice _ | .array _ _ | .vec _
                                 | .box _ | .rangeTo _ | .rangeFrom _ | .range _
                                 | .option _ | .struct_ _ _ | .recAdt _ _
-                                | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .adtEnum _ _ | .unsupported =>
+                                | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ =>
                                   false
                           | .deref => false
                           | .field _ _ => false
@@ -192,7 +192,7 @@ and index locals differ from `dstLid`. -/
   | .cast kind _ _ =>
     match kind with
     | .intToInt | .ptrToPtr => true
-    | .intToPtr | .ptrToInt | .unsize | .boxAsRef | .transmute | .unsupported => false
+    | .intToPtr | .ptrToInt | .unsize | .boxAsRef | .transmute | .unsafeFnPointer | .unsupported => false
   | .discriminant p => p.projection.isEmpty || isSingleDerefProj p.projection
   | .aggregateTuple fields =>
     isZstCopyReprV2 (copyReprOfTyV2 dstTy) ||
@@ -210,6 +210,9 @@ and index locals differ from `dstLid`. -/
   | .aggregateRange _ _ _ => false
   | .aggregateOption _ _ _ => false
   | .aggregateAdtEnum _ _ _ => false
+  | .aggregateUnion _ _ _ => false
+  | .aggregateRawPtr _ _ _ _ => false
+  | .reifyFnPtr _ _ _ => false
   | .aggregateOrdering _ => false
   | .unsupported => false
 
@@ -260,6 +263,7 @@ fail-closed. -/
     else none
   | .repeat_ _ _ _ | .aggregateRangeTo _ _ | .aggregateRangeFrom _ _
   | .aggregateRange _ _ _ | .aggregateOption _ _ _ | .aggregateAdtEnum _ _ _
+  | .aggregateUnion _ _ _ | .aggregateRawPtr _ _ _ _ | .reifyFnPtr _ _ _
   | .aggregateOrdering _ | .unsupported => none
 
 end Anneal.MirSymExec.V2

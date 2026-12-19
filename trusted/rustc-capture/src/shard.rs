@@ -672,6 +672,14 @@ struct CoarsenedBucket {
 fn terminator_callee_indices(body: &ir::Body) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
     for block in body.blocks() {
+        for stmt in &block.statements {
+            stmt.for_each_fn_ptr_callee(&mut |callee| {
+                out.insert(callee);
+            });
+        }
+        block.terminator.for_each_fn_ptr_callee(&mut |callee| {
+            out.insert(callee);
+        });
         match &block.terminator {
             ir::Terminator::Call { callee, .. } => {
                 out.insert(*callee);
@@ -1073,6 +1081,7 @@ mod tests {
             vec![Block {
                 statements: vec![Statement::Nop; nop_count],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             identity.to_owned(),
             callees.iter().map(|s| (*s).to_owned()).collect(),
@@ -1129,6 +1138,7 @@ mod tests {
                 externs: BTreeMap::new(),
                 pruned_native_libraries: false,
                 experimental_tree_borrows: false,
+                concurrent: false,
             },
             source_files: Vec::new(),
             census: Vec::new(),
@@ -1479,8 +1489,9 @@ mod tests {
                         target: Some(1),
                         unwind: ir::UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "rust-path-v1::a_caller".into(),
             BTreeSet::from(["rust-path-v1::z_callee".to_owned()]),
@@ -1538,8 +1549,9 @@ mod tests {
                         target: Some(1),
                         unwind: ir::UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "rust-path-v1::a_caller".into(),
             BTreeSet::from(["rust-path-v1::z_eq".to_owned()]),
@@ -1550,7 +1562,7 @@ mod tests {
             2,
             false,
             vec![Ty::Bool, s_ref.clone(), s_ref],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::z_eq".into(),
         )
         .unwrap();
@@ -1581,7 +1593,7 @@ mod tests {
         let s_ty = Ty::Struct(ir::StructTy::try_new(9, 1, 0, vec![0], vec![u8_ty]).unwrap());
         let s_ref = Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(s_ty) };
         let args = vec![ir::Operand::Copy { local: 1 }, ir::Operand::Copy { local: 2 }];
-        let ret = Block { statements: vec![], terminator: Terminator::Ret };
+        let ret = Block { statements: vec![], terminator: Terminator::Ret, cleanup: false };
         let ne = Body::try_new(
             2,
             false,
@@ -1596,6 +1608,7 @@ mod tests {
                         target: Some(1),
                         unwind: ir::UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
                 ret.clone(),
             ],
@@ -1617,6 +1630,7 @@ mod tests {
                         target: Some(1),
                         unwind: ir::UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
                 ret,
             ],
@@ -1654,7 +1668,7 @@ mod tests {
             Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(pair.clone()) };
         let pair_ref_ref =
             Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(pair_ref.clone()) };
-        let call_block = |terminator| Block { statements: vec![], terminator };
+        let call_block = |terminator| Block { statements: vec![], terminator, cleanup: false };
         let caller = Body::try_new_with_callees(
             2,
             false,
@@ -1681,7 +1695,7 @@ mod tests {
                     target: Some(2),
                     unwind: ir::UnwindAction::Continue,
                 }),
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "rust-path-v1::a_caller".into(),
             BTreeSet::from(["rust-path-v1::z_eq".to_owned()]),
@@ -1692,7 +1706,7 @@ mod tests {
             2,
             false,
             vec![Ty::Bool, pair_ref.clone(), pair_ref],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::z_eq".into(),
             BTreeSet::new(),
         )

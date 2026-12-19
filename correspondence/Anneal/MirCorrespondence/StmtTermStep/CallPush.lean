@@ -490,6 +490,11 @@ private theorem stmtHasStorageMarker_toMiriStatement (types : List MirTy)
     cases h_p : decodePlace types rp' with
     | none => rw [h_p] at h_dec; cases h_dec
     | some _ => rw [h_p] at h_dec; cases h_dec; rfl
+  | setDiscriminant rp' _ =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace types rp' with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; cases h_dec; rfl
   | intrinsicAssume rop' =>
     dsimp only [decodeStmt] at h_dec
     cases h_o : decodeOperand types rop' with
@@ -1137,7 +1142,7 @@ theorem pushRaw_ref_eq (rp : RefProg)
           fnTag ctx.below.size dstLocalId dstTy retTarget?) with
         locOverride := some (.unwinding ⟨0⟩) }
     Miri.Interpreter.CallMachine.pushRaw (refLifecycle rp.types) false
-        { kind := .Item fnTag, args := List.toArray [] }
+        fnTag
         { identity := .ofCanonicalIndex fnTag, body := toMiriBody rp.types calleeRbody }
         (.frameLocal ctx.below.size dstLocalId none (refLocalLayoutForTy rp.types dstTy)
           (.ofAllocationToken 0))

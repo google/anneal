@@ -2191,7 +2191,7 @@ theorem evalStep_sim_core (exact : Bool) (p : Program) (s : State) (m : Machine)
               rw [listGet?_map, hstList]; rfl
             cases stmt with
             | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-            | unsupported => cases hstmtAdm
+            | setDiscriminant _ _ | unsupported => cases hstmtAdm
             | nop =>
               dsimp only [evalStatement]
               rw [hmrStepEq]
@@ -2480,7 +2480,8 @@ theorem evalStep_sim_core (exact : Bool) (p : Program) (s : State) (m : Machine)
               cases hterm : bb.terminator with
               | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _ | coreCall _ _ _ _ _
               | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _
-              | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+              | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+              | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _ =>
                 rw [hterm] at htermAdm; cases htermAdm
               | goto target =>
                 rw [hterm] at htermAdm hmrTermEq
@@ -2960,7 +2961,7 @@ theorem fullStep_sim (exact : Bool) (p : Program) (s : State) (m : Machine)
                                       injection hev with hse; subst hse
                                       dsimp only at hsF; injection hsF with hfe; subst hfe; exact ⟨rfl, rfl, rfl⟩
                         | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-                        | unsupported => cases hev
+                        | setDiscriminant _ _ | unsupported => cases hev
                       rw [hframeEq.1, hdef0, hbody0] at hbody; injection hbody with hbe; subst hbe
                       rw [hframeEq.2.1, hbb0] at hbb; injection hbb with hbbe; subst hbbe
                       rw [hframeEq.2.2]; exact hlt0
@@ -3052,7 +3053,8 @@ theorem fullStep_sim (exact : Bool) (p : Program) (s : State) (m : Machine)
                           rw [ht] at hev; cases hev
                         | unwindResume | coreCall _ _ _ _ _ | unsupported
                         | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
-                        | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+                        | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+                        | drop _ _ _ | osSync _ _ _ _ _ =>
                           rw [ht] at hev; dsimp only [attachCallers, evalTerminator] at hev
                           rw [ht] at hev; cases hev
                         | assert _ _ _ _ _ | call _ _ _ _ _ | sysrootCall _ _ _ _ _ =>

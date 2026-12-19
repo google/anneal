@@ -149,7 +149,8 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
       | bool | int _ _ | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
+      | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
   | none =>
       cases hM : eraseOpenTy
@@ -167,7 +168,8 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
       | bool | int _ _ | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _
+      | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
 
 private theorem localsRel_getElem? (prog : OpenProgram) (σ : List OpenMirTy) :
@@ -1020,7 +1022,7 @@ private theorem evalOpenOperand_sim (prog : OpenProgram) (env : OpenExecEnv)
           rw [hCl] at hEval
           revert hEval
           cases hLit : c.lit with
-          | scalar _ | rodataBytes _ | rodataRef _ _ _ _ =>
+          | scalar _ | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ =>
               intro hEval; cases hEval
           | zeroSized =>
               intro hEval
@@ -1668,6 +1670,17 @@ mutual
   private theorem mirTy_beq_self : ∀ m : MirTy, MirTy.beq m m = true
     | .bool | .unit | .never | .char | .ordering | .str | .fmtFormatter
     | .unsupported => rfl
+    | .simd e n a => by
+        dsimp only [MirTy.beq]
+        have he : SimdElemTy.beq e e = true := by
+          cases e with
+          | int w s =>
+            dsimp only [SimdElemTy.beq]
+            rw [intWidth_beq_self w, beq_self_eq_true s]
+            rfl
+          | float w => cases w <;> rfl
+        rw [he, Nat.beq_refl n, Nat.beq_refl a]
+        rfl
     | .int w s => by
         dsimp only [MirTy.beq]
         rw [intWidth_beq_self w, beq_self_eq_true s]
@@ -1689,6 +1702,10 @@ mutual
         dsimp only [MirTy.beq]
         rw [structLayout_beq_self l, mirTyList_beq_self fs]
         rfl
+    | .union_ l fs => by
+        dsimp only [MirTy.beq]
+        rw [structLayout_beq_self l, mirTyList_beq_self fs]
+        rfl
     | .recAdt i d => by
         dsimp only [MirTy.beq]
         rw [nat_beq_self i, mirTy_beq_self d]
@@ -1706,6 +1723,10 @@ mutual
         dsimp only [MirTy.beq]
         cases w <;> rfl
     | .dynTrait tid | .dynMetadata tid => nat_beq_self tid
+    | .fnDef i => nat_beq_self i
+    | .fnPtr i => nat_beq_self i
+    | .unsafeCell inner => mirTy_beq_self inner
+    | .atomic inner => mirTy_beq_self inner
 
   private theorem mirTyList_beq_self :
       ∀ fs : List MirTy, MirTy.beqList fs fs = true
@@ -2551,7 +2572,7 @@ private theorem openStep_assign_sim (prog : OpenProgram)
                                           rfl, hOMem, hRel₂⟩
           | cast kind opnd castTy =>
               cases kind with
-              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute =>
+              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer =>
                   exact False.elim (hNoFault .unsupported rfl)
               | intToInt =>
                   dsimp only at hNoFault

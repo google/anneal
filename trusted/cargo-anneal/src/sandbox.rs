@@ -67,11 +67,11 @@ const TIMEOUT_OUTPUT_GRACE: Duration = Duration::from_millis(100);
 const MAX_CHILD_STREAM_TAIL_BYTES: usize = 64 * 1024;
 
 /// Default Door 1 size cap for a single inspector `result.json` output
-/// (64 MiB).
-pub const DEFAULT_MAX_INSPECTOR_RESULT_BYTES: u64 = 64 * 1024 * 1024;
+/// (128 MiB).
+pub const DEFAULT_MAX_INSPECTOR_RESULT_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Door 1 size cap for a single inspector `result.json` output under default
-/// settings (64 MiB).
+/// settings (128 MiB).
 pub const MAX_INSPECTOR_RESULT_BYTES: u64 = DEFAULT_MAX_INSPECTOR_RESULT_BYTES;
 
 /// Hard upper ceiling for configurable Door 1 inspector output size limits
@@ -1899,7 +1899,7 @@ pub fn validate_and_promote_olean_set(
 }
 
 /// Door 1 validator for `TrustedBoundary.lean` inspector invocations using
-/// [`DEFAULT_MAX_INSPECTOR_RESULT_BYTES`] (64 MiB).
+/// [`DEFAULT_MAX_INSPECTOR_RESULT_BYTES`] (128 MiB).
 ///
 /// Must be called on **both** exit `0` and exit `1`. Returns `Ok(None)` if
 /// `out_dir` is empty (for instance if Lean aborted before writing the result),
@@ -4344,7 +4344,7 @@ mod tests {
         let exact = validate_inspector_result_with_cap(&out, "result.json", 11).unwrap().unwrap();
         assert_eq!(exact, b"{\"ok\":true}");
 
-        // Sparse 64 MiB + 1 file fails default 64 MiB cap and passes raised
+        // Sparse 128 MiB + 1 file fails default 128 MiB cap and passes raised
         // 256 MiB cap.
         let f =
             fs::OpenOptions::new().write(true).create(true).truncate(true).open(&res_path).unwrap();

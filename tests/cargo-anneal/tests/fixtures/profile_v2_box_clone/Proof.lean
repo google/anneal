@@ -723,7 +723,8 @@ private theorem step_term {p : Program} {frame : FrameState} {cm : CallerMemory}
       Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb)
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
-      | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
+      | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       evalTerminatorV2 body bb frame mem cm p.panicStrategy
@@ -1470,12 +1471,15 @@ private theorem decBox_inv {bs : List AllocByte} {hv : Val}
     ∃ (prov : Option AllocId) (off : UInt64), hv = .boxPtr ⟨prov, off, .isize⟩ none := by
   have h' : (if !Nat.beq bs.length 8 then Except.error FaultKind.unsupported
       else
-        match initBytes? bs, readPtrProv? bs with
-        | some pRaw, some prov =>
-          Except.ok (some (Val.boxPtr
-            ⟨prov, UInt64.ofNat (decodeUInt profileV2TargetEndian pRaw), .isize⟩
-            none))
-        | _, _ => Except.ok none) = .ok (some hv) := h
+        match initBytes? bs with
+        | none => Except.ok none
+        | some pRaw =>
+          match readPtrProv? bs with
+          | none => Except.ok none
+          | some prov =>
+            Except.ok (some (Val.boxPtr
+              ⟨prov, UInt64.ofNat (decodeUInt profileV2TargetEndian pRaw), .isize⟩
+              none))) = .ok (some hv) := h
   cases hN : Nat.beq bs.length 8 with
   | false => rw [hN] at h'; cases h'
   | true =>

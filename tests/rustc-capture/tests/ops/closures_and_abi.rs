@@ -689,3 +689,565 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
     );
     tb_bad.assert_no_capture_artifacts();
 }
+
+/// Profile v2 captures concrete `FnDef` values (1-aligned ZSTs) and non-null
+/// 64-bit `FnPtr` values: parameters, returns, struct/array/tuple fields,
+/// `Option<fn(...)>` null-niche payloads (including `fn(&u8)` / `fn(*const u8)`
+/// signatures), 64-bit bit-reinterpreting transmutes, and equal-typed
+/// comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while unsupported casts
+/// (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused fail-closed.
+#[test]
+fn profile_v2_captures_fndef_and_fnptr() {
+    let source = b"
+use core::num::NonZero;
+
+fn target() {}
+
+pub struct Holder {
+    pub f: fn(),
+    pub opt: Option<fn(&u8) -> *const u8>,
+}
+
+pub fn selected(
+    f: fn(),
+    g: fn(),
+    opt: Option<fn(&u8) -> *const u8>,
+    bits: usize,
+) -> (bool, Holder) {
+    let z = target;
+    let _z2 = z;
+    let _sz = core::mem::size_of_val(&z);
+    let h = Holder { f, opt };
+    let eq = f == g && f <= g && !(f != g && f > g);
+    let nz: NonZero<usize> = unsafe { core::mem::transmute(f) };
+    let f2: fn() = unsafe { core::mem::transmute(nz) };
+    let _f3: fn(u32) -> u32 = unsafe { core::mem::transmute(f2) };
+    let _opt2: Option<fn()> = unsafe { core::mem::transmute(bits) };
+    (eq, h)
+}
+";
+    let fixture = Capture::new(source);
+    let out = fixture.selected_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(status(&out)["status"], "captured");
+    let lean = fixture.lean_source();
+    assert!(lean.contains("Trusted.MirAst.MirTy.fnDef"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.MirTy.fnPtr"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CastKind.transmute"), "{lean}");
+
+    for (name, bad_src, needle) in [
+        (
+            "fn_ptr_to_raw_ptr",
+            "pub fn selected(f: fn()) -> *const () { f as *const () }\n",
+            "FnPtrToPtr",
+        ),
+        (
+            "transmute_raw_ptr_to_fnptr",
+            "pub fn selected(p: *const u8) -> fn() { unsafe { core::mem::transmute(p) } }\n",
+            "unsupported cast Transmute",
+        ),
+        (
+            "transmute_fnptr_to_raw_ptr",
+            "pub fn selected(f: fn()) -> *const u8 { unsafe { core::mem::transmute(f) } }\n",
+            "unsupported cast Transmute",
+        ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().to_lowercase().contains(&needle.to_lowercase()),
+            "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+/// Profile v2 captures crate-local Rust-ABI function-pointer reification
+/// (`ReifyFnPointer`), `UnsafeFnPointer` widening, pure `const F: fn(...) = f;`
+/// constants (`ConstLit::FnPtr`), generic and local trait-impl reification, and
+/// indirect `CallIndirect` terminators, while refusing non-Rust ABIs,
+/// `#[track_caller]`, `ClosureFnPointer`, external-function reification, and
+/// foreign-function reification fail-closed.
+#[test]
+fn profile_v2_captures_reified_and_indirect_fn_ptr_calls() {
+    let source = b"
+fn inc(x: u32) -> u32 { x.wrapping_add(1) }
+fn dbl(x: u32) -> u32 { x.wrapping_mul(2) }
+fn id<T>(x: T) -> T { x }
+
+pub trait Op {
+    fn step(x: u32) -> u32;
+}
+pub struct PlusTwo;
+impl Op for PlusTwo {
+    fn step(x: u32) -> u32 { x.wrapping_add(2) }
+}
+
+pub const CONST_INC: fn(u32) -> u32 = inc;
+
+pub struct Wrapper {
+    pub f: fn(u32) -> u32,
+}
+
+fn apply(f: fn(u32) -> u32, x: u32) -> u32 {
+    f(x)
+}
+
+pub fn selected(flag: bool, x: u32) -> u32 {
+    let f: fn(u32) -> u32 = if flag { inc } else { dbl };
+    let w = Wrapper { f };
+    let a = (w.f)(x);
+    let g: fn(u32) -> u32 = id::<u32>;
+    let h: fn(u32) -> u32 = PlusTwo::step;
+    let uf: unsafe fn(u32) -> u32 = f;
+    let b = unsafe { uf(a) };
+    let c = apply(g, b);
+    let d = CONST_INC(c);
+    h(d)
+}
+";
+    let fixture = Capture::new(source);
+    let out = fixture.selected_command().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(status(&out)["status"], "captured");
+    let lean = fixture.lean_source();
+    assert!(lean.contains("Trusted.MirAst.Rvalue.reifyFnPtr"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CastKind.unsafeFnPointer"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.ConstLit.fnPtr"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.TerminatorKind.callIndirect"), "{lean}");
+
+    // Diverging indirect call (`fn() -> !`) lowers cleanly to `Unsupported`
+    // (same conservative diverging-call rule as direct diverging calls).
+    let div_fix = Capture::new(b"pub fn selected(f: fn() -> !) -> ! { f() }\n");
+    let div_out = div_fix.selected_command().output().unwrap();
+    assert_eq!(div_out.status.code(), Some(0), "{div_out:?}");
+    assert!(div_fix.lean_source().contains("Trusted.MirAst.TerminatorKind.unsupported"));
+
+    for (name, bad_src, needle) in [
+        (
+            "c_unwind_abi_indirect_call",
+            "pub fn selected(f: extern \"C-unwind\" fn(u32) -> u32, x: u32) -> u32 { f(x) }\n",
+            "fn-pointer ABI",
+        ),
+        (
+            "system_unwind_abi_indirect_call",
+            "pub fn selected(f: extern \"system-unwind\" fn(u32) -> u32, x: u32) -> u32 { f(x) }\n",
+            "fn-pointer ABI",
+        ),
+        (
+            "c_variadic_indirect_call",
+            "pub unsafe fn selected(f: unsafe extern \"C\" fn(u32, ...) -> u32, x: u32) -> u32 { unsafe { f(x) } }\n",
+            "C-variadic function pointers are unsupported",
+        ),
+        (
+            "exotic_sysv64_indirect_call",
+            "pub fn selected(f: extern \"sysv64\" fn(u32) -> u32, x: u32) -> u32 { f(x) }\n",
+            "fn-pointer ABI",
+        ),
+        (
+            "exotic_win64_indirect_call",
+            "pub fn selected(f: extern \"win64\" fn(u32) -> u32, x: u32) -> u32 { f(x) }\n",
+            "fn-pointer ABI",
+        ),
+        (
+            "reify_extern_c_fn_without_opt_in",
+            "extern \"C\" fn cf(x: u32) -> u32 { x }\n\
+             pub fn selected() -> extern \"C\" fn(u32) -> u32 { cf as extern \"C\" fn(u32) -> u32 }\n",
+            "only non-variadic Rust ABI functions are admitted",
+        ),
+        (
+            "reify_c_unwind_fn",
+            "extern \"C-unwind\" fn cu(x: u32) -> u32 { x }\n\
+             pub fn selected() -> extern \"C-unwind\" fn(u32) -> u32 { cu }\n",
+            "fn-pointer ABI",
+        ),
+        (
+            "reify_sysv64_fn",
+            "extern \"sysv64\" fn sv(x: u32) -> u32 { x }\n\
+             pub fn selected() -> extern \"sysv64\" fn(u32) -> u32 { sv }\n",
+            "fn-pointer ABI",
+        ),
+        (
+            "unsafe_coercion_c_unwind",
+            "pub fn selected(f: extern \"C-unwind\" fn(u32) -> u32) -> unsafe extern \"C-unwind\" fn(u32) -> u32 { f }\n",
+            "unsupported UnsafeFnPointer coercion",
+        ),
+        (
+            "reify_foreign_fn",
+            "unsafe extern \"C\" { fn c_ext(x: u32) -> u32; }\n\
+             pub fn selected() -> unsafe extern \"C\" fn(u32) -> u32 { c_ext }\n",
+            "reifying foreign function",
+        ),
+        (
+            "reify_track_caller_fn",
+            "#[track_caller] fn tc(x: u32) -> u32 { x }\n\
+             pub fn selected() -> fn(u32) -> u32 { tc }\n",
+            "#[track_caller]",
+        ),
+        (
+            "reify_external_core_fn",
+            "pub fn selected() -> fn(u32) { core::mem::drop::<u32> }\n",
+            "reifying external function",
+        ),
+        (
+            "closure_fn_pointer_coercion",
+            "pub fn selected() -> fn(u32) -> u32 { let c = |x: u32| x; c as fn(u32) -> u32 }\n",
+            "closure value escapes",
+        ),
+        (
+            "const_fn_ptr_external",
+            "pub const EXT: fn(u32) = core::mem::drop::<u32>;\n\
+             pub fn selected() -> fn(u32) { EXT }\n",
+            "unsupported",
+        ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let bad_out = bad.selected_command().output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().to_lowercase().contains(&needle.to_lowercase()),
+            "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+/// Wave-3B Lane `T2-22a`: non-variadic non-unwinding `extern "C"` and Linux
+/// `extern "system"` FFI call boundaries across direct intra-crate calls,
+/// function-pointer reification, `UnsafeFnPointer` widening, pure `const`
+/// function pointers, indirect `CallIndirect` terminators (with pinned
+/// `AbiKind`), and `--assume-stub` foreign declarations, while keeping
+/// `C-unwind` / `system-unwind`, `c_variadic`, exotic ABIs, and non-Rust
+/// `unsafe trait` / `unsafe impl` fail-closed.
+#[test]
+fn profile_v2_captures_ffi_c_and_system_direct_and_indirect_calls() {
+    // 1. Calling an `extern "C"` or `extern "system"` fn-pointer parameter from
+    //    a Rust-ABI function succeeds even WITHOUT `--allow-foreign-exports`
+    //    (the body itself is Rust ABI; no `ffi_exports.json` is emitted) and
+    //    pins the call-site `AbiKind` on `TerminatorKind.callIndirect`.
+    let param_only = Capture::new(
+        b"pub fn selected(\n\
+              fc: extern \"C\" fn(u32) -> u32,\n\
+              fs: extern \"system\" fn(u32) -> u32,\n\
+              x: u32,\n\
+          ) -> u32 {\n\
+              let ufc: unsafe extern \"C\" fn(u32) -> u32 = fc;\n\
+              let ufs: unsafe extern \"system\" fn(u32) -> u32 = fs;\n\
+              unsafe { ufs(ufc(x)) }\n\
+          }\n",
+    );
+    let param_out = param_only.selected_command().output().unwrap();
+    assert_eq!(param_out.status.code(), Some(0), "{param_out:?}");
+    let param_lean = param_only.lean_source();
+    assert!(
+        param_lean.contains("Trusted.MirAst.TerminatorKind.callIndirect\n"),
+        "{param_lean}"
+    );
+    assert!(param_lean.contains("(Trusted.MirAst.CallAbi.c false)"), "{param_lean}");
+    assert!(param_lean.contains("(Trusted.MirAst.CallAbi.system false)"), "{param_lean}");
+    assert!(param_lean.contains("Trusted.MirAst.CastKind.unsafeFnPointer"), "{param_lean}");
+    assert!(!param_only.output.join("ffi_exports.json").exists());
+
+    // 2. With `--allow-foreign-exports`, monomorphic crate-local `extern "C"`
+    //    and `extern "system"` definitions capture in whole-crate scope across
+    //    direct calls, safe trait methods, struct/ref params, reification,
+    //    `UnsafeFnPointer` widening, pure `const` fn pointers, and indirect
+    //    calls; generic `extern "C"` callees capture via monomorphization in
+    //    selected scope.
+    let full_src = b"
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Pair {
+    pub a: u32,
+    pub b: u32,
+}
+
+extern \"C\" fn c_inc(x: u32) -> u32 { x.wrapping_add(1) }
+extern \"system\" fn sys_dbl(x: u32) -> u32 { x.wrapping_mul(2) }
+unsafe extern \"C\" fn c_add_pair(p: Pair, r: &u32, out: &mut u32) -> u32 {
+    *out = p.a.wrapping_add(p.b);
+    out.wrapping_add(*r)
+}
+
+pub trait ForeignOp {
+    extern \"C\" fn apply(x: u32) -> u32;
+}
+pub struct PlusFive;
+impl ForeignOp for PlusFive {
+    extern \"C\" fn apply(x: u32) -> u32 { x.wrapping_add(5) }
+}
+
+pub const CONST_C: extern \"C\" fn(u32) -> u32 = c_inc;
+pub const CONST_SYS: extern \"system\" fn(u32) -> u32 = sys_dbl;
+
+pub fn selected(flag: bool, x: u32) -> u32 {
+    let direct = c_inc(sys_dbl(x));
+    let mut slot = 0u32;
+    let p_sum = unsafe { c_add_pair(Pair { a: direct, b: 3 }, &x, &mut slot) };
+    let tr_v = PlusFive::apply(p_sum);
+    let fc: extern \"C\" fn(u32) -> u32 = if flag { c_inc } else { PlusFive::apply };
+    let fs: extern \"system\" fn(u32) -> u32 = sys_dbl;
+    let ufc: unsafe extern \"C\" fn(u32) -> u32 = fc;
+    let ufs: unsafe extern \"system\" fn(u32) -> u32 = fs;
+    let a = unsafe { ufc(tr_v) };
+    let b = unsafe { ufs(a) };
+    CONST_SYS(CONST_C(b))
+}
+";
+    let full = Capture::new(full_src);
+    let mut cmd = full.command();
+    cmd.arg("--scope=crate").arg("--allow-foreign-exports");
+    let full_out = cmd.output().unwrap();
+    assert_eq!(full_out.status.code(), Some(0), "{full_out:?}");
+    let full_status = status(&full_out);
+    assert_eq!(full_status["status"], "captured", "{full_status}");
+    let full_lean = full.lean_source();
+    assert!(full_lean.contains("abi := (Trusted.MirAst.AbiKind.c false)"), "{full_lean}");
+    assert!(full_lean.contains("abi := (Trusted.MirAst.AbiKind.system false)"), "{full_lean}");
+    assert!(full_lean.contains("Trusted.MirAst.Rvalue.reifyFnPtr"), "{full_lean}");
+    assert!(full_lean.contains("Trusted.MirAst.ConstLit.fnPtr"), "{full_lean}");
+    assert!(full_lean.contains("Trusted.MirAst.TerminatorKind.callIndirect"), "{full_lean}");
+    assert!(full.output.join("ffi_exports.json").exists());
+
+    // 2b. Generic `extern "C"` callee monomorphized under selected scope.
+    let gen_src = b"
+extern \"C\" fn c_id<T>(x: T) -> T { x }
+pub fn selected(x: u32) -> u32 { c_id::<u32>(x) }
+";
+    let gen_fix = Capture::new(gen_src);
+    let mut gen_cmd = gen_fix.selected_command();
+    gen_cmd.arg("--allow-foreign-exports");
+    let gen_out = gen_cmd.output().unwrap();
+    assert_eq!(gen_out.status.code(), Some(0), "{gen_out:?}");
+    let gen_lean = gen_fix.lean_source();
+    assert!(gen_lean.contains("abi := (Trusted.MirAst.AbiKind.c false)"), "{gen_lean}");
+
+    // 3. External `--assume-stub` `extern "C"` and `extern "system"` foreign
+    //    declarations remain admitted alongside Rust callers.
+    let stub_src = b"
+unsafe extern \"C\" {
+    pub fn ext_c(x: u32) -> u32;
+}
+unsafe extern \"system\" {
+    pub fn ext_sys(x: u32) -> u32;
+}
+pub fn selected(x: u32) -> u32 {
+    unsafe { ext_sys(ext_c(x)) }
+}
+";
+    let stub_fix = Capture::new(stub_src);
+    let mut stub_cmd = stub_fix.command();
+    stub_cmd
+        .arg("--scope=crate")
+        .arg("--assume-stub=ext_c")
+        .arg("--assume-stub=ext_sys");
+    let stub_out = stub_cmd.output().unwrap();
+    assert_eq!(stub_out.status.code(), Some(0), "{stub_out:?}");
+    let stub_lean = stub_fix.lean_source();
+    assert!(stub_lean.contains("isExternal := true"), "{stub_lean}");
+    assert!(stub_lean.contains("abi := (Trusted.MirAst.AbiKind.c false)"), "{stub_lean}");
+    assert!(stub_lean.contains("abi := (Trusted.MirAst.AbiKind.system false)"), "{stub_lean}");
+
+    // 4. Even WITH `--allow-foreign-exports`, `C-unwind`, `system-unwind`,
+    //    `c_variadic`, exotic ABIs, and non-Rust `unsafe trait` / `unsafe impl`
+    //    remain strictly fail-closed.
+    for (name, bad_src, needle) in [
+        (
+            "c_unwind_direct_with_opt_in",
+            "pub extern \"C-unwind\" fn bad(x: u32) -> u32 { x }\n",
+            "only non-variadic Rust and non-unwinding",
+        ),
+        (
+            "system_unwind_direct_with_opt_in",
+            "pub extern \"system-unwind\" fn bad(x: u32) -> u32 { x }\n",
+            "only non-variadic Rust and non-unwinding",
+        ),
+        (
+            "exotic_sysv64_direct_with_opt_in",
+            "pub extern \"sysv64\" fn bad(x: u32) -> u32 { x }\n",
+            "only non-variadic Rust and non-unwinding",
+        ),
+        (
+            "c_unwind_const_fnptr_with_opt_in",
+            "pub const BAD: extern \"C-unwind\" fn(u32) -> u32 = { extern \"C-unwind\" fn f(x: u32) -> u32 { x } f };\n\
+             pub fn ok() -> u32 { 0 }\n",
+            "unsupported",
+        ),
+        (
+            "unsafe_trait_extern_c_with_opt_in",
+            "pub unsafe trait BadFfiTrait { extern \"C\" fn f(x: u32) -> u32; }\n\
+             pub fn ok() -> u32 { 0 }\n",
+            "unsafe trait",
+        ),
+    ] {
+        let bad = Capture::new(bad_src.as_bytes());
+        let mut bad_cmd = bad.command();
+        bad_cmd.arg("--scope=crate").arg("--allow-foreign-exports");
+        let bad_out = bad_cmd.output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(
+            fail.to_string().to_lowercase().contains(&needle.to_lowercase()),
+            "{name}: expected {needle:?} in {fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn cell_ref_and_ref_mut_map_split_capture_and_fail_closed() {
+    // Verbatim `zerocopy` `SplitByteSlice` pattern on `core::cell::Ref` and
+    // `core::cell::RefMut`, plus `Ref<'_, str>`, `Fn` move-closure adapter, and
+    // crate-local `FnDef` callback — all under `--experimental-tree-borrows`
+    // and `--panic=abort`.
+    let src = br#"
+use core::cell::{Ref, RefMut};
+
+pub unsafe trait SplitByteSlice: Sized {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self);
+}
+
+unsafe impl SplitByteSlice for &[u8] {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        let ptr = self.as_ptr();
+        let len = self.len();
+        unsafe {
+            (
+                core::slice::from_raw_parts(ptr, mid),
+                core::slice::from_raw_parts(ptr.add(mid), len - mid),
+            )
+        }
+    }
+}
+
+unsafe impl SplitByteSlice for &mut [u8] {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        let ptr = self.as_mut_ptr();
+        let len = self.len();
+        unsafe {
+            (
+                core::slice::from_raw_parts_mut(ptr, mid),
+                core::slice::from_raw_parts_mut(ptr.add(mid), len - mid),
+            )
+        }
+    }
+}
+
+unsafe impl SplitByteSlice for Ref<'_, [u8]> {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        Ref::map_split(self, |slice| unsafe { SplitByteSlice::split_at_unchecked(slice, mid) })
+    }
+}
+
+unsafe impl SplitByteSlice for RefMut<'_, [u8]> {
+    unsafe fn split_at_unchecked(self, mid: usize) -> (Self, Self) {
+        RefMut::map_split(self, |slice| unsafe { SplitByteSlice::split_at_unchecked(slice, mid) })
+    }
+}
+
+pub fn split_str<'a>(r: Ref<'a, str>) -> (Ref<'a, str>, Ref<'a, str>) {
+    Ref::map_split(r, |s| (s, s))
+}
+
+fn split_via_fn<'a, F: Fn(&[u8]) -> (&[u8], &[u8])>(
+    r: Ref<'a, [u8]>,
+    f: F,
+) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, f)
+}
+
+pub fn split_fn_move_closure<'a>(r: Ref<'a, [u8]>, mid: usize) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    split_via_fn(r, move |s| s.split_at(mid))
+}
+
+fn split_at_one(s: &[u8]) -> (&[u8], &[u8]) {
+    s.split_at(1)
+}
+
+pub fn split_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, split_at_one)
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=abort")
+        .arg("--select=<core::cell::Ref<'_, [u8]> as SplitByteSlice>::split_at_unchecked")
+        .arg("--select=<core::cell::RefMut<'_, [u8]> as SplitByteSlice>::split_at_unchecked")
+        .arg("--select=split_str")
+        .arg("--select=split_fn_move_closure")
+        .arg("--select=split_fndef")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "map_split capture failed:\n{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 3);
+    let bodies = manifest["program"]["bodies"].as_array().expect("bodies");
+    assert!(
+        bodies.iter().any(|b| {
+            b["identity"].as_str().unwrap_or("").contains("split_at_unchecked::{closure#0}")
+        }),
+        "expected closure body in manifest: {manifest}"
+    );
+    let lean = cap.lean_source();
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.cellGet"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.cellReplace"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.CoreCallOp.panicAbort"), "{lean}");
+
+    // Fail-closed controls:
+    // 1. Default Profile v2 (without --experimental-tree-borrows) refuses.
+    let v2_cap = Capture::new(src);
+    let v2_out = v2_cap.command().arg("--panic=abort").arg("--select=split_str").output().unwrap();
+    assert_eq!(v2_out.status.code(), Some(1), "Profile v2 must refuse Ref::map_split");
+    assert_eq!(status(&v2_out)["status"], "unsupported");
+    v2_cap.assert_no_capture_artifacts();
+
+    // 2. `-Cpanic=unwind` under Tree Borrows refuses.
+    let unwind_cap = Capture::new(src);
+    let unwind_out = unwind_cap
+        .command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=unwind")
+        .arg("--select=split_str")
+        .output()
+        .unwrap();
+    assert_eq!(unwind_out.status.code(), Some(1), "-Cpanic=unwind must refuse Ref::map_split");
+    assert_eq!(status(&unwind_out)["status"], "unsupported");
+    assert!(
+        status(&unwind_out).to_string().contains("cleanup block")
+            || status(&unwind_out).to_string().contains("-Cpanic=abort"),
+        "expected unwind/cleanup refusal diagnostic: {}",
+        status(&unwind_out)
+    );
+    unwind_cap.assert_no_capture_artifacts();
+
+    // 3. Passing a closure to an unmodeled sysroot `Ref` combinator
+    // (`Ref::map`) still fails closed as a closure escape.
+    let escape_src = br#"
+use core::cell::Ref;
+pub fn selected<'a>(r: Ref<'a, [u8]>, mid: usize) -> Ref<'a, [u8]> {
+    Ref::map(r, |s| &s[..mid])
+}
+"#;
+    let esc_cap = Capture::new(escape_src);
+    let esc_out = esc_cap
+        .selected_command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=abort")
+        .output()
+        .unwrap();
+    assert_eq!(esc_out.status.code(), Some(1), "Ref::map closure must fail closed");
+    assert!(
+        status(&esc_out).to_string().contains("closure value escapes into a call"),
+        "expected closure escape diagnostic: {}",
+        status(&esc_out)
+    );
+    esc_cap.assert_no_capture_artifacts();
+}

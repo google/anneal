@@ -1172,6 +1172,37 @@ def _check_ci_wiring(repo_root: Path, errors: list[str]) -> None:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         errors.append(f"ci/checks.toml: cannot parse TOML: {exc}")
         return
+    if checks_cfg.get("schema_version") == 2 and isinstance(checks_cfg.get("checks"), dict):
+        v2_checks = checks_cfg["checks"]
+        audit_p2 = v2_checks.get("audit-pass2")
+        if not isinstance(audit_p2, dict):
+            errors.append("ci/checks.toml: missing check 'audit-pass2'")
+        else:
+            p2_inputs = set(audit_p2.get("input_paths", []))
+            for req in (
+                "ci/fixtures/canaries/**",
+                "ci/check_pass2_canaries.py",
+                "ci/checks/audit.py",
+            ):
+                if req not in p2_inputs:
+                    errors.append(f"ci/checks.toml: audit-pass2 missing input {req!r}")
+        lint_chk = v2_checks.get("lint-and-tools")
+        if not isinstance(lint_chk, dict):
+            errors.append("ci/checks.toml: missing check 'lint-and-tools'")
+        else:
+            lint_inputs = set(lint_chk.get("input_paths", []))
+            if "ci/**" not in lint_inputs and not {
+                "ci/check_pass2_canaries.py",
+                "ci/fixtures/canaries/**",
+            }.issubset(lint_inputs):
+                errors.append("ci/checks.toml: lint-and-tools missing ci/ coverage")
+        audit_py = repo_root / "ci/checks/audit.py"
+        if not audit_py.is_file() or "check_pass2_canaries.py" not in audit_py.read_text(encoding="utf-8"):
+            errors.append("ci/checks/audit.py must invoke check_pass2_canaries.py")
+        lint_py = repo_root / "ci/checks/_lint_helpers.py"
+        if not lint_py.is_file() or "--check-static" not in lint_py.read_text(encoding="utf-8"):
+            errors.append("ci/checks/_lint_helpers.py must invoke check_pass2_canaries.py --check-static")
+        return
     checks = {c["id"]: c for c in checks_cfg.get("checks", []) if "id" in c}
     canary_paths = (
         "ci/check_pass2_canaries.py",
@@ -3138,10 +3169,12 @@ def verify_canary_closure_with_lean(
                     True,
                 )
 
-        # Stage 1: compile dependency closure (<= 3 workers for 4 GiB Lean).
+        # Stage 1: compile dependency closure (CLI defaults --jobs <= 3 for
+        # 16 GiB hosts; callers on larger runners may pass a higher bounded
+        # --jobs value).
         dep_mods = {m for m in needed if roles_cfg[m][0] != "canaries"}
         dep_levels = _topo_levels(dep_mods, imports_map)
-        pass2_workers = min(max(1, jobs), 3)
+        pass2_workers = max(1, jobs)
         _compile_levels(
             dep_levels,
             lean_bin=lean_bin_resolved,

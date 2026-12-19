@@ -1,0 +1,61 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/model",
+    "crates/git_bare",
+    "crates/policy",
+    "crates/cargo_audit",
+    "crates/sigstore",
+    "crates/cas_ghcr",
+    "crates/sandbox",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+
+[workspace.dependencies]
+anneal-ci-model = { path = "crates/model" }
+anneal-ci-git-bare = { path = "crates/git_bare" }
+anneal-ci-policy = { path = "crates/policy" }
+anneal-ci-cargo-audit = { path = "crates/cargo_audit" }
+anneal-ci-sigstore = { path = "crates/sigstore" }
+anneal-ci-cas-ghcr = { path = "crates/cas_ghcr" }
+anneal-ci-sandbox = { path = "crates/sandbox" }
+
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+der = { version = "0.7", features = ["alloc", "derive", "oid", "pem"] }
+getrandom = "0.4"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+ruzstd = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3.15"
+thiserror = "2.0"
+toml = "0.8"
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std", "pem"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

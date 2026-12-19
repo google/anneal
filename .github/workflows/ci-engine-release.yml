@@ -1,0 +1,252 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: Release CI Engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Explicit GitHub Release tag (defaults to ci-engine-<short-sha> or alpha-<short-sha>)"
+        type: string
+        default: ""
+  push:
+    branches: [main]
+
+permissions:
+  contents: read # Minimal read-only default; signing/publishing isolated into checkout-free jobs
+
+concurrency:
+  group: ci-engine-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Default Rust stable toolchain matching `ci/pins/rust-stable.toml` (edition
+  # 2024).
+  ANNEAL_RUST_STABLE: "1.100.0"
+
+jobs:
+  check-changes:
+    name: Check CI Engine Changes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Inspect push diff via GitHub API to skip non-engine pushes
+    outputs:
+      should_release: ${{ steps.filter.outputs.should_release }}
+    steps:
+      - name: Determine whether CI engine files changed
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          PAYLOAD=""
+          if [ -n "${BEFORE_SHA}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            PAYLOAD="$(gh api "repos/${REPO_SLUG}/compare/${BEFORE_SHA}...${HEAD_SHA}" 2>/dev/null || true)"
+          fi
+          if [ -z "${PAYLOAD}" ]; then
+            PAYLOAD="$(gh api "repos/${REPO_SLUG}/commits/${HEAD_SHA}")"
+          fi
+          FILE_COUNT="$(jq -r '.files | length' <<< "${PAYLOAD}")"
+          if [ "${FILE_COUNT}" -ge 300 ]; then
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if jq -e '[.files[].filename] | any(startswith("ci/engine/") or . == ".github/workflows/ci-engine-release.yml")' <<< "${PAYLOAD}" >/dev/null; then
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  build-x86_64:
+    name: Build Static Musl Engine + bwrap (x86_64)
+    needs: [check-changes]
+    if: needs.check-changes.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Checkout repository sources to compile `ci/engine` and bundle `bwrap`
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build static x86_64 musl archive bundling anneal-ci and bwrap
+        env:
+          DEFAULT_RUST_STABLE: ${{ env.ANNEAL_RUST_STABLE }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap musl-tools zstd
+          RUST_STABLE="$(python3 -I -B -c '
+          import os, pathlib, re, tomllib
+          p = pathlib.Path("ci/pins/rust-stable.toml")
+          ver = str(tomllib.loads(p.read_text(encoding="utf-8"))["stable"]) if p.is_file() else os.environ["DEFAULT_RUST_STABLE"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", ver), f"invalid rust-stable pin: {ver!r}"
+          print(ver)
+          ')"
+          rustup toolchain install "${RUST_STABLE}" --profile minimal
+          rustup target add --toolchain "${RUST_STABLE}" x86_64-unknown-linux-musl
+          cargo "+${RUST_STABLE}" build --release --locked --manifest-path ci/engine/Cargo.toml --target x86_64-unknown-linux-musl
+          mkdir -p "${RUNNER_TEMP}/stage-x86_64" "${RUNNER_TEMP}/dist-x86_64"
+          cp -f ci/engine/target/x86_64-unknown-linux-musl/release/anneal-ci "${RUNNER_TEMP}/stage-x86_64/anneal-ci"
+          cp -f "$(command -v bwrap)" "${RUNNER_TEMP}/stage-x86_64/bwrap"
+          chmod 0755 "${RUNNER_TEMP}/stage-x86_64/anneal-ci" "${RUNNER_TEMP}/stage-x86_64/bwrap"
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+            --use-compress-program='zstd -T0 -19' \
+            -cf "${RUNNER_TEMP}/dist-x86_64/anneal-ci-x86_64-unknown-linux-musl.tar.zst" \
+            -C "${RUNNER_TEMP}/stage-x86_64" anneal-ci bwrap
+          (cd "${RUNNER_TEMP}/dist-x86_64" && sha256sum anneal-ci-x86_64-unknown-linux-musl.tar.zst > anneal-ci-x86_64-unknown-linux-musl.tar.zst.sha256)
+      - name: Upload x86_64 release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-dist-x86_64
+          path: ${{ runner.temp }}/dist-x86_64
+          retention-days: 7
+
+  build-aarch64:
+    name: Build Static Musl Engine + bwrap (aarch64)
+    needs: [check-changes]
+    if: needs.check-changes.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read # Checkout repository sources to compile `ci/engine` and bundle `bwrap`
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build static aarch64 musl archive bundling anneal-ci and bwrap
+        env:
+          DEFAULT_RUST_STABLE: ${{ env.ANNEAL_RUST_STABLE }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap musl-tools zstd
+          RUST_STABLE="$(python3 -I -B -c '
+          import os, pathlib, re, tomllib
+          p = pathlib.Path("ci/pins/rust-stable.toml")
+          ver = str(tomllib.loads(p.read_text(encoding="utf-8"))["stable"]) if p.is_file() else os.environ["DEFAULT_RUST_STABLE"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", ver), f"invalid rust-stable pin: {ver!r}"
+          print(ver)
+          ')"
+          rustup toolchain install "${RUST_STABLE}" --profile minimal
+          rustup target add --toolchain "${RUST_STABLE}" aarch64-unknown-linux-musl
+          cargo "+${RUST_STABLE}" build --release --locked --manifest-path ci/engine/Cargo.toml --target aarch64-unknown-linux-musl
+          mkdir -p "${RUNNER_TEMP}/stage-aarch64" "${RUNNER_TEMP}/dist-aarch64"
+          cp -f ci/engine/target/aarch64-unknown-linux-musl/release/anneal-ci "${RUNNER_TEMP}/stage-aarch64/anneal-ci"
+          cp -f "$(command -v bwrap)" "${RUNNER_TEMP}/stage-aarch64/bwrap"
+          chmod 0755 "${RUNNER_TEMP}/stage-aarch64/anneal-ci" "${RUNNER_TEMP}/stage-aarch64/bwrap"
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+            --use-compress-program='zstd -T0 -19' \
+            -cf "${RUNNER_TEMP}/dist-aarch64/anneal-ci-aarch64-unknown-linux-musl.tar.zst" \
+            -C "${RUNNER_TEMP}/stage-aarch64" anneal-ci bwrap
+          (cd "${RUNNER_TEMP}/dist-aarch64" && sha256sum anneal-ci-aarch64-unknown-linux-musl.tar.zst > anneal-ci-aarch64-unknown-linux-musl.tar.zst.sha256)
+      - name: Upload aarch64 release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-dist-aarch64
+          path: ${{ runner.temp }}/dist-aarch64
+          retention-days: 7
+
+  sign-and-publish-x86_64:
+    name: Sign and Publish Engine (x86_64, checkout-free)
+    needs: [build-x86_64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # Upload verified x86_64 engine archive and SHA-256 to GitHub Release
+      id-token: write # Mint OIDC token for Sigstore/SLSA build provenance attestation
+      packages: write # Publish engine manifest metadata to GHCR
+      attestations: write # Store signed SLSA provenance attestation for x86_64 archive
+    steps:
+      - name: Download x86_64 release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-dist-x86_64
+          path: ${{ runner.temp }}/dist-x86_64
+      - name: Verify checksum and bundle contents
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/dist-x86_64"
+          sha256sum -c anneal-ci-x86_64-unknown-linux-musl.tar.zst.sha256
+          tar --zstd -tf anneal-ci-x86_64-unknown-linux-musl.tar.zst | grep -Fx anneal-ci >/dev/null
+          tar --zstd -tf anneal-ci-x86_64-unknown-linux-musl.tar.zst | grep -Fx bwrap >/dev/null
+      - name: Attest x86_64 archive provenance
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: ${{ runner.temp }}/dist-x86_64/anneal-ci-x86_64-unknown-linux-musl.tar.zst
+      - name: Upload x86_64 archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-ci-engine-${COMMIT_SHA:0:12}}"
+          cd "${RUNNER_TEMP}/dist-x86_64"
+          if ! gh release view "${TAG}" --repo "${REPO_SLUG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --repo "${REPO_SLUG}" --target "${COMMIT_SHA}" --title "${TAG}" --notes "Automated CI engine release for ${COMMIT_SHA}" \
+              || gh release view "${TAG}" --repo "${REPO_SLUG}" >/dev/null 2>&1
+          fi
+          gh release upload "${TAG}" --repo "${REPO_SLUG}" --clobber \
+            anneal-ci-x86_64-unknown-linux-musl.tar.zst \
+            anneal-ci-x86_64-unknown-linux-musl.tar.zst.sha256
+
+  sign-and-publish-aarch64:
+    name: Sign and Publish Engine (aarch64, checkout-free)
+    needs: [build-aarch64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # Upload verified aarch64 engine archive and SHA-256 to GitHub Release
+      id-token: write # Mint OIDC token for Sigstore/SLSA build provenance attestation
+      packages: write # Publish engine manifest metadata to GHCR
+      attestations: write # Store signed SLSA provenance attestation for aarch64 archive
+    steps:
+      - name: Download aarch64 release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-dist-aarch64
+          path: ${{ runner.temp }}/dist-aarch64
+      - name: Verify checksum and bundle contents
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/dist-aarch64"
+          sha256sum -c anneal-ci-aarch64-unknown-linux-musl.tar.zst.sha256
+          tar --zstd -tf anneal-ci-aarch64-unknown-linux-musl.tar.zst | grep -Fx anneal-ci >/dev/null
+          tar --zstd -tf anneal-ci-aarch64-unknown-linux-musl.tar.zst | grep -Fx bwrap >/dev/null
+      - name: Attest aarch64 archive provenance
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: ${{ runner.temp }}/dist-aarch64/anneal-ci-aarch64-unknown-linux-musl.tar.zst
+      - name: Upload aarch64 archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-ci-engine-${COMMIT_SHA:0:12}}"
+          cd "${RUNNER_TEMP}/dist-aarch64"
+          if ! gh release view "${TAG}" --repo "${REPO_SLUG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --repo "${REPO_SLUG}" --target "${COMMIT_SHA}" --title "${TAG}" --notes "Automated CI engine release for ${COMMIT_SHA}" \
+              || gh release view "${TAG}" --repo "${REPO_SLUG}" >/dev/null 2>&1
+          fi
+          gh release upload "${TAG}" --repo "${REPO_SLUG}" --clobber \
+            anneal-ci-aarch64-unknown-linux-musl.tar.zst \
+            anneal-ci-aarch64-unknown-linux-musl.tar.zst.sha256

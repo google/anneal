@@ -108,10 +108,22 @@ Constructor correspondence:
   `src` to `dst`, reusing `Trusted.MirSemantics.execPtrCopyNonoverlapping`
   (`Trusted.MirSemantics.evalStatementV2`; Profile v1 faults with
   `.unsupported`).
+- `.setDiscriminant place variantIdx` corresponds to
+  `StatementKind::SetDiscriminant { place, variant_index }`, setting the
+  discriminant of the enum at `place` to variant `variantIdx`
+  (`rustc_const_eval::interpret::InterpCx::write_discriminant` in
+  `compiler/rustc_const_eval/src/interpret/discriminant.rs`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): for a tagged variant (`Direct`
+  or a niche-encoded variant other than `untagged_variant`), writes the tag
+  scalar bytes at the tag offset without modifying payload bytes; for an
+  untagged niche variant or `Variants::Single`, verifies that reading the
+  discriminant yields `variantIdx` (else `.undefined`); and faults `.undefined`
+  when `variantIdx` is uninhabited (`Trusted.MirSemantics.evalStatementV2` /
+  `evalStatementTb`; Profile v1 faults with `.unsupported`).
 - `.unsupported` represents `StatementKind::PlaceMention` on an unsized
   local, and all other `StatementKind` variants (`FakeRead`,
-  `SetDiscriminant`, `AscribeUserType`, `Coverage`,
-  `ConstEvalCounter`, and `BackwardIncompatibleDropHint`). -/
+  `AscribeUserType`, `Coverage`, `ConstEvalCounter`, and
+  `BackwardIncompatibleDropHint`). -/
 inductive StatementKind where
   | assign (dst : Place) (rvalue : Rvalue)
   | storageLive (localId : LocalId)
@@ -120,6 +132,7 @@ inductive StatementKind where
   | placeMention (place : Place)
   | intrinsicAssume (cond : Operand)
   | intrinsicCopyNonoverlapping (elem : MirTy) (src : Operand) (dst : Operand) (count : Operand)
+  | setDiscriminant (place : Place) (variantIdx : Nat)
   | unsupported
 
 end Trusted.MirAst

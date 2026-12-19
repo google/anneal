@@ -1436,4 +1436,112 @@ theorem refute_tb_float_neg_dst_ty :
      | .ok (.bool true, _, _, _, _) => True
      | _ => False) :=
   ⟨trivial, ⟨rfl, rfl, rfl⟩, trivial⟩
+/-- Guard `step_v2_bits_transmute_fnptr_width`: `CastKind::Transmute` between
+an integer and `MirTy.fnPtr` admits only 64-bit integers (`i64`/`u64`/`isize`/
+`usize`), faults `.undefined` when transmuting `0` into `MirTy.fnPtr`, and
+preserves non-zero 64-bit bit patterns exactly. -/
+theorem refute_step_v2_bits_transmute_fnptr_width :
+    isBitsTransmutePairV2 (.int .i32 false) (.fnPtr 7) = false ∧
+    isBitsTransmutePairV2 (.int .isize false) (.fnPtr 7) = true ∧
+    evalBitsTransmuteV2 (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩) (.fnPtr 7) =
+      .error .undefined ∧
+    evalBitsTransmuteV2 (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) (.fnPtr 7) =
+      .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Test union `union U32OrU64 { small: u32, wide: u64 }` (size 8, align 8). -/
+noncomputable def rvUnionU32U64Ty : MirTy :=
+  .union_ ⟨901, 8, 3, [0, 0]⟩ [.int .i32 false, .int .i64 false]
+
+/-- Guard `step_v2_aggregate_union_uninit_tail`: building an 8-byte union from
+its 4-byte `u32` field leaves bytes `4..8` `.uninit`, so reading the 8-byte
+`u64` field faults `.undefined`, while reading the 4-byte `u32` field succeeds,
+and a destination type mismatch fails closed `.unsupported`. -/
+theorem refute_step_v2_aggregate_union_uninit_tail :
+    let tys : List MirTy := [rvUnionU32U64Ty, .int .i32 false]
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.scalar ⟨.i32, false, BitVec.ofNat 128 0x04030201⟩))]
+    let uVal : Val := .bytes [
+      .init 1 none, .init 2 none, .init 3 none, .init 4 none,
+      .uninit, .uninit, .uninit, .uninit]
+    evalRvalueV2 tys locals MemoryState.empty rvUnionU32U64Ty
+      (.aggregateUnion rvUnionU32U64Ty 0 (.copy { localId := 1, projection := [] })) =
+      .ok (uVal, locals, MemoryState.empty) ∧
+    projectOneElemV2 rvUnionU32U64Ty uVal (.field 1 (.int .i64 false)) =
+      .error .undefined ∧
+    projectOneElemV2 rvUnionU32U64Ty uVal (.field 0 (.int .i32 false)) =
+      .ok (.int .i32 false, .scalar ⟨.i32, false, BitVec.ofNat 128 0x04030201⟩) ∧
+    evalRvalueV2 tys locals MemoryState.empty (.int .i64 false)
+      (.aggregateUnion rvUnionU32U64Ty 0 (.copy { localId := 1, projection := [] })) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_aggregate_raw_ptr_no_const_to_mut`: `Rvalue.aggregateRawPtr`
+refuses fabricating `*mut [u8]` from a `*const ()` data pointer, while building
+`*const [u8]` from `*const ()` + `usize` produces `.slicePtr p len`. -/
+theorem refute_step_v2_aggregate_raw_ptr_no_const_to_mut :
+    let sliceU8 : MirTy := .slice (.int .i8 false)
+    let p : PtrVal := ⟨some 7, 16, .isize⟩
+    let tys : List MirTy :=
+      [.rawPtr .mut sliceU8, .rawPtr .shared .unit, .int .isize false]
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr p)),
+       .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 12⟩))]
+    evalRvalueV2 tys locals MemoryState.empty (.rawPtr .mut sliceU8)
+      (.aggregateRawPtr sliceU8 .mut
+        (.copy { localId := 1, projection := [] })
+        (.copy { localId := 2, projection := [] })) =
+      .error .unsupported ∧
+    evalRvalueV2 tys locals MemoryState.empty (.rawPtr .shared sliceU8)
+      (.aggregateRawPtr sliceU8 .shared
+        (.copy { localId := 1, projection := [] })
+        (.copy { localId := 2, projection := [] })) =
+      .ok (.slicePtr p 12, locals, MemoryState.empty) :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `step_v2_reify_fn_ptr_dst_ty`, `step_v2_unsafe_fn_ptr_check_val`, and
+`step_v2_transmute_rejects_zero_prov`: `Rvalue.reifyFnPtr` refuses destination
+type mismatches and overflowing callee indices while producing
+`Val.ptr ⟨some 0, callee + 1, .isize⟩`, `CastKind.unsafeFnPointer` faults
+`.undefined` on null function pointers, and `evalBitsTransmuteV2` fails closed
+`.unsupported` when transmuting reserved symbolic provenance (`some 0`) into an
+integer. -/
+theorem refute_step_v2_reify_and_unsafe_fn_ptr :
+    let tys : List MirTy := [.fnPtr 1, .fnDef 10, .fnPtr 2]
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some .unit),
+       .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩))]
+    evalRvalueV2 tys locals MemoryState.empty (.fnPtr 2)
+      (.reifyFnPtr 0 (.copy { localId := 1, projection := [] }) (.fnPtr 1)) =
+      .error .unsupported ∧
+    evalRvalueV2 tys locals MemoryState.empty (.fnPtr 1)
+      (.reifyFnPtr 0 (.copy { localId := 1, projection := [] }) (.fnPtr 1)) =
+      .ok (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩, locals, MemoryState.empty) ∧
+    evalRvalueV2 tys locals MemoryState.empty (.fnPtr 1)
+      (.cast .unsafeFnPointer (.copy { localId := 2, projection := [] }) (.fnPtr 1)) =
+      .error .undefined ∧
+    evalBitsTransmuteV2 (.fnPtr 1) (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)
+      (.int .isize false) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+/-- `Option<&mut i64>` as a null-niche payload enum (`start = 0`), or with a
+niche at `start` otherwise. -/
+noncomputable def nfRefOptTy (start : Nat) : MirTy :=
+  .adtEnum
+    { id := 9920, size := 8, alignLog2 := 3, discrWidth := .isize,
+      discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+      tagWidth := .isize, tagSigned := false, tagValidStart := 0,
+      tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 start }
+    [.struct_ { id := 9921, size := 8, alignLog2 := 3, fieldOffsets := [] } [],
+     .struct_ { id := 9922, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+       [.ref .mut (.int .i64 false)]]
+
+/-- Guard `step_v2_ref_mut_niche_null_ref_only`: the reference payload of
+`Option<&mut T>` may be borrowed mutably because a valid reference is never
+the null niche; a niche at any other value is refused. -/
+theorem refute_step_v2_ref_mut_niche_null_ref_only :
+    adtNicheFieldUntaggedV2 (nfRefOptTy 0) 1 0 (.ref .mut (.int .i64 false)) = true ∧
+    adtNicheFieldUntaggedV2 (nfRefOptTy 1) 1 0 (.ref .mut (.int .i64 false)) = false :=
+  ⟨rfl, rfl⟩
 end GuardMutation

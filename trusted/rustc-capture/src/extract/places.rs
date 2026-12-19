@@ -8,14 +8,10 @@
 
 use std::collections::BTreeSet;
 
-use rustc_middle::mir;
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::{mir, ty::TyCtxt};
 
+use super::{RawTerminator, Result, calls::PanicFormatErasure, types::ty_nested};
 use crate::ir;
-
-use super::calls::PanicFormatErasure;
-use super::types::ty_nested;
-use super::{RawTerminator, Result};
 
 /// `Place` has a local plus projections. This adapter preserves the compiler
 /// local index without renumbering and translates `Deref`, `Field`,
@@ -35,18 +31,12 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
                 index: idx.as_usize(),
                 ty: ty_nested(tcx, field_ty)?,
             }),
-            mir::ProjectionElem::ConstantIndex {
-                offset,
-                min_length,
-                from_end,
-            } => {
+            mir::ProjectionElem::ConstantIndex { offset, min_length, from_end } => {
                 let offset_usize = usize::try_from(offset).map_err(|_| {
                     format!("ConstantIndex offset {offset} overflows usize in `{place:?}`")
                 })?;
                 let min_len_usize = usize::try_from(min_length).map_err(|_| {
-                    format!(
-                        "ConstantIndex min_length {min_length} overflows usize in `{place:?}`"
-                    )
+                    format!("ConstantIndex min_length {min_length} overflows usize in `{place:?}`")
                 })?;
                 projection.push(ir::PlaceElem::ConstantIndex {
                     offset: offset_usize,
@@ -68,9 +58,7 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
                 });
             }
             mir::ProjectionElem::Downcast(_, variant) => {
-                projection.push(ir::PlaceElem::Downcast {
-                    variant_idx: variant.as_usize(),
-                });
+                projection.push(ir::PlaceElem::Downcast { variant_idx: variant.as_usize() });
             }
             // `Index(V)` is an "Index into a slice/array"; for `x[i]` on a
             // reference, "The `x[i]` is turned into a `Deref` followed by an
@@ -111,10 +99,7 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
             }
         }
     }
-    Ok(ir::Place {
-        local: place.local.as_u32(),
-        projection,
-    })
+    Ok(ir::Place { local: place.local.as_u32(), projection })
 }
 
 pub(super) fn local(place: &mir::Place<'_>) -> Result<u32> {
@@ -140,10 +125,7 @@ pub(super) fn local(place: &mir::Place<'_>) -> Result<u32> {
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L439-L459
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L930-L939
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L1072-L1091
-pub(super) fn mentioned_locals(
-    body: &mir::Body<'_>,
-    erasure: &PanicFormatErasure,
-) -> Vec<bool> {
+pub(super) fn mentioned_locals(body: &mir::Body<'_>, erasure: &PanicFormatErasure) -> Vec<bool> {
     use mir::visit::Visitor;
     struct Mentions<'a> {
         mentioned: Vec<bool>,
@@ -191,10 +173,7 @@ pub(super) fn mentioned_locals(
         if let Some(term) = &data.terminator {
             mentions.visit_terminator(
                 term,
-                mir::Location {
-                    block,
-                    statement_index: data.statements.len(),
-                },
+                mir::Location { block, statement_index: data.statements.len() },
             );
         }
     }
@@ -228,7 +207,7 @@ pub(super) fn mentioned_locals(
 pub(super) fn promote_box_as_ref(
     arg_count: usize,
     local_tys: &mut [ir::Ty],
-    blocks: &mut [(Vec<ir::Statement>, RawTerminator)],
+    blocks: &mut [(Vec<ir::Statement>, RawTerminator, bool)],
 ) {
     fn operand_mentions_local(op: &ir::Operand, lid: u32) -> bool {
         match op {
@@ -253,10 +232,7 @@ pub(super) fn promote_box_as_ref(
 
     fn rvalue_uses_safe_for_ref_promo(rv: &ir::Rvalue, lid: u32) -> bool {
         match rv {
-            ir::Rvalue::Unary {
-                op: ir::UnOp::PtrMetadata,
-                operand,
-            } => {
+            ir::Rvalue::Unary { op: ir::UnOp::PtrMetadata, operand } => {
                 matches!(
                     operand,
                     ir::Operand::Copy { local } | ir::Operand::Move { local } if *local == lid
@@ -297,6 +273,12 @@ pub(super) fn promote_box_as_ref(
             ir::Rvalue::AggregateOption { payload, .. } => {
                 payload.as_deref().is_none_or(|p| operand_only_shared_deref_reads(p, lid))
             }
+            ir::Rvalue::AggregateUnion { val, .. } => operand_only_shared_deref_reads(val, lid),
+            ir::Rvalue::AggregateRawPtr { data_ptr, meta, .. } => {
+                operand_only_shared_deref_reads(data_ptr, lid)
+                    && operand_only_shared_deref_reads(meta, lid)
+            }
+            ir::Rvalue::ReifyFnPtr { operand, .. } => operand_only_shared_deref_reads(operand, lid),
             ir::Rvalue::AggregateOrdering { .. } => true,
         }
     }
@@ -306,26 +288,20 @@ pub(super) fn promote_box_as_ref(
     }
     for (lid_usize, local_ty) in local_tys.iter_mut().enumerate().skip(arg_count + 1) {
         let raw_ty = local_ty.clone();
-        let ir::Ty::RawPtr {
-            mutability: ir::Mutability::Shared,
-            pointee,
-        } = local_ty
-        else {
+        let ir::Ty::RawPtr { mutability: ir::Mutability::Shared, pointee } = local_ty else {
             continue;
         };
         let lid = lid_usize as u32;
         let mut saw_box_cast = false;
         let mut eligible = true;
 
-        'scan: for (statements, terminator) in blocks.iter() {
+        'scan: for (statements, terminator, _) in blocks.iter() {
             for stmt in statements {
                 match stmt {
                     ir::Statement::Assign { local, value } if *local == lid => match value {
-                        ir::Rvalue::Cast {
-                            cast_kind: ir::CastKind::BoxAsRawPtr,
-                            operand,
-                            ty,
-                        } if *ty == raw_ty && !operand_mentions_local(operand, lid) => {
+                        ir::Rvalue::Cast { cast_kind: ir::CastKind::BoxAsRawPtr, operand, ty }
+                            if *ty == raw_ty && !operand_mentions_local(operand, lid) =>
+                        {
                             saw_box_cast = true;
                         }
                         _ => {
@@ -372,6 +348,12 @@ pub(super) fn promote_box_as_ref(
                             break 'scan;
                         }
                     }
+                    ir::Statement::SetDiscriminant { place, .. } => {
+                        if place.local == lid {
+                            eligible = false;
+                            break 'scan;
+                        }
+                    }
                     ir::Statement::StorageLive { .. }
                     | ir::Statement::StorageDead { .. }
                     | ir::Statement::PlaceMention { .. }
@@ -392,7 +374,8 @@ pub(super) fn promote_box_as_ref(
                     ir::Terminator::Assert { cond, .. } => {
                         operand_only_shared_deref_reads(cond, lid)
                     }
-                    ir::Terminator::CoreCall { args, dst, .. } => {
+                    ir::Terminator::CoreCall { args, dst, .. }
+                    | ir::Terminator::OsSync { args, dst, .. } => {
                         dst.local != lid
                             && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }
@@ -403,9 +386,15 @@ pub(super) fn promote_box_as_ref(
                     | ir::Terminator::VtableCall { args, dst, .. } => {
                         *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }
+                    ir::Terminator::CallIndirect { func, args, dst, .. } => {
+                        *dst != lid
+                            && operand_only_shared_deref_reads(func, lid)
+                            && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
+                    }
                     ir::Terminator::Drop { place, .. } => place.local != lid,
                     ir::Terminator::Goto { .. }
                     | ir::Terminator::Ret
+                    | ir::Terminator::UnwindResume
                     | ir::Terminator::Unreachable
                     | ir::Terminator::Unsupported => true,
                 },
@@ -417,12 +406,10 @@ pub(super) fn promote_box_as_ref(
         }
 
         if saw_box_cast && eligible {
-            let ref_ty = ir::Ty::Ref {
-                mutability: ir::Mutability::Shared,
-                pointee: pointee.clone(),
-            };
+            let ref_ty =
+                ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee: pointee.clone() };
             *local_ty = ref_ty.clone();
-            for (statements, _) in blocks.iter_mut() {
+            for (statements, _, _) in blocks.iter_mut() {
                 for stmt in statements {
                     if let ir::Statement::Assign { local, value } = stmt
                         && *local == lid
@@ -485,12 +472,7 @@ pub(super) fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid:
         mir::TerminatorKind::SwitchInt { discr, .. } => mir_operand_mentions_local(discr, lid),
         mir::TerminatorKind::Assert { cond, .. } => mir_operand_mentions_local(cond, lid),
         mir::TerminatorKind::Drop { place, .. } => mir_place_mentions_local(place, lid),
-        mir::TerminatorKind::Call {
-            func,
-            args,
-            destination,
-            ..
-        } => {
+        mir::TerminatorKind::Call { func, args, destination, .. } => {
             mir_operand_mentions_local(func, lid)
                 || args.iter().any(|a| mir_operand_mentions_local(&a.node, lid))
                 || mir_place_mentions_local(destination, lid)
@@ -499,23 +481,17 @@ pub(super) fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid:
             mir_operand_mentions_local(func, lid)
                 || args.iter().any(|a| mir_operand_mentions_local(&a.node, lid))
         }
-        mir::TerminatorKind::Yield {
-            value, resume_arg, ..
-        } => mir_operand_mentions_local(value, lid) || mir_place_mentions_local(resume_arg, lid),
+        mir::TerminatorKind::Yield { value, resume_arg, .. } => {
+            mir_operand_mentions_local(value, lid) || mir_place_mentions_local(resume_arg, lid)
+        }
         mir::TerminatorKind::InlineAsm { operands, .. } => operands.iter().any(|op| match op {
             mir::InlineAsmOperand::In { value, .. } => mir_operand_mentions_local(value, lid),
             mir::InlineAsmOperand::Out { place, .. } => {
                 place.as_ref().is_some_and(|p| mir_place_mentions_local(p, lid))
             }
-            mir::InlineAsmOperand::InOut {
-                in_value,
-                out_place,
-                ..
-            } => {
+            mir::InlineAsmOperand::InOut { in_value, out_place, .. } => {
                 mir_operand_mentions_local(in_value, lid)
-                    || out_place
-                        .as_ref()
-                        .is_some_and(|p| mir_place_mentions_local(p, lid))
+                    || out_place.as_ref().is_some_and(|p| mir_place_mentions_local(p, lid))
             }
             mir::InlineAsmOperand::Const { .. }
             | mir::InlineAsmOperand::SymFn { .. }
@@ -540,13 +516,7 @@ pub(super) fn collect_mir_fake_ptr_metadata_locals(
     let mut out = BTreeSet::new();
     for (lid, lty) in local_tys.iter().enumerate() {
         if lid <= body.arg_count
-            || !matches!(
-                lty,
-                ir::Ty::RawPtr {
-                    mutability: ir::Mutability::Shared,
-                    ..
-                }
-            )
+            || !matches!(lty, ir::Ty::RawPtr { mutability: ir::Mutability::Shared, .. })
         {
             continue;
         }

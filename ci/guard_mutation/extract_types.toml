@@ -100,46 +100,30 @@ pub fn selected(x: (u8, Empty)) -> u8 {
 expected_baseline_diagnostic = "uninhabited tuples are unsupported"
 
 [[guards]]
-guard_id = "extract_overaligned_enum_reject_drop"
+guard_id = "extract_uninhabited_enum_reject_drop"
 target_file = "trusted/rustc-capture/src/extract/types.rs"
 mode = "capture"
-description = "adt_enum_ty refuses overaligned enums implementing Drop"
+description = "adt_enum_ty refuses uninhabited enums implementing Drop"
 anchor = """
-pub(super) fn adt_enum_ty<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    t: ty::Ty<'tcx>,
-    adt: ty::AdtDef<'tcx>,
-    args: ty::GenericArgsRef<'tcx>,
-    id: u32,
-    local: bool,
-    visiting: &mut Vec<RecVisit>,
-) -> Result<ir::Ty> {
-    let typing_env = TypingEnv::fully_monomorphized();
-    if adt.has_dtor(tcx) {
+    let uninhabited_enum = layout.is_uninhabited();
+    if uninhabited_enum && adt.has_dtor(tcx) {
         return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
     }"""
 replacement = """
-pub(super) fn adt_enum_ty<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    t: ty::Ty<'tcx>,
-    adt: ty::AdtDef<'tcx>,
-    args: ty::GenericArgsRef<'tcx>,
-    id: u32,
-    local: bool,
-    visiting: &mut Vec<RecVisit>,
-) -> Result<ir::Ty> {
-    let typing_env = TypingEnv::fully_monomorphized();
-    if false && adt.has_dtor(tcx) {
+    let uninhabited_enum = layout.is_uninhabited();
+    if false && uninhabited_enum && adt.has_dtor(tcx) {
         return Err(format!("enums with a Drop impl are unsupported: {t:?}"));
     }"""
 negative_source = """
-#[repr(u8, align(4))]
-pub enum DropOver { A = 0, B = 1 }
-impl Drop for DropOver {
+pub enum Empty {}
+#[repr(align(16))]
+pub struct Align16Zst;
+pub enum DropEmpty { A(Align16Zst, Empty) }
+impl Drop for DropEmpty {
     fn drop(&mut self) {}
 }
-pub fn selected(x: DropOver) -> u8 {
-    match x { DropOver::A => 0, DropOver::B => 1 }
+pub fn selected(x: DropEmpty) -> u8 {
+    match x { DropEmpty::A(_, ref e) => match *e {} }
 }
 """
 expected_baseline_diagnostic = "enums with a Drop impl are unsupported"

@@ -17,12 +17,16 @@ anchor = """
         match self {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
+            Self::UnsafeCell { inner } => inner.is_supported_v2_data(),
+            Self::Atomic { inner } => inner.is_atomic_data_elem_v2(),
             Self::OverflowPair(_) => false,"""
 replacement = """
     pub fn is_supported_v2_data(&self) -> bool {
         match self {
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_supported_v2_data),
+            Self::UnsafeCell { inner } => inner.is_supported_v2_data(),
+            Self::Atomic { inner } => inner.is_atomic_data_elem_v2(),
             Self::OverflowPair(_) => true,"""
 negative_source = """
 pub fn selected(_p: &(u8, bool)) -> u64 { 0 }
@@ -267,9 +271,9 @@ description = "dead_local_ty erases only a local that nothing mentions, so a loc
 anchor = "    if idx <= arg_count || mentioned {"
 replacement = "    if idx <= arg_count {"
 negative_source = """
-pub fn selected() -> u8 { let _x: fn(); 0 }
+pub fn selected() -> u8 { let _x: &'static dyn Send; 0 }
 """
-expected_baseline_diagnostic = "fn()"
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
 
 [[guards]]
 guard_id = "capture_adt_mut_downcast_niche_untagged"
@@ -561,12 +565,115 @@ description = "check_binary_types requires matching operand types for float comp
 anchor = """
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             if l_ty == r_ty
-                && matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. })
+                && matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. } | Ty::FnPtr { .. })
                 && *dst_ty == Ty::Bool
             {"""
 replacement = """
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            if matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. })
+            if matches!(l_ty, Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float { .. } | Ty::FnPtr { .. })
                 && *dst_ty == Ty::Bool
             {"""
 unit_test_name = "ir::tests::body_places::float_unary_and_binary_type_checks"
+
+[[guards]]
+guard_id = "extract_ir_simd_admitted_size_divides_align"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "ir::simd_admitted rejects SIMD descriptors with trailing padding (size % align != 0)"
+anchor = """
+    let align_bytes = 1usize << align_log2;
+    size % align_bytes == 0"""
+replacement = """
+    let align_bytes = 1usize << align_log2;
+    let _ = (size, align_bytes);
+    true"""
+unit_test_name = "ir::tests::types_layout::simd_ty_predicates_layout_and_fail_closed_matrix"
+
+[[guards]]
+guard_id = "extract_ir_simd_splat_lane_match"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "CoreCallOp::SimdSplat requires operand type to equal elem.to_ty()"
+anchor = """
+                        (CoreCallOp::SimdSplat { ty }, [arg_ty])
+                            if matches!(
+                                ty,
+                                Ty::Simd { elem, lanes, align_log2 }
+                                    if super::simd_admitted(*elem, *lanes, *align_log2)
+                                        && *arg_ty == elem.to_ty()
+                            ) && dst_ty == *ty => {}"""
+replacement = """
+                        (CoreCallOp::SimdSplat { ty }, [arg_ty])
+                            if matches!(
+                                ty,
+                                Ty::Simd { elem, lanes, align_log2 }
+                                    if super::simd_admitted(*elem, *lanes, *align_log2)
+                                        && { let _ = arg_ty; true }
+                            ) && dst_ty == *ty => {}"""
+unit_test_name = "ir::tests::core_calls::simd_core_call_ops_validate_signatures"
+
+[[guards]]
+guard_id = "extract_ir_simd_lanewise_cmp_mask_width"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "SIMD comparison CoreCallOps require a mask with the operand lane width"
+anchor = """
+                                        } if mask_ity.width == ity.width
+                                            && mask_lanes == lanes"""
+replacement = """
+                                        } if { let _ = (mask_ity, ity); true }
+                                            && mask_lanes == lanes"""
+unit_test_name = "ir::tests::core_calls::simd_lanewise_core_call_ops_validate_signatures"
+
+[[guards]]
+guard_id = "extract_ir_simd_lanewise_lhs_ty"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Lane-wise SIMD CoreCallOps require the left operand type to equal ty"
+anchor = """
+                                super::simd_admitted(*elem, *lanes, *align_log2)
+                                    && *lhs_ty == *ty
+                                    && *rhs_ty == *ty"""
+replacement = """
+                                super::simd_admitted(*elem, *lanes, *align_log2)
+                                    && { let _ = lhs_ty; true }
+                                    && *rhs_ty == *ty"""
+unit_test_name = "ir::tests::core_calls::simd_lanewise_core_call_ops_validate_signatures"
+
+[[guards]]
+guard_id = "extract_ir_set_discriminant_variant_bounds"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new rejects out-of-bounds variant_idx in Statement::SetDiscriminant"
+anchor = """
+                            Ty::AdtEnum(aty) => {
+                                if *variant_idx >= aty.variants().len() {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \\
+                                         bounds for payload enum with {} variants",
+                                        aty.variants().len()
+                                    ));
+                                }
+                            }"""
+replacement = """
+                            Ty::AdtEnum(aty) => {
+                                let _ = (variant_idx, aty);
+                            }"""
+unit_test_name = "ir::tests::body_places::set_discriminant_validates_enum_types_and_variant_bounds"
+
+[[guards]]
+guard_id = "extract_ir_set_discriminant_non_enum_refused"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new refuses Statement::SetDiscriminant on non-enum types"
+anchor = """
+                            _ => {
+                                return Err(format!(
+                                    "SetDiscriminant on non-enum type is unsupported: {dst_ty:?}"
+                                ));
+                            }"""
+replacement = """
+                            _ => {
+                                let _ = dst_ty;
+                            }"""
+unit_test_name = "ir::tests::body_places::set_discriminant_validates_enum_types_and_variant_bounds"

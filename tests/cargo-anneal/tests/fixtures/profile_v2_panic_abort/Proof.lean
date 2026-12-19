@@ -321,7 +321,8 @@ private theorem evalStepV2_term {B : Body} (p : Program) (frame : FrameState)
     (hLen : Nat.beq frame.stmtIdx bb.statements.length = true)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p (stateV2 frame cm mem) =
       evalTerminatorV2 B bb frame mem cm p.panicStrategy
@@ -480,21 +481,9 @@ private theorem evalStepV2_binop_move_const_body0 (cm : CallerMemory) (mem : Mem
             (if im then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
             (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩))
           Captured.body_0.vtables =
-        (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem
-            (if im then .move ⟨src, []⟩ else .copy ⟨src, []⟩) with
-         | .ok (lVal, l1, m1) =>
-           match evalPrimitiveOperandV2 Captured.body_0.locals l1 m1
-               (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩) with
-           | .error k => .error k
-           | .ok (rVal, l2, m2) =>
-             match evalBinOp op' lVal rVal with
-             | .error k => .error k
-             | .ok r => .ok (r, l2, m2)
-         | .error .unsupported =>
-           evalFloatBinOpRvalueV2 Captured.body_0.locals locals mem dstTy op'
-             (if im then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
-             (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩)
-         | .error k => .error k) := by
+        evalBinaryOpNonOffsetV2 Captured.body_0.locals locals mem dstTy op'
+          (if im then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
+          (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩) := by
       intro op' im hNO
       cases op' <;> first | exact False.elim hNO | rfl
     have hEq' :
@@ -503,27 +492,16 @@ private theorem evalStepV2_binop_move_const_body0 (cm : CallerMemory) (mem : Mem
             (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
             (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩))
           Captured.body_0.vtables =
-        (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem
-            (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩) with
-         | .ok (lVal, l1, m1) =>
-           match evalPrimitiveOperandV2 Captured.body_0.locals l1 m1
-               (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩) with
-           | .error k => .error k
-           | .ok (rVal, l2, m2) =>
-             match evalBinOp op lVal rVal with
-             | .error k => .error k
-             | .ok r => .ok (r, l2, m2)
-         | .error .unsupported =>
-           evalFloatBinOpRvalueV2 Captured.body_0.locals locals mem dstTy op
-             (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
-             (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩)
-         | .error k => .error k) := by
+        evalBinaryOpNonOffsetV2 Captured.body_0.locals locals mem dstTy op
+          (if isMove then .move ⟨src, []⟩ else .copy ⟨src, []⟩)
+          (.constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 rConst)⟩) := by
       cases hOp with
       | inl h => subst h; exact stepOp trivial
       | inr h => cases h with
         | inl h => subst h; exact stepOp trivial
         | inr h => subst h; exact stepOp trivial
     rw [hEq']
+    unfold evalBinaryOpNonOffsetV2
     cases isMove with
     | false =>
       rw [ite_prop_false (fun h => nomatch h)]
@@ -611,40 +589,21 @@ private theorem evalStepV2_binop_move_move_body0 (cm : CallerMemory) (mem : Memo
       evalRvalueV2 Captured.body_0.locals locals mem (.int .isize false)
         (.binaryOp op' (.move ⟨lId, []⟩) (.move ⟨rId, []⟩))
         Captured.body_0.vtables =
-      (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem (.move ⟨lId, []⟩) with
-       | .ok (lVal, l1, m1) =>
-         match evalPrimitiveOperandV2 Captured.body_0.locals l1 m1 (.move ⟨rId, []⟩) with
-         | .error k => .error k
-         | .ok (rVal, l2, m2) =>
-           match evalBinOp op' lVal rVal with
-           | .error k => .error k
-           | .ok r => .ok (r, l2, m2)
-       | .error .unsupported =>
-         evalFloatBinOpRvalueV2 Captured.body_0.locals locals mem (.int .isize false) op'
-           (.move ⟨lId, []⟩) (.move ⟨rId, []⟩)
-       | .error k => .error k) := by
+      evalBinaryOpNonOffsetV2 Captured.body_0.locals locals mem (.int .isize false) op'
+        (.move ⟨lId, []⟩) (.move ⟨rId, []⟩) := by
     intro op' hNO
     cases op' <;> first | exact False.elim hNO | rfl
   have hEq' :
       evalRvalueV2 Captured.body_0.locals locals mem (.int .isize false)
         (.binaryOp op (.move ⟨lId, []⟩) (.move ⟨rId, []⟩))
         Captured.body_0.vtables =
-      (match evalPrimitiveOperandV2 Captured.body_0.locals locals mem (.move ⟨lId, []⟩) with
-       | .ok (lVal, l1, m1) =>
-         match evalPrimitiveOperandV2 Captured.body_0.locals l1 m1 (.move ⟨rId, []⟩) with
-         | .error k => .error k
-         | .ok (rVal, l2, m2) =>
-           match evalBinOp op lVal rVal with
-           | .error k => .error k
-           | .ok r => .ok (r, l2, m2)
-       | .error .unsupported =>
-         evalFloatBinOpRvalueV2 Captured.body_0.locals locals mem (.int .isize false) op
-           (.move ⟨lId, []⟩) (.move ⟨rId, []⟩)
-       | .error k => .error k) := by
+      evalBinaryOpNonOffsetV2 Captured.body_0.locals locals mem (.int .isize false) op
+        (.move ⟨lId, []⟩) (.move ⟨rId, []⟩) := by
     cases hOp with
     | inl h => subst h; exact stepOp trivial
     | inr h => subst h; exact stepOp trivial
   rw [hEq']
+  unfold evalBinaryOpNonOffsetV2
   unfold evalPrimitiveOperandV2 evalOperandToSlotV2 readPlaceV2
   dsimp only
   rw [hLTy, hLVal]
@@ -712,7 +671,6 @@ private theorem evalStepV2_assert_abort_body0 (cm : CallerMemory) (mem : MemoryS
     rw [ite_prop_true rfl, ite_prop_true rfl]
     rfl
   | false =>
-    rw [ite_prop_false (fun h => nomatch h), ite_prop_false (fun h => nomatch h)]
     cases hMsg with
     | inl h => subst h; rfl
     | inr h => subst h; rfl
@@ -1666,7 +1624,8 @@ private theorem evalStepV2_term_body1 (frame : FrameState) (cm : CallerMemory)
     (hSys : frame.sysrootOp? = none)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 (entryProgForBody Captured.program 1) ⟨[frame], cm, mem⟩ =
       evalTerminatorV2 Captured.body_1 bb frame mem cm

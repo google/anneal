@@ -2451,4 +2451,43 @@ theorem refute_bytes_adt_uninhabited_variant_decode_none :
       .ok (some (.adtVal 0 (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩]))) :=
   ⟨rfl, rfl⟩
 
+/-- Guards `bytes_decode_simd_admitted_guard` and
+`bytes_encode_simd_lane_check`: `decodeValV2` rejects non-admitted SIMD
+descriptors (`size = 12` not divisible by `align = 16`) and `encodeSimdLaneV2`
+rejects signedness-mismatched integer lanes. -/
+theorem refute_bytes_simd_guards :
+    let badSimdTy : MirTy := .simd (.int .i32 false) 3 4
+    let bytes12 : List AllocByte := List.replicate 12 (AllocByte.init 0 none)
+    let signedLane : Val := .scalar ⟨.i32, true, BitVec.ofNat 128 1⟩
+    decodeValV2 .little badSimdTy bytes12 = .error .unsupported ∧
+    encodeSimdLaneV2 .little (.int .i32 false) signedLane =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+/-- Guard `bytes_v2_eval_const_lit_fnptr_null`: `evalConstLitV2` faults
+`.undefined` on a null `MirTy.fnPtr` literal, and accepts a non-zero 64-bit
+scalar literal and a zero-sized `MirTy.fnDef` literal. -/
+theorem refute_bytes_v2_eval_const_lit_fnptr_null :
+    evalConstLitV2 (.fnPtr 7) (.scalar (BitVec.ofNat 128 0)) =
+      .error .undefined ∧
+    evalConstLitV2 (.fnPtr 7) (.scalar (BitVec.ofNat 128 0x1000)) =
+      .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) ∧
+    evalConstLitV2 (.fnDef 11) .zeroSized = .ok .unit :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `bytes_v2_eval_const_lit_fnptr_overflow` and
+`bytes_v2_decode_fnptr_zero_prov_null`: `ConstLit.fnPtr` refuses 64-bit
+overflowing body ids, and decoding zero bytes with reserved symbolic provenance
+`some 0` as `.fnPtr` faults `.undefined`. -/
+theorem refute_bytes_v2_fnptr_zero_prov_guards :
+    let zeroProvZero8 : List AllocByte := List.replicate 8 (.init 0 (some 0))
+    let zeroProvOne8 : List AllocByte :=
+      .init 1 (some 0) :: List.replicate 7 (.init 0 (some 0))
+    evalConstLitV2 (.fnPtr 7) (.fnPtr (Nat.pow 2 64)) = .error .unsupported ∧
+    evalConstLitV2 (.fnPtr 7) (.fnPtr 0) =
+      .ok (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩) ∧
+    decodeValV2 .little (.fnPtr 7) zeroProvZero8 = .error .undefined ∧
+    decodeValV2 .little (.fnPtr 7) zeroProvOne8 =
+      .ok (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

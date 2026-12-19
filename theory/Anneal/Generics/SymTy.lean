@@ -53,8 +53,19 @@ mutual
   satisfy `copyOkV2`; `false` for `&mut`, `Box`, `Vec`, `Range`/`RangeFrom`,
   `.recAdt`, `.recSelf`, unsized `.slice`/`.str`, and `.unsupported`. -/
   noncomputable def copyOkV2 : MirTy → Bool
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .ordering | .enum _ | .dynMetadata _ => true
+    | .bool
+    | .int _ _
+    | .nonZero _ _
+    | .float _
+    | .simd _ _ _
+    | .unit
+    | .never
+    | .char
+    | .ordering
+    | .enum _
+    | .dynMetadata _
+    | .fnDef _
+    | .fnPtr _ => true
     | .ref .shared _ | .rawPtr _ _ => true
     | .ref .mut _ => false
     | .array elem _ => copyOkV2 elem
@@ -62,10 +73,11 @@ mutual
     | .option inner => copyOkV2 inner
     | .rangeTo elem => copyOkV2 elem
     | .struct_ _ fs => copyOkListV2 fs
+    | .union_ _ fs => copyOkListV2 fs
     | .adtEnum _ vs => copyOkListV2 vs
     | .vec _ | .box _ | .recAdt _ _ | .recSelf _ => false
     | .rangeFrom _ | .range _ => false
-    | .slice _ | .str | .dynTrait _ | .fmtFormatter | .unsupported => false
+    | .slice _ | .str | .dynTrait _ | .fmtFormatter | .unsafeCell _ | .atomic _ | .unsupported => false
 
   /-- Elementwise `copyOkV2` across a list of field or variant types. -/
   noncomputable def copyOkListV2 : List MirTy → Bool

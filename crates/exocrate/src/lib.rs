@@ -1083,7 +1083,7 @@ macro_rules! config {
             {
                 #[allow(long_running_const_eval)]
                 const HEX: [u8; 64] = {
-                    // FIXME(#3411): Pick a reasonably-collision-resistant
+                    // FIXME(#15): Pick a reasonably-collision-resistant
                     // hash function that is cheaper to evaluate at const
                     // time and eliminate
                     // `#[allow(long_running_const_eval)]` above.

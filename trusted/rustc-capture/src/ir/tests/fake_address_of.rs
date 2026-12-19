@@ -72,6 +72,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::valid_fake_ptr_metadata".into(),
     )
@@ -109,6 +110,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::mixed_fake_and_real_raw".into(),
     )
@@ -148,6 +150,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::fake_meta_param".into(),
     )
@@ -174,6 +177,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::fake_meta_return_place".into(),
     )
@@ -201,6 +205,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::fake_meta_mut_dst".into(),
     )
@@ -242,6 +247,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::deref_fake_meta".into(),
     )
@@ -279,6 +285,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::raw_only_escape_fake_meta".into(),
     )
@@ -336,10 +343,12 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                     target: Some(1),
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::core_call_arg_escape_fake_meta".into(),
@@ -394,10 +403,12 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                     target: Some(1),
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::core_call_dst_escape_fake_meta".into(),
@@ -429,6 +440,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::self_assign_fake_meta".into(),
     )
@@ -490,6 +502,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::assign_place_ptr_metadata_ok".into(),
     )
@@ -528,6 +541,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::assign_place_copy_fake_meta_bad".into(),
     )
@@ -576,6 +590,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::binary_offset_escape_fake_meta".into(),
     )
@@ -615,10 +630,12 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::call_arg_escape_fake_meta".into(),
@@ -655,10 +672,12 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::call_dst_escape_fake_meta".into(),
@@ -775,6 +794,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
             vec![Block {
                 statements: vec![fake_assign_2.clone(), stmt],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             format!("rust-path-v1::{name}"),
         )
@@ -821,6 +841,7 @@ fn fake_address_of_enforces_metadata_only_temporary_invariants() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::ptr_metadata_unprojected_copy_place_ok".into(),
     )
@@ -1170,6 +1191,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1191,6 +1213,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1206,6 +1229,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1224,6 +1248,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1242,6 +1267,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1261,6 +1287,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1279,6 +1306,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1293,6 +1321,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 },
             ],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         2,
     ));
@@ -1308,6 +1337,7 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
                 target: Some(0),
                 unwind: UnwindAction::Continue,
             },
+            cleanup: false,
         }],
         2,
     ));

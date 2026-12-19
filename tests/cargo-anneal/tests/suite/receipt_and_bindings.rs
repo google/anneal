@@ -157,14 +157,14 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
     let prov = &checkout_prov;
     assert_eq!(prov["schema_version"], 1);
     assert_eq!(prov["upstream_repository"], "https://github.com/proofs-rs/lean-miri.git");
-    assert_eq!(prov["upstream_commit"], "c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a");
+    assert_eq!(prov["upstream_commit"], "dfb4ee6dc73190eb2e9f228e69327d1da77af9bd");
     assert_eq!(prov["build_lean_toolchain"], cargo_anneal::TOOLCHAIN);
     assert_eq!(
         prov["sysroot_foundation_manifest_sha256"],
         cargo_anneal::LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256
     );
     assert_eq!(prov["upstream_pin_sha256"].as_str().unwrap().len(), 64);
-    assert_eq!(prov["correspondence_adapters"].as_object().unwrap().len(), 6);
+    assert_eq!(prov["correspondence_adapters"].as_object().unwrap().len(), 7);
     assert_eq!(
         prov["correspondence_adapters"]["trusted/correspondence/Trusted/Correspondence.lean"]
             .as_str()
@@ -172,7 +172,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
             .len(),
         64
     );
-    assert_eq!(prov["patched_files"].as_array().unwrap().len(), 13);
+    assert_eq!(prov["patched_files"].as_array().unwrap().len(), 0);
     let minirust = &prov["minirust_upstream"];
     assert_eq!(minirust["upstream_repository"], "https://github.com/minirust/minirust");
     assert_eq!(minirust["upstream_commit"], "d821c6e3a3d358fa8a556774dc12b4aa5d0d65ed");
@@ -183,7 +183,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{sha_field}");
     }
     assert_eq!(minirust["files"].as_object().unwrap().len(), 30);
-    assert_eq!(prov["correspondence_proofs"].as_object().unwrap().len(), 52);
+    assert_eq!(prov["correspondence_proofs"].as_object().unwrap().len(), 55);
     for proof_key in [
         "correspondence/Anneal/MiniRustProof.lean",
         "correspondence/Anneal/MirCorrespondence/InitAndSim.lean",

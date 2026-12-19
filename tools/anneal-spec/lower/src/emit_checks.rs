@@ -175,35 +175,20 @@ pub fn emit_checks(
     eff_opts.crate_path = normalized_crate_path;
     let opts = &eff_opts;
 
-    let (sanitized, quantifiers, quant_call_spans, quant_uses) = extract_quantifiers(sources)?;
-    let lower_opts = crate::Options {
-        targets: opts.targets.clone(),
-        claim: opts.claim.clone(),
-        ..crate::Options::default()
-    };
-    let selecting = !opts.targets.is_empty() || opts.claim.is_some();
-    let analysis = crate::analyze_with_quant_uses_and_mode(
+    let (sanitized, quantifiers, quant_call_spans, quant_uses, quant_errors) =
+        extract_quantifiers(sources)?;
+    let analysis = crate::analyze_for_emit_checks(
         &sanitized,
-        check::SPEC_NAMESPACE,
         &quant_uses,
-        if selecting { None } else { Some((opts.format, opts.panic)) },
+        &opts.targets,
+        opts.claim.as_deref(),
+        (opts.format, opts.panic),
+        quant_errors,
     )?;
     let san_maps: Vec<SourceMap<'_>> = sanitized.iter().map(|s| SourceMap::new(&s.text)).collect();
-    if analysis.fns.is_empty() {
-        return Err(vec![LowerError {
-            file: 0,
-            diag: Diagnostic::new(
-                "E_ANNEAL_EMPTY_UNIT",
-                Span::call_site(),
-                "no `anneal::spec` items were found",
-            ),
-        }]);
-    }
-    let analyzed_paths: std::collections::BTreeSet<&str> =
-        analysis.fns.iter().map(|f| f.path.as_str()).collect();
     let unmatched_quantifiers: Vec<LowerError> = quantifiers
         .keys()
-        .filter(|path| !analyzed_paths.contains(path.as_str()))
+        .filter(|path| !analysis.all_paths.contains(path.as_str()))
         .map(|path| LowerError {
             file: 0,
             diag: Diagnostic::new(
@@ -220,70 +205,48 @@ pub fn emit_checks(
     if !unmatched_quantifiers.is_empty() {
         return Err(unmatched_quantifiers);
     }
-    let selected: Vec<&SpecFn> = if selecting {
-        let sel = crate::select(&analysis.fns, &lower_opts)?;
-        // Enforce format- and panic-strategy-specific effect diagnostics on
-        // the selected items (deferred during whole-file analysis so
-        // mixed-format crate sources stay valid).
-        let mut mode_errors = Vec::new();
-        let mode_uses = check::Uses::default();
-        for f in &sel {
-            let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
-            if let Err(ds) = check::lower_fn_with_quant_uses_and_mode(
-                f,
-                &analysis.sigs,
-                &mode_uses,
-                q_uses,
-                Some((opts.format, opts.panic)),
-            ) {
-                mode_errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d }));
-            }
-        }
-        if !mode_errors.is_empty() {
-            return Err(mode_errors);
-        }
-        sel
-    } else {
-        analysis.fns.iter().collect()
-    };
+    let selected: Vec<&SpecFn> = analysis.selected_fns.iter().collect();
+    let helpers: Vec<&PureFn> = analysis.helpers.iter().collect();
 
-    // Determine reachable helpers for selected items, in topological order.
-    let helper_index: BTreeMap<&str, usize> =
-        analysis.helpers.iter().enumerate().map(|(i, h)| (h.name.as_str(), i)).collect();
-    let mut pending = Vec::new();
+    let mut struct_errors = Vec::new();
     for f in &selected {
-        for c in &f.clauses {
-            match &c.clause {
-                Clause::Requires(e)
-                | Clause::SafetyRequires(e)
-                | Clause::MaxSteps(e)
-                | Clause::Ensures { body: e, .. } => check::calls_in(e, &mut pending),
-                Clause::Effect(_)
-                | Clause::Target(_)
-                | Clause::Claim(_)
-                | Clause::VacuousOk(_)
-                | Clause::Instantiate(_) => {}
-            }
+        if f.params.iter().any(|p| p.ty.is_struct()) || f.ret.is_struct() {
+            struct_errors.push(LowerError {
+                file: f.file,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_UNSUPPORTED_TYPE",
+                    f.sig_span,
+                    format!(
+                        "`emit-checks` runtime harness generation does not support struct \
+                         signatures yet (on `{}`)",
+                        f.path
+                    ),
+                )
+                .help("select scalar-only targets/claims with `--target` or `--claim`"),
+            });
         }
     }
-    let mut reached = vec![false; analysis.helpers.len()];
-    while let Some(name) = pending.pop() {
-        if let Some(&idx) = helper_index.get(name.as_str()) {
-            if !std::mem::replace(&mut reached[idx], true) {
-                check::calls_in(&analysis.helpers[idx].body, &mut pending);
-            }
+    for h in &helpers {
+        if h.params.iter().any(|p| p.ty.is_struct()) || h.ret.is_struct() {
+            struct_errors.push(LowerError {
+                file: h.file,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_UNSUPPORTED_TYPE",
+                    h.span,
+                    format!(
+                        "`emit-checks` runtime harness generation does not support struct types \
+                         in `#[anneal::pure]` helper `{}`",
+                        h.name
+                    ),
+                ),
+            });
         }
     }
-    let helpers: Vec<&PureFn> = analysis
-        .order
-        .iter()
-        .copied()
-        .filter(|&i| reached[i])
-        .map(|i| &analysis.helpers[i])
-        .collect();
+    if !struct_errors.is_empty() {
+        return Err(struct_errors);
+    }
 
-    let helper_sigs: BTreeMap<String, (Vec<Ty>, Ty)> = analysis
-        .helpers
+    let helper_sigs: BTreeMap<String, (Vec<Ty>, Ty)> = helpers
         .iter()
         .map(|h| (h.name.clone(), (h.params.iter().map(|p| p.ty).collect(), h.ret)))
         .collect();
@@ -546,7 +509,7 @@ struct QuantScanCtx<'a> {
     call_spans: Vec<SrcSpan>,
     quant_uses: Vec<check::QuantUse>,
     by_fn: &'a mut BTreeMap<String, Vec<UncheckedClause>>,
-    errors: &'a mut Vec<LowerError>,
+    errors: &'a mut Vec<(String, LowerError)>,
 }
 
 fn is_external_spec_path(path: &syn::Path) -> bool {
@@ -817,6 +780,7 @@ type QuantExtractResult = (
     BTreeMap<String, Vec<UncheckedClause>>,
     BTreeMap<usize, Vec<SrcSpan>>,
     BTreeMap<usize, Vec<check::QuantUse>>,
+    Vec<(String, LowerError)>,
 );
 
 fn extract_quantifiers(sources: &[Source]) -> Result<QuantExtractResult, Vec<LowerError>> {
@@ -824,7 +788,8 @@ fn extract_quantifiers(sources: &[Source]) -> Result<QuantExtractResult, Vec<Low
     let mut by_fn: BTreeMap<String, Vec<UncheckedClause>> = BTreeMap::new();
     let mut call_spans_by_file: BTreeMap<usize, Vec<SrcSpan>> = BTreeMap::new();
     let mut quant_uses_by_file: BTreeMap<usize, Vec<check::QuantUse>> = BTreeMap::new();
-    let mut errors = Vec::new();
+    let mut parse_errors = Vec::new();
+    let mut quant_errors = Vec::new();
     let any_candidate =
         sources.iter().any(|s| s.text.contains("forall") || s.text.contains("exists"));
     if !any_candidate {
@@ -835,7 +800,7 @@ fn extract_quantifiers(sources: &[Source]) -> Result<QuantExtractResult, Vec<Low
                 module: src.module.clone(),
             });
         }
-        return Ok((out_sources, by_fn, call_spans_by_file, quant_uses_by_file));
+        return Ok((out_sources, by_fn, call_spans_by_file, quant_uses_by_file, quant_errors));
     }
 
     let mut parsed_files: Vec<Option<syn::File>> = Vec::with_capacity(sources.len());
@@ -847,13 +812,13 @@ fn extract_quantifiers(sources: &[Source]) -> Result<QuantExtractResult, Vec<Low
                 parsed_files.push(Some(f));
             }
             Err(e) => {
-                errors.push(LowerError { file: file_idx, diag: e.into() });
+                parse_errors.push(LowerError { file: file_idx, diag: e.into() });
                 parsed_files.push(None);
             }
         }
     }
-    if !errors.is_empty() {
-        return Err(errors);
+    if !parse_errors.is_empty() {
+        return Err(parse_errors);
     }
 
     for (file_idx, (src, file_opt)) in sources.iter().zip(parsed_files).enumerate() {
@@ -876,7 +841,7 @@ fn extract_quantifiers(sources: &[Source]) -> Result<QuantExtractResult, Vec<Low
             call_spans: Vec::new(),
             quant_uses: Vec::new(),
             by_fn: &mut by_fn,
-            errors: &mut errors,
+            errors: &mut quant_errors,
         };
         scan_items_for_quantifiers(&file.items, &src.module, &mut ctx);
         let text = stub_ranges_preserving_columns(&src.text, &ctx.stub_ranges);
@@ -889,10 +854,7 @@ fn extract_quantifiers(sources: &[Source]) -> Result<QuantExtractResult, Vec<Low
         out_sources.push(Source { label: src.label.clone(), text, module: src.module.clone() });
     }
 
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    Ok((out_sources, by_fn, call_spans_by_file, quant_uses_by_file))
+    Ok((out_sources, by_fn, call_spans_by_file, quant_uses_by_file, quant_errors))
 }
 
 fn scan_items_for_quantifiers(items: &[syn::Item], module: &[String], ctx: &mut QuantScanCtx<'_>) {
@@ -1170,7 +1132,7 @@ fn scan_spec_clause_stream(stream: TokenStream, default_path: &str, ctx: &mut Qu
             match validate_quantifier_clause(&role, body_toks, full_span, ctx.sm, ctx.pure_helpers)
             {
                 Err(diag) => {
-                    ctx.errors.push(LowerError { file: ctx.file_idx, diag });
+                    ctx.errors.push((fn_path.clone(), LowerError { file: ctx.file_idx, diag }));
                     continue;
                 }
                 Ok(q_records) => {
@@ -1566,7 +1528,7 @@ impl<'a> RustEnv<'a> {
             let expr = match p.ty {
                 Ty::Bool | Ty::Unit => ident,
                 Ty::Int(it) => from_rust_int(&ident, it),
-                Ty::Math | Ty::Never => unreachable!(),
+                Ty::Math | Ty::Never | Ty::Struct(_) => unreachable!(),
             };
             names.insert(p.name.clone(), (expr, p.ty));
         }
@@ -1580,7 +1542,7 @@ impl<'a> RustEnv<'a> {
             let expr = match p.ty {
                 Ty::Bool | Ty::Unit => ident,
                 Ty::Int(_) | Ty::Math => format!("{ident}.clone()"),
-                Ty::Never => unreachable!(),
+                Ty::Never | Ty::Struct(_) => unreachable!(),
             };
             names.insert(p.name.clone(), (expr, p.ty));
         }
@@ -1593,7 +1555,7 @@ impl<'a> RustEnv<'a> {
         let expr = match ty {
             Ty::Bool | Ty::Unit => ident,
             Ty::Int(_) | Ty::Math => format!("{ident}.clone()"),
-            Ty::Never => unreachable!(),
+            Ty::Never | Ty::Struct(_) => unreachable!(),
         };
         next.names.insert(name.to_string(), (expr, ty));
         next
@@ -1604,7 +1566,7 @@ impl<'a> RustEnv<'a> {
         let expr = match ret_ty {
             Ty::Bool | Ty::Unit => "__anneal_ret".to_string(),
             Ty::Int(it) => from_rust_int("__anneal_ret", it),
-            Ty::Math | Ty::Never => unreachable!(),
+            Ty::Math | Ty::Never | Ty::Struct(_) => unreachable!(),
         };
         next.names.insert(binder.to_string(), (expr, ret_ty));
         next
@@ -1676,8 +1638,11 @@ impl<'a> RustEnv<'a> {
             ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
                 self.emit_match(s, arms, math, counter)
             }
+            // A field projection needs a struct value, and `emit_checks`
+            // rejects every struct-typed item and helper before generating
+            // code. The other forms are hint-only.
             ExprKind::Field(..) | ExprKind::Deref(_) | ExprKind::Index(..) | ExprKind::Model(_) => {
-                unreachable!("profile v1 checker rejects hint-only forms")
+                unreachable!("rejected by the checker or by the struct-signature gate")
             }
         }
     }
@@ -2364,6 +2329,7 @@ fn rt_ty(ty: Ty) -> &'static str {
         Ty::Unit => "()",
         Ty::Int(_) | Ty::Math => "rt::MathInt",
         Ty::Never => "!",
+        Ty::Struct(_) => unreachable!("struct signatures rejected before `emit_checks` codegen"),
     }
 }
 
@@ -2374,6 +2340,7 @@ fn rust_sig_ty(ty: Ty) -> String {
         Ty::Int(t) => t.rust_name(),
         Ty::Never => "!".to_string(),
         Ty::Math => unreachable!("`math` is not a Rust signature type"),
+        Ty::Struct(_) => unreachable!("struct signatures rejected before `emit_checks` codegen"),
     }
 }
 
@@ -3181,7 +3148,7 @@ fn edge_slice_expr(ty: Ty) -> &'static str {
             (false, true, _) => "&[0usize, 1, 2, 3, 7, 8, 63, 64, usize::MAX / 2, usize::MAX - 1, usize::MAX][..]",
             _ => unreachable!("unsupported int width"),
         },
-        Ty::Math | Ty::Never => unreachable!(),
+        Ty::Math | Ty::Never | Ty::Struct(_) => unreachable!(),
     }
 }
 
@@ -3204,7 +3171,7 @@ fn rand_val_expr(ty: Ty) -> &'static str {
             (false, true, _) => "__anneal_rng.next_u64() as usize",
             _ => unreachable!("unsupported int width"),
         },
-        Ty::Math | Ty::Never => unreachable!(),
+        Ty::Math | Ty::Never | Ty::Struct(_) => unreachable!(),
     }
 }
 

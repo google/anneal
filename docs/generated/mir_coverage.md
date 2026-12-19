@@ -34,6 +34,7 @@ and governed by
 | `Trusted.MirAst` | `Trusted.MirAst` | `candidate:mir_ast` | `1` | yes | `Trusted` |
 | `Trusted.MirModel` | `Trusted.MirModel` | `candidate:mir_semantics` | `1` | yes | `Trusted`, `Trusted.MirAst` |
 | `Trusted.MirSemantics` | `Trusted.MirSemantics` | `candidate:mir_semantics` | `1` | yes | `Trusted`, `Trusted.MirAst`, `Trusted.MirModel` |
+| `Trusted.Concurrency` | `Trusted.Concurrency` | `candidate:mir_semantics` | `1` | yes | `Trusted`, `Trusted.Framework`, `Trusted.MirAst`, `Trusted.MirModel`, `Trusted.MirSemantics` |
 | `Trusted.Correspondence` | `Trusted.Correspondence` | `candidate:mir_semantics` | `1` | yes | `Trusted`, `Trusted.MirAst`, `Trusted.MirModel`, `Trusted.MirSemantics` |
 | `Trusted.Framework` | `Trusted.Framework` | `candidate:refinement` | `1` | yes | `Trusted`, `Trusted.MirAst`, `Trusted.MirModel`, `Trusted.MirSemantics` |
 | `Trusted.Framework.Bridge` | `Trusted.Framework.Bridge` | `candidate:mir_semantics` | `1` | yes | `Trusted.Framework`, `Trusted.Framework.Instances`, `Trusted.MirSemantics` |
@@ -43,35 +44,35 @@ and governed by
 
 | Category | Lean `Trusted.MirAst` Type | Rust Capture IR Enum | Lean Constructors | Rust Variants | Matched | Lean-Only | Capture-Only |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| MIR Types | [`MirTy`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`Ty`](../../trusted/rustc-capture/src/ir/types.rs) | 29 | 29 | 28 | 1 | 1 |
+| MIR Types | [`MirTy`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`Ty`](../../trusted/rustc-capture/src/ir/types.rs) | 35 | 35 | 34 | 1 | 1 |
 | Integer Widths | [`IntWidth`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`IntWidth`](../../trusted/rustc-capture/src/ir/types.rs) | 6 | 6 | 6 | 0 | 0 |
 | Float Widths | [`FloatWidth`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`FloatWidth`](../../trusted/rustc-capture/src/ir/types.rs) | 2 | 2 | 2 | 0 | 0 |
 | Enum Tag Representations | [`EnumTagRepr`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`EnumTagRepr`](../../trusted/rustc-capture/src/ir/types.rs) | 2 | 2 | 2 | 0 | 0 |
 | ADT Tag Encodings | [`AdtTagEncoding`](../../trusted/lean/Trusted/MirAst/Types.lean) | [`AdtTagEncoding`](../../trusted/rustc-capture/src/ir/types.rs) | 4 | 4 | 4 | 0 | 0 |
 | Place Projections | [`ProjectionElem`](../../trusted/lean/Trusted/MirAst/Places.lean) | [`PlaceElem`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 7 | 6 | 6 | 1 | 0 |
 | Operands | [`Operand`](../../trusted/lean/Trusted/MirAst/Places.lean) | [`Operand`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 3 | 5 | 3 | 0 | 2 |
-| Constant Literals | [`ConstLit`](../../trusted/lean/Trusted/MirAst/Places.lean) | [`ConstLit`](../../trusted/rustc-capture/src/ir/types.rs) | 4 | 4 | 4 | 0 | 0 |
-| Rvalues | [`Rvalue`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`Rvalue`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 20 | 19 | 19 | 1 | 0 |
+| Constant Literals | [`ConstLit`](../../trusted/lean/Trusted/MirAst/Places.lean) | [`ConstLit`](../../trusted/rustc-capture/src/ir/types.rs) | 5 | 5 | 5 | 0 | 0 |
+| Rvalues | [`Rvalue`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`Rvalue`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 23 | 22 | 22 | 1 | 0 |
 | Binary Operators | [`BinOp`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`BinOp`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 26 | 26 | 26 | 0 | 0 |
 | Unary Operators | [`UnOp`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`UnOp`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 3 | 3 | 3 | 0 | 0 |
-| Cast Kinds | [`CastKind`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`CastKind`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 8 | 8 | 7 | 1 | 1 |
-| Statements | [`StatementKind`](../../trusted/lean/Trusted/MirAst/Statements.lean) | [`Statement`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 8 | 9 | 7 | 1 | 2 |
-| Terminators | [`TerminatorKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`Terminator`](../../trusted/rustc-capture/src/ir/terminators.rs) | 14 | 13 | 13 | 1 | 0 |
+| Cast Kinds | [`CastKind`](../../trusted/lean/Trusted/MirAst/Rvalues.lean) | [`CastKind`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 9 | 9 | 8 | 1 | 1 |
+| Statements | [`StatementKind`](../../trusted/lean/Trusted/MirAst/Statements.lean) | [`Statement`](../../trusted/rustc-capture/src/ir/rvalues.rs) | 9 | 10 | 8 | 1 | 2 |
+| Terminators | [`TerminatorKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`Terminator`](../../trusted/rustc-capture/src/ir/terminators.rs) | 16 | 16 | 16 | 0 | 0 |
 | Assert Kinds | [`AssertKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`AssertKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 8 | 7 | 7 | 1 | 0 |
-| Unwind Actions | [`UnwindAction`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`UnwindAction`](../../trusted/rustc-capture/src/ir/terminators.rs) | 4 | 3 | 3 | 1 | 0 |
+| Unwind Actions | [`UnwindAction`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`UnwindAction`](../../trusted/rustc-capture/src/ir/terminators.rs) | 4 | 4 | 4 | 0 | 0 |
 | ABI Kinds | [`AbiKind`](../../trusted/lean/Trusted/MirAst/Body.lean) | [`AbiKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 137 | 137 | 137 | 0 | 0 |
+| Core Call Operations | [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs) | 187 | 187 | 187 | 0 | 0 |
 | Sysroot Numeric Call Kinds | [`SysrootNumKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`SysrootNumKind`](../../trusted/rustc-capture/src/ir/terminators.rs) | 6 | 6 | 6 | 0 | 0 |
 | Call Dispatch Modes | [`CallVia`](../../trusted/lean/Trusted/MirAst/Terminators.lean) | [`CallVia`](../../trusted/rustc-capture/src/ir/terminators.rs) | 3 | 3 | 3 | 0 | 0 |
-| **Total** | | | **297** | **295** | **289** | **8** | **6** |
+| **Total** | | | **361** | **361** | **355** | **6** | **6** |
 
 ## Types and Layouts
 
 ### MIR Types
 
-- Lean (29):
+- Lean (35):
   [`MirTy`](../../trusted/lean/Trusted/MirAst/Types.lean)
-- Rust capture IR (29):
+- Rust capture IR (35):
   [`Ty`](../../trusted/rustc-capture/src/ir/types.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -96,6 +97,7 @@ and governed by
 | `range` | `Range` | Captured & Modeled |
 | `option` | `Option` | Captured & Modeled |
 | `struct_` | `Struct` | Captured & Modeled |
+| `union_` | `Union` | Captured & Modeled |
 | `recAdt` | `RecAdt` | Captured & Modeled |
 | `recSelf` | `RecSelf` | Captured & Modeled |
 | `adtEnum` | `AdtEnum` | Captured & Modeled |
@@ -104,6 +106,11 @@ and governed by
 | `dynTrait` | `DynTrait` | Captured & Modeled |
 | `dynMetadata` | `DynMetadata` | Captured & Modeled |
 | `fmtFormatter` | `FmtFormatter` | Captured & Modeled |
+| `simd` | `Simd` | Captured & Modeled |
+| `fnDef` | `FnDef` | Captured & Modeled |
+| `fnPtr` | `FnPtr` | Captured & Modeled |
+| `unsafeCell` | `UnsafeCell` | Captured & Modeled |
+| `atomic` | `Atomic` | Captured & Modeled |
 | `unsupported` | — | Fail-Closed Sentinel |
 | — | `OverflowPair` | Capture-Only / Lowered |
 
@@ -197,9 +204,9 @@ and governed by
 
 ### Constant Literals
 
-- Lean (4):
+- Lean (5):
   [`ConstLit`](../../trusted/lean/Trusted/MirAst/Places.lean)
-- Rust capture IR (4):
+- Rust capture IR (5):
   [`ConstLit`](../../trusted/rustc-capture/src/ir/types.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -208,14 +215,15 @@ and governed by
 | `zeroSized` | `ZeroSized` | Captured & Modeled |
 | `rodataBytes` | `RodataBytes` | Captured & Modeled |
 | `rodataRef` | `RodataRef` | Captured & Modeled |
+| `fnPtr` | `FnPtr` | Captured & Modeled |
 
 ## Operators and Rvalues
 
 ### Rvalues
 
-- Lean (20):
+- Lean (23):
   [`Rvalue`](../../trusted/lean/Trusted/MirAst/Rvalues.lean)
-- Rust capture IR (19):
+- Rust capture IR (22):
   [`Rvalue`](../../trusted/rustc-capture/src/ir/rvalues.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -237,8 +245,11 @@ and governed by
 | `aggregateRange` | `AggregateRange` | Captured & Modeled |
 | `aggregateOption` | `AggregateOption` | Captured & Modeled |
 | `aggregateStruct` | `AggregateStruct` | Captured & Modeled |
+| `aggregateUnion` | `AggregateUnion` | Captured & Modeled |
+| `aggregateRawPtr` | `AggregateRawPtr` | Captured & Modeled |
 | `aggregateAdtEnum` | `AggregateAdtEnum` | Captured & Modeled |
 | `aggregateOrdering` | `AggregateOrdering` | Captured & Modeled |
+| `reifyFnPtr` | `ReifyFnPtr` | Captured & Modeled |
 | `unsupported` | — | Fail-Closed Sentinel |
 
 ### Binary Operators
@@ -292,9 +303,9 @@ and governed by
 
 ### Cast Kinds
 
-- Lean (8):
+- Lean (9):
   [`CastKind`](../../trusted/lean/Trusted/MirAst/Rvalues.lean)
-- Rust capture IR (8):
+- Rust capture IR (9):
   [`CastKind`](../../trusted/rustc-capture/src/ir/rvalues.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -306,6 +317,7 @@ and governed by
 | `unsize` | `Unsize` | Captured & Modeled |
 | `boxAsRef` | `BoxAsRef` | Captured & Modeled |
 | `transmute` | `Transmute` | Captured & Modeled |
+| `unsafeFnPointer` | `UnsafeFnPointer` | Captured & Modeled |
 | `unsupported` | — | Fail-Closed Sentinel |
 | — | `BoxAsRawPtr` | Capture-Only / Lowered |
 
@@ -313,9 +325,9 @@ and governed by
 
 ### Statements
 
-- Lean (8):
+- Lean (9):
   [`StatementKind`](../../trusted/lean/Trusted/MirAst/Statements.lean)
-- Rust capture IR (9):
+- Rust capture IR (10):
   [`Statement`](../../trusted/rustc-capture/src/ir/rvalues.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -327,15 +339,16 @@ and governed by
 | `placeMention` | `PlaceMention` | Captured & Modeled |
 | `intrinsicAssume` | `IntrinsicAssume` | Captured & Modeled |
 | `intrinsicCopyNonoverlapping` | `IntrinsicCopyNonoverlapping` | Captured & Modeled |
+| `setDiscriminant` | `SetDiscriminant` | Captured & Modeled |
 | `unsupported` | — | Fail-Closed Sentinel |
 | — | `AssignPlace` | Capture-Only / Lowered |
 | — | `PlaceMentionPlace` | Capture-Only / Lowered |
 
 ### Terminators
 
-- Lean (14):
+- Lean (16):
   [`TerminatorKind`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (13):
+- Rust capture IR (16):
   [`Terminator`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -344,7 +357,7 @@ and governed by
 | `switchInt` | `SwitchInt` | Captured & Modeled |
 | `return_` | `Ret` | Captured & Modeled |
 | `unreachable` | `Unreachable` | Captured & Modeled |
-| `unwindResume` | — | Lean Model-Only |
+| `unwindResume` | `UnwindResume` | Captured & Modeled |
 | `assert` | `Assert` | Captured & Modeled |
 | `call` | `Call` | Captured & Modeled |
 | `coreCall` | `CoreCall` | Captured & Modeled |
@@ -352,6 +365,8 @@ and governed by
 | `callNe` | `CallNe` | Captured & Modeled |
 | `callVia` | `CallVia` | Captured & Modeled |
 | `vtableCall` | `VtableCall` | Captured & Modeled |
+| `callIndirect` | `CallIndirect` | Captured & Modeled |
+| `osSync` | `OsSync` | Captured & Modeled |
 | `drop` | `Drop` | Captured & Modeled |
 | `unsupported` | `Unsupported` | Captured & Modeled |
 
@@ -377,7 +392,7 @@ and governed by
 
 - Lean (4):
   [`UnwindAction`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (3):
+- Rust capture IR (4):
   [`UnwindAction`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -385,7 +400,7 @@ and governed by
 | `continue_` | `Continue` | Captured & Modeled |
 | `unreachable` | `Unreachable` | Captured & Modeled |
 | `terminate` | `Terminate` | Captured & Modeled |
-| `cleanup` | — | Lean Model-Only |
+| `cleanup` | `Cleanup` | Captured & Modeled |
 
 ### ABI Kinds
 
@@ -404,9 +419,9 @@ and governed by
 
 ### Core Call Operations
 
-- Lean (137):
+- Lean (187):
   [`CoreCallOp`](../../trusted/lean/Trusted/MirAst/Terminators.lean)
-- Rust capture IR (137):
+- Rust capture IR (187):
   [`CoreCallOp`](../../trusted/rustc-capture/src/ir/terminators.rs)
 
 | Lean Constructor | Rust IR Variant | Status |
@@ -464,6 +479,16 @@ and governed by
 | `manuallyDropNew` | `ManuallyDropNew` | Captured & Modeled |
 | `manuallyDropIntoInner` | `ManuallyDropIntoInner` | Captured & Modeled |
 | `manuallyDropDeref` | `ManuallyDropDeref` | Captured & Modeled |
+| `maybeUninitUninit` | `MaybeUninitUninit` | Captured & Modeled |
+| `maybeUninitNew` | `MaybeUninitNew` | Captured & Modeled |
+| `maybeUninitZeroed` | `MaybeUninitZeroed` | Captured & Modeled |
+| `maybeUninitWrite` | `MaybeUninitWrite` | Captured & Modeled |
+| `maybeUninitAsPtr` | `MaybeUninitAsPtr` | Captured & Modeled |
+| `maybeUninitAsMutPtr` | `MaybeUninitAsMutPtr` | Captured & Modeled |
+| `maybeUninitAssumeInit` | `MaybeUninitAssumeInit` | Captured & Modeled |
+| `maybeUninitAssumeInitRead` | `MaybeUninitAssumeInitRead` | Captured & Modeled |
+| `maybeUninitAssumeInitRef` | `MaybeUninitAssumeInitRef` | Captured & Modeled |
+| `maybeUninitAssumeInitMut` | `MaybeUninitAssumeInitMut` | Captured & Modeled |
 | `memSizeOf` | `MemSizeOf` | Captured & Modeled |
 | `memZeroed` | `MemZeroed` | Captured & Modeled |
 | `memSizeOfVal` | `MemSizeOfVal` | Captured & Modeled |
@@ -548,6 +573,46 @@ and governed by
 | `cellReplace` | `CellReplace` | Captured & Modeled |
 | `cellGetMut` | `CellGetMut` | Captured & Modeled |
 | `cellIntoInner` | `CellIntoInner` | Captured & Modeled |
+| `simdSplat` | `SimdSplat` | Captured & Modeled |
+| `simdFromArray` | `SimdFromArray` | Captured & Modeled |
+| `simdToArray` | `SimdToArray` | Captured & Modeled |
+| `simdAdd` | `SimdAdd` | Captured & Modeled |
+| `simdSub` | `SimdSub` | Captured & Modeled |
+| `simdMul` | `SimdMul` | Captured & Modeled |
+| `simdDiv` | `SimdDiv` | Captured & Modeled |
+| `simdRem` | `SimdRem` | Captured & Modeled |
+| `simdShl` | `SimdShl` | Captured & Modeled |
+| `simdShr` | `SimdShr` | Captured & Modeled |
+| `simdAnd` | `SimdAnd` | Captured & Modeled |
+| `simdOr` | `SimdOr` | Captured & Modeled |
+| `simdXor` | `SimdXor` | Captured & Modeled |
+| `simdEq` | `SimdEq` | Captured & Modeled |
+| `simdNe` | `SimdNe` | Captured & Modeled |
+| `simdLt` | `SimdLt` | Captured & Modeled |
+| `simdLe` | `SimdLe` | Captured & Modeled |
+| `simdGt` | `SimdGt` | Captured & Modeled |
+| `simdGe` | `SimdGe` | Captured & Modeled |
+| `atomicNew` | `AtomicNew` | Captured & Modeled |
+| `atomicLoad` | `AtomicLoad` | Captured & Modeled |
+| `atomicStore` | `AtomicStore` | Captured & Modeled |
+| `atomicSwap` | `AtomicSwap` | Captured & Modeled |
+| `atomicCompareExchange` | `AtomicCompareExchange` | Captured & Modeled |
+| `atomicCompareExchangeWeak` | `AtomicCompareExchangeWeak` | Captured & Modeled |
+| `atomicFetchAdd` | `AtomicFetchAdd` | Captured & Modeled |
+| `atomicFetchSub` | `AtomicFetchSub` | Captured & Modeled |
+| `atomicFetchAnd` | `AtomicFetchAnd` | Captured & Modeled |
+| `atomicFetchOr` | `AtomicFetchOr` | Captured & Modeled |
+| `atomicFetchXor` | `AtomicFetchXor` | Captured & Modeled |
+| `atomicFetchMax` | `AtomicFetchMax` | Captured & Modeled |
+| `atomicFetchMin` | `AtomicFetchMin` | Captured & Modeled |
+| `atomicAsPtr` | `AtomicAsPtr` | Captured & Modeled |
+| `atomicGetMut` | `AtomicGetMut` | Captured & Modeled |
+| `atomicIntoInner` | `AtomicIntoInner` | Captured & Modeled |
+| `atomicFence` | `AtomicFence` | Captured & Modeled |
+| `atomicCompilerFence` | `AtomicCompilerFence` | Captured & Modeled |
+| `spinLoop` | `SpinLoop` | Captured & Modeled |
+| `resultIsOk` | `ResultIsOk` | Captured & Modeled |
+| `resultIsErr` | `ResultIsErr` | Captured & Modeled |
 
 ### Sysroot Numeric Call Kinds
 

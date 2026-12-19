@@ -94,7 +94,7 @@ For fieldless enums (`.enum ety`), constant decoding matches `op_to_const`
 `decodeVal` reuses `evalConstLit` to interpret the bytes read from memory, so
 constant operands and memory reads apply the same validity checks. -/
 noncomputable def evalConstLit : MirTy → ConstLit → Except FaultKind Val
-  | _, .rodataBytes _ | _, .rodataRef _ _ _ _ => .error .unsupported
+  | _, .rodataBytes _ | _, .rodataRef _ _ _ _ | _, .fnPtr _ => .error .unsupported
   | .int w s, .scalar bits =>
     if truncateBits w bits != bits then
       .error .unsupported
@@ -418,6 +418,19 @@ noncomputable def evalConstLitV2 (ty : MirTy) (lit : ConstLit) :
       .error .unsupported
     else
       .ok (.scalar ⟨w.bitsWidth, false, truncateBits w.bitsWidth bits⟩)
+  | .fnDef _, .zeroSized => .ok .unit
+  | .fnPtr _, .fnPtr callee =>
+    if Nat.blt (callee + 1) (Nat.pow 2 64) then
+      .ok (.ptr ⟨some 0, UInt64.ofNat (callee + 1), .isize⟩)
+    else
+      .error .unsupported
+  | .fnPtr _, .scalar bits =>
+    if truncateBits .isize bits != bits then
+      .error .unsupported
+    else if Nat.beq bits.toNat 0 then
+      .error .undefined
+    else
+      .ok (.scalar ⟨.isize, false, truncateBits .isize bits⟩)
   | _, _ => evalConstLit ty lit
 
 /-- Accumulate uniform provenance across remaining bytes of an encoded pointer.
@@ -576,6 +589,15 @@ noncomputable def anyByteHasProv : List AllocByte → Bool
   | .init _ (some _) :: _ => true
   | _ :: rest => anyByteHasProv rest
 
+/-- Whether any byte of `bytes` carries reserved symbolic provenance `some 0`
+(used for non-forged `DynMetadata` handles and reified callable `FnPtr` values,
+which must never be observed as concrete integer bit patterns under CTFE
+`OFFSET_IS_ADDR = false`). -/
+noncomputable def anyByteHasZeroProv : List AllocByte → Bool
+  | [] => false
+  | .init _ (some 0) :: _ => true
+  | _ :: rest => anyByteHasZeroProv rest
+
 /-- The variant that the bytes of a payload enum with layout `l` hold, read
 from its tag as `read_discriminant` does
 (`compiler/rustc_const_eval/src/interpret/discriminant.rs:105-207`,
@@ -638,6 +660,14 @@ noncomputable def adtDecodeVariantV2 (endian : TargetEndian)
                 (BitVec.ofNat 128 tag))
               l.discriminants)
 
+/-- Decode the variant of a payload enum with layout `l` from ONLY its
+`l.tagWidth.byteSize` tag bytes `tagBytes` (as read at offset `l.tagOffset`),
+without requiring the enum's payload bytes to be readable or initialized. -/
+noncomputable def adtDecodeTagBytesV2 (endian : TargetEndian)
+    (l : AdtEnumLayout) (tagBytes : List AllocByte) :
+    Except FaultKind (Option Nat) :=
+  adtDecodeVariantV2 endian { l with tagOffset := 0 } tagBytes
+
 /-- The tag value that variant `v` of a payload enum with layout `l` writes
 (`write_discriminant`): the discriminant truncated to the tag for
 `.direct`, and `(v - first + start) mod 2^tagWidth` for a niche variant
@@ -688,6 +718,41 @@ noncomputable def adtFinishEncodeV2 (endian : TargetEndian)
     match adtDecodeVariantV2 endian l bytes with
     | .ok (some w) => if Nat.beq w v then .ok bytes else .error .unsupported
     | _ => .error .unsupported
+
+/-- Encode a single SIMD lane value `v` of type `elem` into `elem.byteSize`
+initialized, provenance-free bytes in `endian` order. -/
+noncomputable def encodeSimdLaneV2 (endian : TargetEndian)
+    (elem : SimdElemTy) (v : Val) : Except FaultKind (List AllocByte) :=
+  match elem, v with
+  | .int w _, .scalar sv =>
+    if checkSimdLaneVal elem (.scalar sv) then
+      .ok ((encodeUInt endian w.byteSize sv.bits.toNat).map
+        (fun b => AllocByte.init b none))
+    else
+      .error .unsupported
+  | .float w, .scalar sv =>
+    if checkSimdLaneVal elem (.scalar sv) then
+      .ok ((encodeUInt endian w.bitsWidth.byteSize sv.bits.toNat).map
+        (fun b => AllocByte.init b none))
+    else
+      .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- Decode a single SIMD lane of type `elem` from `elem.byteSize` bytes in
+`endian` order, returning `.ok none` on any uninitialized byte. -/
+noncomputable def decodeSimdLaneV2 (endian : TargetEndian)
+    (elem : SimdElemTy) (bytes : List AllocByte) :
+    Except FaultKind (Option Val) :=
+  if !Nat.beq bytes.length elem.byteSize then
+    .error .unsupported
+  else
+    match initBytes? bytes with
+    | none => .ok none
+    | some raw =>
+      match evalConstLitV2 elem.toMirTy
+          (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
+      | .ok v => .ok (some v)
+      | .error k => .error k
 
 mutual
   /-- Profile v2 byte encoder: encodes fixed-size arrays `[T; N]`, thin/wide
@@ -875,6 +940,17 @@ mutual
         | some _ =>
           encodeStructFieldsV2 endian (List.replicate l.size .uninit)
             l.fieldOffsets fs vs
+      | .union_ l fs, .bytes data =>
+        if !isSupportedV2DataTy (.union_ l fs) then
+          .error .unsupported
+        else
+          match layoutOfTyV2 (.union_ l fs) with
+          | none => .error .unsupported
+          | some lay =>
+            if !Nat.beq data.length lay.size || !unionBytesNoProv data then
+              .error .unsupported
+            else
+              .ok data
       | .recAdt _ defn, v => encodeValV2 endian defn v
       | .nonZero w _, .scalar sv =>
         .ok ((encodeUInt endian w.byteSize sv.bits.toNat).map
@@ -882,6 +958,18 @@ mutual
       | .float w, .scalar sv =>
         .ok ((encodeUInt endian w.bitsWidth.byteSize sv.bits.toNat).map
           (fun b => AllocByte.init b none))
+      | .simd elem lanes alignLog2, .array vs =>
+        if !simdAdmitted elem lanes alignLog2 || !Nat.beq vs.length lanes then
+          .error .unsupported
+        else
+          encodeValListWith (encodeSimdLaneV2 endian elem) vs
+      | .fnDef _, .unit => .ok []
+      | .fnPtr _, .scalar sv =>
+        .ok ((encodeUInt endian 8 sv.bits.toNat).map
+          (fun b => AllocByte.init b none))
+      | .fnPtr _, .ptr p =>
+        .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
+          (fun b => AllocByte.init b p.allocId))
       -- A payload enum encodes its variant's payload struct, then its tag
       -- (`adtFinishEncodeV2`).
       | .adtEnum l vs, .adtVal i p =>
@@ -891,6 +979,8 @@ mutual
           match encodeValNthV2 endian p i vs with
           | .error k => .error k
           | .ok buf => adtFinishEncodeV2 endian l i buf
+      | .unsafeCell inner, v => encodeValV2 endian inner v
+      | .atomic inner, v => encodeValV2 endian inner v
       | _, _ => encodeVal endian ty v
 
   /-- Write the encodings of struct field values `vs` of types `tys` into
@@ -1062,23 +1152,32 @@ mutual
           else
             let pBytes := bytes.take 8
             let lBytes := bytes.drop 8
-            match initBytes? pBytes, readPtrProv? pBytes, initBytes? lBytes with
-            | some pRaw, some prov, some lRaw =>
-              let p : PtrVal :=
-                ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
-              let len := UInt64.ofNat (decodeUInt endian lRaw)
-              .ok (some (.boxPtr p (some len)))
-            | _, _, _ => .ok none
+            match initBytes? pBytes with
+            | none => .ok none
+            | some pRaw =>
+              match readPtrProv? pBytes with
+              | none => .ok none
+              | some prov =>
+                match initBytes? lBytes with
+                | none => .ok none
+                | some lRaw =>
+                  let p : PtrVal :=
+                    ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
+                  let len := UInt64.ofNat (decodeUInt endian lRaw)
+                  .ok (some (.boxPtr p (some len)))
         | _ => .error .unsupported
       else
         if !Nat.beq bytes.length 8 then
           .error .unsupported
         else
-          match initBytes? bytes, readPtrProv? bytes with
-          | some pRaw, some prov =>
-            let off := UInt64.ofNat (decodeUInt endian pRaw)
-            .ok (some (.boxPtr ⟨prov, off, .isize⟩ none))
-          | _, _ => .ok none
+          match initBytes? bytes with
+          | none => .ok none
+          | some pRaw =>
+            match readPtrProv? bytes with
+            | none => .ok none
+            | some prov =>
+              let off := UInt64.ofNat (decodeUInt endian pRaw)
+              .ok (some (.boxPtr ⟨prov, off, .isize⟩ none))
     | .option .bool, bytes =>
       if !Nat.beq bytes.length 1 then
         .error .unsupported
@@ -1151,6 +1250,17 @@ mutual
           | .error k => .error k
           | .ok none => .ok none
           | .ok (some vs) => .ok (some (.tuple vs))
+    | .union_ l fs, bytes =>
+      if !isSupportedV2DataTy (.union_ l fs) then
+        .error .unsupported
+      else
+        match layoutOfTyV2 (.union_ l fs) with
+        | none => .error .unsupported
+        | some lay =>
+          if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
+            .error .unsupported
+          else
+            .ok (some (.bytes bytes))
     | .nonZero w s, bytes =>
       if !Nat.beq bytes.length w.byteSize then
         .error .unsupported
@@ -1173,6 +1283,41 @@ mutual
               (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
           | .ok v => .ok (some v)
           | .error k => .error k
+    | .simd elem lanes alignLog2, bytes =>
+      if !simdAdmitted elem lanes alignLog2 ||
+          !Nat.beq bytes.length (lanes * elem.byteSize) then
+        .error .unsupported
+      else
+        match decodeFixedChunks elem.byteSize (decodeSimdLaneV2 endian elem)
+            lanes bytes with
+        | .error k => .error k
+        | .ok none => .ok none
+        | .ok (some vs) => .ok (some (.array vs))
+    | .fnDef _, bytes =>
+      if !Nat.beq bytes.length 0 then
+        .error .unsupported
+      else
+        .ok (some .unit)
+    | .fnPtr id, bytes =>
+      if !Nat.beq bytes.length 8 then
+        .error .unsupported
+      else
+        match initBytes? bytes, readPtrProv? bytes with
+        | none, _ => .ok none
+        | some raw, some (some 0) =>
+          let v := decodeUInt endian raw
+          if Nat.beq v 0 then
+            .error .undefined
+          else
+            .ok (some (.ptr ⟨some 0, UInt64.ofNat v, .isize⟩))
+        | some raw, some (some aid) =>
+          .ok (some (.ptr ⟨some aid, UInt64.ofNat (decodeUInt endian raw), .isize⟩))
+        | some raw, some none =>
+          match evalConstLitV2 (.fnPtr id)
+              (.scalar (BitVec.ofNat 128 (decodeUInt endian raw))) with
+          | .ok v => .ok (some v)
+          | .error k => .error k
+        | some _, none => .ok none
     | .recAdt _ defn, bytes => decodeValV2 endian defn bytes
     | .recSelf _, _ => .error .unsupported
     -- A payload enum reads its variant from its tag (`adtDecodeVariantV2`),
@@ -1200,6 +1345,8 @@ mutual
         | some mRaw, some (some 0) =>
           .ok (some (.dynMeta (decodeUInt endian mRaw)))
         | _, _ => .ok none
+    | .unsafeCell inner, bytes => decodeValV2 endian inner bytes
+    | .atomic inner, bytes => decodeValV2 endian inner bytes
     | ty, bytes => decodeVal endian ty bytes
 
   /-- Decode struct fields of types `tys` at offsets `offs` from the struct
@@ -1649,6 +1796,10 @@ mutual
             vis vs
     | vis, .adtEnum _ vs, .adtVal i p =>
       recOwnedWalkNthV2 m isMut heapRec self vis p i vs
+    | vis, .unsafeCell inner, v =>
+      recOwnedWalkV2 m isMut heapRec self vis inner v
+    | vis, .atomic inner, v =>
+      recOwnedWalkV2 m isMut heapRec self vis inner v
     | _, .recSelf _, _ => .error .unsupported
     | _, .vec _, _ | _, .box _, _ | _, .struct_ _ _, _ | _, .tuple _, _
     | _, .option _, _ | _, .array _ _, _ | _, .adtEnum _ _, _ =>
@@ -1839,6 +1990,7 @@ mutual
       ownedHandleWalkAccessSpansNth self p i vs
     | .recAdt k defn2, v =>
       ownedHandleWalkAccessSpans (some (k, defn2)) defn2 v
+    | .unsafeCell inner, v => ownedHandleWalkAccessSpans self inner v
     | _, _ => []
 
   noncomputable def ownedHandleWalkAccessSpansList
@@ -1877,6 +2029,95 @@ noncomputable def ownedHandleAccessSpans :
   | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v
   | _, _ => []
 
+mutual
+  /-- Return `true` when `ty` is `.unsafeCell`, `.atomic`, or contains one
+  anywhere in its sub-structure. Reference validation skips decoding and
+  initialization checks inside `.unsafeCell`/`.atomic` subtrees so shared
+  interior-mutable memory stays opaque behind `&T`/`&[T]`. -/
+  noncomputable def tyContainsUnsafeCellOrAtomic : MirTy → Bool
+    | .unsafeCell _ | .atomic _ => true
+    | .tuple fs | .struct_ _ fs | .union_ _ fs =>
+      tyListContainsUnsafeCellOrAtomic fs
+    | .adtEnum _ vs => tyListContainsUnsafeCellOrAtomic vs
+    | .array elem _ | .slice elem | .option elem | .box elem | .vec elem =>
+      tyContainsUnsafeCellOrAtomic elem
+    | .recAdt _ defn => tyContainsUnsafeCellOrAtomic defn
+    | _ => false
+
+  noncomputable def tyListContainsUnsafeCellOrAtomic : List MirTy → Bool
+    | [] => false
+    | t :: ts =>
+      tyContainsUnsafeCellOrAtomic t || tyListContainsUnsafeCellOrAtomic ts
+end
+
+/-- Iterate `check` across `count` contiguous `chunkSize`-byte elements. -/
+noncomputable def refChunksValidWith
+    (check : List AllocByte → Except FaultKind Unit)
+    (chunkSize : Nat) : Nat → List AllocByte → Except FaultKind Unit
+  | 0, _ => .ok ()
+  | n + 1, bs =>
+    match check (bs.take chunkSize) with
+    | .error k => .error k
+    | .ok () => refChunksValidWith check chunkSize n (bs.drop chunkSize)
+
+mutual
+  /-- Pointee-byte validation for `&T`/`&mut T` that treats `.unsafeCell` and
+  `.atomic` subtrees as opaque while validating non-`UnsafeCell` sibling
+  fields normally. -/
+  noncomputable def refPointeeBytesValidV2 (m : MemoryState) (isMut : Bool)
+      (vis : List AllocId) : MirTy → List AllocByte → Except FaultKind Unit
+    | .unsafeCell _, _ => .ok ()
+    | .atomic _, _ => .ok ()
+    | .struct_ l fs, bs =>
+      if !tyContainsUnsafeCellOrAtomic (.struct_ l fs) then
+        match decodeValV2 profileV2TargetEndian (.struct_ l fs) bs with
+        | .ok (some decVal) =>
+          recOwnedValidFromV2 m isMut vis (.struct_ l fs) decVal
+        | .ok none => .error .undefined
+        | .error k => .error k
+      else
+        refStructFieldsValidV2 m isMut vis bs l.fieldOffsets fs
+    | .array elem len, bs =>
+      if !tyContainsUnsafeCellOrAtomic elem then
+        match decodeValV2 profileV2TargetEndian (.array elem len) bs with
+        | .ok (some decVal) =>
+          recOwnedValidFromV2 m isMut vis (.array elem len) decVal
+        | .ok none => .error .undefined
+        | .error k => .error k
+      else
+        .ok ()
+    | .recAdt id defn, bs =>
+      if !tyContainsUnsafeCellOrAtomic (.recAdt id defn) then
+        match decodeValV2 profileV2TargetEndian (.recAdt id defn) bs with
+        | .ok (some decVal) =>
+          recOwnedValidFromV2 m isMut vis (.recAdt id defn) decVal
+        | .ok none => .error .undefined
+        | .error k => .error k
+      else
+        refPointeeBytesValidV2 m isMut vis defn bs
+    | ty, bs =>
+      if tyContainsUnsafeCellOrAtomic ty then
+        .ok ()
+      else
+        match decodeValV2 profileV2TargetEndian ty bs with
+        | .ok (some decVal) => recOwnedValidFromV2 m isMut vis ty decVal
+        | .ok none => .error .undefined
+        | .error k => .error k
+
+  noncomputable def refStructFieldsValidV2 (m : MemoryState) (isMut : Bool)
+      (vis : List AllocId) (bs : List AllocByte) :
+      List Nat → List MirTy → Except FaultKind Unit
+    | [], [] => .ok ()
+    | off :: offs, f :: fs =>
+      match layoutOfTyV2 f with
+      | none => .error .unsupported
+      | some fLay =>
+        match refPointeeBytesValidV2 m isMut vis f ((bs.drop off).take fLay.size) with
+        | .error k => .error k
+        | .ok () => refStructFieldsValidV2 m isMut vis bs offs fs
+    | _, _ => .error .unsupported
+end
+
 /-- Validity of a reference `p` to `pointee`, a sized type that is not itself
 a reference, exactly as `refValidInMem m .shared pointee (.ptr p)` checks it
 (`isMut = false`) or `refValidInMem m .mut pointee (.ptr p)` does
@@ -1902,6 +2143,8 @@ noncomputable def ptrValidInMemFromV2 (m : MemoryState) (isMut : Bool)
         else if !Nat.beq
             (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
           .error .undefined
+        else if tyContainsUnsafeCellOrAtomic pointee then
+          refPointeeBytesValidV2 m isMut outerVis pointee []
         else
           match decodeValV2 profileV2TargetEndian pointee [] with
           | .ok (some decVal) =>
@@ -1920,11 +2163,14 @@ noncomputable def ptrValidInMemFromV2 (m : MemoryState) (isMut : Bool)
             .error .undefined
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
-            match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-            | .ok (some decVal) =>
-              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal
-            | .ok none => .error .undefined
-            | .error k => .error k
+            if tyContainsUnsafeCellOrAtomic pointee then
+              refPointeeBytesValidV2 m isMut (aid :: outerVis) pointee sliceBytes
+            else
+              match decodeValV2 profileV2TargetEndian pointee sliceBytes with
+              | .ok (some decVal) =>
+                recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal
+              | .ok none => .error .undefined
+              | .error k => .error k
 
 /-- Validity of a slice reference `(p, len)` to `[elem]` at mutability `isMut`,
 mirroring the 1-level `.slice` arm of `refValidInMem` while seeding the
@@ -1958,24 +2204,34 @@ noncomputable def sliceValidInMemFromV2 (m : MemoryState) (isMut : Bool)
               match optAlloc with
               | none => .error .undefined
               | some a =>
-                match validateSliceElemsV2 elem a.bytes lay.size
-                    p.offsetBytes.toNat len.toNat with
-                | .error k => .error k
-                | .ok () =>
-                  if !tyHasHeapHandleV2 elem then
-                    .ok ()
-                  else
-                    match decodeElemsV2 elem a.bytes lay.size
-                        p.offsetBytes.toNat len.toNat with
-                    | .error k => .error k
-                    | .ok vs =>
-                      match recAllValsV2
-                          (fun vis v =>
-                            recOwnedValidAtV2 m isMut
-                              (m.allocations.length + 2) vis elem v)
-                          (a.allocId :: outerVis) vs with
-                      | .ok _ => .ok ()
+                if tyContainsUnsafeCellOrAtomic elem then
+                  match elem with
+                  | .unsafeCell _ | .atomic _ => .ok ()
+                  | _ =>
+                    refChunksValidWith
+                      (refPointeeBytesValidV2 m isMut (a.allocId :: outerVis) elem)
+                      lay.size len.toNat
+                      ((a.bytes.drop p.offsetBytes.toNat).take
+                        (len.toNat * lay.size))
+                else
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with
+                  | .error k => .error k
+                  | .ok () =>
+                    if !tyHasHeapHandleV2 elem then
+                      .ok ()
+                    else
+                      match decodeElemsV2 elem a.bytes lay.size
+                          p.offsetBytes.toNat len.toNat with
                       | .error k => .error k
+                      | .ok vs =>
+                        match recAllValsV2
+                            (fun vis v =>
+                              recOwnedValidAtV2 m isMut
+                                (m.allocations.length + 2) vis elem v)
+                            (a.allocId :: outerVis) vs with
+                        | .ok _ => .ok ()
+                        | .error k => .error k
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
@@ -2063,24 +2319,34 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                 match optAlloc with
                 | none => .error .undefined
                 | some a =>
-                  match validateSliceElemsV2 elem a.bytes lay.size
-                      p.offsetBytes.toNat len.toNat with
-                  | .error k => .error k
-                  | .ok () =>
-                    if !tyHasHeapHandleV2 elem then
-                      .ok ()
-                    else
-                      match decodeElemsV2 elem a.bytes lay.size
-                          p.offsetBytes.toNat len.toNat with
-                      | .error k => .error k
-                      | .ok vs =>
-                        match recAllValsV2
-                            (fun vis v =>
-                              recOwnedValidAtV2 m isMut
-                                (m.allocations.length + 2) vis elem v)
-                            [a.allocId] vs with
-                        | .ok _ => .ok ()
+                  if tyContainsUnsafeCellOrAtomic elem then
+                    match elem with
+                    | .unsafeCell _ | .atomic _ => .ok ()
+                    | _ =>
+                      refChunksValidWith
+                        (refPointeeBytesValidV2 m isMut [a.allocId] elem)
+                        lay.size len.toNat
+                        ((a.bytes.drop p.offsetBytes.toNat).take
+                          (len.toNat * lay.size))
+                  else
+                    match validateSliceElemsV2 elem a.bytes lay.size
+                        p.offsetBytes.toNat len.toNat with
+                    | .error k => .error k
+                    | .ok () =>
+                      if !tyHasHeapHandleV2 elem then
+                        .ok ()
+                      else
+                        match decodeElemsV2 elem a.bytes lay.size
+                            p.offsetBytes.toNat len.toNat with
                         | .error k => .error k
+                        | .ok vs =>
+                          match recAllValsV2
+                              (fun vis v =>
+                                recOwnedValidAtV2 m isMut
+                                  (m.allocations.length + 2) vis elem v)
+                              [a.allocId] vs with
+                          | .ok _ => .ok ()
+                          | .error k => .error k
   | .str, _ => .error .unsupported
   -- Baseline vtable-independent validity for `&dyn Trait` / `&mut dyn Trait`:
   -- requires non-null (for `allocId = none`) or a live in-bounds allocation
@@ -2232,6 +2498,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
           else if !Nat.beq
               (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
             .error .undefined
+          else if tyContainsUnsafeCellOrAtomic pointee then
+            refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [] pointee []
           else
             match decodeValV2 profileV2TargetEndian pointee [] with
             | .ok (some decVal) =>
@@ -2250,11 +2518,15 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
               .error .undefined
             else
               let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
-              match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-              | .ok (some decVal) =>
-                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
-              | .ok none => .error .undefined
-              | .error k => .error k
+              if tyContainsUnsafeCellOrAtomic pointee then
+                refPointeeBytesValidV2 m (Mutability.beq reqMut .mut) [aid]
+                  pointee sliceBytes
+              else
+                match decodeValV2 profileV2TargetEndian pointee sliceBytes with
+                | .ok (some decVal) =>
+                  recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
+                | .ok none => .error .undefined
+                | .error k => .error k
   | _, _ => .error .unsupported
 
 /-- Validate `v` as a Profile v2 reference of mutability `reqMut` and pointee
@@ -2284,6 +2556,12 @@ noncomputable def refValidInMemWithVTables (vtables : List VTableDesc)
               refValidInMem m reqMut vt.concreteTy (.ptr p)
     | _ => .error .unsupported
   | _ => refValidInMem m reqMut pointee v
+
+/-- Unwrap any leading `MirTy.unsafeCell` transparent wrappers. Reduces
+definitionally (`rfl`) to `ty` for every non-`.unsafeCell` constructor. -/
+noncomputable def stripUnsafeCell : MirTy → MirTy
+  | .unsafeCell inner => stripUnsafeCell inner
+  | ty => ty
 
 mutual
   /-- Vtable-aware reference validation (`refsValidInMemWithVTables`). -/
@@ -2341,6 +2619,61 @@ mutual
         match ownedValidInMem m true (.adtEnum l vs) v with
         | .ok () => true
         | .error _ => false
+    | .unsafeCell inner, v =>
+      match stripUnsafeCell inner, v with
+      | .ref reqMut pt, v =>
+        match refValidInMemWithVTables vtables m reqMut pt v with
+        | .ok () => true
+        | .error _ => false
+      | .rawPtr _ (.dynTrait traitId), .dynPtr _ vtId =>
+        match getElem? vtables vtId with
+        | some vt => Nat.beq vt.traitId traitId
+        | none => false
+      | .rawPtr _ (.dynTrait _), _ => false
+      | .dynMetadata traitId, .dynMeta vtId =>
+        match getElem? vtables vtId with
+        | some vt => Nat.beq vt.traitId traitId
+        | none => false
+      | .dynMetadata _, _ => false
+      | .option inner', .optionVal (some innerV) =>
+        refsValidInMemWithVTables vtables m inner' innerV
+      | .option _, .optionVal none => true
+      | .vec elem, .vec bufPtr cap len =>
+        match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
+        | .ok () => true
+        | .error _ => false
+      | .box pt, .boxPtr boxP optLen =>
+        match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
+        | .ok () => true
+        | .error _ => false
+      | .tuple ts, .tuple vs => refsValidInMemListWithVTables vtables m ts vs
+      | .array elem n, v =>
+        if tyHasHeapHandleV2 elem then
+          match ownedValidInMem m true (.array elem n) v with
+          | .ok () => true
+          | .error _ => false
+        else
+          match v with
+          | .array vs => refsValidInMemArrayWithVTables vtables m elem vs
+          | _ => true
+      | .struct_ _ ts, .tuple vs => refsValidInMemListWithVTables vtables m ts vs
+      | .recAdt id defn, v =>
+        match ownedValidInMem m true (.recAdt id defn) v with
+        | .ok () => true
+        | .error _ => false
+      | .adtEnum l vs, v =>
+        if isRefEnumTyV2 (.adtEnum l vs) then
+          match v with
+          | .adtVal i (.tuple pvs) =>
+            match getElem? vs i with
+            | some (.struct_ _ fs) => refsValidInMemListWithVTables vtables m fs pvs
+            | _ => false
+          | _ => false
+        else
+          match ownedValidInMem m true (.adtEnum l vs) v with
+          | .ok () => true
+          | .error _ => false
+      | _, _ => true
     | _, _ => true
 
   noncomputable def refsValidInMemListWithVTables (vtables : List VTableDesc)
@@ -2427,6 +2760,50 @@ mutual
         match ownedValidInMem m true (.adtEnum l vs) v with
         | .ok () => true
         | .error _ => false
+    | .unsafeCell inner, v =>
+      match stripUnsafeCell inner, v with
+      | .ref reqMut pt, v =>
+        match refValidInMem m reqMut pt v with
+        | .ok () => true
+        | .error _ => false
+      | .option inner', .optionVal (some innerV) => refsValidInMem m inner' innerV
+      | .option _, .optionVal none => true
+      | .vec elem, .vec bufPtr cap len =>
+        match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
+        | .ok () => true
+        | .error _ => false
+      | .box pt, .boxPtr boxP optLen =>
+        match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
+        | .ok () => true
+        | .error _ => false
+      | .tuple ts, .tuple vs => refsValidInMemList m ts vs
+      | .array elem n, v =>
+        if tyHasHeapHandleV2 elem then
+          match ownedValidInMem m true (.array elem n) v with
+          | .ok () => true
+          | .error _ => false
+        else
+          match v with
+          | .array vs => refsValidInMemArray m elem vs
+          | _ => true
+      | .struct_ _ ts, .tuple vs => refsValidInMemList m ts vs
+      | .recAdt id defn, v =>
+        match ownedValidInMem m true (.recAdt id defn) v with
+        | .ok () => true
+        | .error _ => false
+      | .adtEnum l vs, v =>
+        if isRefEnumTyV2 (.adtEnum l vs) then
+          match v with
+          | .adtVal i (.tuple pvs) =>
+            match getElem? vs i with
+            | some (.struct_ _ fs) => refsValidInMemList m fs pvs
+            | _ => false
+          | _ => false
+        else
+          match ownedValidInMem m true (.adtEnum l vs) v with
+          | .ok () => true
+          | .error _ => false
+      | _, _ => true
     | _, _ => true
 
   noncomputable def refsValidInMemList (m : MemoryState) :
@@ -2482,6 +2859,38 @@ mutual
       match getElem? vs i with
       | some t => refAccessSpans t p
       | none => []
+    | .unsafeCell inner, v =>
+      match stripUnsafeCell inner, v with
+      | .ref reqMut (.slice elem), .slicePtr p len =>
+        match layoutOfTyV2 elem, p.allocId with
+        | some lay, some aid =>
+          [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat,
+            len.toNat * lay.size)]
+        | _, _ => []
+      | .ref reqMut .str, .slicePtr p len =>
+        match p.allocId with
+        | some aid =>
+          [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, len.toNat)]
+        | none => []
+      | .ref .mut .fmtFormatter, .ptr p =>
+        match p.allocId with
+        | some aid => [(true, aid, p.offsetBytes.toNat, 1)]
+        | none => []
+      | .ref reqMut pt, .ptr p =>
+        match layoutOfTyV2 pt, p.allocId with
+        | some lay, some aid =>
+          [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, lay.size)]
+        | _, _ => []
+      | .option inner', .optionVal (some innerV) => refAccessSpans inner' innerV
+      | .option _, .optionVal none => []
+      | .tuple ts, .tuple vs => refAccessSpansList ts vs
+      | .array elem _, .array vs => refAccessSpansArray elem vs
+      | .struct_ _ ts, .tuple vs => refAccessSpansList ts vs
+      | .adtEnum _ vs, .adtVal i p =>
+        match getElem? vs i with
+        | some t => refAccessSpans t p
+        | none => []
+      | ty', v => ownedHandleAccessSpans ty' v
     | ty, v => ownedHandleAccessSpans ty v
 
   noncomputable def refAccessSpansList :
@@ -2701,6 +3110,30 @@ mutual
       match getElem? vs i with
       | some t => refAccessSpansWithVTables vtables t p
       | none => []
+    | .unsafeCell inner, v =>
+      match stripUnsafeCell inner, v with
+      | .ref reqMut (.dynTrait traitId), .dynPtr p vtId =>
+        match getElem? vtables vtId, p.allocId with
+        | some vt, some aid =>
+          if Nat.beq vt.traitId traitId then
+            match retagPermOfRefV2 reqMut (.dynTrait traitId) with
+            | .unique => [(true, aid, p.offsetBytes.toNat, vt.size)]
+            | .sharedReadWrite | .frozen =>
+              [(false, aid, p.offsetBytes.toNat, vt.size)]
+          else
+            []
+        | _, _ => []
+      | .option inner', .optionVal (some innerV) =>
+        refAccessSpansWithVTables vtables inner' innerV
+      | .option _, .optionVal none => []
+      | .tuple ts, .tuple vs => refAccessSpansListWithVTables vtables ts vs
+      | .array elem _, .array vs => refAccessSpansArrayWithVTables vtables elem vs
+      | .struct_ _ ts, .tuple vs => refAccessSpansListWithVTables vtables ts vs
+      | .adtEnum _ vs, .adtVal i p =>
+        match getElem? vs i with
+        | some t => refAccessSpansWithVTables vtables t p
+        | none => []
+      | ty', v => refAccessSpans ty' v
     | ty, v => refAccessSpans ty v
 
   noncomputable def refAccessSpansListWithVTables (vtables : List VTableDesc) :

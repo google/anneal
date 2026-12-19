@@ -529,14 +529,27 @@ mutual
   noncomputable def tyDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
       MirTy → Bool
     | .dynTrait tid | .dynMetadata tid => hasVTableForTraitId tid vtables
-    | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
       tyListDynTraitIdsAdmittedV2 vtables fs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
-    | .rangeTo p | .rangeFrom p | .range p | .option p =>
+    | .rangeTo p | .rangeFrom p | .range p | .option p
+    | .unsafeCell p | .atomic p =>
       tyDynTraitIdsAdmittedV2 vtables p
     | .recAdt _ defn => tyDynTraitIdsAdmittedV2 vtables defn
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char | .str
-    | .fmtFormatter | .ordering | .enum _ | .recSelf _ | .unsupported => true
+    | .bool
+    | .int _ _
+    | .nonZero _ _
+    | .float _
+    | .simd _ _ _ | .unit
+    | .never
+    | .char
+    | .str | .ordering
+    | .enum _
+    | .recSelf _
+    | .unsupported
+    | .fmtFormatter
+    | .fnDef _
+    | .fnPtr _ => true
 
   /-- Elementwise `tyDynTraitIdsAdmittedV2`. -/
   noncomputable def tyListDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
@@ -612,6 +625,16 @@ noncomputable def rvalueDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .aggregateStruct structTy fields | .aggregateAdtEnum structTy _ fields =>
     tyDynTraitIdsAdmittedV2 vtables structTy &&
       operandListDynTraitIdsAdmittedV2 vtables fields
+  | .aggregateUnion unionTy _ valOp =>
+    tyDynTraitIdsAdmittedV2 vtables unionTy &&
+      operandDynTraitIdsAdmittedV2 vtables valOp
+  | .aggregateRawPtr pointeeTy _ dataOp metaOp =>
+    tyDynTraitIdsAdmittedV2 vtables pointeeTy &&
+      operandDynTraitIdsAdmittedV2 vtables dataOp &&
+      operandDynTraitIdsAdmittedV2 vtables metaOp
+  | .reifyFnPtr _ opnd ty =>
+    operandDynTraitIdsAdmittedV2 vtables opnd &&
+      tyDynTraitIdsAdmittedV2 vtables ty
   | .aggregateOrdering _ | .unsupported => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on `stmt`. -/
@@ -627,6 +650,7 @@ noncomputable def stmtDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
       operandDynTraitIdsAdmittedV2 vtables src &&
       operandDynTraitIdsAdmittedV2 vtables dst &&
       operandDynTraitIdsAdmittedV2 vtables count
+  | .setDiscriminant p _ => placeDynTraitIdsAdmittedV2 vtables p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on every `MirTy` carried by a
@@ -680,15 +704,31 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .manuallyDropNew ty
   | .manuallyDropIntoInner ty
   | .manuallyDropDeref _ ty
+  | .maybeUninitUninit ty | .maybeUninitNew ty | .maybeUninitZeroed ty
+  | .maybeUninitWrite ty | .maybeUninitAsPtr ty | .maybeUninitAsMutPtr ty
+  | .maybeUninitAssumeInit ty | .maybeUninitAssumeInitRead ty
+  | .maybeUninitAssumeInitRef ty | .maybeUninitAssumeInitMut ty
   | .nonNullNewUnchecked ty
   | .unsafeCellNew ty | .unsafeCellGet ty | .unsafeCellRawGet ty
   | .unsafeCellGetMut ty | .unsafeCellIntoInner ty
   | .cellNew ty | .cellAsPtr ty | .cellGet ty | .cellSet ty
   | .cellReplace ty | .cellGetMut ty | .cellIntoInner ty
+  | .atomicNew ty | .atomicLoad ty | .atomicStore ty | .atomicSwap ty
+  | .atomicCompareExchange ty | .atomicCompareExchangeWeak ty
+  | .atomicFetchAdd ty | .atomicFetchSub ty | .atomicFetchAnd ty
+  | .atomicFetchOr ty | .atomicFetchXor ty | .atomicFetchMax ty
+  | .atomicFetchMin ty | .atomicAsPtr ty | .atomicGetMut ty
+  | .atomicIntoInner ty
   | .arrayEq ty _ | .vecNew ty | .vecWithCapacity ty | .boxNew ty
-  | .partialEqNe ty | .scalarClone ty =>
+  | .partialEqNe ty | .scalarClone ty
+  | .simdSplat ty | .simdFromArray ty | .simdToArray ty
+  | .simdAdd ty | .simdSub ty | .simdMul ty | .simdDiv ty | .simdRem ty
+  | .simdShl ty | .simdShr ty | .simdAnd ty | .simdOr ty | .simdXor ty
+  | .simdEq ty | .simdNe ty | .simdLt ty | .simdLe ty | .simdGt ty
+  | .simdGe ty =>
     tyDynTraitIdsAdmittedV2 vtables ty
-  | .tryBranchResult ok err | .fromResidualResult ok err =>
+  | .tryBranchResult ok err | .fromResidualResult ok err
+  | .resultIsOk ok err | .resultIsErr ok err =>
     tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
@@ -710,7 +750,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
   | .panicAbort | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
-  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone => true
+  | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
+  | .atomicFence | .atomicCompilerFence | .spinLoop => true
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
@@ -742,6 +783,11 @@ noncomputable def terminatorDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     hasVTableForTraitId traitId vtables &&
       operandListDynTraitIdsAdmittedV2 vtables args &&
       placeDynTraitIdsAdmittedV2 vtables dst
+  | .callIndirect _ func args dst _ _ =>
+    operandDynTraitIdsAdmittedV2 vtables func &&
+      operandListDynTraitIdsAdmittedV2 vtables args &&
+      placeDynTraitIdsAdmittedV2 vtables dst
+  | .osSync _ _ _ _ _ => false
   | .drop place _ _ => placeDynTraitIdsAdmittedV2 vtables place
 
 /-- Check `stmtDynTraitIdsAdmittedV2` and `terminatorDynTraitIdsAdmittedV2` on
@@ -836,6 +882,19 @@ noncomputable def MirBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
 `q.callerMem`.
 
+`BodyVerifiedV2` is an internal building block, not a complete per-body
+obligation. It establishes that `body` executes without undefined behavior
+under its own `safetyPre`, but it does not discharge the safety precondition
+of any intra-crate `unsafe fn` that `body` calls: `bodyCallAdmittedV2` admits
+such callees, and their bodies run inside the caller's execution without
+checking the callee's `specs.safety`. The complete per-body obligation is
+`BodyVerifiedWithCallSafetyV2`, which adds `CallSiteSafetyV2` whenever
+`programHasUnsafeCallV2 p = true`. `ProgramVerifiedV2` (and through it
+`CrateTheoremV2` and `UnitTheoremV2`) quantifies over
+`BodyVerifiedWithCallSafetyV2`, never over `BodyVerifiedV2` directly, and the
+target audit rejects a canonical root that does otherwise
+(`TrustedBoundary.verifyCallSafetyWiring`).
+
 Profile v2 does not model Rust's aliasing rules (Stacked Borrows or Tree
 Borrows). Reference validity and mutable-reference disjointness are checked
 only for entry arguments (`ValidEntryArgsV2`), for the arguments of
@@ -914,6 +973,7 @@ noncomputable def terminatorCallsUnsafeV2 (p : Program) : TerminatorKind → Boo
     | some b => b.isUnsafe
     | none => false
   | .vtableCall _ _ _ _ _ _ => vtablesCallUnsafe p p.vtables
+  | .callIndirect _ _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)
   | _ => false
 
 /-- Return `true` when any basic block in `bbs` terminates with a call to an
@@ -1082,8 +1142,11 @@ well-formedness checks and fail-closed boundaries intact. -/
 /-- Static admission for executable Tree Borrows bodies
 (`mirProfileVersion = 3`): identical to `BodyStaticAdmittedV2` except lifting
 `!bodyMixesRefsAndRawPtrsV2` (while still rejecting
-`bodyMixesHeapHandleAndRawPtrTb` for `Vec`/`Box` encapsulation) and permitting
-`isSupportedTbLocalTy`. -/
+`bodyMixesHeapHandleAndRawPtrTb` for `Vec`/`Box` encapsulation), permitting
+`isSupportedTbLocalTy`, and lifting `!bodyHasNestedRefSignatureV2`: entry and
+return validity (`entryRefsValidTb`) follows references stored behind
+references (`tbEntryNestedRefsValid`), so `&mut &mut T` and
+`&mut StructWithRef` signatures keep complete pointee validity checks. -/
 noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 3 &&
@@ -1094,7 +1157,6 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     discriminantTypesValidV2 body &&
     castTypesValid body &&
     assertConditionTypesValid body &&
-    !bodyHasNestedRefSignatureV2 body &&
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
@@ -1108,7 +1170,6 @@ noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     !stringIsEmpty body.identity &&
     body.isExternal && body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
-    !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
@@ -1190,9 +1251,10 @@ noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
   else
     ownedTreeOkWithVTablesV2 body.vtables tbEntryMem paramTys q.args = true
 
-/-- Zero-meta entry domain predicate used by `MirProfileV3Tb`. -/
+/-- Entry domain predicate used by `MirProfileV3Tb`, reading per-body Tree
+Borrows type metadata directly from `body.tbMeta`. -/
 noncomputable def ValidEntryArgsTb (body : Body) (q : Query) : Prop :=
-  ValidEntryArgsTbWith { localFacts := [] } body q
+  ValidEntryArgsTbWith body.tbMeta body q
 
 /-- Call-site safety-precondition discharge obligation for Profile v3 Tree
 Borrows (`MirProfileV3Tb`): whenever a reachable step `s → s'` from `(p, q)`

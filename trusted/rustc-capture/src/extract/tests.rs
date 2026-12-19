@@ -105,6 +105,7 @@ fn body_and_program_constructors_enforce_static_admission_and_unique_identities(
     let block = ir::Block {
         statements: vec![],
         terminator: ir::Terminator::Ret,
+        cleanup: false,
     };
     assert!(
         ir::Body::try_new(
@@ -134,6 +135,7 @@ fn body_and_program_constructors_enforce_static_admission_and_unique_identities(
             vec![ir::Block {
                 statements: vec![ir::Statement::StorageLive { local: 3 }],
                 terminator: ir::Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::oob_storage".into(),
         )
@@ -177,6 +179,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
         vec![ir::Block {
             statements: vec![ir::Statement::StorageDead { local: 0 }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::dead_ret".into(),
     )
@@ -199,6 +202,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::u8_overflow".into(),
     )
@@ -235,6 +239,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_overflow".into(),
     )
@@ -257,6 +262,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_bad_variant".into(),
     )
@@ -279,6 +285,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_neg_tag".into(),
     )
@@ -311,6 +318,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::enum_zst".into(),
     )
@@ -345,6 +353,7 @@ fn body_constructor_rejects_storage_dead_return_place_and_invalid_constants() {
                 },
             }],
             terminator: ir::Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::non_enum_discr".into(),
     )
@@ -394,10 +403,17 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
         .unwrap(),
         ir::CastKind::Unsize
     );
+    assert_eq!(
+        cast_kind(mir::CastKind::PointerCoercion(
+            PointerCoercion::UnsafeFnPointer,
+            mir::CoercionSource::Implicit,
+        ))
+        .unwrap(),
+        ir::CastKind::UnsafeFnPointer
+    );
     for coercion in [
         PointerCoercion::MutToConstPointer,
         PointerCoercion::ArrayToPointer,
-        PointerCoercion::UnsafeFnPointer,
     ] {
         let err = cast_kind(mir::CastKind::PointerCoercion(
             coercion,
@@ -408,11 +424,11 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
     }
 
     assert_eq!(
-        unwind_action(mir::UnwindAction::Continue, "call", None).unwrap(),
+        unwind_action(mir::UnwindAction::Continue, "call", UnwindMode::RefuseCleanup).unwrap(),
         ir::UnwindAction::Continue
     );
     assert_eq!(
-        unwind_action(mir::UnwindAction::Unreachable, "call", None).unwrap(),
+        unwind_action(mir::UnwindAction::Unreachable, "call", UnwindMode::RefuseCleanup).unwrap(),
         ir::UnwindAction::Unreachable
     );
     for (reason, expected) in [
@@ -426,45 +442,70 @@ fn operator_and_cast_extractors_admit_modeled_variants_and_refuse_others() {
         ),
     ] {
         assert_eq!(
-            unwind_action(mir::UnwindAction::Terminate(reason), "assert", None).unwrap(),
+            unwind_action(
+                mir::UnwindAction::Terminate(reason),
+                "assert",
+                UnwindMode::RefuseCleanup,
+            )
+            .unwrap(),
             expected
         );
     }
-    let err = unwind_action(mir::UnwindAction::Cleanup(mir::START_BLOCK), "assert", None)
-        .unwrap_err();
+    let err = unwind_action(
+        mir::UnwindAction::Cleanup(mir::START_BLOCK),
+        "assert",
+        UnwindMode::RefuseCleanup,
+    )
+    .unwrap_err();
     assert!(err.contains("cleanup unwinds on assert are unsupported"), "{err}");
 
     // Under `-Cpanic=abort` Rust-ABI dead cleanup erasure
-    // (`Some(cleanup_blocks)`), `Cleanup(target)` lowers to `Unreachable` iff
-    // `target` is a validated erased cleanup block; non-cleanup or
-    // out-of-bounds targets stay refused.
+    // (`UnwindMode::EraseDeadCleanup`), `Cleanup(target)` lowers to
+    // `Unreachable` iff `target` is a validated erased cleanup block;
+    // under `-Cpanic=unwind` (`UnwindMode::LiveCleanup`), it lowers to
+    // `UnwindAction::Cleanup { block }`; non-cleanup or out-of-bounds
+    // targets stay refused in both modes.
     let cleanup_mask = [false, true];
     let bb1 = mir::BasicBlock::from_u32(1);
     let bb2 = mir::BasicBlock::from_u32(2);
     assert_eq!(
-        unwind_action(mir::UnwindAction::Cleanup(bb1), "call", Some(&cleanup_mask)).unwrap(),
+        unwind_action(
+            mir::UnwindAction::Cleanup(bb1),
+            "call",
+            UnwindMode::EraseDeadCleanup(&cleanup_mask),
+        )
+        .unwrap(),
         ir::UnwindAction::Unreachable
     );
-    let err_non_cleanup = unwind_action(
-        mir::UnwindAction::Cleanup(mir::START_BLOCK),
-        "call",
-        Some(&cleanup_mask),
-    )
-    .unwrap_err();
-    assert!(
-        err_non_cleanup.contains("cleanup unwinds on call are unsupported"),
-        "{err_non_cleanup}"
+    assert_eq!(
+        unwind_action(
+            mir::UnwindAction::Cleanup(bb1),
+            "call",
+            UnwindMode::LiveCleanup(&cleanup_mask),
+        )
+        .unwrap(),
+        ir::UnwindAction::Cleanup { block: 1 }
     );
-    let err_oob = unwind_action(
-        mir::UnwindAction::Cleanup(bb2),
-        "drop",
-        Some(&cleanup_mask),
-    )
-    .unwrap_err();
-    assert!(
-        err_oob.contains("cleanup unwinds on drop are unsupported"),
-        "{err_oob}"
-    );
+    for mode in [
+        UnwindMode::EraseDeadCleanup(&cleanup_mask),
+        UnwindMode::LiveCleanup(&cleanup_mask),
+    ] {
+        let err_non_cleanup = unwind_action(
+            mir::UnwindAction::Cleanup(mir::START_BLOCK),
+            "call",
+            mode,
+        )
+        .unwrap_err();
+        assert!(
+            err_non_cleanup.contains("cleanup unwinds on call are unsupported"),
+            "{err_non_cleanup}"
+        );
+        let err_oob = unwind_action(mir::UnwindAction::Cleanup(bb2), "drop", mode).unwrap_err();
+        assert!(
+            err_oob.contains("cleanup unwinds on drop are unsupported"),
+            "{err_oob}"
+        );
+    }
 
     for (mir_op, expected) in [
         (mir::BinOp::Shl, ir::BinOp::Shl),
@@ -872,14 +913,22 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 );
             }
 
-            // SetDiscriminant still fails closed while Intrinsic(Assume) lowers
-            // to Statement::IntrinsicAssume.
+            // SetDiscriminant lowers to Statement::SetDiscriminant and
+            // Intrinsic(Assume) lowers to Statement::IntrinsicAssume.
             let set_discr = mir::StatementKind::SetDiscriminant {
                 place: Box::new(ret_place),
                 variant_index: VariantIdx::from_u32(0),
             };
-            let err = statement(tcx, typing_env, &mir_body.local_decls, &set_discr).unwrap_err();
-            assert!(err.contains("unsupported statement"), "{err}");
+            assert_eq!(
+                statement(tcx, typing_env, &mir_body.local_decls, &set_discr).unwrap(),
+                ir::Statement::SetDiscriminant {
+                    place: ir::Place {
+                        local: ret_place.local.as_u32(),
+                        projection: vec![],
+                    },
+                    variant_idx: 0,
+                },
+            );
             let assume_stmt = mir::StatementKind::Intrinsic(Box::new(
                 mir::NonDivergingIntrinsic::Assume(mir::Operand::Copy(ret_place)),
             ));
@@ -913,7 +962,9 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
             let bb1 = mir::BasicBlock::from_u32(1);
             let bb2 = mir::BasicBlock::from_u32(2);
             let mut instances = Vec::new();
-            let mut closure_temps = ClosureTemps::new(mir_body.local_decls.len());
+            let mut fn_ptr_refs = Vec::new();
+            let mut closure_temps =
+                ClosureTemps::new(mir_body.local_decls.len(), mir_body.basic_blocks.len());
             let false_edge = mir::TerminatorKind::FalseEdge {
                 real_target: bb2,
                 imaginary_target: bb1,
@@ -923,9 +974,12 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 tcx,
                 typing_env,
                 &mir_body,
+                mir::START_BLOCK,
+                false,
                 &false_edge,
                 &mut instances,
-                None,
+                &mut fn_ptr_refs,
+                UnwindMode::RefuseCleanup,
                 &mut closure_temps,
             )
             .unwrap();
@@ -948,9 +1002,12 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                     tcx,
                     typing_env,
                     &mir_body,
+                    mir::START_BLOCK,
+                    false,
                     &false_unwind,
                     &mut instances,
-                    None,
+                    &mut fn_ptr_refs,
+                    UnwindMode::RefuseCleanup,
                     &mut closure_temps,
                 )
                 .unwrap();
@@ -969,9 +1026,12 @@ fn noop_statements_runtime_checks_and_false_edges_extract_cleanly() {
                 tcx,
                 typing_env,
                 &mir_body,
+                mir::START_BLOCK,
+                false,
                 &tail_call,
                 &mut instances,
-                None,
+                &mut fn_ptr_refs,
+                UnwindMode::RefuseCleanup,
                 &mut closure_temps,
             )
             .unwrap_err();
@@ -1481,4 +1541,1640 @@ pub fn selected(y: u32) -> u32 {
             "unexpected error: {err}"
         );
     });
+}
+
+#[test]
+fn tree_borrows_admits_nested_freeze_raw_ptr_structs_behind_pointers() {
+    // Shapes modeled on the zlib-rs inflate state (`BitReader`, `Window`,
+    // `Writer`, `WeakSliceMut`).
+    let src = r#"
+extern crate core;
+pub struct BitReader { pub ptr: *const u8, pub end: *const u8, pub bits: u64 }
+pub struct WeakSliceMut { pub ptr: *mut u8, pub len: usize }
+pub struct Window { pub buf: WeakSliceMut, pub have: usize, pub next: usize }
+pub struct Writer { pub buf: WeakSliceMut, pub filled: usize }
+pub struct Readers { pub pair: [BitReader; 2], pub n: u32 }
+pub struct Celled { pub ptr: *const u8, pub cell: core::cell::Cell<u8> }
+pub struct CelledOuter { pub inner: Celled }
+pub struct RefField { pub r: &'static u8, pub ptr: *const u8 }
+pub struct RefOuter { pub inner: RefField }
+"#;
+    crate::family::lower::tests::run_unit_tcx("tb_nested_freeze_structs", src, |tcx| {
+        use rustc_middle::ty::Ty;
+        let find_ty = |name: &str| {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .unwrap_or_else(|| panic!("find {name}"));
+            Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), tcx.mk_args(&[]))
+        };
+        let re = tcx.lifetimes.re_erased;
+        let lower = |t| {
+            super::types::with_aliasing_mode(ir::AliasingMode::TreeBorrowsV3, || super::ty(tcx, t))
+        };
+        let admitted = |t| match lower(t) {
+            Ok(lowered) => lowered.is_supported_tb_local(),
+            Err(_) => false,
+        };
+        for name in ["BitReader", "Window", "Writer", "WeakSliceMut", "Readers"] {
+            let t = find_ty(name);
+            assert!(admitted(t), "{name} must be a Tree Borrows local");
+            assert!(admitted(Ty::new_mut_ref(tcx, re, t)), "&mut {name} must be admitted");
+            assert!(admitted(Ty::new_imm_ref(tcx, re, t)), "&{name} must be admitted");
+            assert!(admitted(Ty::new_mut_ptr(tcx, t)), "*mut {name} must be admitted");
+            // Profile v2 still refuses a pointer to a raw-pointer struct.
+            let ref_ty = lower(Ty::new_mut_ref(tcx, re, t)).unwrap();
+            assert!(!ref_ty.is_supported_v2_local(), "&mut {name} is not a Profile v2 local");
+        }
+        // Two-level raw-pointer slots.
+        let const_u8 = Ty::new_imm_ptr(tcx, tcx.types.u8);
+        let mut_u8 = Ty::new_mut_ptr(tcx, tcx.types.u8);
+        assert!(admitted(Ty::new_mut_ref(tcx, re, const_u8)), "&mut *const u8");
+        assert!(admitted(Ty::new_mut_ptr(tcx, mut_u8)), "*mut *mut u8");
+        // Three raw-pointer levels stay refused.
+        assert!(!admitted(Ty::new_mut_ptr(tcx, Ty::new_mut_ptr(tcx, mut_u8))), "*mut *mut *mut u8");
+        // A nested `!Freeze` struct stays refused behind a pointer. Capture
+        // lowers `Cell<u8>` to synthetic structs, which the refusal
+        // recognizes.
+        let celled = lower(find_ty("CelledOuter")).expect("CelledOuter lowers");
+        assert!(celled.has_interior_mutability_tb(), "{celled:?}");
+        let t = find_ty("CelledOuter");
+        assert!(!admitted(Ty::new_mut_ref(tcx, re, t)), "&mut CelledOuter must be refused");
+        assert!(!admitted(Ty::new_mut_ptr(tcx, t)), "*mut CelledOuter must be refused");
+    });
+}
+
+#[test]
+fn tree_borrows_admits_nested_reference_structs_and_lowers_ptr_options_to_payload_enums() {
+    // Shapes modeled on the zlib-rs inflate state: `InflateStream.state` is a
+    // `&mut State`, and `State.head` is an `Option<&mut gz_header>`.
+    let src = r#"
+extern crate core;
+pub struct GzHeader { pub done: i32, pub text: i32 }
+pub struct Window { pub ptr: *mut u8, pub len: usize }
+pub struct State<'a> {
+    pub head: Option<&'a mut GzHeader>,
+    pub error_message: Option<&'static str>,
+    pub window: Window,
+    pub have: usize,
+}
+pub struct InflateStream<'a> { pub state: &'a mut State<'a>, pub avail_in: u32 }
+pub struct CellRef<'a> { pub c: &'a core::cell::Cell<u8> }
+"#;
+    crate::family::lower::tests::run_unit_tcx("tb_nested_ref_structs", src, |tcx| {
+        use rustc_middle::ty::Ty;
+        let re = tcx.lifetimes.re_erased;
+        let find_ty = |name: &str| {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .unwrap_or_else(|| panic!("find {name}"));
+            let adt = tcx.adt_def(def.to_def_id());
+            let args: Vec<_> =
+                tcx.generics_of(def.to_def_id()).own_params.iter().map(|_| re.into()).collect();
+            Ty::new_adt(tcx, adt, tcx.mk_args(&args))
+        };
+        let lower_in = |mode, t| super::types::with_aliasing_mode(mode, || super::ty(tcx, t));
+        let lower = |t| lower_in(ir::AliasingMode::TreeBorrowsV3, t);
+        let admitted = |t| match lower(t) {
+            Ok(lowered) => lowered.is_supported_tb_local(),
+            Err(_) => false,
+        };
+
+        // `Option<&mut GzHeader>` is a null-niche payload enum under Tree
+        // Borrows and stays `MirTy.option` under Profile v2.
+        let header = find_ty("GzHeader");
+        let opt_head = Ty::new_option(tcx, Ty::new_mut_ref(tcx, re, header));
+        let tb_opt = lower(opt_head).expect("Option<&mut GzHeader> lowers under TB");
+        match &tb_opt {
+            ir::Ty::AdtEnum(aty) => {
+                assert_eq!(aty.layout().size(), 8, "{tb_opt:?}");
+                assert!(
+                    matches!(aty.layout().encoding(), ir::AdtTagEncoding::Niche { untagged: 1, .. }),
+                    "{tb_opt:?}"
+                );
+            }
+            other => panic!("Option<&mut GzHeader> must be a payload enum, got {other:?}"),
+        }
+        assert!(tb_opt.is_supported_tb_struct_field());
+        let v2_opt =
+            lower_in(ir::AliasingMode::NoAliasingV2, opt_head).expect("Option<&mut _> lowers");
+        assert!(matches!(v2_opt, ir::Ty::Option { .. }), "{v2_opt:?}");
+        // `Option<&str>` is a 16-byte payload enum under Tree Borrows.
+        let opt_str = Ty::new_option(tcx, Ty::new_imm_ref(tcx, re, tcx.types.str_));
+        match lower(opt_str).expect("Option<&str> lowers under TB") {
+            ir::Ty::AdtEnum(aty) => assert_eq!(aty.layout().size(), 16),
+            other => panic!("Option<&str> must be a payload enum, got {other:?}"),
+        }
+
+        for name in ["State", "InflateStream"] {
+            let t = find_ty(name);
+            let lowered = lower(t).unwrap_or_else(|err| panic!("{name} must lower: {err}"));
+            assert!(lowered.is_supported_tb_local(), "{name} must be a TB local: {lowered:?}");
+            assert!(admitted(Ty::new_mut_ref(tcx, re, t)), "&mut {name} must be admitted");
+            assert!(admitted(Ty::new_mut_ptr(tcx, t)), "*mut {name} must be admitted");
+            // Profile v2 refuses a reference to a struct with reference fields.
+            let v2 = lower_in(ir::AliasingMode::NoAliasingV2, Ty::new_mut_ref(tcx, re, t));
+            assert!(v2.map_or(true, |ty| !ty.is_supported_v2_local()), "&mut {name} under v2");
+        }
+        // `&mut &mut u8` is a two-level reference slot.
+        let mut_ref_u8 = Ty::new_mut_ref(tcx, re, tcx.types.u8);
+        assert!(admitted(Ty::new_mut_ref(tcx, re, mut_ref_u8)), "&mut &mut u8");
+        // A reference field to a `!Freeze` pointee stays refused.
+        assert!(!admitted(Ty::new_mut_ref(tcx, re, find_ty("CellRef"))), "&mut CellRef");
+    });
+}
+
+/// Source shared by the user `Drop::drop` glue tests: `Counter` and `Quiet`
+/// have a crate-local `Drop` impl and no field glue (`Quiet` wraps a
+/// drop-bearing payload in `ManuallyDrop`), `Loud` has a `Drop` impl and a
+/// field with glue, and `Holder`, `Mixed`, and `Shielded` have no `Drop` impl
+/// of their own.
+#[cfg(test)]
+const USER_DROP_SRC: &str = r#"
+extern crate core;
+pub struct Counter { pub hits: u32 }
+impl Drop for Counter {
+    fn drop(&mut self) { self.hits = self.hits.wrapping_add(1); }
+}
+pub struct Quiet { pub kept: core::mem::ManuallyDrop<Counter>, pub n: u32 }
+impl Drop for Quiet {
+    fn drop(&mut self) { self.n = 0; }
+}
+pub struct Loud { pub inner: Counter }
+impl Drop for Loud {
+    fn drop(&mut self) {}
+}
+pub struct Holder { pub inner: Counter, pub n: u32 }
+pub struct Mixed { pub kept: core::mem::ManuallyDrop<Counter>, pub live: Counter }
+pub struct Shielded { pub kept: core::mem::ManuallyDrop<Counter>, pub n: u32 }
+pub struct Plain { pub n: u32 }
+pub fn drop_counter(_c: Counter) {}
+pub fn drop_quiet(_q: Quiet) {}
+pub fn drop_loud(_l: Loud) {}
+pub fn drop_holder(_h: Holder) {}
+pub fn drop_mixed(_m: Mixed) {}
+"#;
+
+/// Lower the first MIR `Drop` terminator of the function `name`, returning the
+/// lowered terminator, the appended prelude statements and local types, and
+/// the number of locals of the MIR body.
+#[cfg(test)]
+fn lower_first_drop<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    name: &str,
+    abort: bool,
+) -> (
+    super::Result<super::RawTerminator>,
+    Vec<ir::Statement>,
+    Vec<ir::Ty>,
+    Vec<(Vec<ir::Statement>, super::RawTerminator, bool)>,
+    usize,
+) {
+    let def = tcx
+        .hir_crate_items(())
+        .definitions()
+        .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+        .unwrap_or_else(|| panic!("find {name}"));
+    let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+    let (bb_id, term) = mir_body
+        .basic_blocks
+        .iter_enumerated()
+        .filter(|(_, block)| !block.is_cleanup)
+        .filter_map(|(bb, block)| block.terminator.as_ref().map(|t| (bb, t)))
+        .find(|(_, term)| matches!(term.kind, mir::TerminatorKind::Drop { .. }))
+        .unwrap_or_else(|| panic!("find Drop terminator in {name}"));
+    let cleanup_mask = if abort {
+        Some(validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap())
+    } else {
+        Some(super::drops::validate_unwind_cleanup_blocks(&mir_body.basic_blocks).unwrap())
+    };
+    let unwind_mode = match (abort, cleanup_mask.as_deref()) {
+        (true, Some(mask)) => UnwindMode::EraseDeadCleanup(mask),
+        (false, Some(mask)) => UnwindMode::LiveCleanup(mask),
+        _ => UnwindMode::RefuseCleanup,
+    };
+    let locals = mir_body.local_decls.len();
+    let blocks = mir_body.basic_blocks.len();
+    let mut instances = Vec::new();
+    let mut fn_ptr_refs = Vec::new();
+    let mut temps = super::closures::ClosureTemps::new(locals, blocks);
+    let lowered = terminator(
+        tcx,
+        rustc_middle::ty::TypingEnv::fully_monomorphized(),
+        &mir_body,
+        bb_id,
+        false,
+        &term.kind,
+        &mut instances,
+        &mut fn_ptr_refs,
+        unwind_mode,
+        &mut temps,
+    );
+    let prelude = temps.take_prelude();
+    let (tys, _raw_tys, extra_blocks) = temps.into_parts();
+    (lowered, prelude, tys, extra_blocks, locals)
+}
+
+#[test]
+fn user_drop_glue_lowers_to_the_drop_call_under_panic_abort() {
+    use super::RawTerminator;
+
+    crate::family::lower::tests::run_unit_tcx_with(
+        "user_drop_glue_abort",
+        USER_DROP_SRC,
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort),
+        |tcx| {
+            // A struct whose whole glue is its crate-local `Drop::drop`
+            // (including one whose only drop-bearing field is wrapped in
+            // `ManuallyDrop`) lowers to `_ref = &mut place;` and
+            // `_unit = drop(move _ref)` with zero extra blocks.
+            for name in ["drop_counter", "drop_quiet"] {
+                let (lowered, prelude, tys, extra_blocks, locals) =
+                    lower_first_drop(tcx, name, true);
+                assert!(extra_blocks.is_empty(), "{name}: expected no extra blocks");
+                let receiver = u32::try_from(locals).unwrap();
+                let RawTerminator::LocalCall { callee, args, dst, target, .. } =
+                    lowered.unwrap_or_else(|err| panic!("{name}: {err}"))
+                else {
+                    panic!("{name}: expected a LocalCall");
+                };
+                assert!(
+                    tcx.def_path_str(callee.to_def_id()).ends_with("::drop"),
+                    "{name}: unexpected callee {callee:?}"
+                );
+                assert!(
+                    matches!(args.as_slice(), [ir::Operand::Move { local }] if *local == receiver),
+                    "{name}: unexpected args {args:?}"
+                );
+                assert_eq!(dst, receiver + 1, "{name}");
+                assert!(target.is_some(), "{name}");
+                assert!(
+                    matches!(
+                        prelude.as_slice(),
+                        [ir::Statement::Assign {
+                            local,
+                            value: ir::Rvalue::Ref { mutability: ir::Mutability::Mut, place },
+                        }] if *local == receiver && place.local == 1 && place.projection.is_empty()
+                    ),
+                    "{name}: unexpected prelude {prelude:?}"
+                );
+                assert!(
+                    matches!(
+                        tys.as_slice(),
+                        [ir::Ty::Ref { mutability: ir::Mutability::Mut, .. }, ir::Ty::Unit]
+                    ),
+                    "{name}: unexpected appended locals {tys:?}"
+                );
+            }
+
+            // A `Drop` impl whose field ALSO has drop glue (`Loud`), a struct
+            // with a drop-bearing field (`Holder`), and a struct with
+            // `ManuallyDrop<Counter>` beside a live `Counter` (`Mixed`) now
+            // elaborate cleanly into synthesized call / field-drop blocks!
+            {
+                let (lowered, _prelude, _tys, extra_blocks, _) =
+                    lower_first_drop(tcx, "drop_loud", true);
+                let RawTerminator::LocalCall { callee, target, .. } =
+                    lowered.expect("Drop impl with field glue should elaborate")
+                else {
+                    panic!("drop_loud: expected LocalCall for Loud::drop");
+                };
+                assert!(tcx.def_path_str(callee.to_def_id()).contains("Loud"), "{callee:?}");
+                assert_eq!(extra_blocks.len(), 1, "Loud field drop should synthesize 1 block");
+                assert!(target.is_some());
+                assert!(matches!(extra_blocks[0].1, RawTerminator::LocalCall { .. }));
+            }
+            for name in ["drop_holder", "drop_mixed"] {
+                let (lowered, prelude, _tys, extra_blocks, _) = lower_first_drop(tcx, name, true);
+                assert!(extra_blocks.is_empty(), "{name}: single live field needs 0 extra blocks");
+                let RawTerminator::LocalCall { callee, .. } =
+                    lowered.unwrap_or_else(|err| panic!("{name}: {err}"))
+                else {
+                    panic!("{name}: expected LocalCall for Counter::drop");
+                };
+                assert!(tcx.def_path_str(callee.to_def_id()).contains("Counter"), "{callee:?}");
+                assert!(
+                    matches!(
+                        prelude.as_slice(),
+                        [ir::Statement::Assign {
+                            value: ir::Rvalue::Ref { mutability: ir::Mutability::Mut, place },
+                            ..
+                        }] if place.local == 1 && !place.projection.is_empty()
+                    ),
+                    "{name}: expected mutable borrow of live Counter field: {prelude:?}"
+                );
+            }
+
+            let find_ty = |name: &str| {
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("find {name}"));
+                rustc_middle::ty::Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), tcx.mk_args(&[]))
+            };
+            let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+            // `ManuallyDrop` suppresses the glue of its drop-bearing payload.
+            assert_eq!(
+                model_needs_drop_ignoring_manually_drop(
+                    tcx,
+                    env,
+                    find_ty("Shielded"),
+                    &mut Vec::new()
+                ),
+                Ok(false)
+            );
+            for (name, expected) in
+                [("Counter", true), ("Holder", true), ("Shielded", true), ("Plain", false)]
+            {
+                assert_eq!(
+                    mentions_user_dtor(tcx, env, find_ty(name), &mut Vec::new()),
+                    expected,
+                    "{name}"
+                );
+            }
+            let pair = rustc_middle::ty::Ty::new_tup(tcx, &[find_ty("Counter"), tcx.types.u32]);
+            assert!(mentions_user_dtor(tcx, env, pair, &mut Vec::new()));
+            assert!(!mentions_user_dtor(tcx, env, tcx.types.u32, &mut Vec::new()));
+            // Tree Borrows capture also admits Drop structs as types.
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                super::ty(tcx, find_ty("Counter"))
+            })
+            .expect("Drop struct should be admitted under TreeBorrowsV3");
+        },
+    );
+}
+
+#[test]
+fn user_drop_glue_lowers_under_panic_unwind_and_refuses_invalid_cleanup_edges() {
+    crate::family::lower::tests::run_unit_tcx("user_drop_glue_unwind", USER_DROP_SRC, |tcx| {
+        // Under `-Cpanic=unwind` (`T2-20c`), user `Drop::drop` lowers cleanly
+        // (including nested `Holder(Counter)`).
+        let (lowered, _prelude, _tys, extra_blocks, _) =
+            lower_first_drop(tcx, "drop_counter", false);
+        assert!(
+            matches!(lowered, Ok(super::RawTerminator::LocalCall { .. })),
+            "expected LocalCall for Counter::drop under -Cpanic=unwind, got: {lowered:?}"
+        );
+        assert!(extra_blocks.is_empty(), "direct Counter::drop needs no extra blocks");
+
+        let holder_def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "drop_holder")
+            .expect("find drop_holder");
+        let holder_body = tcx.mir_drops_elaborated_and_const_checked(holder_def).borrow();
+        let holder_drop = mir::TerminatorKind::Drop {
+            place: mir::Place::from(mir::Local::from_u32(1)),
+            target: mir::START_BLOCK,
+            unwind: mir::UnwindAction::Continue,
+            replace: false,
+            drop: None,
+            async_fut: None,
+        };
+        let mut holder_instances = Vec::new();
+        let mut holder_fn_ptr_refs = Vec::new();
+        let mut holder_temps = super::closures::ClosureTemps::new(
+            holder_body.local_decls.len(),
+            holder_body.basic_blocks.len(),
+        );
+        let holder_ok = terminator(
+            tcx,
+            rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            &holder_body,
+            mir::START_BLOCK,
+            false,
+            &holder_drop,
+            &mut holder_instances,
+            &mut holder_fn_ptr_refs,
+            UnwindMode::RefuseCleanup,
+            &mut holder_temps,
+        )
+        .expect("nested user Drop glue should lower under -Cpanic=unwind");
+        assert!(
+            matches!(holder_ok, super::RawTerminator::LocalCall { .. }),
+            "expected LocalCall for Holder(Counter) drop, got: {holder_ok:?}"
+        );
+
+        // A `UnwindAction::Cleanup` edge targeting a non-cleanup block (or
+        // under `UnwindMode::RefuseCleanup`) still fails closed before any
+        // drop glue is elaborated.
+        let def = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "drop_counter")
+            .expect("find drop_counter");
+        let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+        let cleanup_drop = mir::TerminatorKind::Drop {
+            place: mir::Place::from(mir::Local::from_u32(1)),
+            target: mir::START_BLOCK,
+            unwind: mir::UnwindAction::Cleanup(mir::START_BLOCK),
+            replace: false,
+            drop: None,
+            async_fut: None,
+        };
+        let mut instances = Vec::new();
+        let mut fn_ptr_refs = Vec::new();
+        let mut temps = super::closures::ClosureTemps::new(
+            mir_body.local_decls.len(),
+            mir_body.basic_blocks.len(),
+        );
+        let err = terminator(
+            tcx,
+            rustc_middle::ty::TypingEnv::fully_monomorphized(),
+            &mir_body,
+            mir::START_BLOCK,
+            false,
+            &cleanup_drop,
+            &mut instances,
+            &mut fn_ptr_refs,
+            UnwindMode::RefuseCleanup,
+            &mut temps,
+        )
+        .expect_err("Cleanup unwind edge under RefuseCleanup must fail closed");
+        assert!(err.contains("cleanup unwinds on drop are unsupported"), "unexpected error: {err}");
+    });
+}
+
+#[test]
+fn sysroot_borrow_ref_and_mem_drop_lower_under_tree_borrows_and_panic_abort() {
+    let src = r#"
+use std::cell::{Ref, RefMut};
+pub fn drop_ref<'a>(_r: Ref<'a, [u8]>) {}
+pub fn drop_ref_mut<'a>(_rm: RefMut<'a, [u8]>) {}
+pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "sysroot_borrow_ref_drop",
+        src,
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort),
+        |tcx| {
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                for (name, expected_op) in [
+                    ("drop_ref", ir::BinOp::Sub),
+                    ("drop_ref_mut", ir::BinOp::Add),
+                ] {
+                    let (lowered, prelude, _tys, extra_blocks, _) =
+                        lower_first_drop(tcx, name, true);
+                    let super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                        op: ir::CoreCallOp::CellGet { .. },
+                        ..
+                    }) = lowered.unwrap_or_else(|err| panic!("{name}: {err}"))
+                    else {
+                        panic!("{name}: expected CellGet entry terminator");
+                    };
+                    assert_eq!(prelude.len(), 1, "{name}: expected CopyPlace prelude");
+                    assert_eq!(extra_blocks.len(), 1, "{name}: expected 1 arith/replace block");
+                    assert!(matches!(
+                        extra_blocks[0].0.as_slice(),
+                        [ir::Statement::Assign {
+                            value: ir::Rvalue::Binary { op, .. },
+                            ..
+                        }] if *op == expected_op
+                    ));
+                    assert!(matches!(
+                        extra_blocks[0].1,
+                        super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                            op: ir::CoreCallOp::CellReplace { .. },
+                            ..
+                        })
+                    ));
+                }
+
+                // Explicit `core::mem::drop(r)` lowers via the same path.
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == "explicit_drop_ref")
+                    .unwrap();
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .expect("find core::mem::drop call");
+                let erased = validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap();
+                let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                let lowered = terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    mir::START_BLOCK,
+                    false,
+                    &call_term.kind,
+                    &mut instances,
+                    &mut fn_ptr_refs,
+                    UnwindMode::EraseDeadCleanup(&erased),
+                    &mut temps,
+                )
+                .expect("explicit core::mem::drop(Ref) should lower");
+                assert!(matches!(
+                    lowered,
+                    super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                        op: ir::CoreCallOp::CellGet { .. },
+                        ..
+                    })
+                ));
+            });
+        },
+    );
+}
+
+#[test]
+fn sysroot_cell_map_split_lowers_and_refuses_fail_closed() {
+    let src = r#"
+use std::cell::{Ref, RefMut};
+pub fn f_ref<'a>(r: Ref<'a, [u8]>, mid: usize) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, |s| s.split_at(mid))
+}
+pub fn f_mut<'a>(r: RefMut<'a, [u8]>, mid: usize) -> (RefMut<'a, [u8]>, RefMut<'a, [u8]>) {
+    RefMut::map_split(r, |s| s.split_at_mut(mid))
+}
+fn split_fn(s: &[u8]) -> (&[u8], &[u8]) {
+    s.split_at(0)
+}
+pub fn f_ref_fndef<'a>(r: Ref<'a, [u8]>) -> (Ref<'a, [u8]>, Ref<'a, [u8]>) {
+    Ref::map_split(r, split_fn)
+}
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "sysroot_cell_map_split",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_call = |name: &str| {
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap();
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .expect("find map_split call")
+                    .kind
+                    .clone();
+                (def, mir_body, call_term)
+            };
+
+            // Under Profile v2 (NoAliasingV2), map_split fails closed.
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::NoAliasingV2, || {
+                let (_, mir_body, call_term) = find_call("f_ref");
+                let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                let err = terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    mir::START_BLOCK,
+                    false,
+                    &call_term,
+                    &mut instances,
+                    &mut fn_ptr_refs,
+                    UnwindMode::RefuseCleanup,
+                    &mut temps,
+                )
+                .expect_err("Ref::map_split must fail closed in Profile v2");
+                assert!(err.contains("--experimental-tree-borrows"), "unexpected error: {err}");
+            });
+
+            // Under TreeBorrowsV3 + -Cpanic=abort, Ref/RefMut map_split lower
+            // cleanly.
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                for (name, expect_entry_call) in
+                    [("f_ref", true), ("f_mut", false), ("f_ref_fndef", true)]
+                {
+                    let (def, mir_body, call_term) = find_call(name);
+                    let erased = validate_dead_cleanup_blocks(&mir_body.basic_blocks).unwrap();
+                    let mut instances = Vec::new();
+                    let mut fn_ptr_refs = Vec::new();
+                    let mut temps = super::closures::ClosureTemps::new(
+                        mir_body.local_decls.len(),
+                        mir_body.basic_blocks.len(),
+                    );
+                    let lowered = terminator(
+                        tcx,
+                        rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                        &mir_body,
+                        mir::START_BLOCK,
+                        false,
+                        &call_term,
+                        &mut instances,
+                        &mut fn_ptr_refs,
+                        UnwindMode::EraseDeadCleanup(&erased),
+                        &mut temps,
+                    )
+                    .unwrap_or_else(|err| panic!("{name}: {err}"));
+                    if expect_entry_call {
+                        assert!(
+                            matches!(lowered, super::RawTerminator::LocalCall { .. }),
+                            "{name}: expected LocalCall entry"
+                        );
+                    } else {
+                        assert!(
+                            matches!(
+                                lowered,
+                                super::RawTerminator::Resolved(ir::Terminator::CoreCall {
+                                    op: ir::CoreCallOp::CellGet { .. },
+                                    ..
+                                })
+                            ),
+                            "{name}: expected CellGet entry"
+                        );
+                    }
+                    // Full body extraction also succeeds (checks closure escape
+                    // + tb_meta + IR).
+                    let _extracted = super::extract_body_with_aliasing(
+                        tcx,
+                        def,
+                        &mir_body,
+                        crate::capture::FeaturePolicy::Normal(&[]),
+                        false,
+                        crate::ir::AliasingMode::TreeBorrowsV3,
+                    )
+                    .unwrap_or_else(|err| panic!("{name} body extract failed: {err}"));
+                }
+            });
+        },
+    );
+
+    // Under `-Cpanic=unwind`, `lower_cell_map_split_call` also fails closed.
+    crate::family::lower::tests::run_unit_tcx_with(
+        "sysroot_cell_map_split_unwind",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Unwind);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                let def = tcx
+                    .hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == "f_ref")
+                    .unwrap();
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .expect("find map_split call");
+                let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                let err = terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    mir::START_BLOCK,
+                    false,
+                    &call_term.kind,
+                    &mut instances,
+                    &mut fn_ptr_refs,
+                    UnwindMode::RefuseCleanup,
+                    &mut temps,
+                )
+                .expect_err("Ref::map_split must fail closed under -Cpanic=unwind");
+                assert!(err.contains("-Cpanic=abort"), "unexpected error: {err}");
+            });
+        },
+    );
+}
+
+#[test]
+fn validate_unwind_cleanup_blocks_enforces_boundary_invariants() {
+    use rustc_index::IndexVec;
+    use rustc_span::DUMMY_SP;
+
+    let src_info = mir::SourceInfo::outermost(DUMMY_SP);
+    let mk_block = |is_cleanup: bool, kind: mir::TerminatorKind<'static>| {
+        mir::BasicBlockData::new(
+            Some(mir::Terminator {
+                source_info: src_info,
+                kind,
+            }),
+            is_cleanup,
+        )
+    };
+
+    // Valid: bb0 (non-cleanup) -> Return; bb1 (cleanup) -> UnwindResume.
+    let mut valid = IndexVec::new();
+    valid.push(mk_block(false, mir::TerminatorKind::Return));
+    valid.push(mk_block(true, mir::TerminatorKind::UnwindResume));
+    assert_eq!(
+        super::drops::validate_unwind_cleanup_blocks(&valid).unwrap(),
+        vec![false, true]
+    );
+
+    // Invalid 1: normal edge from non-cleanup bb0 into cleanup bb1.
+    let mut cross = IndexVec::new();
+    cross.push(mk_block(
+        false,
+        mir::TerminatorKind::Goto {
+            target: mir::BasicBlock::from_u32(1),
+        },
+    ));
+    cross.push(mk_block(true, mir::TerminatorKind::UnwindResume));
+    let err = super::drops::validate_unwind_cleanup_blocks(&cross).unwrap_err();
+    assert!(err.contains("crosses the cleanup boundary"), "unexpected: {err}");
+
+    // Invalid 2: UnwindResume in a non-cleanup block.
+    let mut resume_non_cleanup = IndexVec::new();
+    resume_non_cleanup.push(mk_block(false, mir::TerminatorKind::UnwindResume));
+    let err = super::drops::validate_unwind_cleanup_blocks(&resume_non_cleanup).unwrap_err();
+    assert!(err.contains("in non-cleanup block"), "unexpected: {err}");
+
+    // Invalid 3: Return in a cleanup block.
+    let mut ret_in_cleanup = IndexVec::new();
+    ret_in_cleanup.push(mk_block(false, mir::TerminatorKind::Return));
+    ret_in_cleanup.push(mk_block(true, mir::TerminatorKind::Return));
+    let err = super::drops::validate_unwind_cleanup_blocks(&ret_in_cleanup).unwrap_err();
+    assert!(err.contains("Return terminator in cleanup block"), "unexpected: {err}");
+}
+
+#[test]
+fn panic_nounwind_is_refused_under_panic_unwind() {
+    crate::family::lower::tests::run_unit_tcx_with(
+        "panic_nounwind_unwind",
+        "pub fn dummy() {}",
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Unwind),
+        |tcx| {
+            assert!(
+                !super::calls::is_admitted_panicking_call_path(
+                    tcx,
+                    "core::panicking::panic_nounwind"
+                ),
+                "core::panicking::panic_nounwind must stay refused under -Cpanic=unwind"
+            );
+            assert!(
+                super::calls::is_admitted_panicking_call_path(tcx, "core::panicking::panic"),
+                "core::panicking::panic must be admitted under -Cpanic=unwind"
+            );
+        },
+    );
+    crate::family::lower::tests::run_unit_tcx_with(
+        "panic_nounwind_abort",
+        "pub fn dummy() {}",
+        |opts| opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort),
+        |tcx| {
+            assert!(
+                super::calls::is_admitted_panicking_call_path(
+                    tcx,
+                    "core::panicking::panic_nounwind"
+                ),
+                "core::panicking::panic_nounwind must be admitted under -Cpanic=abort"
+            );
+        },
+    );
+}
+
+#[test]
+fn unreachable_unchecked_requires_exact_callee() {
+    crate::family::lower::tests::run_unit_tcx_with(
+        "unreachable_unchecked_exact",
+        "pub fn f(x: u8) -> u8 { if x == 0 { core::panic!(\"boom\"); } if x == 1 { unsafe { core::hint::unreachable_unchecked() } } x }",
+        |_opts| {},
+        |tcx| {
+            let def_id = tcx
+                .hir_body_owners()
+                .find(|&id| tcx.item_name(id.to_def_id()).as_str() == "f")
+                .expect("f body owner")
+                .to_def_id();
+            let body = tcx.optimized_mir(def_id);
+            let mut saw_other_core_diverging = false;
+            let mut saw_unreachable_unchecked = false;
+            for block in body.basic_blocks.iter() {
+                if let rustc_middle::mir::TerminatorKind::Call {
+                    func,
+                    args,
+                    target: None,
+                    ..
+                } = &block.terminator().kind
+                    && let Some((_, _, path)) = super::calls::direct_core_call_callee(tcx, func)
+                {
+                    let matched =
+                        super::calls::is_unreachable_unchecked_call(tcx, func, args.len());
+                    if path == "core::hint::unreachable_unchecked" {
+                        assert!(matched, "exact core::hint::unreachable_unchecked must match");
+                        saw_unreachable_unchecked = true;
+                    } else {
+                        assert!(
+                            !matched,
+                            "non-unreachable_unchecked core diverging call `{path}` must not match"
+                        );
+                        saw_other_core_diverging = true;
+                    }
+                }
+            }
+            assert!(saw_other_core_diverging, "expected non-unreachable_unchecked diverging call");
+            assert!(saw_unreachable_unchecked, "expected core::hint::unreachable_unchecked call");
+        },
+    );
+}
+
+#[test]
+fn panic_abort_fmt_refuses_local_panic_handler() {
+    let check_src = |name: &str, src: &str, expect_abort: bool| {
+        crate::family::lower::tests::run_unit_tcx_with(
+            name,
+            src,
+            |opts| {
+                opts.edition = rustc_span::edition::Edition::Edition2024;
+                opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+                opts.crate_types = vec![rustc_session::config::CrateType::Executable];
+            },
+            |tcx| {
+                let def_id = tcx
+                    .hir_body_owners()
+                    .find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected")
+                    .expect("selected body owner")
+                    .to_def_id();
+                let typing_env = rustc_middle::ty::TypingEnv::post_analysis(tcx, def_id);
+                let body = tcx.optimized_mir(def_id);
+                let no_cleanups = vec![false; body.basic_blocks.len()];
+                let erasure = super::compute_panic_format_erasure(
+                    tcx,
+                    typing_env,
+                    body,
+                    super::UnwindMode::EraseDeadCleanup(&no_cleanups),
+                )
+                .expect("compute_panic_format_erasure");
+                assert!(
+                    erasure.erased_blocks.iter().any(|&b| b),
+                    "{name}: expected panic_fmt erasure block"
+                );
+                let has_abort = erasure.abort_terminators.iter().any(Option::is_some);
+                assert_eq!(
+                    has_abort, expect_abort,
+                    "{name}: unexpected PanicAbort lowering (has_abort={has_abort})"
+                );
+            },
+        );
+    };
+    check_src(
+        "panic_abort_fmt_local_panic_handler",
+        "#![no_std]\n#![no_main]\n#[panic_handler]\nfn ph(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }\npub fn selected(c: bool) -> u32 { if c { core::panic!(\"boom\") } 1 }\n",
+        false,
+    );
+    check_src(
+        "panic_abort_fmt_no_local_panic_handler",
+        "pub fn selected(c: bool) -> u32 { if c { core::panic!(\"boom\") } 1 }\nfn main() {}\n",
+        true,
+    );
+}
+
+#[test]
+fn futex_paths_authenticate_only_at_segment_boundaries() {
+    assert_eq!(futex_eff_for_path("sys::futex::futex_wait"), Some(ir::FutexEff::FutexWait));
+    assert_eq!(futex_eff_for_path("sys::futex::futex_wake"), Some(ir::FutexEff::FutexWake));
+    assert_eq!(
+        futex_eff_for_path("std_mirror::sys::futex::futex_wake"),
+        Some(ir::FutexEff::FutexWake)
+    );
+    for path in [
+        "",
+        "futex_wait",
+        "futex::futex_wait",
+        "sys::futex",
+        "xsys::futex::futex_wait",
+        "sys::futex::futex_wait2",
+        "sys::futex::futex_wait::inner",
+        "sys::futex::futex_wake_all",
+    ] {
+        assert_eq!(futex_eff_for_path(path), None, "{path}");
+    }
+}
+
+#[test]
+fn futex_extern_calls_lower_to_os_sync_only_under_concurrent() {
+    let src = r#"
+use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Release}};
+
+pub mod sys {
+    pub mod futex {
+        use std::sync::atomic::AtomicU32;
+        pub type SmallFutex = AtomicU32;
+        unsafe extern "Rust" {
+            pub safe fn futex_wait(futex: &SmallFutex, expected: u32, timeout: Option<u64>)
+            -> bool;
+            pub safe fn futex_wake(futex: &SmallFutex) -> bool;
+        }
+    }
+}
+pub mod other {
+    use std::sync::atomic::AtomicU32;
+    unsafe extern "Rust" {
+        pub safe fn park(futex: &AtomicU32) -> bool;
+    }
+}
+pub mod bad {
+    pub mod sys {
+        pub mod futex {
+            use std::sync::atomic::AtomicU32;
+            unsafe extern "Rust" {
+                #[link_name = "bad_futex_wait"]
+                pub safe fn futex_wait(futex: &AtomicU32, expected: u64, timeout: Option<u64>)
+                -> bool;
+                #[link_name = "bad_futex_wake"]
+                pub safe fn futex_wake(futex: &mut AtomicU32) -> bool;
+            }
+        }
+    }
+}
+pub fn wait(f: &AtomicU32) -> bool { sys::futex::futex_wait(f, 2, None) }
+pub fn wake(f: &AtomicU32) -> bool { sys::futex::futex_wake(f) }
+pub fn other_park(f: &AtomicU32) -> bool { other::park(f) }
+pub fn bad_wait(f: &AtomicU32) -> bool { bad::sys::futex::futex_wait(f, 2, None) }
+pub fn bad_wake(f: &mut AtomicU32) -> bool { bad::sys::futex::futex_wake(f) }
+pub fn lock_contended(f: &AtomicU32) {
+    loop {
+        if f.swap(2, Acquire) == 0 {
+            return;
+        }
+        sys::futex::futex_wait(f, 2, None);
+    }
+}
+pub fn unlock(f: &AtomicU32) {
+    if f.swap(0, Release) == 2 {
+        sys::futex::futex_wake(f);
+    }
+}
+fn main() {}
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "futex_os_sync",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_def = |name: &str| {
+                tcx.hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("find {name}"))
+            };
+            // Lower the single `Call` terminator of the function `name`.
+            let lower_call = |name: &str| {
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(find_def(name)).borrow();
+                let call_term = mir_body
+                    .basic_blocks
+                    .iter()
+                    .filter(|b| !b.is_cleanup)
+                    .filter_map(|b| b.terminator.as_ref())
+                    .find(|t| matches!(t.kind, mir::TerminatorKind::Call { .. }))
+                    .unwrap_or_else(|| panic!("find call in {name}"))
+                    .kind
+                    .clone();
+                let mut instances = Vec::new();
+                let mut fn_ptr_refs = Vec::new();
+                let mut temps = super::closures::ClosureTemps::new(
+                    mir_body.local_decls.len(),
+                    mir_body.basic_blocks.len(),
+                );
+                terminator(
+                    tcx,
+                    rustc_middle::ty::TypingEnv::fully_monomorphized(),
+                    &mir_body,
+                    mir::START_BLOCK,
+                    false,
+                    &call_term,
+                    &mut instances,
+                    &mut fn_ptr_refs,
+                    UnwindMode::RefuseCleanup,
+                    &mut temps,
+                )
+            };
+            let is_os_sync = |lowered: &super::Result<super::RawTerminator>| {
+                matches!(lowered, Ok(super::RawTerminator::Resolved(ir::Terminator::OsSync { .. })))
+            };
+
+            super::types::with_aliasing_mode(crate::ir::AliasingMode::ConcurrentV2, || {
+                // Authenticated declarations lower to `OsSync`.
+                for (name, expected_eff, expected_args) in
+                    [("wait", ir::FutexEff::FutexWait, 3), ("wake", ir::FutexEff::FutexWake, 1)]
+                {
+                    match lower_call(name) {
+                        Ok(super::RawTerminator::Resolved(ir::Terminator::OsSync {
+                            eff,
+                            args,
+                            dst,
+                            target,
+                            ..
+                        })) => {
+                            assert_eq!(eff, expected_eff, "{name}");
+                            assert_eq!(args.len(), expected_args, "{name}");
+                            assert!(dst.projection.is_empty(), "{name}");
+                            assert!(target.is_some(), "{name}");
+                        }
+                        other => panic!("{name}: expected OsSync, got {other:?}"),
+                    }
+                }
+                // A foreign declaration outside `sys::futex` keeps the
+                // ordinary call path, which needs a body or an explicit stub.
+                let other = lower_call("other_park");
+                assert!(
+                    matches!(other, Ok(super::RawTerminator::LocalCall { .. })),
+                    "other_park: expected LocalCall, got {other:?}"
+                );
+                // An authenticated path with any other signature is refused.
+                for name in ["bad_wait", "bad_wake"] {
+                    let err = lower_call(name).expect_err("mismatched futex signature");
+                    assert!(err.contains("has signature"), "{name}: {err}");
+                }
+                // Whole bodies that call the declarations extract and pass IR
+                // validation.
+                for name in ["wait", "wake", "lock_contended", "unlock"] {
+                    let def = find_def(name);
+                    let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                    super::extract_body_with_aliasing(
+                        tcx,
+                        def,
+                        &mir_body,
+                        crate::capture::FeaturePolicy::Normal(&[]),
+                        false,
+                        crate::ir::AliasingMode::ConcurrentV2,
+                    )
+                    .unwrap_or_else(|err| panic!("{name} body extract failed: {err}"));
+                }
+            });
+
+            // Outside `--concurrent`, the same calls never become `OsSync`.
+            for mode in
+                [crate::ir::AliasingMode::NoAliasingV2, crate::ir::AliasingMode::TreeBorrowsV3]
+            {
+                super::types::with_aliasing_mode(mode, || {
+                    for name in ["wait", "wake"] {
+                        let lowered = lower_call(name);
+                        assert!(!is_os_sync(&lowered), "{name} under {mode:?}: {lowered:?}");
+                    }
+                });
+            }
+        },
+    );
+}
+
+#[test]
+fn phantom_data_lowers_to_unit_preserving_enclosing_freeze_and_unpin_invariants() {
+    let src = r#"
+use core::cell::UnsafeCell;
+use core::marker::{PhantomData, PhantomPinned};
+
+pub struct WithCellMarker {
+    pub a: u8,
+    pub _p: PhantomData<UnsafeCell<u8>>,
+}
+
+pub struct WithMutPtrMarker {
+    pub a: u32,
+    pub _p: PhantomData<*mut u8>,
+}
+
+pub struct WithMutRefMarker<'a> {
+    pub a: u16,
+    pub _p: PhantomData<&'a mut u8>,
+}
+
+pub struct WithSelfMarker {
+    pub a: u8,
+    pub _p: PhantomData<Self>,
+}
+
+pub struct WithVecAndBoxMarker {
+    pub v: alloc::vec::Vec<u8>,
+    pub _p: PhantomData<alloc::boxed::Box<u8>>,
+}
+
+pub union UnionWithPtrMarker {
+    pub a: u8,
+    pub p: PhantomData<*mut u8>,
+}
+
+pub struct Pinned {
+    pub a: u8,
+    pub _p: PhantomData<PhantomPinned>,
+}
+
+pub struct ExplicitUnpinPinned {
+    pub a: u8,
+    pub _p: PhantomData<PhantomPinned>,
+}
+impl Unpin for ExplicitUnpinPinned {}
+
+pub struct RealCell {
+    pub a: u8,
+    pub c: UnsafeCell<u8>,
+}
+
+pub struct Uninstantiated<T>(pub PhantomData<T>);
+
+pub mod fake_marker {
+    pub struct PhantomData<T>(pub core::cell::UnsafeCell<T>);
+}
+
+pub fn pd_u8(_p: PhantomData<u8>) {}
+pub fn pd_cell(_p: PhantomData<UnsafeCell<u8>>) {}
+pub fn pd_mut_ptr(_p: PhantomData<*mut u8>) {}
+pub fn pd_mut_ref<'a>(_p: PhantomData<&'a mut u8>) {}
+pub fn pd_mut_cell_ref<'a>(_p: PhantomData<&'a mut UnsafeCell<u8>>) {}
+pub fn pd_ptr_pinned(_p: PhantomData<*mut PhantomPinned>) {}
+pub fn pd_fn_pinned(_p: PhantomData<fn() -> PhantomPinned>) {}
+pub fn pd_slice(_p: PhantomData<[u8]>) {}
+pub fn pd_str(_p: PhantomData<str>) {}
+pub fn pd_infallible(_p: PhantomData<core::convert::Infallible>) {}
+pub fn pd_pinned(_p: PhantomData<PhantomPinned>) {}
+pub fn pd_pinned_tuple(_p: (u8, PhantomData<PhantomPinned>)) {}
+pub fn pd_fake(_p: fake_marker::PhantomData<u8>) {}
+
+pub fn read_cell_marker(s: WithCellMarker) -> u8 { s.a }
+pub fn copy_mut_ptr_marker(a: u32, _p: PhantomData<*mut u8>) -> WithMutPtrMarker {
+    WithMutPtrMarker { a, _p }
+}
+pub fn read_lt_marker<'a>(s: &WithMutRefMarker<'a>) -> u16 { s.a }
+pub fn drop_vec_marker(s: WithVecAndBoxMarker) -> usize { s.v.len() }
+"#;
+    let src_with_alloc = format!("extern crate alloc;\n{src}");
+    crate::family::lower::tests::run_unit_tcx_with(
+        "phantom_data_unit_lowering",
+        &src_with_alloc,
+        |opts| {
+            opts.edition = rustc_span::edition::Edition::Edition2024;
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_def = |name: &str| {
+                tcx.hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("find {name}"))
+            };
+            let first_arg_ty = |fn_name: &str| {
+                let def = find_def(fn_name);
+                let sig = tcx.instantiate_bound_regions_with_erased(
+                    tcx.fn_sig(def).instantiate_identity().skip_norm_wip(),
+                );
+                sig.inputs()[0]
+            };
+
+            // Direct `PhantomData<T>` types for supported `Unpin` arguments all
+            // lower to `ir::Ty::Unit`.
+            for fn_name in [
+                "pd_u8",
+                "pd_cell",
+                "pd_mut_ptr",
+                "pd_mut_ref",
+                "pd_mut_cell_ref",
+                "pd_ptr_pinned",
+                "pd_fn_pinned",
+                "pd_slice",
+                "pd_str",
+                "pd_infallible",
+            ] {
+                let raw = first_arg_ty(fn_name);
+                let lowered = super::types::ty(tcx, raw)
+                    .unwrap_or_else(|err| panic!("{fn_name} ({raw:?}) failed: {err}"));
+                assert_eq!(lowered, ir::Ty::Unit, "{fn_name}");
+            }
+
+            // Enclosing `Freeze + Unpin` structs and unions admit `PhantomData`
+            // fields as `ir::Ty::Unit` while remaining owned data.
+            for struct_name in [
+                "WithCellMarker",
+                "WithMutPtrMarker",
+                "WithMutRefMarker",
+                "WithSelfMarker",
+                "WithVecAndBoxMarker",
+            ] {
+                let raw = tcx.type_of(find_def(struct_name)).instantiate_identity().skip_norm_wip();
+                let lowered = super::types::ty(tcx, raw)
+                    .unwrap_or_else(|err| panic!("{struct_name} ({raw:?}) failed: {err}"));
+                let ir::Ty::Struct(sty) = &lowered else {
+                    panic!("{struct_name}: expected Struct, got {lowered:?}");
+                };
+                assert_eq!(sty.fields().last(), Some(&ir::Ty::Unit), "{struct_name}: {sty:?}");
+                assert!(lowered.is_owned_data(), "{struct_name} must stay owned data");
+            }
+            let union_raw =
+                tcx.type_of(find_def("UnionWithPtrMarker")).instantiate_identity().skip_norm_wip();
+            let union_ty = super::types::ty(tcx, union_raw).expect("UnionWithPtrMarker");
+            assert!(matches!(union_ty, ir::Ty::Union(_)), "{union_ty:?}");
+
+            // Full body extraction succeeds for structs using `PhantomData`
+            // fields, including drop elaboration when another field owns a
+            // `Vec`.
+            for fn_name in
+                ["read_cell_marker", "copy_mut_ptr_marker", "read_lt_marker", "drop_vec_marker"]
+            {
+                let def = find_def(fn_name);
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                super::extract_body_with_aliasing(
+                    tcx,
+                    def,
+                    &mir_body,
+                    crate::capture::FeaturePolicy::Normal(&[]),
+                    false,
+                    ir::AliasingMode::NoAliasingV2,
+                )
+                .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
+            }
+
+            // Negative cases: `!Unpin` (`PhantomPinned`), real `UnsafeCell`
+            // under sequential Profile v2, uninstantiated generic params, and
+            // local look-alikes must all fail closed.
+            for (label, raw, needle) in [
+                (
+                    "struct-pinned",
+                    tcx.type_of(find_def("Pinned")).instantiate_identity().skip_norm_wip(),
+                    "!Unpin structs",
+                ),
+                (
+                    "struct-explicit-unpin-pinned-field",
+                    tcx.type_of(find_def("ExplicitUnpinPinned"))
+                        .instantiate_identity()
+                        .skip_norm_wip(),
+                    "!Unpin PhantomData",
+                ),
+                ("standalone-pd-pinned", first_arg_ty("pd_pinned"), "!Unpin PhantomData"),
+                ("tuple-pd-pinned", first_arg_ty("pd_pinned_tuple"), "!Unpin PhantomData"),
+                (
+                    "real-unsafe-cell",
+                    tcx.type_of(find_def("RealCell")).instantiate_identity().skip_norm_wip(),
+                    "interior-mutable",
+                ),
+                (
+                    "uninstantiated-generic-pd",
+                    tcx.type_of(find_def("Uninstantiated")).instantiate_identity().skip_norm_wip(),
+                    "non-concrete",
+                ),
+                ("local-spoof-phantom-data", first_arg_ty("pd_fake"), "interior-mutable"),
+            ] {
+                let err = super::types::ty(tcx, raw)
+                    .expect_err(&format!("{label} ({raw:?}) must fail closed"));
+                assert!(err.contains(needle), "{label}: expected {needle:?} in {err:?}");
+            }
+
+            // `Pinned` must also fail closed under `TreeBorrowsV3`.
+            super::types::with_aliasing_mode(ir::AliasingMode::TreeBorrowsV3, || {
+                let pinned_raw =
+                    tcx.type_of(find_def("Pinned")).instantiate_identity().skip_norm_wip();
+                let err = super::types::ty(tcx, pinned_raw)
+                    .expect_err("Pinned must fail closed under TreeBorrowsV3");
+                assert!(err.contains("!Unpin"), "{err}");
+            });
+        },
+    );
+}
+
+#[test]
+fn lifetime_only_local_enums_admit_supported_fields_and_refuse_unsupported() {
+    let src = r#"
+use core::cell::UnsafeCell;
+use core::marker::{PhantomData, PhantomPinned};
+
+pub enum SharedRefEnum<'a> {
+    Borrowed(&'a u8),
+    Empty,
+}
+
+pub enum OutlivesEnum<'a, 'b: 'a> {
+    A(&'a u8),
+    B(&'b u16),
+}
+
+pub enum PhantomMarkerEnum<'a> {
+    Tagged(u32, PhantomData<&'a mut u8>),
+    Plain(u8),
+}
+
+pub enum SingleZstLt<'a> {
+    Only(PhantomData<&'a ()>),
+}
+
+pub enum MutRefEnum<'a> {
+    A(&'a mut u8),
+    B,
+}
+
+pub enum RawPtrLtEnum<'a> {
+    A(*const u8, PhantomData<&'a ()>),
+    B,
+}
+
+pub enum NestedRefLtEnum<'a> {
+    A(&'a &'a u8),
+    B,
+}
+
+pub enum PinnedLtEnum<'a> {
+    A(&'a u8, PhantomData<PhantomPinned>),
+    B,
+}
+
+pub enum CellLtEnum<'a> {
+    A(&'a u8, UnsafeCell<u8>),
+    B,
+}
+
+pub enum UninstantiatedGeneric<'a, T> {
+    A(&'a T),
+    B,
+}
+
+pub enum UninstantiatedConst<'a, const N: usize> {
+    A(&'a [u8; N]),
+    B,
+}
+
+pub trait Marker {}
+impl Marker for u8 {}
+pub enum BoundedLt<'a>
+where
+    u8: Marker,
+{
+    A(&'a u8),
+    B,
+}
+
+pub fn make_shared<'a>(x: &'a u8, pick: bool) -> SharedRefEnum<'a> {
+    if pick { SharedRefEnum::Borrowed(x) } else { SharedRefEnum::Empty }
+}
+
+pub fn match_shared<'a>(e: SharedRefEnum<'a>) -> u8 {
+    match e {
+        SharedRefEnum::Borrowed(x) => *x,
+        SharedRefEnum::Empty => 0,
+    }
+}
+
+pub fn match_outlives<'a>(e: OutlivesEnum<'a, 'a>) -> u16 {
+    match e {
+        OutlivesEnum::A(x) => *x as u16,
+        OutlivesEnum::B(y) => *y,
+    }
+}
+
+pub fn match_phantom_enum<'a>(e: &PhantomMarkerEnum<'a>) -> u32 {
+    match e {
+        PhantomMarkerEnum::Tagged(v, _) => *v,
+        PhantomMarkerEnum::Plain(v) => *v as u32,
+    }
+}
+
+pub fn match_single_zst<'a>(e: SingleZstLt<'a>) -> u8 {
+    match e {
+        SingleZstLt::Only(_) => 1,
+    }
+}
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "lifetime_only_local_enums",
+        src,
+        |opts| {
+            opts.edition = rustc_span::edition::Edition::Edition2024;
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_def = |name: &str| {
+                tcx.hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("find {name}"))
+            };
+
+            let shared_raw =
+                tcx.type_of(find_def("SharedRefEnum")).instantiate_identity().skip_norm_wip();
+            let shared_ir = super::types::ty(tcx, shared_raw).expect("SharedRefEnum");
+            assert!(shared_ir.is_ref_enum_v2(), "{shared_ir:?}");
+
+            let outlives_raw =
+                tcx.type_of(find_def("OutlivesEnum")).instantiate_identity().skip_norm_wip();
+            let outlives_ir = super::types::ty(tcx, outlives_raw).expect("OutlivesEnum");
+            assert!(outlives_ir.is_ref_enum_v2(), "{outlives_ir:?}");
+
+            let phantom_raw =
+                tcx.type_of(find_def("PhantomMarkerEnum")).instantiate_identity().skip_norm_wip();
+            let phantom_ir = super::types::ty(tcx, phantom_raw).expect("PhantomMarkerEnum");
+            assert!(phantom_ir.is_owned_data(), "{phantom_ir:?}");
+
+            let single_raw =
+                tcx.type_of(find_def("SingleZstLt")).instantiate_identity().skip_norm_wip();
+            let single_ir = super::types::ty(tcx, single_raw).expect("SingleZstLt");
+            assert!(single_ir.is_owned_data(), "{single_ir:?}");
+
+            for fn_name in [
+                "make_shared",
+                "match_shared",
+                "match_outlives",
+                "match_phantom_enum",
+                "match_single_zst",
+            ] {
+                let def = find_def(fn_name);
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                super::extract_body_with_aliasing(
+                    tcx,
+                    def,
+                    &mir_body,
+                    crate::capture::FeaturePolicy::Normal(&[]),
+                    false,
+                    ir::AliasingMode::NoAliasingV2,
+                )
+                .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
+            }
+
+            for (name, needle) in [
+                ("MutRefEnum", "contains a reference or raw pointer"),
+                ("RawPtrLtEnum", "contains a reference or raw pointer"),
+                ("NestedRefLtEnum", "contains a reference or raw pointer"),
+                ("PinnedLtEnum", "!Unpin enums"),
+                ("CellLtEnum", "interior-mutable"),
+                ("UninstantiatedGeneric", "non-concrete"),
+                ("UninstantiatedConst", "non-concrete"),
+                ("BoundedLt", "unsupported type"),
+            ] {
+                let raw = tcx.type_of(find_def(name)).instantiate_identity().skip_norm_wip();
+                let err =
+                    super::types::ty(tcx, raw).expect_err(&format!("{name} ({raw:?}) must fail"));
+                assert!(err.contains(needle), "{name}: expected {needle:?} in {err:?}");
+            }
+        },
+    );
+}
+
+#[test]
+fn tree_borrows_v3_body_tb_meta_extract_and_render_positive_and_negative() {
+    let src = r#"
+use std::cell::UnsafeCell;
+
+pub fn uc_write(c: &UnsafeCell<u32>, v: u32) -> u32 {
+    unsafe {
+        *c.get() = v;
+        *c.get()
+    }
+}
+
+pub fn mixed_write(p: &(u32, UnsafeCell<u32>), v: u32) -> u32 {
+    unsafe {
+        *p.1.get() = v;
+        p.0.wrapping_add(*p.1.get())
+    }
+}
+
+pub fn freeze_read(x: &u32) -> u32 {
+    *x
+}
+
+pub fn uc_stub(c: &UnsafeCell<u32>) -> u32 {
+    unsafe { *c.get() }
+}
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "tb_meta_body_emit",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_def = |name: &str| {
+                tcx.hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("missing fn {name}"))
+            };
+
+            let mut bodies = Vec::new();
+            for name in ["uc_write", "mixed_write", "freeze_read"] {
+                let def = find_def(name);
+                let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                let (extracted, _) = super::extract_body_with_aliasing(
+                    tcx,
+                    def,
+                    &mir_body,
+                    crate::capture::FeaturePolicy::Normal(&[]),
+                    false,
+                    crate::ir::AliasingMode::TreeBorrowsV3,
+                )
+                .unwrap_or_else(|err| panic!("{name} v3 extract failed: {err}"));
+                let (body, _) = extracted.resolve(&std::collections::BTreeMap::new(), &[]).unwrap();
+                bodies.push(body);
+            }
+
+            let (stub_extracted, _) = super::extract_stub_body_with_aliasing(
+                tcx,
+                find_def("uc_stub"),
+                crate::capture::FeaturePolicy::Normal(&[]),
+                crate::ir::AliasingMode::TreeBorrowsV3,
+            )
+            .expect("uc_stub extract");
+            let (stub_body, _) =
+                stub_extracted.resolve(&std::collections::BTreeMap::new(), &[]).unwrap();
+            bodies.push(stub_body);
+
+            let roots = bodies.iter().map(|b| b.identity().to_owned()).collect();
+            let prog = crate::ir::Program::try_new_with_aliasing_mode(
+                crate::ir::Scope::SelectedUnit {
+                    roots,
+                    instantiations: std::collections::BTreeSet::new(),
+                },
+                false,
+                crate::ir::PanicStrategy::Abort,
+                false,
+                crate::ir::AliasingMode::TreeBorrowsV3,
+                bodies,
+            )
+            .unwrap();
+            let lean = crate::lean::render(&prog);
+            let b0 = lean.find("def body_0 : Trusted.MirAst.Body :=").unwrap();
+            let b1 = lean.find("def body_1 : Trusted.MirAst.Body :=").unwrap();
+            let b2 = lean.find("def body_2 : Trusted.MirAst.Body :=").unwrap();
+            let b3 = lean.find("def body_3 : Trusted.MirAst.Body :=").unwrap();
+            let prog_pos = lean.find("def program : Trusted.MirAst.Program :=").unwrap();
+
+            // Positive: `&UnsafeCell<u32>` body emits `Body.tbMeta` with
+            // `isFreeze := false`.
+            let uc_body = &lean[b0..b1];
+            assert!(
+                uc_body.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"),
+                "{uc_body}"
+            );
+
+            // Positive: `&(u32, UnsafeCell<u32>)` body emits exact per-byte
+            // `freezeSpans`.
+            let mixed_body = &lean[b1..b2];
+            assert!(
+                mixed_body.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"),
+                "{mixed_body}"
+            );
+            assert!(
+                mixed_body.contains(
+                    "freezeSpans := [{ offset := 0, size := 4, frozen := true }, \
+                     { offset := 4, size := 4, frozen := false }]"
+                ),
+                "{mixed_body}"
+            );
+
+            // Negative: ordinary `Freeze` `&u32` body omits `tbMeta`.
+            let freeze_body = &lean[b2..b3];
+            assert!(!freeze_body.contains("tbMeta :="), "{freeze_body}");
+
+            // Positive: external stub taking `&UnsafeCell<u32>` also emits
+            // `Body.tbMeta`.
+            let stub_rendered = &lean[b3..prog_pos];
+            assert!(
+                stub_rendered.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"),
+                "{stub_rendered}"
+            );
+
+            // Negative: Profile v2 (`NoAliasingV2`) refuses `uc_write`.
+            let uc_def = find_def("uc_write");
+            let uc_mir = tcx.mir_drops_elaborated_and_const_checked(uc_def).borrow();
+            assert!(
+                super::extract_body_with_aliasing(
+                    tcx,
+                    uc_def,
+                    &uc_mir,
+                    crate::capture::FeaturePolicy::Normal(&[]),
+                    false,
+                    crate::ir::AliasingMode::NoAliasingV2,
+                )
+                .is_err(),
+                "expected Profile v2 to refuse UnsafeCell"
+            );
+        },
+    );
 }

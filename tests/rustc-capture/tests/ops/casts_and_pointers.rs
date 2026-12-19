@@ -1210,12 +1210,28 @@ pub fn as_ptr_of(p: NonNull<[u16; 2]>) -> *mut [u16; 2] {
     p.as_ptr()
 }
 
+pub fn as_ptr_slice(p: NonNull<[u8]>) -> *mut [u8] {
+    p.as_ptr()
+}
+
+pub fn as_ptr_str(p: NonNull<str>) -> *mut str {
+    p.as_ptr()
+}
+
 pub unsafe fn from_raw(p: *mut u64) -> NonNull<u64> {
     unsafe { NonNull::new_unchecked(p) }
 }
 
 pub unsafe fn from_raw_slice(p: *mut [u8]) -> NonNull<[u8]> {
     unsafe { NonNull::new_unchecked(p) }
+}
+
+pub unsafe fn from_raw_str(p: *mut str) -> NonNull<str> {
+    unsafe { NonNull::new_unchecked(p) }
+}
+
+pub fn slice_from_raw_parts_nn(p: NonNull<u8>, len: usize) -> NonNull<[u8]> {
+    NonNull::slice_from_raw_parts(p, len)
 }
 
 pub fn size_of_non_null() -> usize {
@@ -1229,8 +1245,12 @@ pub fn size_of_non_null() -> usize {
             "--panic=abort",
             "--select=cast_known",
             "--select=as_ptr_of",
+            "--select=as_ptr_slice",
+            "--select=as_ptr_str",
             "--select=from_raw",
             "--select=from_raw_slice",
+            "--select=from_raw_str",
+            "--select=slice_from_raw_parts_nn",
             "--select=size_of_non_null",
         ])
         .output()
@@ -1321,9 +1341,10 @@ fn refuses_nested_and_unmodeled_non_null() {
             "dangling",
         ),
         (
-            "slice-as-ptr",
-            "pub fn selected(p: core::ptr::NonNull<[u8]>) -> *mut [u8] { p.as_ptr() }\n",
-            "PtrCast",
+            "dst-as-ptr",
+            "pub struct Dst { pub head: u8, pub tail: [u8] }\n\
+             pub fn selected(p: core::ptr::NonNull<Dst>) -> *mut Dst { p.as_ptr() }\n",
+            "unsupported",
         ),
         (
             "from-ref",

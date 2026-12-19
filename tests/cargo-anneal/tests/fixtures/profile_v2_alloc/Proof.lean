@@ -598,7 +598,8 @@ private theorem evalStepV2_term {p : Program} {s : State} {frame : FrameState}
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p s =
       evalTerminatorV2 body bb frame s.mem s.callerMem p.panicStrategy
@@ -1269,6 +1270,7 @@ private theorem refValidInMem_vec_u8_ok {m : MemoryState}
     (Mutability.beq reqMut .mut && Nat.blt 0 24 &&
       !Mutability.beq a.mutability .mut)
     (by cases reqMut <;> exact hMut)]
+  rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.vec (.int .i8 false))) rfl]
   rw [hDec]; dsimp only
   rw [recOwnedValidFromV2_vec_int
     (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf) hDisj]
@@ -1505,8 +1507,8 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
-         evalCorePanicAbort p.panicStrategy uw
-           (extractCallerMemory cm mem) p.hasLocalPanicHandler
+         evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+           mem cm p.panicStrategy uw p.hasLocalPanicHandler
        | .ok resVal mem2 =>
          match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
          | .error k => .fault k
@@ -1576,6 +1578,7 @@ private theorem refValidInMem_box_slice_u8_ok {m : MemoryState}
     (Mutability.beq reqMut .mut && Nat.blt 0 16 &&
       !Mutability.beq a.mutability .mut)
     (by cases reqMut <;> exact hMut)]
+  rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.box (.slice (.int .i8 false)))) rfl]
   rw [hDec]; dsimp only; rw [recOwnedValidFromV2_boxSlice_int hDisj]
   exact hBuf
 
@@ -1624,6 +1627,7 @@ private theorem refValidInMem_u8_ok {m : MemoryState}
     (Mutability.beq reqMut .mut && Nat.blt 0 1 &&
       !Mutability.beq a.mutability .mut)
     (by cases reqMut <;> exact hMut)]
+  rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.int .i8 false)) rfl]
   rw [hDec]; exact recOwnedValidFromV2_int _
 
 private theorem refValidInMem_slice_u8_ok {m : MemoryState}
@@ -6580,6 +6584,7 @@ private theorem m1_tr_boxAsRef (cm : CallerMemory) :
     rw [ite_bool_false
       (Mutability.beq .shared .mut && Nat.blt 0 8 &&
         !Mutability.beq (mBox64 nid).mutability .mut) rfl]
+    rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.int .i64 false)) rfl]
     unfold mBox64; dsimp only [List.drop, List.take]
     rw [decodeValV2_u64_1234]; exact recOwnedValidFromV2_int _
   rw [evalStepV2_stmt rfl rfl rfl rfl]
@@ -7319,6 +7324,7 @@ private theorem boxSliceRef_ok_elim {m : MemoryState} {bPtr : PtrVal}
                 (Mutability.beq .shared .mut && Nat.blt 0 16 &&
                   !Mutability.beq a.mutability .mut)
                 rfl] at hRefB
+              rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.box (.slice (.int .i8 false)))) rfl] at hRefB
               cases hDec : decodeValV2 profileV2TargetEndian
                   (.box (.slice (.int .i8 false)))
                   ((a.bytes.drop bOff.toNat).take 16) with
@@ -8021,6 +8027,7 @@ private theorem refValid_vec_u8_gen {m : MemoryState} {p : PtrVal}
   rw [ite_bool_false
     (Mutability.beq .mut .mut && Nat.blt 0 24 && !Mutability.beq h.mutability .mut)
     (by rw [hMut]; rfl)]
+  rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.vec (.int .i8 false))) rfl]
   rw [hDec]; dsimp only
   rw [recOwnedValidFromV2_vec_int
     (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf) hDisj]
@@ -8643,6 +8650,7 @@ private theorem readVec_of_refValid {m : MemoryState} {p : PtrVal}
           rw [hM] at hRef
           rw [ite_bool_false (Mutability.beq .mut .mut && Nat.blt 0 24 &&
             !Mutability.beq .mut .mut) rfl] at hRef
+          rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.vec (.int .i8 false))) rfl] at hRef
           cases hD : decodeValV2 profileV2TargetEndian
               (.vec (.int .i8 false))
               ((h.bytes.drop p.offsetBytes.toNat).take 24) with

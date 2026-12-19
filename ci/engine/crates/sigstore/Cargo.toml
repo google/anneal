@@ -1,0 +1,30 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+[package]
+name = "anneal-ci-sigstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anneal-ci-model.workspace = true
+base64.workspace = true
+der.workspace = true
+getrandom.workspace = true
+p256.workspace = true
+p384.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+x509-cert.workspace = true
+
+[lints]
+workspace = true

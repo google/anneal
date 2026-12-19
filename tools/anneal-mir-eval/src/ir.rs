@@ -232,6 +232,25 @@ impl FloatWidth {
     }
 }
 
+/// Element scalar type of a fixed-width packed SIMD vector (`Ty::Simd`),
+/// matching `Trusted.MirAst.SimdElemTy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SimdElemTy {
+    Int(IntTy),
+    Float { width: FloatWidth },
+}
+
+impl SimdElemTy {
+    /// Canonical Rust scalar element type name.
+    pub const fn rust_name(self) -> &'static str {
+        match self {
+            Self::Int(ity) => ity.width.rust_name(ity.signed),
+            Self::Float { width } => width.rust_name(),
+        }
+    }
+}
+
 /// Integer type descriptor `(width, signed)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IntTy {
@@ -344,6 +363,12 @@ pub enum Ty {
     Float {
         width: FloatWidth,
     },
+    /// Packed fixed-width `#[repr(simd)]` vector; captured, not yet evaluated.
+    Simd {
+        elem: SimdElemTy,
+        lanes: usize,
+        align_log2: u32,
+    },
     AdtEnum(Box<AdtEnumTy>),
     Unsupported,
 }
@@ -433,6 +458,7 @@ impl Ty {
             | Self::Int(_)
             | Self::NonZero(_)
             | Self::Float { .. }
+            | Self::Simd { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
@@ -470,6 +496,7 @@ impl Ty {
             | Self::Int(_)
             | Self::NonZero(_)
             | Self::Float { .. }
+            | Self::Simd { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -508,6 +535,7 @@ impl Ty {
             | Self::Int(_)
             | Self::NonZero(_)
             | Self::Float { .. }
+            | Self::Simd { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
@@ -542,6 +570,7 @@ impl Ty {
             | Self::Int(_)
             | Self::NonZero(_)
             | Self::Float { .. }
+            | Self::Simd { .. }
             | Self::Enum(_)
             | Self::OverflowPair(_)
             | Self::Ref { .. }
@@ -653,6 +682,11 @@ pub enum ConstLit {
         offset_bytes: u64,
         slice_len: Option<u64>,
     },
+    /// Constant function pointer (`GlobalAlloc::Function`); captured, but not
+    /// yet evaluated.
+    FnPtr {
+        callee: usize,
+    },
 }
 
 /// Operand in MIR rvalues and terminators.
@@ -718,6 +752,8 @@ pub enum CastKind {
     BoxAsRef,
     /// `CastKind::Transmute`; captured, but not yet evaluated.
     Transmute,
+    /// `PointerCoercion::UnsafeFnPointer`; captured, but not yet evaluated.
+    UnsafeFnPointer,
     Unsupported,
 }
 
@@ -876,6 +912,12 @@ pub enum Rvalue {
     FakeAddressOf {
         place: Place,
     },
+    /// `PointerCoercion::ReifyFnPointer`; captured, but not yet evaluated.
+    ReifyFnPtr {
+        callee: usize,
+        operand: Operand,
+        ty: Ty,
+    },
     Unsupported,
 }
 
@@ -906,6 +948,10 @@ pub enum Statement {
     },
     PlaceMentionPlace {
         place: Place,
+    },
+    SetDiscriminant {
+        place: Place,
+        variant_idx: usize,
     },
     Nop,
     Unsupported,
@@ -1157,6 +1203,82 @@ pub enum CoreCallOp {
     MemZeroed {
         ty: Ty,
     },
+    /// `core::intrinsics::simd::simd_splat` / `Simd::splat`; not yet evaluated.
+    SimdSplat {
+        ty: Ty,
+    },
+    /// `core::simd::Simd::from_array`; not yet evaluated.
+    SimdFromArray {
+        ty: Ty,
+    },
+    /// `core::simd::Simd::to_array`; not yet evaluated.
+    SimdToArray {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_add`; not yet evaluated.
+    SimdAdd {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_sub`; not yet evaluated.
+    SimdSub {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_mul`; not yet evaluated.
+    SimdMul {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_div`; not yet evaluated.
+    SimdDiv {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_rem`; not yet evaluated.
+    SimdRem {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_shl`; not yet evaluated.
+    SimdShl {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_shr`; not yet evaluated.
+    SimdShr {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_and`; not yet evaluated.
+    SimdAnd {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_or`; not yet evaluated.
+    SimdOr {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_xor`; not yet evaluated.
+    SimdXor {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_eq`; not yet evaluated.
+    SimdEq {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_ne`; not yet evaluated.
+    SimdNe {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_lt`; not yet evaluated.
+    SimdLt {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_le`; not yet evaluated.
+    SimdLe {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_gt`; not yet evaluated.
+    SimdGt {
+        ty: Ty,
+    },
+    /// `core::intrinsics::simd::simd_ge`; not yet evaluated.
+    SimdGe {
+        ty: Ty,
+    },
     /// `core::mem::size_of_val`; captured, but not yet evaluated.
     MemSizeOfVal {
         pointee: Ty,
@@ -1401,12 +1523,45 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
+    /// Indirect function-pointer call; captured, but not yet evaluated.
+    CallIndirect {
+        #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
+        abi: AbiKind,
+        func: Operand,
+        args: Vec<Operand>,
+        #[serde(rename = "dst", alias = "dst_local")]
+        dst_local: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dst_projection: Vec<ProjectionElem>,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
     Drop {
         place: Place,
         target: u32,
         unwind: UnwindAction,
     },
     Unsupported,
+}
+
+/// Function calling-convention ABI tag matching `Trusted.MirAst.AbiKind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AbiKind {
+    #[default]
+    Rust,
+    C {
+        unwind: bool,
+    },
+    System {
+        unwind: bool,
+    },
+}
+
+impl AbiKind {
+    pub const fn is_rust(&self) -> bool {
+        matches!(self, Self::Rust)
+    }
 }
 
 fn is_false(value: &bool) -> bool {

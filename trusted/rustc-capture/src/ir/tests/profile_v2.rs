@@ -154,6 +154,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast".into(),
     );
@@ -177,6 +178,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::dangling_downcast".into(),
     )
@@ -210,6 +212,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast_through_ref".into(),
     );
@@ -227,6 +230,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast_write_through_ref".into(),
     )
@@ -266,6 +270,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::option_downcast_in_slice_element".into(),
     )
@@ -353,6 +358,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_ok".into(),
     )
@@ -373,6 +379,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_bad_dst".into(),
     )
@@ -396,6 +403,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_bad_end".into(),
     )
@@ -419,6 +427,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::agg_range_bad_start".into(),
     )
@@ -444,6 +453,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::opt_discr_ok".into(),
     )
@@ -465,6 +475,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::opt_discr_bad".into(),
     )
@@ -493,10 +504,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::ovf_ok".into(),
@@ -522,10 +535,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::ovf_bad_rhs".into(),
@@ -551,10 +566,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::ovf_bad_dst".into(),
@@ -581,10 +598,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::mem_replace_ok".into(),
@@ -609,10 +628,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::mem_replace_bad_src".into(),
@@ -651,10 +672,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::mem_replace_vec".into(),
@@ -685,6 +708,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::v1_callee".into(),
     )
@@ -703,10 +727,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::v1_caller".into(),
@@ -729,10 +755,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::sysroot_caller".into(),
@@ -782,6 +810,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
             vec![Block {
                 statements: vec![Statement::Assign { local: 0, value }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::agg_opt_check".into(),
         )
@@ -879,10 +908,12 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::core_call_check".into(),
@@ -1341,6 +1372,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::bad_deref_read".into(),
         )
@@ -1372,6 +1404,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "rust-path-v1::bad_deref_write".into(),
     )
@@ -1437,6 +1470,7 @@ fn profile_v2_validators_and_gating_reject_malformed_ir() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::downcast_read".into(),
         );
@@ -1470,6 +1504,7 @@ fn profile_v2_trigger_unary_follows_operand_profile() {
                     value: Rvalue::Unary { op, operand },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::unary_profile_routing".into(),
         )
@@ -1536,7 +1571,7 @@ fn external_stub_body_validates_signature_and_selects_profile_v2() {
         0,
         false,
         vec![Ty::Unit],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::portable".into(),
     )
     .unwrap();
@@ -1670,6 +1705,7 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
             },
         ],
         terminator: Terminator::Ret,
+        cleanup: false,
     }];
     // Default Profile v2 refuses mixed ref+raw locals
     assert!(Body::try_new_with_mode(
@@ -1797,6 +1833,7 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
         vec![Block {
             statements: vec![],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "test::tb_heap_raw_mix".into(),
         BTreeSet::new(),
@@ -1822,6 +1859,203 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
 }
 
 #[test]
+fn tree_borrows_tb_pointee_admission_recurses_into_freeze_aggregates() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u64_ity = IntTy { width: IntWidth::I64, signed: false };
+    let u64_ty = Ty::Int(u64_ity);
+    let raw = |mutability, pointee: Ty| Ty::RawPtr { mutability, pointee: Box::new(pointee) };
+    let mut_ref = |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    let const_u8 = raw(Mutability::Shared, u8_ty.clone());
+    let mut_u8 = raw(Mutability::Mut, u8_ty.clone());
+
+    // `BitReader { ptr, end, bits }` and `Window { reader, pos }`.
+    let reader = Ty::Struct(
+        StructTy::try_new_tb(
+            9201,
+            24,
+            3,
+            vec![0, 8, 16],
+            vec![const_u8.clone(), const_u8.clone(), u64_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let window = Ty::Struct(
+        StructTy::try_new_tb(9202, 32, 3, vec![0, 24], vec![reader.clone(), u64_ty.clone()])
+            .unwrap(),
+    );
+    let readers = Ty::Struct(
+        StructTy::try_new_tb(
+            9203,
+            48,
+            3,
+            vec![0],
+            vec![Ty::Array { elem: Box::new(reader.clone()), len: 2 }],
+        )
+        .unwrap(),
+    );
+    for ty in [&reader, &window, &readers] {
+        assert!(ty.is_supported_tb_local());
+        assert!(mut_ref(ty.clone()).is_supported_tb_local());
+        assert!(raw(Mutability::Mut, ty.clone()).is_supported_tb_local());
+    }
+    assert!(!mut_ref(window.clone()).is_supported_v2_local());
+
+    // `Option<*const u8>`-shaped payload enum fields.
+    let opt_ptr = Ty::AdtEnum(Box::new(
+        AdtEnumTy::try_new(
+            9204,
+            false,
+            16,
+            3,
+            u64_ity,
+            vec![0, 1],
+            0,
+            u64_ity,
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![
+                Ty::Struct(StructTy::try_new(9205, 16, 3, vec![], vec![]).unwrap()),
+                Ty::Struct(
+                    StructTy::try_new_tb(9206, 16, 3, vec![8], vec![const_u8.clone()]).unwrap(),
+                ),
+            ],
+        )
+        .unwrap(),
+    ));
+    assert!(!opt_ptr.is_owned_data());
+    assert!(opt_ptr.is_supported_tb_struct_field());
+
+    // Two-level raw-pointer slots are admitted; three levels are not.
+    assert!(mut_ref(const_u8.clone()).is_supported_tb_local());
+    assert!(raw(Mutability::Mut, mut_u8.clone()).is_supported_tb_local());
+    assert!(!raw(Mutability::Mut, raw(Mutability::Mut, mut_u8.clone())).is_supported_tb_local());
+
+    // A nested struct containing an `UnsafeCell` or atomic is refused.
+    let celled = Ty::Struct(
+        StructTy::try_new_tb(
+            9207,
+            16,
+            3,
+            vec![0, 8],
+            vec![const_u8.clone(), Ty::UnsafeCell { inner: Box::new(u8_ty.clone()) }],
+        )
+        .unwrap(),
+    );
+    assert!(celled.has_interior_mutability_tb());
+    assert!(!celled.is_supported_tb_struct_field());
+    let atomic_field = Ty::Atomic { inner: Box::new(u64_ty.clone()) };
+    assert!(atomic_field.has_interior_mutability_tb());
+    // Under Tree Borrows capture lowers `UnsafeCell<T>` to a synthetic
+    // struct, which also counts as interior mutability.
+    let tb_cell = Ty::Struct(
+        StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::cell::UnsafeCell<u8>".into(),
+            1,
+            0,
+            vec![0],
+            vec![u8_ty.clone()],
+        )
+        .unwrap(),
+    );
+    assert!(tb_cell.has_interior_mutability_tb());
+    let tb_celled = Ty::Struct(
+        StructTy::try_new_tb(9210, 16, 3, vec![0, 8], vec![const_u8.clone(), tb_cell]).unwrap(),
+    );
+    assert!(tb_celled.is_supported_tb_struct());
+    assert!(!tb_celled.is_supported_tb_struct_field());
+    assert!(StructTy::try_new_tb(9208, 16, 3, vec![0], vec![celled]).is_err());
+}
+
+#[test]
+fn tree_borrows_admits_reference_fields_and_ref_ref_locals() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u64_ity = IntTy { width: IntWidth::I64, signed: false };
+    let u64_ty = Ty::Int(u64_ity);
+    let mut_ref = |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    let shared_ref =
+        |pointee: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let raw = |mutability, pointee: Ty| Ty::RawPtr { mutability, pointee: Box::new(pointee) };
+
+    // `gz_header { done: i32 }`-like plain pointee and a
+    // `State<'a> { head: Option<&'a mut gz_header>, msg: &'static str }`-like
+    // struct whose `head` is the payload enum that `Option<&mut T>` lowers to
+    // under Tree Borrows.
+    let header = Ty::Struct(StructTy::try_new(9301, 8, 3, vec![0], vec![u64_ty.clone()]).unwrap());
+    let opt_head = Ty::AdtEnum(Box::new(
+        AdtEnumTy::try_new(
+            9302,
+            false,
+            8,
+            3,
+            u64_ity,
+            vec![0, 1],
+            0,
+            u64_ity,
+            (0, 1),
+            AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 0 },
+            vec![
+                Ty::Struct(StructTy::try_new(9303, 8, 3, vec![], vec![]).unwrap()),
+                Ty::Struct(
+                    StructTy::try_new_tb(9304, 8, 3, vec![0], vec![mut_ref(header.clone())])
+                        .unwrap(),
+                ),
+            ],
+        )
+        .unwrap(),
+    ));
+    assert!(opt_head.is_supported_tb_struct_field());
+    assert!(opt_head.is_supported_tb_local());
+    assert!(mut_ref(opt_head.clone()).is_supported_tb_local());
+    let state = Ty::Struct(
+        StructTy::try_new_tb(
+            9305,
+            24,
+            3,
+            vec![0, 8],
+            vec![opt_head.clone(), shared_ref(Ty::Str)],
+        )
+        .unwrap(),
+    );
+    // `InflateStream<'a> { state: &'a mut State<'a>, avail_in: u64 }`.
+    let stream = Ty::Struct(
+        StructTy::try_new_tb(9306, 16, 3, vec![0, 8], vec![mut_ref(state.clone()), u64_ty.clone()])
+            .unwrap(),
+    );
+    for ty in [&state, &stream] {
+        assert!(ty.is_supported_tb_local());
+        assert!(mut_ref(ty.clone()).is_supported_tb_local());
+        assert!(raw(Mutability::Mut, ty.clone()).is_supported_tb_local());
+        assert!(!mut_ref(ty.clone()).is_supported_v2_local());
+    }
+
+    // Two-level reference slots (`&mut &mut T`, `& &mut [u8]`) are admitted;
+    // three levels and references to raw pointers stored in fields are not.
+    assert!(mut_ref(mut_ref(u8_ty.clone())).is_supported_tb_local());
+    assert!(shared_ref(mut_ref(Ty::Slice { elem: Box::new(u8_ty.clone()) })).is_supported_tb_local());
+    assert!(!mut_ref(mut_ref(mut_ref(u8_ty.clone()))).is_supported_tb_local());
+    assert!(!mut_ref(raw(Mutability::Mut, u8_ty.clone())).is_supported_tb_struct_field());
+    assert!(!mut_ref(mut_ref(u8_ty.clone())).is_supported_tb_struct_field());
+
+    // A reference field to a `!Freeze` pointee, or to a pointee owning a heap
+    // buffer, is refused.
+    let cell = Ty::UnsafeCell { inner: Box::new(u8_ty.clone()) };
+    assert!(!shared_ref(cell).is_supported_tb_struct_field());
+    let tb_cell = Ty::Struct(
+        StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::cell::UnsafeCell<u8>".into(),
+            1,
+            0,
+            vec![0],
+            vec![u8_ty.clone()],
+        )
+        .unwrap(),
+    );
+    assert!(!shared_ref(tb_cell).is_supported_tb_struct_field());
+    let vec_u8 = Ty::Vec { elem: Box::new(u8_ty.clone()) };
+    assert!(!shared_ref(vec_u8).is_supported_tb_struct_field());
+}
+
+#[test]
 fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
     let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
     let dyn_ref_ty = Ty::Ref {
@@ -1834,7 +2068,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
         1,
         false,
         vec![Ty::Unit, dyn_ref_ty.clone()],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::dyn_passthrough".into(),
     )
     .unwrap();
@@ -1867,8 +2101,9 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "rust-path-v1::dyn_vtable_call".into(),
     )
@@ -1899,7 +2134,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                 pointee: Box::new(u32_ty.clone()),
             },
         ],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::impl_u32_f".into(),
         BTreeSet::new(),
         AbiKind::Rust,
@@ -1921,7 +2156,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
         1,
         false,
         vec![Ty::Unit, dyn_meta_ty],
-        vec![Block { statements: vec![], terminator: Terminator::Ret }],
+        vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
         "rust-path-v1::dyn_meta_missing".into(),
         BTreeSet::new(),
         AbiKind::Rust,
@@ -1959,8 +2194,9 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "rust-path-v1::dyn_vtable_call_ok".into(),
         BTreeSet::new(),
@@ -2011,7 +2247,7 @@ fn program_rejects_dyn_trait_body_and_vtable_call_with_zero_matching_vtables() {
                     pointee: Box::new(Ty::DynTrait { trait_id: 0 }),
                 },
             ],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::uninhabited_dyn".into(),
             BTreeSet::new(),
             AbiKind::Rust,
@@ -2056,6 +2292,7 @@ fn call_to_unsafe_callee_selects_profile_v2() {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::callee".into(),
         )
@@ -2075,10 +2312,12 @@ fn call_to_unsafe_callee_selects_profile_v2() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
             Block {
                 statements: vec![],
                 terminator: Terminator::Ret,
+                cleanup: false,
             },
         ],
         "rust-path-v1::caller".into(),
@@ -2157,10 +2396,12 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
                 target: Some(1),
                 unwind: UnwindAction::Continue,
             },
+            cleanup: false,
         },
         Block {
             statements: vec![],
             terminator: Terminator::Ret,
+            cleanup: false,
         },
     ];
     // Profile v2 rejects UnsafeCell CoreCallOps.
@@ -2225,6 +2466,7 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
                 },
             }],
             terminator: Terminator::Ret,
+            cleanup: false,
         }],
         "test::v2_plain".into(),
         BTreeSet::new(),
@@ -2248,11 +2490,20 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
     .unwrap();
     let rendered_v3 = crate::lean::render(&prog_v3);
     assert!(rendered_v3.contains("public import Trusted.MirSemantics.State"), "{rendered_v3}");
+    let body0_section = rendered_v3
+        .split("def program :")
+        .next()
+        .expect("body_0 section before program");
+    assert!(
+        body0_section.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"),
+        "{body0_section}"
+    );
     assert!(rendered_v3.contains("def tbProgramMeta : Trusted.MirSemantics.TbProgramMeta :="), "{rendered_v3}");
     assert!(rendered_v3.contains("isFreeze := false"), "{rendered_v3}");
     assert!(rendered_v3.contains("CoreCallOp.unsafeCellGet"), "{rendered_v3}");
 
-    // Profile v2 rendering stays free of State import and tbProgramMeta.
+    // Profile v2 rendering stays free of State import, Body.tbMeta, and
+    // tbProgramMeta.
     let prog_v2 = Program::try_new_with_aliasing_mode(
         Scope::SelectedUnit {
             roots: BTreeSet::from(["test::v2_plain".into()]),
@@ -2267,6 +2518,7 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
     .unwrap();
     let rendered_v2 = crate::lean::render(&prog_v2);
     assert!(!rendered_v2.contains("Trusted.MirSemantics.State"), "{rendered_v2}");
+    assert!(!rendered_v2.contains("tbMeta :="), "{rendered_v2}");
     assert!(!rendered_v2.contains("tbProgramMeta"), "{rendered_v2}");
 
     // Cell::get also requires TreeBorrowsV3.
@@ -2289,10 +2541,12 @@ fn tree_borrows_v3_unsafecell_ops_and_tb_local_facts() {
                 target: Some(1),
                 unwind: UnwindAction::Continue,
             },
+            cleanup: false,
         },
         Block {
             statements: vec![],
             terminator: Terminator::Ret,
+            cleanup: false,
         },
     ];
     assert!(Body::try_new_with_mode(
@@ -2357,6 +2611,7 @@ fn tree_borrows_v3_admits_intrinsics_in_mixed_ref_and_raw_ptr_body() {
             },
         ],
         terminator: Terminator::Ret,
+        cleanup: false,
     }];
 
     assert!(Body::try_new_with_mode(
@@ -2394,4 +2649,428 @@ fn tree_borrows_v3_admits_intrinsics_in_mixed_ref_and_raw_ptr_body() {
     )
     .unwrap();
     assert_eq!(prog.mir_profile_version(), 3);
+}
+
+#[test]
+fn profile_v2_reify_fn_ptr_unsafe_cast_const_and_call_indirect_validation() {
+    let u32_ty = Ty::Int(IntTy {
+        width: IntWidth::I32,
+        signed: false,
+    });
+    let fn_def_ty = Ty::FnDef { id: 11 };
+    let fn_ptr_ty = Ty::FnPtr { id: 22 };
+    let unsafe_fn_ptr_ty = Ty::FnPtr { id: 23 };
+
+    let callee = Body::try_new(
+        1,
+        false,
+        vec![u32_ty.clone(), u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::Copy { local: 1 },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::indirect_callee".into(),
+    )
+    .unwrap();
+
+    // Valid body exercising ReifyFnPtr, CastKind::UnsafeFnPointer,
+    // ConstLit::FnPtr, and Terminator::CallIndirect.
+    let valid_caller = Body::try_new(
+        1,
+        false,
+        vec![
+            u32_ty.clone(),
+            u32_ty.clone(),
+            fn_def_ty.clone(),
+            fn_ptr_ty.clone(),
+            unsafe_fn_ptr_ty.clone(),
+            fn_ptr_ty.clone(),
+        ],
+        vec![
+            Block {
+                statements: vec![
+                    Statement::Assign {
+                        local: 2,
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: fn_def_ty.clone(),
+                                lit: ConstLit::ZeroSized,
+                            },
+                            with_retag: false,
+                        },
+                    },
+                    Statement::Assign {
+                        local: 3,
+                        value: Rvalue::ReifyFnPtr {
+                            callee: 0,
+                            operand: Operand::Copy { local: 2 },
+                            ty: fn_ptr_ty.clone(),
+                        },
+                    },
+                    Statement::Assign {
+                        local: 4,
+                        value: Rvalue::Cast {
+                            cast_kind: CastKind::UnsafeFnPointer,
+                            operand: Operand::Copy { local: 3 },
+                            ty: unsafe_fn_ptr_ty.clone(),
+                        },
+                    },
+                    Statement::Assign {
+                        local: 5,
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: fn_ptr_ty.clone(),
+                                lit: ConstLit::FnPtr { callee: 0 },
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::CallIndirect {
+                    abi: AbiKind::Rust,
+                    func: Operand::Copy { local: 4 },
+                    args: vec![Operand::Copy { local: 1 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+                cleanup: false,
+            },
+            Block {
+                statements: vec![],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            },
+        ],
+        "rust-path-v1::indirect_caller".into(),
+    )
+    .unwrap();
+
+    let prog = Program::try_new(
+        Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+        },
+        vec![callee.clone(), valid_caller],
+    )
+    .unwrap();
+    assert_eq!(prog.mir_profile_version(), 2);
+
+    // Invalid: ReifyFnPtr with out-of-bounds callee fails Program::try_new.
+    let oob_reify_caller = Body::try_new(
+        0,
+        false,
+        vec![fn_ptr_ty.clone(), fn_def_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::ReifyFnPtr {
+                    callee: 99,
+                    operand: Operand::Copy { local: 1 },
+                    ty: fn_ptr_ty.clone(),
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::oob_reify".into(),
+    )
+    .unwrap();
+    let err = Program::try_new(
+        Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+        },
+        vec![callee.clone(), oob_reify_caller],
+    )
+    .unwrap_err();
+    assert!(err.contains("out of bounds"), "{err}");
+
+    // Invalid: ConstLit::FnPtr with non-FnPtr constant type fails
+    // Body::try_new.
+    let bad_const_ty = Body::try_new(
+        0,
+        false,
+        vec![u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::Constant {
+                        ty: u32_ty.clone(),
+                        lit: ConstLit::FnPtr { callee: 0 },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::bad_const_fnptr".into(),
+    )
+    .unwrap_err();
+    assert!(bad_const_ty.contains("Scalar"), "{bad_const_ty}");
+
+    // Invalid: CallIndirect with non-FnPtr callee operand fails Body::try_new.
+    let bad_call_callee = Body::try_new(
+        1,
+        false,
+        vec![u32_ty.clone(), u32_ty.clone()],
+        vec![
+            Block {
+                statements: vec![],
+                terminator: Terminator::CallIndirect {
+                    abi: AbiKind::Rust,
+                    func: Operand::Copy { local: 1 },
+                    args: vec![],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+                cleanup: false,
+            },
+            Block {
+                statements: vec![],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            },
+        ],
+        "rust-path-v1::bad_call_indirect_callee".into(),
+    )
+    .unwrap_err();
+    assert!(bad_call_callee.contains("FnPtr"), "{bad_call_callee}");
+
+    // Invalid: UnsafeFnPointer cast from non-FnPtr fails Body::try_new.
+    let bad_unsafe_cast = Body::try_new(
+        1,
+        false,
+        vec![unsafe_fn_ptr_ty.clone(), u32_ty.clone()],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Cast {
+                    cast_kind: CastKind::UnsafeFnPointer,
+                    operand: Operand::Copy { local: 1 },
+                    ty: unsafe_fn_ptr_ty,
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::bad_unsafe_fn_ptr_cast".into(),
+    )
+    .unwrap_err();
+    assert!(bad_unsafe_cast.contains("FnPtr"), "{bad_unsafe_cast}");
+
+    // Valid: CallIndirect with non-unwinding `extern "C"` and `extern "system"`
+    // ABIs.
+    for (abi, name, expected_lean_abi) in [
+        (AbiKind::C { unwind: false }, "c_indirect", "(Trusted.MirAst.CallAbi.c false)"),
+        (
+            AbiKind::System { unwind: false },
+            "sys_indirect",
+            "(Trusted.MirAst.CallAbi.system false)",
+        ),
+    ] {
+        let ffi_caller = Body::try_new(
+            2,
+            false,
+            vec![u32_ty.clone(), fn_ptr_ty.clone(), u32_ty.clone()],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CallIndirect {
+                        abi,
+                        func: Operand::Copy { local: 1 },
+                        args: vec![Operand::Copy { local: 2 }],
+                        dst: 0,
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            format!("rust-path-v1::{name}"),
+        )
+        .unwrap();
+        let prog = Program::try_new(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            vec![ffi_caller],
+        )
+        .unwrap();
+        let lean = crate::lean::render(&prog);
+        assert!(lean.contains(expected_lean_abi), "{lean}");
+    }
+
+    // Invalid: CallIndirect with unwinding foreign ABIs (`C-unwind` /
+    // `system-unwind`) fails Body::try_new fail-closed.
+    for abi in [AbiKind::C { unwind: true }, AbiKind::System { unwind: true }] {
+        let err = Body::try_new(
+            2,
+            false,
+            vec![u32_ty.clone(), fn_ptr_ty.clone(), u32_ty.clone()],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CallIndirect {
+                        abi,
+                        func: Operand::Copy { local: 1 },
+                        args: vec![Operand::Copy { local: 2 }],
+                        dst: 0,
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "rust-path-v1::bad_unwinding_indirect".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("unwinding foreign ABI"), "{err}");
+    }
+}
+
+#[test]
+fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let pair_ty = Ty::Struct(
+        StructTy::try_new_synthetic(
+            "anneal:adt:v1:test::MixedPair".into(),
+            8,
+            2,
+            vec![0, 4],
+            vec![u32_ty.clone(), u32_ty.clone()],
+        )
+        .unwrap(),
+    );
+    let ref_pair = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair_ty) };
+    let ref_u32 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+    let span_facts = crate::ir::TbLocalFacts {
+        is_freeze: false,
+        is_unpin: true,
+        is_unsafe_unpin: true,
+        freeze_spans: vec![
+            crate::ir::TbFreezeSpan { offset: 0, size: 4, frozen: true },
+            crate::ir::TbFreezeSpan { offset: 4, size: 4, frozen: false },
+        ],
+        is_dyn_trait: false,
+    };
+    let cell_facts = crate::ir::TbLocalFacts {
+        is_freeze: false,
+        is_unpin: true,
+        is_unsafe_unpin: true,
+        freeze_spans: Vec::new(),
+        is_dyn_trait: false,
+    };
+    let non_freeze_body = Body::try_new_with_mode(
+        1,
+        false,
+        vec![u32_ty.clone(), ref_pair],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::CopyPlace {
+                        place: Place {
+                            local: 1,
+                            projection: vec![
+                                PlaceElem::Deref,
+                                PlaceElem::Field { index: 0, ty: u32_ty.clone() },
+                            ],
+                        },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "test::tb_meta_non_freeze".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .unwrap()
+    .with_tb_local_facts(vec![(1, span_facts)])
+    .unwrap()
+    .with_tb_struct_field_facts(vec![((7, 1), cell_facts)])
+    .unwrap();
+
+    let freeze_body = Body::try_new_with_mode(
+        1,
+        false,
+        vec![u32_ty.clone(), ref_u32],
+        vec![Block {
+            statements: vec![Statement::Assign {
+                local: 0,
+                value: Rvalue::Use {
+                    operand: Operand::CopyPlace {
+                        place: Place {
+                            local: 1,
+                            projection: vec![PlaceElem::Deref],
+                        },
+                    },
+                    with_retag: false,
+                },
+            }],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "test::tb_meta_freeze".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .unwrap();
+
+    let prog = Program::try_new_with_aliasing_mode(
+        Scope::SelectedUnit {
+            roots: BTreeSet::from(["test::tb_meta_non_freeze".into(), "test::tb_meta_freeze".into()]),
+            instantiations: BTreeSet::new(),
+        },
+        false,
+        PanicStrategy::Abort,
+        false,
+        AliasingMode::TreeBorrowsV3,
+        vec![non_freeze_body, freeze_body],
+    )
+    .unwrap();
+
+    let rendered = crate::lean::render(&prog);
+    let body0_start = rendered.find("def body_0 : Trusted.MirAst.Body :=").expect("body_0");
+    let body1_start = rendered.find("def body_1 : Trusted.MirAst.Body :=").expect("body_1");
+    let prog_start = rendered.find("def program : Trusted.MirAst.Program :=").expect("program");
+    let body0 = &rendered[body0_start..body1_start];
+    let body1 = &rendered[body1_start..prog_start];
+
+    // Positive: `!Freeze` body embeds `tbMeta` directly on `Body` with both
+    // `localFacts` (including per-byte `freezeSpans`) and `structFieldFacts`.
+    assert!(body0.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"), "{body0}");
+    assert!(
+        body0.contains(
+            "freezeSpans := [{ offset := 0, size := 4, frozen := true }, \
+             { offset := 4, size := 4, frozen := false }]"
+        ),
+        "{body0}"
+    );
+    assert!(body0.contains("structFieldFacts := [((7, 1), { isFreeze := false,"), "{body0}");
+
+    // Negative: ordinary `Freeze` body omits `tbMeta` (using default
+    // `{ localFacts := [] }`).
+    assert!(!body1.contains("tbMeta :="), "{body1}");
+
+    // Sharded capture emits `Body.tbMeta` inside `Captured.Shard_000` while
+    // importing only `Trusted.MirAst`.
+    let shard = crate::lean::render_shard_module(0, prog.bodies());
+    assert!(shard.contains("public import Trusted.MirAst\n"), "{shard}");
+    assert!(!shard.contains("Trusted.MirSemantics.State"), "{shard}");
+    assert!(shard.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"), "{shard}");
+    assert!(shard.contains("structFieldFacts := [((7, 1), { isFreeze := false,"), "{shard}");
 }

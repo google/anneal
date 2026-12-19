@@ -1,0 +1,880 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: CI (Trusted Impl)
+
+on:
+  workflow_call:
+    inputs:
+      manifest_path:
+        description: Path to the v2 CI manifest file
+        required: false
+        type: string
+        default: ci/checks.toml
+      runner_profile:
+        description: Runner profile override ("manifest" honors ci/checks.toml; "free" clamps to free runners)
+        required: false
+        type: string
+        default: manifest
+
+permissions:
+  contents: read # Minimal read-only default; write scopes granted solely to checkout-free publishers
+
+env:
+  # Immutable SHA-256 digests of pinned `anneal-ci` static musl release
+  # archives.
+  # Updated solely by owner-reviewed promotion commits.
+  ANNEAL_CI_RELEASE_TAG: ci-engine-95e76ea78ed4
+  ANNEAL_CI_ARCHIVE_SHA256_X86_64: "3be3da580a2082e78a8db248425ea5e52f8be6937e7777a3ba342484d383a857"
+  ANNEAL_CI_ARCHIVE_SHA256_AARCH64: "f2b8e6c419bb56f41df3ba2800d639ae7f4757653f92bd1ac496560f1daa92da"
+
+jobs:
+  plan:
+    name: Stage-0 Plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Download pinned engine release, fetch commits into bare git, and query mergeQueue approvals
+      packages: read # Look up existing signed GHCR images, blobs, and check receipts
+    outputs:
+      commit-sha: ${{ steps.plan.outputs.commit_sha }}
+      needs-envs: ${{ steps.plan.outputs.needs_envs }}
+      needs-ws-bundle: ${{ steps.plan.outputs.needs_ws_bundle }}
+      preflight-cached: ${{ steps.plan.outputs.preflight_cached }}
+      build-envs-x86-runner: ${{ steps.plan.outputs.build_envs_x86_runner }}
+      build-ws-runner: ${{ steps.plan.outputs.build_ws_runner }}
+      ind-matrix: ${{ steps.plan.outputs.ind_matrix }}
+      ws-test-matrix: ${{ steps.plan.outputs.ws_test_matrix }}
+      bundle-matrix: ${{ steps.plan.outputs.bundle_matrix }}
+      has-ind: ${{ steps.plan.outputs.has_ind }}
+      has-ws-test: ${{ steps.plan.outputs.has_ws_test }}
+      has-bundle: ${{ steps.plan.outputs.has_bundle }}
+    steps:
+      - name: Bootstrap verified anneal-ci engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci"
+      - name: Compute DAG plan and live merge-queue approval verification
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: main
+          TARGET_REF: ${{ github.ref }}
+          TARGET_SHA: ${{ github.sha }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+          RUNNER_PROFILE: ${{ inputs.runner_profile }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/plan-bundle/cached-claims"
+          "${RUNNER_TEMP}/anneal-ci" plan \
+            --repo "${RUNNER_TEMP}/repo.git" \
+            --remote-url "https://github.com/${REPO_SLUG}.git" \
+            --refspec "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" \
+            --refspec "+${TARGET_REF}:refs/remotes/origin/candidate" \
+            --refspec "+${TARGET_SHA}:refs/remotes/origin/target" \
+            --base "refs/remotes/origin/${BASE_REF}" \
+            --commit "${TARGET_SHA}" \
+            --event "${EVENT_NAME}" \
+            --manifest "${MANIFEST_PATH}" \
+            --manifest-out "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --cached-claims-out-dir "${RUNNER_TEMP}/plan-bundle/cached-claims" \
+            --out "${RUNNER_TEMP}/plan-bundle/plan.json"
+          python3 -I -B -c '
+          import json, os, pathlib, re, sys, tomllib
+          d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          m = tomllib.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          commit_sha = str(d["commit_sha"])
+          assert re.fullmatch(r"[0-9a-f]{40}", commit_sha), f"invalid plan.commit_sha: {commit_sha!r}"
+          if "needs_envs" in d:
+              needs_envs = bool(d["needs_envs"])
+          elif "missing_envs" in d or "missing_blobs" in d:
+              needs_envs = bool(d.get("missing_envs") or d.get("missing_blobs"))
+          else:
+              needs_envs = any(not c.get("cached_hit", False) for c in d.get("required_checks", []))
+          if "needs_ws_bundle" in d:
+              needs_ws = bool(d["needs_ws_bundle"])
+          else:
+              needs_ws = any(c.get("needs_ws_bundle", False) and not c.get("cached_hit", False) for c in d.get("required_checks", []))
+
+          free_runners = {"ubuntu-24.04", "ubuntu-24.04-arm"}
+          all_runners = free_runners | {
+              "ubuntu-24.04-8core", "ubuntu-24.04-16core",
+              "ubuntu-24.04-32core", "ubuntu-24.04-64core",
+          }
+          req_prof = os.environ.get("RUNNER_PROFILE", "manifest").strip().lower()
+          runners_cfg = m.get("runners", {})
+          eff_prof = str(runners_cfg.get("profile", "free")).strip().lower() if req_prof in ("", "manifest") else req_prof
+          prof_tbl = runners_cfg.get("profiles", {}).get(eff_prof) or runners_cfg.get("labels", {})
+
+          def resolve_runner(size_key, arch, cached):
+              free_default = "ubuntu-24.04-arm" if arch == "aarch64" else "ubuntu-24.04"
+              if cached or eff_prof == "free":
+                  return free_default
+              cand = str(prof_tbl.get(size_key) or runners_cfg.get("labels", {}).get(size_key) or free_default)
+              assert cand in all_runners, f"disallowed runner label: {cand!r}"
+              return cand
+
+          checks_raw = m.get("checks", {})
+          checks_tbl = checks_raw if isinstance(checks_raw, dict) else {str(c["id"]): c for c in checks_raw}
+          shard_re = re.compile(r"^(.+) \(([^()]+)\)$")
+
+          preflight_cached = False
+          ind_inc, ws_inc, bundle_inc = [], [], []
+          for c in d.get("required_checks", []):
+              label = str(c["check_id"])
+              cached = bool(c.get("cached_hit", False))
+              needs_b = bool(c.get("needs_ws_bundle", False))
+              match = shard_re.match(label)
+              if match and match.group(1) in checks_tbl:
+                  base_id, shard = match.group(1), match.group(2)
+              else:
+                  base_id, shard = label, ""
+              spec = checks_tbl.get(base_id, {})
+              arch = str(spec.get("arch", "x86_64"))
+              rsize = str(spec.get("runner_size", "arm64" if arch == "aarch64" else "medium"))
+              runner = resolve_runner(rsize, arch, cached)
+              if base_id == "preflight":
+                  preflight_cached = cached
+              elif base_id == "ws-test":
+                  ws_inc.append({"shard": shard, "label": label, "runner": runner, "cached": cached})
+              elif needs_b:
+                  bundle_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "cached": cached})
+              else:
+                  ind_inc.append({"check": base_id, "label": label, "shard": shard, "runner": runner, "arch": arch, "cached": cached})
+
+          ws_size = str(m.get("stage1", {}).get("ws_bundle", {}).get("runner_size", "heavy"))
+          build_ws_runner = resolve_runner(ws_size, "x86_64", not needs_ws)
+          build_envs_x86_runner = resolve_runner("heavy", "x86_64", not needs_envs)
+          dump = lambda obj: json.dumps(obj, separators=(",", ":"), sort_keys=True)
+          ind_json = dump({"include": ind_inc})
+          ws_json = dump({"include": ws_inc})
+          bundle_json = dump({"include": bundle_inc})
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"commit_sha={commit_sha}\n")
+              fh.write(f"needs_envs={str(needs_envs).lower()}\n")
+              fh.write(f"needs_ws_bundle={str(needs_ws).lower()}\n")
+              fh.write(f"preflight_cached={str(preflight_cached).lower()}\n")
+              fh.write(f"build_envs_x86_runner={build_envs_x86_runner}\n")
+              fh.write(f"build_ws_runner={build_ws_runner}\n")
+              fh.write(f"ind_matrix={ind_json}\n")
+              fh.write(f"ws_test_matrix={ws_json}\n")
+              fh.write(f"bundle_matrix={bundle_json}\n")
+              fh.write(f"has_ind={str(bool(ind_inc)).lower()}\n")
+              fh.write(f"has_ws_test={str(bool(ws_inc)).lower()}\n")
+              fh.write(f"has_bundle={str(bool(bundle_inc)).lower()}\n")
+          ' "${RUNNER_TEMP}/plan-bundle/plan.json" "${RUNNER_TEMP}/plan-bundle/checks.v2.toml"
+      - name: Upload plan bundle artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+          retention-days: 1
+
+  build-envs:
+    name: Stage-1a build-envs (${{ matrix.arch }})
+    needs: [plan]
+    if: needs.plan.outputs.needs-envs == 'true'
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || needs.plan.outputs.build-envs-x86-runner }}
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull base OCI layers from GHCR
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      matrix:
+        include:
+          - arch: x86_64
+            include_blobs: "true"
+          - arch: aarch64
+            include_blobs: "false"
+    steps:
+      - name: Checkout planned commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Reclaim runner disk space for multi-image builds
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+          if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          fi
+          df -h / "${RUNNER_TEMP}"
+      - name: Prepare missing environments and data blobs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          INCLUDE_BLOBS: ${{ matrix.include_blobs }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          SHA_X86_64: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          SHA_AARCH64: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_AARCH64 }}
+        run: |
+          set -euo pipefail
+          if [ "${TARGET_ARCH}" = "aarch64" ]; then
+            ARCHIVE_SHA256="${SHA_AARCH64}"
+          else
+            ARCHIVE_SHA256="${SHA_X86_64}"
+          fi
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          BLOB_ARGS=()
+          if [ "${INCLUDE_BLOBS}" = "true" ]; then
+            BLOB_ARGS=(--include-blobs)
+          fi
+          "${RUNNER_TEMP}/anneal-ci" prepare-env \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --arch "${TARGET_ARCH}" \
+            --build-docker \
+            "${BLOB_ARGS[@]}" \
+            --out "${RUNNER_TEMP}/env-artifacts"
+      - name: Upload environment artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: env-artifacts-${{ matrix.arch }}
+          path: ${{ runner.temp }}/env-artifacts
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 1
+
+  publish-envs:
+    name: Async publish-envs (checkout-free)
+    needs: [plan, build-envs]
+    if: needs.plan.outputs.needs-envs == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Download pinned anneal-ci release archive (checkout-free)
+      id-token: write # Mint Fulcio OIDC certificate for signing Claim::Image/DataBlob
+      packages: write # Push signed zstd-OCI environments and data blobs to GHCR
+    steps:
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Download environment artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: env-artifacts-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/env-artifacts
+      - name: Sign and publish environments and data blobs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci"
+          mkdir -p "${RUNNER_TEMP}/env-artifacts"
+          "${RUNNER_TEMP}/anneal-ci" publish-envs \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --artifacts "${RUNNER_TEMP}/env-artifacts"
+
+  preflight:
+    name: preflight
+    needs: [plan, publish-envs]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.publish-envs.result == 'success' || (needs.publish-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull verified anneal-base OCI rootfs from GHCR
+    steps:
+      - name: Checkout planned commit
+        if: ${{ needs.plan.outputs.preflight-cached != 'true' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Bootstrap and run preflight
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          IS_CACHED="$(jq -r '.required_checks[] | select(.check_id == "preflight") | .cached_hit // false' "${RUNNER_TEMP}/plan-bundle/plan.json" | head -n1)"
+          if [ "${IS_CACHED}" = "true" ]; then
+            echo "[cache-hit] preflight: reusing verified signed GHCR receipt from Stage-0 plan"
+            exit 0
+          fi
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          "${RUNNER_TEMP}/anneal-ci" run-check preflight \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --backend rootfs \
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            --meta-out "${RUNNER_TEMP}/check-meta-preflight.json"
+      - name: Upload preflight metadata
+        if: always() && needs.plan.outputs.preflight-cached != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: check-meta-preflight
+          path: ${{ runner.temp }}/check-meta-preflight.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  build-workspace:
+    name: Stage-1b build-workspace
+    needs: [plan, publish-envs]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.publish-envs.result == 'success' || (needs.publish-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true')) &&
+      needs.plan.outputs.needs-ws-bundle == 'true'
+    runs-on: ${{ needs.plan.outputs.build-ws-runner }}
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull verified anneal-verify rootfs, vendor-crates blob, and base caches
+    steps:
+      - name: Checkout planned commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Build isolated workspace sub-sandboxes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+          if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          "${RUNNER_TEMP}/anneal-ci" build-workspace \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --backend rootfs \
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            --out "${RUNNER_TEMP}/ws-bundle" \
+            --base-cache-out "${RUNNER_TEMP}/ws-base-caches"
+          rm -rf "${RUNNER_TEMP}/ws-bundle/stage-"*
+      - name: Upload workspace bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ws-bundle
+          path: ${{ runner.temp }}/ws-bundle
+          compression-level: 0
+          retention-days: 1
+      - name: Upload Tier-3 workspace base caches
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ws-base-caches
+          path: ${{ runner.temp }}/ws-base-caches
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 1
+
+  publish-ws-caches:
+    name: Async publish-ws-caches (checkout-free)
+    needs: [plan, build-workspace]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.build-workspace.result == 'success' &&
+      needs.plan.outputs.needs-ws-bundle == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Download pinned anneal-ci release archive (checkout-free)
+      id-token: write # Mint Fulcio OIDC certificate for signing Tier-2/3 Claim::Cache
+      packages: write # Push signed Tier-2 and Tier-3 workspace caches to GHCR
+    steps:
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Download workspace bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ws-bundle
+          path: ${{ runner.temp }}/ws-bundle
+      - name: Download Tier-3 workspace base caches
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ws-base-caches
+          path: ${{ runner.temp }}/ws-base-caches
+      - name: Sign and publish Tier-2 and Tier-3 workspace caches
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ws-base-caches"
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci"
+          "${RUNNER_TEMP}/anneal-ci" publish-ws-caches \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --bundle "${RUNNER_TEMP}/ws-bundle" \
+            --tier3-dir "${RUNNER_TEMP}/ws-base-caches"
+
+  stage2-independent:
+    name: "anneal-ci: ${{ matrix.label }}"
+    needs: [plan, publish-envs]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.has-ind == 'true' &&
+      (needs.publish-envs.result == 'success' || (needs.publish-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true'))
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull verified OCI environments, data blobs, and signed receipts
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      matrix: ${{ fromJSON(needs.plan.outputs.ind-matrix) }}
+    steps:
+      - name: Checkout planned commit
+        if: ${{ !matrix.cached }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Bootstrap and run Stage-2 independent check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          CHECK_ID: ${{ matrix.check }}
+          SHARD: ${{ matrix.shard }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          SHA_X86_64: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          SHA_AARCH64: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_AARCH64 }}
+        run: |
+          set -euo pipefail
+          INSTANCE_ID="${CHECK_ID}"
+          if [ -n "${SHARD}" ]; then
+            INSTANCE_ID="${CHECK_ID} (${SHARD})"
+          fi
+          IS_CACHED="$(jq -r --arg id "${INSTANCE_ID}" '.required_checks[] | select(.check_id == $id) | .cached_hit // false' "${RUNNER_TEMP}/plan-bundle/plan.json" | head -n1)"
+          if [ "${IS_CACHED}" = "true" ]; then
+            echo "[cache-hit] ${INSTANCE_ID}: reusing verified signed GHCR receipt from Stage-0 plan"
+            exit 0
+          fi
+          if [ "${TARGET_ARCH}" = "aarch64" ]; then
+            ARCHIVE_SHA256="${SHA_AARCH64}"
+          else
+            ARCHIVE_SHA256="${SHA_X86_64}"
+          fi
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          if [ "${TARGET_ARCH}" = "x86_64" ]; then
+            FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+            if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+              sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+            fi
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          SHARD_ARGS=()
+          META_SUFFIX="${CHECK_ID}"
+          if [ -n "${SHARD}" ]; then
+            SHARD_ARGS=(--shard "${SHARD}")
+            META_SUFFIX="${CHECK_ID}-${SHARD//\//-}"
+          fi
+          "${RUNNER_TEMP}/anneal-ci" run-check "${CHECK_ID}" \
+            "${SHARD_ARGS[@]}" \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --backend rootfs \
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            --meta-out "${RUNNER_TEMP}/check-meta-${META_SUFFIX}.json"
+      - name: Upload check metadata
+        if: always() && !matrix.cached
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: check-meta-${{ matrix.check }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/check-meta-*.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  ws-test:
+    name: ws-test (${{ matrix.shard }})
+    needs: [plan, publish-envs, build-workspace]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.has-ws-test == 'true' &&
+      (needs.publish-envs.result == 'success' || (needs.publish-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true')) &&
+      (needs.build-workspace.result == 'success' || (needs.build-workspace.result == 'skipped' && needs.plan.outputs.needs-ws-bundle != 'true'))
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull verified anneal-verify rootfs, data blobs, and signed receipts
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      matrix: ${{ fromJSON(needs.plan.outputs.ws-test-matrix) }}
+    steps:
+      - name: Checkout planned commit
+        if: ${{ !matrix.cached }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Download workspace bundle
+        if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !matrix.cached }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ws-bundle
+          path: ${{ runner.temp }}/ws-bundle
+      - name: Bootstrap and run ws-test shard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          SHARD: ${{ matrix.shard }}
+          NEEDS_WS_BUNDLE: ${{ needs.plan.outputs.needs-ws-bundle }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          INSTANCE_ID="ws-test (${SHARD})"
+          IS_CACHED="$(jq -r --arg id "${INSTANCE_ID}" '.required_checks[] | select(.check_id == $id) | .cached_hit // false' "${RUNNER_TEMP}/plan-bundle/plan.json" | head -n1)"
+          if [ "${IS_CACHED}" = "true" ]; then
+            echo "[cache-hit] ${INSTANCE_ID}: reusing verified signed GHCR receipt from Stage-0 plan"
+            exit 0
+          fi
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+          if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          SAFE_SHARD="${SHARD//\//-}"
+          BUNDLE_ARGS=()
+          if [ "${NEEDS_WS_BUNDLE}" = "true" ]; then
+            BUNDLE_ARGS=(--bundle "${RUNNER_TEMP}/ws-bundle")
+          fi
+          "${RUNNER_TEMP}/anneal-ci" run-check ws-test \
+            --shard "${SHARD}" \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --backend rootfs \
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            "${BUNDLE_ARGS[@]}" \
+            --meta-out "${RUNNER_TEMP}/check-meta-ws-test-${SAFE_SHARD}.json"
+      - name: Upload shard metadata
+        if: always() && !matrix.cached
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: check-meta-ws-test-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/check-meta-ws-test-*.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  stage2-bundle-consumers:
+    name: "anneal-ci: ${{ matrix.label }}"
+    needs: [plan, publish-envs, build-workspace]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.has-bundle == 'true' &&
+      (needs.publish-envs.result == 'success' || (needs.publish-envs.result == 'skipped' && needs.plan.outputs.needs-envs != 'true')) &&
+      (needs.build-workspace.result == 'success' || (needs.build-workspace.result == 'skipped' && needs.plan.outputs.needs-ws-bundle != 'true'))
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read # Checkout planned commit and download pinned anneal-ci release archive
+      packages: read # Pull verified anneal-verify rootfs, dogfood blobs, and signed receipts
+    strategy:
+      fail-fast: ${{ github.event_name == 'merge_group' }}
+      matrix: ${{ fromJSON(needs.plan.outputs.bundle-matrix) }}
+    steps:
+      - name: Checkout planned commit
+        if: ${{ !matrix.cached }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Download workspace bundle
+        if: ${{ needs.plan.outputs.needs-ws-bundle == 'true' && !matrix.cached }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ws-bundle
+          path: ${{ runner.temp }}/ws-bundle
+      - name: Bootstrap and run Stage-2 bundle consumer check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          CHECK_ID: ${{ matrix.check }}
+          SHARD: ${{ matrix.shard }}
+          NEEDS_WS_BUNDLE: ${{ needs.plan.outputs.needs-ws-bundle }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          INSTANCE_ID="${CHECK_ID}"
+          if [ -n "${SHARD}" ]; then
+            INSTANCE_ID="${CHECK_ID} (${SHARD})"
+          fi
+          IS_CACHED="$(jq -r --arg id "${INSTANCE_ID}" '.required_checks[] | select(.check_id == $id) | .cached_hit // false' "${RUNNER_TEMP}/plan-bundle/plan.json" | head -n1)"
+          if [ "${IS_CACHED}" = "true" ]; then
+            echo "[cache-hit] ${INSTANCE_ID}: reusing verified signed GHCR receipt from Stage-0 plan"
+            exit 0
+          fi
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci bwrap
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci" "${RUNNER_TEMP}/bwrap"
+          FREE_KB="$(df -Pk "${RUNNER_TEMP}" | awk 'NR==2 {print $4}')"
+          if [ "${FREE_KB:-0}" -lt 52428800 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          SHARD_ARGS=()
+          META_SUFFIX="${CHECK_ID}"
+          if [ -n "${SHARD}" ]; then
+            SHARD_ARGS=(--shard "${SHARD}")
+            META_SUFFIX="${CHECK_ID}-${SHARD//\//-}"
+          fi
+          BUNDLE_ARGS=()
+          if [ "${NEEDS_WS_BUNDLE}" = "true" ]; then
+            BUNDLE_ARGS=(--bundle "${RUNNER_TEMP}/ws-bundle")
+          fi
+          "${RUNNER_TEMP}/anneal-ci" run-check "${CHECK_ID}" \
+            "${SHARD_ARGS[@]}" \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --source-dir "${GITHUB_WORKSPACE}" \
+            --backend rootfs \
+            --bwrap "${RUNNER_TEMP}/bwrap" \
+            "${BUNDLE_ARGS[@]}" \
+            --meta-out "${RUNNER_TEMP}/check-meta-${META_SUFFIX}.json"
+      - name: Upload check metadata
+        if: always() && !matrix.cached
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: check-meta-bundle-${{ matrix.check }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/check-meta-*.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  publish-receipts:
+    name: publish-receipts (checkout-free partial-pass banking)
+    needs: [plan, preflight, stage2-independent, ws-test, stage2-bundle-consumers]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Download pinned anneal-ci release archive (checkout-free)
+      id-token: write # Mint Fulcio OIDC certificate for signing Claim::Check & Tier-3 base caches
+      packages: write # Push signed check receipts and post-audit Tier-3 base caches to GHCR
+    steps:
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Download all check metadata artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: check-meta-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/check-meta
+      - name: Sign and publish passing check receipts and post-audit base caches
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci"
+          mkdir -p "${RUNNER_TEMP}/check-meta"
+          "${RUNNER_TEMP}/anneal-ci" publish-receipts \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --meta-dir "${RUNNER_TEMP}/check-meta"
+
+  ci-gate:
+    name: ci-gate
+    needs: [plan, preflight, publish-envs, publish-ws-caches, stage2-independent, ws-test, stage2-bundle-consumers, publish-receipts]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # Download pinned anneal-ci release archive and read repository metadata (checkout-free)
+      packages: read # Verify referenced signed GHCR receipts offline
+    steps:
+      - name: Download plan bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-plan
+          path: ${{ runner.temp }}/plan-bundle
+      - name: Download all check metadata artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: check-meta-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/check-meta
+      - name: Run 7-clause offline gate verification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          ARCHIVE_SHA256: ${{ env.ANNEAL_CI_ARCHIVE_SHA256_X86_64 }}
+          RELEASE_TAG: ${{ env.ANNEAL_CI_RELEASE_TAG }}
+          TARGET_ARCH: x86_64
+          PUBLISH_ENVS_RESULT: ${{ needs.publish-envs.result }}
+          PUBLISH_WS_CACHES_RESULT: ${{ needs.publish-ws-caches.result }}
+          PUBLISH_RECEIPTS_RESULT: ${{ needs.publish-receipts.result }}
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPO_SLUG}" \
+            --pattern "anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" \
+            --dir "${RUNNER_TEMP}" \
+            --clobber
+          printf '%s  %s/anneal-ci-%s-unknown-linux-musl.tar.zst\n' "${ARCHIVE_SHA256}" "${RUNNER_TEMP}" "${TARGET_ARCH}" | sha256sum -c -
+          tar --zstd -xf "${RUNNER_TEMP}/anneal-ci-${TARGET_ARCH}-unknown-linux-musl.tar.zst" -C "${RUNNER_TEMP}" anneal-ci
+          chmod 0755 "${RUNNER_TEMP}/anneal-ci"
+          mkdir -p "${RUNNER_TEMP}/check-meta" "${RUNNER_TEMP}/plan-bundle/cached-claims"
+          "${RUNNER_TEMP}/anneal-ci" gate \
+            --manifest "${RUNNER_TEMP}/plan-bundle/checks.v2.toml" \
+            --plan "${RUNNER_TEMP}/plan-bundle/plan.json" \
+            --meta-dir "${RUNNER_TEMP}/check-meta" \
+            --cached-claims-dir "${RUNNER_TEMP}/plan-bundle/cached-claims" \
+            --publish-envs "${PUBLISH_ENVS_RESULT}" \
+            --publish-ws-caches "${PUBLISH_WS_CACHES_RESULT}" \
+            --publish-receipts "${PUBLISH_RECEIPTS_RESULT}"

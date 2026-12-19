@@ -150,7 +150,7 @@ private theorem updateCacheLoop_stepTouchesLocal_stmt (body : Body) (f : FrameSt
   cases stmt with
   | nop | storageLive _ | storageDead _ | placeMention _
   | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported =>
+  | setDiscriminant _ _ | unsupported =>
     have h_fn : stepTouchesLocal body f = fun _ => false := by
       funext idx; dsimp only [stepTouchesLocal]; rw [h_bb]; dsimp only; rw [h_st]
     rw [h_fn]; exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)
@@ -183,7 +183,8 @@ private theorem updateCacheLoop_stepTouchesLocal_term (body : Body) (f : FrameSt
   | assert cond _ _ _ _ => exact updateCacheLoop_operandCacheTouch cache cond
   | goto _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+  | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _ =>
     exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)
 
 private theorem calleeTys_head_eq_of_beq {tys : List MirTy} {retTy dstTy : MirTy}
@@ -292,7 +293,8 @@ private theorem decodeTerminator_ne_call {types : List MirTy}
     cases h_dec
     constructor <;> (intro _ _ _ _ _ h; cases h)
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _
+  | osSync _ rargs rdst _ _ =>
     dsimp only [decodeTerminator, optMap2] at h_dec
     cases h_a : mapOption (decodeOperand types) rargs with
     | none => rw [h_a] at h_dec; cases h_dec
@@ -303,6 +305,21 @@ private theorem decodeTerminator_ne_call {types : List MirTy}
       | some _ =>
         rw [h_d] at h_dec; cases h_dec
         constructor <;> (intro _ _ _ _ _ h; cases h)
+  | callIndirect _ rfunc rargs rdst _ _ =>
+    dsimp only [decodeTerminator] at h_dec
+    cases h_f : decodeOperand types rfunc with
+    | none => rw [h_f] at h_dec; cases h_dec
+    | some _ =>
+      rw [h_f] at h_dec
+      cases h_a : mapOption (decodeOperand types) rargs with
+      | none => rw [h_a] at h_dec; cases h_dec
+      | some _ =>
+        rw [h_a] at h_dec
+        cases h_d : decodePlace types rdst with
+        | none => rw [h_d] at h_dec; cases h_dec
+        | some _ =>
+          rw [h_d] at h_dec; cases h_dec
+          constructor <;> (intro _ _ _ _ _ h; cases h)
   | drop rplace _ _ =>
     dsimp only [decodeTerminator, optMap] at h_dec
     cases h_p : decodePlace types rplace with
@@ -372,7 +389,8 @@ private theorem decodeTerminator_ne_return {types : List MirTy}
     | some _ => rw [h_op] at h_dec; cases h_dec; intro h_eq; cases h_eq
   | call _ rargs rdst _ _ | sysrootCall _ rargs rdst _ _
   | coreCall _ rargs rdst _ _ | callNe _ rargs rdst _ _
-  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _ =>
+  | callVia _ _ rargs rdst _ _ | vtableCall _ _ rargs rdst _ _
+  | osSync _ rargs rdst _ _ =>
     dsimp only [decodeTerminator, optMap2] at h_dec
     cases h_a : mapOption (decodeOperand types) rargs with
     | none => rw [h_a] at h_dec; cases h_dec
@@ -381,6 +399,19 @@ private theorem decodeTerminator_ne_return {types : List MirTy}
       cases h_d : decodePlace types rdst with
       | none => rw [h_d] at h_dec; cases h_dec
       | some _ => rw [h_d] at h_dec; cases h_dec; intro h_eq; cases h_eq
+  | callIndirect _ rfunc rargs rdst _ _ =>
+    dsimp only [decodeTerminator] at h_dec
+    cases h_f : decodeOperand types rfunc with
+    | none => rw [h_f] at h_dec; cases h_dec
+    | some _ =>
+      rw [h_f] at h_dec
+      cases h_a : mapOption (decodeOperand types) rargs with
+      | none => rw [h_a] at h_dec; cases h_dec
+      | some _ =>
+        rw [h_a] at h_dec
+        cases h_d : decodePlace types rdst with
+        | none => rw [h_d] at h_dec; cases h_dec
+        | some _ => rw [h_d] at h_dec; cases h_dec; intro h_eq; cases h_eq
   | drop rplace _ _ =>
     dsimp only [decodeTerminator, optMap] at h_dec
     cases h_p : decodePlace types rplace with
@@ -422,7 +453,8 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
   | return_ => exact False.elim (h_nr h_t)
   | goto _ | unreachable | unwindResume
   | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+  | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _ =>
     dsimp only [evalTerminator] at h_ev
     rw [h_t] at h_ev
     cases h_ev
@@ -679,18 +711,12 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
       rw [← h_rframes_sz]; exact h_tr
     let ⟨_, _, h_bbs_dec, _, _⟩ := decodeBody_inv h_bdec
     have h_c_len : cache.length = body.locals.length := by rw [h_crep, List.length_replicate]
-    have h_clear_st :
-        ({ st with machine := { st.machine with pendingMoveDeinit := false } } :
-          MiriStepState) = st := rfl
     have h_step_eq :
         Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-          let r := Miri.Interpreter.Step.step
+          Miri.Interpreter.Step.step
             (Miri.Interpreter.ExecutionMachine.stepHooks (refExecutionConfig rp) refLimits)
-            c st
-          ({ r.1 with machine := { r.1.machine with pendingMoveDeinit := false } }, r.2) := by
-      rw [h_miri_eq]
-      dsimp only [Miri.Interpreter.ExecutionMachine.step]
-      rw [h_clear_st]
+            c st := by
+      rw [h_miri_eq]; rfl
     have h_st_cf :
         st.stack.currentFrame? =
           some (mkGenSimFrame rp ctx rbody f.blockIdx f.stmtIdx body.locals f.locals cache) := rfl
@@ -711,7 +737,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
           Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
             (st, .error (.invalidBlock f.blockIdx)) := by
         rw [h_step_eq]
-        dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+        dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
         rw [h_st_cf]; dsimp only
         rw [h_mf_loc]; dsimp only
         rw [h_mframe_bb f.blockIdx, h_rbb_none]; rfl
@@ -753,7 +779,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                   (Miri.Interpreter.ExecutionMachine.stepHooks (refExecutionConfig rp) refLimits)
                   c st = (st₁, .error err) := by
           intro err st₁ h_ev_err
-          dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+          dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
           rw [h_st_cf]; dsimp only
           rw [h_mf_loc]; dsimp only
           rw [h_mb]; dsimp only
@@ -770,7 +796,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                   c st =
                 (mkGenSimState rp ctx rbody f.blockIdx (f.stmtIdx + 1) body.locals slots' cache' mem ctrl s.callerMem, .ok true) := by
           intro slots' cache' h_ev_ok
-          dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+          dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
           rw [h_st_cf]; dsimp only
           rw [h_mf_loc]; dsimp only
           rw [h_mb]; dsimp only
@@ -817,7 +843,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
           let ⟨err, st', h_err, h_fk⟩ := h_evS
           have h_em_err :
               Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                (st', .error err) := by
             rw [h_step_eq, h_step_stmt_err err st' h_err]
           rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
         | done _ => rw [h_es] at h_evS; exact False.elim h_evS
@@ -835,7 +861,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
                 (mkGenSimState rp ctx rbody f.blockIdx (f.stmtIdx + 1) body.locals
                   slots' (stmtCacheTouch stmt cache) mem ctrl s.callerMem, .ok true) := by
-            rw [h_step_eq, h_step_stmt_ok slots' (stmtCacheTouch stmt cache) h_ok_s]; rfl
+            rw [h_step_eq, h_step_stmt_ok slots' (stmtCacheTouch stmt cache) h_ok_s]
           have h_nc : nextRefControlForStep body f ctrl = ctrl := by
             dsimp only [nextRefControlForStep]
             rw [h_bb]; dsimp only; rw [h_st]
@@ -904,7 +930,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                 (mkGenSimState rp ctx rbody f.blockIdx f.stmtIdx body.locals f.locals cache
                   mem (advanceRefControl ctrl) s.callerMem)
               (r.1, r.2.map fun _ => true) := by
-          dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+          dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
           rw [h_st_cf]; dsimp only
           rw [h_mf_loc]; dsimp only
           rw [h_mb]; dsimp only
@@ -984,7 +1010,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rw [h_err] at h_step_term
               have h_em_err :
                   Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                    ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                    (st', .error err) := by
                 rw [h_step_eq, h_step_term]; rfl
               rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
             | done _ => rw [h_ec] at h_evC; exact False.elim h_evC
@@ -1078,7 +1104,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rw [h_err] at h_step_term
             have h_em_err :
                 Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                  ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                  (st', .error err) := by
               rw [h_step_eq, h_step_term]; rfl
             rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
           | done _ => rw [h_ec] at h_evC; exact False.elim h_evC
@@ -1151,7 +1177,9 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rfl
         | return_ | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+        | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _
+        | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -1188,7 +1216,9 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | switchInt _ _ | assert _ _ _ _ _
             | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+            | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _
+            | unsupported =>
               exact attachCallers_nil _
           rw [h_rhs_ev]
           cases h_et : evalTerminator body bb f s.mem s.callerMem
@@ -1200,7 +1230,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rw [h_err] at h_step_term
             have h_em_err :
                 Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                  ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                  (st', .error err) := by
               rw [h_step_eq, h_step_term]; rfl
             rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
           | done out =>
@@ -1213,7 +1243,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rw [h_err_t] at h_step_term
               have h_em_err :
                   Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                    ({ st' with machine := { st'.machine with pendingMoveDeinit := false } },
+                    (st',
                      .error (.termination (.abort "panic abort"))) := by
                 rw [h_step_eq, h_step_term]; rfl
               dsimp only [evalRefStep, mapStepRes, stepResultToRefOutcome]
@@ -1228,7 +1258,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                 rw [h_st'_eq] at h_step_term
                 have h_em_ok :
                     Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                      ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .ok true) := by
+                      (st', .ok true) := by
                   rw [h_step_eq, h_step_term]; rfl
                 dsimp only [evalRefStep, stepResultToRefOutcome, mapStepRes]
                 rw [h_lt, ite_not_true_eq, h_em_ok]
@@ -1342,18 +1372,12 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
         rest.length dst.localId dstTy f.retTarget? topRel? mem ctrl s.callerMem
         rframes rcallee (rcaller :: rrest) h_rev_eq h_rf
     let ⟨_, _, h_bbs_dec, _, _⟩ := decodeBody_inv h_bdec
-    have h_clear_st :
-        ({ st with machine := { st.machine with pendingMoveDeinit := false } } :
-          MiriStepState) = st := rfl
     have h_step_eq :
         Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-          let r := Miri.Interpreter.Step.step
+          Miri.Interpreter.Step.step
             (Miri.Interpreter.ExecutionMachine.stepHooks (refExecutionConfig rp) refLimits)
-            c st
-          ({ r.1 with machine := { r.1.machine with pendingMoveDeinit := false } }, r.2) := by
-      rw [h_miri_eq]
-      dsimp only [Miri.Interpreter.ExecutionMachine.step]
-      rw [h_clear_st]
+            c st := by
+      rw [h_miri_eq]; rfl
     have h_st_cf :
         st.stack.currentFrame? =
           some (mkGenSimFrame rp ctx rbody f.blockIdx f.stmtIdx body.locals f.locals cache) := by
@@ -1376,7 +1400,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
           Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
             (st, .error (.invalidBlock f.blockIdx)) := by
         rw [h_step_eq]
-        dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+        dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
         rw [h_st_cf]; dsimp only
         rw [h_mf_loc]; dsimp only
         rw [h_mframe_bb f.blockIdx, h_rbb_none]; rfl
@@ -1419,7 +1443,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                   (Miri.Interpreter.ExecutionMachine.stepHooks (refExecutionConfig rp) refLimits)
                   c st = (st₁, .error err) := by
           intro err st₁ h_ev_err
-          dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+          dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
           rw [h_st_cf]; dsimp only
           rw [h_mf_loc]; dsimp only
           rw [h_mb]; dsimp only
@@ -1436,7 +1460,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                   c st =
                 (mkGenSimState rp ctx rbody f.blockIdx (f.stmtIdx + 1) body.locals slots' cache' mem ctrl s.callerMem, .ok true) := by
           intro slots' cache' h_ev_ok
-          dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+          dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
           rw [h_st_cf]; dsimp only
           rw [h_mf_loc]; dsimp only
           rw [h_mb]; dsimp only
@@ -1482,7 +1506,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
           let ⟨err, st', h_err, h_fk⟩ := h_evS
           have h_em_err :
               Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                (st', .error err) := by
             rw [h_step_eq, h_step_stmt_err err st' h_err]
           rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
         | done _ => rw [h_es] at h_evS; exact False.elim h_evS
@@ -1500,7 +1524,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
                 (mkGenSimState rp ctx rbody f.blockIdx (f.stmtIdx + 1) body.locals
                   slots' (stmtCacheTouch stmt cache) mem ctrl s.callerMem, .ok true) := by
-            rw [h_step_eq, h_step_stmt_ok slots' (stmtCacheTouch stmt cache) h_ok_s]; rfl
+            rw [h_step_eq, h_step_stmt_ok slots' (stmtCacheTouch stmt cache) h_ok_s]
           have h_nc : nextRefControlForStep body f ctrl = ctrl := by
             dsimp only [nextRefControlForStep]
             rw [h_bb]; dsimp only; rw [h_st]
@@ -1579,7 +1603,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
                 (mkGenSimState rp ctx rbody f.blockIdx f.stmtIdx body.locals f.locals cache
                   mem (advanceRefControl ctrl) s.callerMem)
               (r.1, r.2.map fun _ => true) := by
-          dsimp only [Miri.Interpreter.Step.step, Id.run, bind, Bind.bind, pure, Pure.pure]
+          dsimp only [Miri.Interpreter.Step.step, Miri.Interpreter.Step.finishStatement, Miri.Interpreter.Step.runTerminator, Id.run, bind, Bind.bind, pure, Pure.pure]
           rw [h_st_cf]; dsimp only
           rw [h_mf_loc]; dsimp only
           rw [h_mb]; dsimp only
@@ -1659,7 +1683,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rw [h_err] at h_step_term
               have h_em_err :
                   Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                    ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                    (st', .error err) := by
                 rw [h_step_eq, h_step_term]; rfl
               rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
             | done _ => rw [h_ec] at h_evC; exact False.elim h_evC
@@ -1768,7 +1792,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rw [h_err] at h_step_term
             have h_em_err :
                 Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                  ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                  (st', .error err) := by
               rw [h_step_eq, h_step_term]; rfl
             rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
           | done _ => rw [h_ec] at h_evC; exact False.elim h_evC
@@ -1896,7 +1920,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rw [h_err] at h_step_term
               have h_em_err :
                   Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                    ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                    (st', .error err) := by
                 rw [h_step_eq, h_step_term]; rfl
               rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
             | done _ => rw [h_enr] at h_evR; exact False.elim h_evR
@@ -2008,7 +2032,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rw [h_err] at h_step_term
               have h_em_err :
                   Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                    ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                    (st', .error err) := by
                 rw [h_step_eq, h_step_term]; rfl
               rw [evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
             | done _ => rw [h_enr] at h_evR; exact False.elim h_evR
@@ -2094,7 +2118,9 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rfl
         | goto _ | unreachable | unwindResume
         | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
-        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+        | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+        | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _
+        | unsupported =>
           have h_noncall :
               (∀ callee args dst tgt uw, rbb.terminator ≠ .call callee args dst tgt uw) ∧
               (∀ op args dst tgt uw, rbb.terminator ≠ .sysrootCall op args dst tgt uw) := by
@@ -2130,7 +2156,9 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             | goto _ | unreachable | unwindResume
             | switchInt _ _ | assert _ _ _ _ _ | coreCall _ _ _ _ _
             | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+            | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _
+            | unsupported => rfl
           rw [h_rhs_ev]
           rw [h_rterm] at h_step_term
           cases h_et : evalTerminator body bb f s.mem s.callerMem
@@ -2142,7 +2170,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
             rw [h_err] at h_step_term
             have h_em_err :
                 Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                  ({ st' with machine := { st'.machine with pendingMoveDeinit := false } }, .error err) := by
+                  (st', .error err) := by
               rw [h_step_eq, h_step_term]; rfl
             rw [attachCallers_fault_eq, evalRefStep_of_err rp c rs _ err k h_lt h_fk h_em_err]; rfl
           | done out =>
@@ -2154,7 +2182,7 @@ private theorem evalRefStep_eq_base_aux (rp : RefProg) (p : Program) (s : State)
               rw [h_err_t] at h_step_term
               have h_em_err :
                   Miri.Interpreter.ExecutionMachine.step (refExecutionConfig rp) refLimits c rs.miri =
-                    ({ st' with machine := { st'.machine with pendingMoveDeinit := false } },
+                    (st',
                      .error (.termination (.abort "panic abort"))) := by
                 rw [h_step_eq, h_step_term]; rfl
               dsimp only [evalRefStep, mapStepRes, stepResultToRefOutcome, attachCallers]

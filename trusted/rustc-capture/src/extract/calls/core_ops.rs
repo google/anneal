@@ -17,7 +17,7 @@ use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 
 use super::{
-    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
+    core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call,
 };
 
 /// Verify that `rustc`'s computed layout for `raw_ty` is sized and agrees in
@@ -194,6 +194,179 @@ fn try_manually_drop_core_call_op<'tcx>(
     Ok(None)
 }
 
+/// Classify the sysroot inherent `core::mem::MaybeUninit::<T>::{uninit, new,
+/// zeroed, write, as_ptr, as_mut_ptr, assume_init, assume_init_read,
+/// assume_init_ref, assume_init_mut}` calls into
+/// [`ir::CoreCallOp`], failing closed on every other inherent
+/// `MaybeUninit` method and on payloads that are not pointer-free data (the
+/// `MaybeUninit<T>` type must lower through [`crate::extract::types`]'s
+/// pointer-free check and satisfy [`ir::UnionTy::is_maybe_uninit_of`]).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/maybe_uninit.rs#L384-L1017
+fn try_maybe_uninit_core_call_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    if def_id.is_local()
+        || Some(def_id.krate) != sysroot_core_crate(tcx)
+        || tcx.trait_of_assoc(def_id).is_some()
+    {
+        return Ok(None);
+    }
+    let Some(impl_did) = tcx.impl_of_assoc(def_id) else {
+        return Ok(None);
+    };
+    let impl_self = tcx.type_of(impl_did).instantiate_identity().skip_norm_wip();
+    let ty::Adt(adt, impl_args) = *impl_self.kind() else {
+        return Ok(None);
+    };
+    if !is_core_maybe_uninit_adt(tcx, adt) {
+        return Ok(None);
+    }
+    let name = tcx.item_name(def_id);
+    // Only `impl<T> MaybeUninit<T>` (`maybe_uninit.rs:384`) defines the
+    // admitted methods; `impl<T, const N: usize> MaybeUninit<[T; N]>` and
+    // every other inherent method stay refused.
+    if impl_args.len() != 1
+        || !matches!(impl_args[0].as_type().map(|t| t.kind()), Some(ty::Param(_)))
+    {
+        return Err(format!("unsupported MaybeUninit inherent method `{name}`"));
+    }
+    type MakeOp = fn(ir::Ty) -> ir::CoreCallOp;
+    let make: MakeOp = match name.as_str() {
+        "uninit" => |ty| ir::CoreCallOp::MaybeUninitUninit { ty },
+        "new" => |ty| ir::CoreCallOp::MaybeUninitNew { ty },
+        "zeroed" => |ty| ir::CoreCallOp::MaybeUninitZeroed { ty },
+        "write" => |ty| ir::CoreCallOp::MaybeUninitWrite { ty },
+        "as_ptr" => |ty| ir::CoreCallOp::MaybeUninitAsPtr { ty },
+        "as_mut_ptr" => |ty| ir::CoreCallOp::MaybeUninitAsMutPtr { ty },
+        "assume_init" => |ty| ir::CoreCallOp::MaybeUninitAssumeInit { ty },
+        "assume_init_read" => |ty| ir::CoreCallOp::MaybeUninitAssumeInitRead { ty },
+        "assume_init_ref" => |ty| ir::CoreCallOp::MaybeUninitAssumeInitRef { ty },
+        "assume_init_mut" => |ty| ir::CoreCallOp::MaybeUninitAssumeInitMut { ty },
+        _ => return Err(format!("unsupported MaybeUninit inherent method `{name}`")),
+    };
+    let inner_raw = fn_args
+        .first()
+        .and_then(|a| a.as_type())
+        .ok_or_else(|| format!("missing MaybeUninit inner type in `{name}`"))?;
+    let inner_raw = tcx
+        .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(inner_raw))
+        .map_err(|_| format!("unnormalizable MaybeUninit inner type {inner_raw:?}"))?;
+    let inner_ty = ty_nested(tcx, inner_raw)?;
+    let mu_raw = ty::Ty::new_adt(tcx, adt, tcx.mk_args(&[inner_raw.into()]));
+    let mu_ty = ty_nested(tcx, mu_raw)?;
+    if !matches!(&mu_ty, ir::Ty::Union(uty) if uty.is_maybe_uninit_of(&inner_ty)) {
+        return Err(format!("unsupported MaybeUninit::{name} inner type {inner_ty:?}"));
+    }
+    verify_v2_layout_matches(tcx, typing_env, "MaybeUninit", inner_raw, &inner_ty, "inner")?;
+    Ok(Some(make(inner_ty)))
+}
+/// and `core::result::Result::{is_ok, is_err}` into [`ir::CoreCallOp`].
+/// Atomic operations and fences are admitted only under `--concurrent`
+/// (`AliasingMode::ConcurrentV2`).
+fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let Some(path) = core_def_path(tcx, def_id) else {
+        return Ok(None);
+    };
+    let is_concurrent = current_aliasing_mode() == ir::AliasingMode::ConcurrentV2;
+    match path.as_str() {
+        "core::sync::atomic::fence" if is_concurrent && fn_args.is_empty() => {
+            return Ok(Some(ir::CoreCallOp::AtomicFence));
+        }
+        "core::sync::atomic::compiler_fence" if is_concurrent && fn_args.is_empty() => {
+            return Ok(Some(ir::CoreCallOp::AtomicCompilerFence));
+        }
+        "core::hint::spin_loop" if fn_args.is_empty() => {
+            return Ok(Some(ir::CoreCallOp::SpinLoop));
+        }
+        _ => {}
+    }
+    let Some(assoc) = tcx.opt_associated_item(def_id) else {
+        return Ok(None);
+    };
+    let Some(impl_did) = assoc.impl_container(tcx) else {
+        return Ok(None);
+    };
+    if tcx.impl_opt_trait_ref(impl_did).is_some()
+        || !tcx.generics_of(def_id).own_params.is_empty()
+    {
+        return Ok(None);
+    }
+    let raw_self = tcx.type_of(impl_did).instantiate(tcx, fn_args);
+    let self_ty = tcx
+        .try_normalize_erasing_regions(typing_env, raw_self)
+        .unwrap_or_else(|_| raw_self.skip_norm_wip());
+    let ty::Adt(adt, adt_args) = self_ty.kind() else {
+        return Ok(None);
+    };
+    let sym = assoc.name();
+    let name = sym.as_str();
+    if is_concurrent
+        && adt_args.len() == 1
+        && core_def_path(tcx, adt.did()).as_deref() == Some("core::sync::atomic::Atomic")
+    {
+        let inner_raw = adt_args.type_at(0);
+        let inner = ty(tcx, inner_raw)?;
+        if !inner.is_atomic_elem_v2() {
+            return Err(format!("unsupported Atomic element type {inner:?} in `{path}`"));
+        }
+        verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner, "inner")?;
+        verify_v2_layout_matches(tcx, typing_env, &path, self_ty, &inner, "Atomic self")?;
+        let op = match name {
+            "new" => ir::CoreCallOp::AtomicNew { inner },
+            "load" => ir::CoreCallOp::AtomicLoad { inner },
+            "store" => ir::CoreCallOp::AtomicStore { inner },
+            "swap" => ir::CoreCallOp::AtomicSwap { inner },
+            "compare_exchange" => ir::CoreCallOp::AtomicCompareExchange { inner },
+            "compare_exchange_weak" => ir::CoreCallOp::AtomicCompareExchangeWeak { inner },
+            "fetch_add" | "fetch_sub" | "fetch_and" | "fetch_or" | "fetch_xor" | "fetch_max"
+            | "fetch_min" => {
+                if !matches!(inner, ir::Ty::Int(_)) {
+                    return Err(format!(
+                        "unsupported non-integer Atomic RMW `{path}` on {inner:?}"
+                    ));
+                }
+                match name {
+                    "fetch_add" => ir::CoreCallOp::AtomicFetchAdd { inner },
+                    "fetch_sub" => ir::CoreCallOp::AtomicFetchSub { inner },
+                    "fetch_and" => ir::CoreCallOp::AtomicFetchAnd { inner },
+                    "fetch_or" => ir::CoreCallOp::AtomicFetchOr { inner },
+                    "fetch_xor" => ir::CoreCallOp::AtomicFetchXor { inner },
+                    "fetch_max" => ir::CoreCallOp::AtomicFetchMax { inner },
+                    "fetch_min" => ir::CoreCallOp::AtomicFetchMin { inner },
+                    _ => unreachable!(),
+                }
+            }
+            "as_ptr" => ir::CoreCallOp::AtomicAsPtr { inner },
+            "get_mut" => ir::CoreCallOp::AtomicGetMut { inner },
+            "into_inner" => ir::CoreCallOp::AtomicIntoInner { inner },
+            _ => return Ok(None),
+        };
+        return Ok(Some(op));
+    }
+    if adt_args.len() == 2
+        && core_def_path(tcx, adt.did()).as_deref() == Some("core::result::Result")
+        && matches!(name, "is_ok" | "is_err")
+    {
+        let ok_ty = ty(tcx, adt_args.type_at(0))?;
+        let err_ty = ty(tcx, adt_args.type_at(1))?;
+        let op = match name {
+            "is_ok" => ir::CoreCallOp::ResultIsOk { ok_ty, err_ty },
+            "is_err" => ir::CoreCallOp::ResultIsErr { ok_ty, err_ty },
+            _ => unreachable!(),
+        };
+        return Ok(Some(op));
+    }
+    Ok(None)
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -299,6 +472,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<ir::CoreCallOp> {
+    if let Some(op) =
+        try_verify_sysroot_concurrent_or_result_call(tcx, typing_env, def_id, fn_args)?
+    {
+        return Ok(op);
+    }
     if let Some(op) = try_verify_sysroot_default_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
@@ -309,6 +487,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return Ok(op);
     }
     if let Some(op) = try_manually_drop_core_call_op(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_maybe_uninit_core_call_op(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
     if let Some(op) = try_verify_sysroot_fmt_write_str_call(tcx, typing_env, def_id, fn_args)? {
@@ -402,7 +583,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         return op;
     }
     match path.as_str() {
-        "core::slice::<impl [T]>::len" => Ok(ir::CoreCallOp::SliceLen),
+        "core::slice::<impl [T]>::len"
+        | "core::ptr::const_ptr::<impl *const [T]>::len"
+        | "core::ptr::mut_ptr::<impl *mut [T]>::len" => Ok(ir::CoreCallOp::SliceLen),
         "core::slice::<impl [T]>::get_unchecked" => {
             let idx_ty = fn_args
                 .get(1)
@@ -631,6 +814,177 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             }
         }
         "core::str::<impl str>::as_bytes" => Ok(ir::CoreCallOp::StrAsBytes),
+        "core::intrinsics::simd::simd_splat"
+        | "core::core_simd::vector::Simd::<T, N>::splat"
+        | "core::simd::Simd::<T, N>::splat" => {
+            let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, fn_args);
+            let sig = tcx
+                .try_normalize_erasing_regions(typing_env, bound_sig)
+                .map_err(|_| format!("failed to normalize `{path}` signature"))?;
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            let [lane_raw] = sig.inputs() else {
+                return Err(format!("unexpected arity in {path}"));
+            };
+            let simd_raw = sig.output();
+            let simd_ir = ty(tcx, simd_raw)?;
+            let lane_ir = ty(tcx, *lane_raw)?;
+            let ir::Ty::Simd { elem, lanes, align_log2 } = &simd_ir else {
+                return Err(format!("unsupported SIMD return type {simd_ir:?} in {path}"));
+            };
+            if !ir::simd_admitted(*elem, *lanes, *align_log2) || lane_ir != elem.to_ty() {
+                return Err(format!(
+                    "mismatched lane type {lane_ir:?} for {simd_ir:?} in {path}"
+                ));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, simd_raw, &simd_ir, "simd")?;
+            Ok(ir::CoreCallOp::SimdSplat { ty: simd_ir })
+        }
+        "core::core_simd::vector::Simd::<T, N>::from_array"
+        | "core::simd::Simd::<T, N>::from_array" => {
+            let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, fn_args);
+            let sig = tcx
+                .try_normalize_erasing_regions(typing_env, bound_sig)
+                .map_err(|_| format!("failed to normalize `{path}` signature"))?;
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            let [arr_raw] = sig.inputs() else {
+                return Err(format!("unexpected arity in {path}"));
+            };
+            let simd_raw = sig.output();
+            let simd_ir = ty(tcx, simd_raw)?;
+            let arr_ir = ty(tcx, *arr_raw)?;
+            let ir::Ty::Simd { elem, lanes, align_log2 } = &simd_ir else {
+                return Err(format!("unsupported SIMD return type {simd_ir:?} in {path}"));
+            };
+            let expected_arr = ir::Ty::Array {
+                elem: Box::new(elem.to_ty()),
+                len: *lanes,
+            };
+            if !ir::simd_admitted(*elem, *lanes, *align_log2) || arr_ir != expected_arr {
+                return Err(format!(
+                    "mismatched array type {arr_ir:?} for {simd_ir:?} in {path}"
+                ));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, simd_raw, &simd_ir, "simd")?;
+            verify_v2_layout_matches(tcx, typing_env, &path, *arr_raw, &arr_ir, "array")?;
+            Ok(ir::CoreCallOp::SimdFromArray { ty: simd_ir })
+        }
+        "core::core_simd::vector::Simd::<T, N>::to_array"
+        | "core::simd::Simd::<T, N>::to_array" => {
+            let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, fn_args);
+            let sig = tcx
+                .try_normalize_erasing_regions(typing_env, bound_sig)
+                .map_err(|_| format!("failed to normalize `{path}` signature"))?;
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            let [simd_raw] = sig.inputs() else {
+                return Err(format!("unexpected arity in {path}"));
+            };
+            let arr_raw = sig.output();
+            let simd_ir = ty(tcx, *simd_raw)?;
+            let arr_ir = ty(tcx, arr_raw)?;
+            let ir::Ty::Simd { elem, lanes, align_log2 } = &simd_ir else {
+                return Err(format!("unsupported SIMD input type {simd_ir:?} in {path}"));
+            };
+            let expected_arr = ir::Ty::Array {
+                elem: Box::new(elem.to_ty()),
+                len: *lanes,
+            };
+            if !ir::simd_admitted(*elem, *lanes, *align_log2) || arr_ir != expected_arr {
+                return Err(format!(
+                    "mismatched array type {arr_ir:?} for {simd_ir:?} in {path}"
+                ));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, *simd_raw, &simd_ir, "simd")?;
+            verify_v2_layout_matches(tcx, typing_env, &path, arr_raw, &arr_ir, "array")?;
+            Ok(ir::CoreCallOp::SimdToArray { ty: simd_ir })
+        }
+        // `core::intrinsics::simd::simd_{add, ..., ge}<T>(T, T) -> T` (the
+        // comparisons return `U`), on integer lanes only: float lanes stay
+        // unsupported (`Trusted.MirSemantics.execSimdLanewiseV2`).
+        "core::intrinsics::simd::simd_add"
+        | "core::intrinsics::simd::simd_sub"
+        | "core::intrinsics::simd::simd_mul"
+        | "core::intrinsics::simd::simd_div"
+        | "core::intrinsics::simd::simd_rem"
+        | "core::intrinsics::simd::simd_shl"
+        | "core::intrinsics::simd::simd_shr"
+        | "core::intrinsics::simd::simd_and"
+        | "core::intrinsics::simd::simd_or"
+        | "core::intrinsics::simd::simd_xor"
+        | "core::intrinsics::simd::simd_eq"
+        | "core::intrinsics::simd::simd_ne"
+        | "core::intrinsics::simd::simd_lt"
+        | "core::intrinsics::simd::simd_le"
+        | "core::intrinsics::simd::simd_gt"
+        | "core::intrinsics::simd::simd_ge" => {
+            let bound_sig = tcx.fn_sig(def_id).instantiate(tcx, fn_args);
+            let sig = tcx
+                .try_normalize_erasing_regions(typing_env, bound_sig)
+                .map_err(|_| format!("failed to normalize `{path}` signature"))?;
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            let [lhs_raw, rhs_raw] = sig.inputs() else {
+                return Err(format!("unexpected arity in {path}"));
+            };
+            let out_raw = sig.output();
+            let simd_ir = ty(tcx, *lhs_raw)?;
+            let rhs_ir = ty(tcx, *rhs_raw)?;
+            let out_ir = ty(tcx, out_raw)?;
+            let ir::Ty::Simd { elem: elem @ ir::SimdElemTy::Int(ity), lanes, align_log2 } =
+                &simd_ir
+            else {
+                return Err(format!("unsupported SIMD operand type {simd_ir:?} in {path}"));
+            };
+            if !ir::simd_admitted(*elem, *lanes, *align_log2) || rhs_ir != simd_ir {
+                return Err(format!(
+                    "mismatched SIMD operand types {simd_ir:?} and {rhs_ir:?} in {path}"
+                ));
+            }
+            let name = path.trim_start_matches("core::intrinsics::simd::");
+            let is_cmp = matches!(
+                name,
+                "simd_eq" | "simd_ne" | "simd_lt" | "simd_le" | "simd_gt" | "simd_ge"
+            );
+            let out_ok = if is_cmp {
+                matches!(
+                    &out_ir,
+                    ir::Ty::Simd {
+                        elem: mask_elem @ ir::SimdElemTy::Int(mask_ity),
+                        lanes: mask_lanes,
+                        align_log2: mask_align,
+                    } if mask_ity.width == ity.width
+                        && mask_lanes == lanes
+                        && ir::simd_admitted(*mask_elem, *mask_lanes, *mask_align)
+                )
+            } else {
+                out_ir == simd_ir
+            };
+            if !out_ok {
+                return Err(format!(
+                    "mismatched SIMD result type {out_ir:?} for {simd_ir:?} in {path}"
+                ));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, *lhs_raw, &simd_ir, "simd")?;
+            verify_v2_layout_matches(tcx, typing_env, &path, out_raw, &out_ir, "simd result")?;
+            let ty = simd_ir;
+            Ok(match name {
+                "simd_add" => ir::CoreCallOp::SimdAdd { ty },
+                "simd_sub" => ir::CoreCallOp::SimdSub { ty },
+                "simd_mul" => ir::CoreCallOp::SimdMul { ty },
+                "simd_div" => ir::CoreCallOp::SimdDiv { ty },
+                "simd_rem" => ir::CoreCallOp::SimdRem { ty },
+                "simd_shl" => ir::CoreCallOp::SimdShl { ty },
+                "simd_shr" => ir::CoreCallOp::SimdShr { ty },
+                "simd_and" => ir::CoreCallOp::SimdAnd { ty },
+                "simd_or" => ir::CoreCallOp::SimdOr { ty },
+                "simd_xor" => ir::CoreCallOp::SimdXor { ty },
+                "simd_eq" => ir::CoreCallOp::SimdEq { ty },
+                "simd_ne" => ir::CoreCallOp::SimdNe { ty },
+                "simd_lt" => ir::CoreCallOp::SimdLt { ty },
+                "simd_le" => ir::CoreCallOp::SimdLe { ty },
+                "simd_gt" => ir::CoreCallOp::SimdGt { ty },
+                "simd_ge" => ir::CoreCallOp::SimdGe { ty },
+                _ => return Err(format!("unsupported core call `{path}`")),
+            })
+        }
         "core::ptr::const_ptr::<impl *const T>::cast" => Ok(ir::CoreCallOp::PtrCast {
             mutability: ir::Mutability::Shared,
         }),
@@ -1300,18 +1654,13 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         | "core::cell::UnsafeCell::<T>::get"
         | "core::cell::UnsafeCell::<T>::raw_get"
         | "core::cell::UnsafeCell::<T>::get_mut"
-        | "core::cell::UnsafeCell::<T>::into_inner"
-        | "core::cell::Cell::<T>::new"
-        | "core::cell::Cell::<T>::as_ptr"
-        | "core::cell::Cell::<T>::get"
-        | "core::cell::Cell::<T>::set"
-        | "core::cell::Cell::<T>::replace"
-        | "core::cell::Cell::<T>::get_mut"
-        | "core::cell::Cell::<T>::into_inner" => {
-            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+        | "core::cell::UnsafeCell::<T>::into_inner" => {
+            if !matches!(
+                current_aliasing_mode(),
+                ir::AliasingMode::TreeBorrowsV3 | ir::AliasingMode::ConcurrentV2
+            ) {
                 return Err(format!(
-                    "`{path}` requires experimental Profile v3 Tree Borrows \
-                     (--experimental-tree-borrows)"
+                    "`{path}` requires `--concurrent` or `--experimental-tree-borrows`"
                 ));
             }
             let inner_raw = fn_args
@@ -1335,6 +1684,32 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 "core::cell::UnsafeCell::<T>::into_inner" => {
                     Ok(ir::CoreCallOp::UnsafeCellIntoInner { inner })
                 }
+                _ => unreachable!(),
+            }
+        }
+        "core::cell::Cell::<T>::new"
+        | "core::cell::Cell::<T>::as_ptr"
+        | "core::cell::Cell::<T>::get"
+        | "core::cell::Cell::<T>::set"
+        | "core::cell::Cell::<T>::replace"
+        | "core::cell::Cell::<T>::get_mut"
+        | "core::cell::Cell::<T>::into_inner" => {
+            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+                return Err(format!(
+                    "`{path}` requires experimental Profile v3 Tree Borrows \
+                     (--experimental-tree-borrows)"
+                ));
+            }
+            let inner_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing inner type argument in {path}"))?;
+            let inner = ty(tcx, inner_raw)?;
+            if !inner.is_sized() {
+                return Err(format!("unsized inner type in `{path}` is unsupported: {inner_raw:?}"));
+            }
+            verify_v2_layout_matches(tcx, typing_env, &path, inner_raw, &inner, "inner")?;
+            match path.as_str() {
                 "core::cell::Cell::<T>::new" => Ok(ir::CoreCallOp::CellNew { inner }),
                 "core::cell::Cell::<T>::as_ptr" => Ok(ir::CoreCallOp::CellAsPtr { inner }),
                 "core::cell::Cell::<T>::get_mut" => Ok(ir::CoreCallOp::CellGetMut { inner }),

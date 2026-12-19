@@ -320,11 +320,22 @@ impl Program {
         if aliasing_mode == AliasingMode::NoAliasingV2
             && let Some(body) = bodies
                 .iter()
+                .find(|b| b.aliasing_mode != AliasingMode::NoAliasingV2)
+        {
+            return Err(format!(
+                "body `{}` was validated under {:?} and cannot be included in a \
+                 NoAliasingV2 (mirProfileVersion = 2) program",
+                body.identity, body.aliasing_mode
+            ));
+        }
+        if aliasing_mode == AliasingMode::ConcurrentV2
+            && let Some(body) = bodies
+                .iter()
                 .find(|b| b.aliasing_mode == AliasingMode::TreeBorrowsV3)
         {
             return Err(format!(
                 "body `{}` was validated under TreeBorrowsV3 and cannot be included in a \
-                 NoAliasingV2 (mirProfileVersion = 2) program",
+                 ConcurrentV2 (mirProfileVersion = 2) program",
                 body.identity
             ));
         }
@@ -474,6 +485,34 @@ impl Program {
                     })?;
                     check_call_via_callee(&body.local_tys, via, args, *dst, callee_body)?;
                 }
+                for stmt in &block.statements {
+                    let mut out_of_bounds = None;
+                    stmt.for_each_fn_ptr_callee(&mut |callee| {
+                        if callee >= bodies.len() && out_of_bounds.is_none() {
+                            out_of_bounds = Some(callee);
+                        }
+                    });
+                    if let Some(callee) = out_of_bounds {
+                        return Err(format!(
+                            "fn pointer callee body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        ));
+                    }
+                }
+                {
+                    let mut out_of_bounds = None;
+                    block.terminator.for_each_fn_ptr_callee(&mut |callee| {
+                        if callee >= bodies.len() && out_of_bounds.is_none() {
+                            out_of_bounds = Some(callee);
+                        }
+                    });
+                    if let Some(callee) = out_of_bounds {
+                        return Err(format!(
+                            "fn pointer callee body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        ));
+                    }
+                }
                 if let Terminator::Call {
                     callee, args, dst, ..
                 }
@@ -549,7 +588,7 @@ impl Program {
             || bodies.iter().any(|body| body.profile_v2_trigger().is_some());
         let mir_profile_version = if aliasing_mode == AliasingMode::TreeBorrowsV3 {
             3
-        } else if uses_profile_v2 {
+        } else if aliasing_mode == AliasingMode::ConcurrentV2 || uses_profile_v2 {
             2
         } else {
             1
@@ -711,6 +750,12 @@ pub struct Configuration {
     /// keep their exact manifest bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub experimental_tree_borrows: bool,
+    /// True only when `--concurrent` was explicitly passed to
+    /// `anneal-rustc-capture` to admit `UnsafeCell<T>`, `Atomic<T>`,
+    /// `Ordering`, and confined raw pointers under Profile v2. Omitted when
+    /// false so default captures keep their exact manifest bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub concurrent: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -802,6 +847,26 @@ impl Manifest {
             // to the exact same `Body` after sharding. The match is exhaustive
             // so that a new terminator with a body index cannot be missed.
             for block in &mut body.blocks {
+                for stmt in &mut block.statements {
+                    stmt.try_visit_fn_ptr_callees_mut(&mut |callee| {
+                        *callee = old_to_new
+                            .get(*callee)
+                            .and_then(|opt| *opt)
+                            .ok_or_else(|| {
+                                format!("fn pointer callee index {} out of bounds", *callee)
+                            })?;
+                        Ok::<(), String>(())
+                    })?;
+                }
+                block.terminator.try_visit_fn_ptr_callees_mut(&mut |callee| {
+                    *callee = old_to_new
+                        .get(*callee)
+                        .and_then(|opt| *opt)
+                        .ok_or_else(|| {
+                            format!("fn pointer callee index {} out of bounds", *callee)
+                        })?;
+                    Ok::<(), String>(())
+                })?;
                 let callee = match &mut block.terminator {
                     Terminator::Call { callee, .. }
                     | Terminator::CallNe {
@@ -814,8 +879,11 @@ impl Manifest {
                     | Terminator::CoreCall { .. }
                     | Terminator::SysrootCall { .. }
                     | Terminator::VtableCall { .. }
+                    | Terminator::CallIndirect { .. }
+                    | Terminator::OsSync { .. }
                     | Terminator::Drop { .. }
                     | Terminator::Ret
+                    | Terminator::UnwindResume
                     | Terminator::Unreachable
                     | Terminator::Unsupported => continue,
                 };
@@ -838,6 +906,8 @@ impl Manifest {
         }
         let aliasing_mode = if self.program.mir_profile_version == 3 {
             AliasingMode::TreeBorrowsV3
+        } else if self.configuration.concurrent {
+            AliasingMode::ConcurrentV2
         } else {
             AliasingMode::NoAliasingV2
         };

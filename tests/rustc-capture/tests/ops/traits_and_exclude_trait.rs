@@ -259,7 +259,22 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
         stderr(&sc_out)
     );
 
-    // Generic, `Drop`, and unmodeled-field structs stay refused.
+    // A non-generic struct with a `Drop` impl captures cleanly under
+    // `--scope=crate --panic=abort`.
+    let drop_struct_crate = b"\
+        pub struct G(pub u8);\n\
+        impl Drop for G { fn drop(&mut self) {} }\n\
+        pub fn ok() -> u8 { 0 }\n";
+    let ds_fixture = Capture::new(drop_struct_crate);
+    let ds_out = ds_fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(
+        ds_out.status.success(),
+        "expected Drop struct crate to capture under --panic=abort:\n{}\n{}",
+        stdout(&ds_out),
+        stderr(&ds_out)
+    );
+
+    // Generic, recursive-ref, and interior-mutable structs stay refused.
     for (name, source, path) in [
         ("generic_struct", "pub struct W<T>(pub T);\npub fn ok() -> u8 { 0 }\n", "W"),
         (
@@ -268,10 +283,9 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
             "L",
         ),
         (
-            "drop_struct",
-            "pub struct G(pub u8);\nimpl Drop for G { fn drop(&mut self) {} }\n\
-             pub fn ok() -> u8 { 0 }\n",
-            "G",
+            "unsafecell_struct",
+            "pub struct C(pub core::cell::UnsafeCell<u8>);\npub fn ok() -> u8 { 0 }\n",
+            "C",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
@@ -677,14 +691,12 @@ fn exclude_trait_refuses_non_allowlisted_select_spoof_and_unsafe_nested_items() 
     let spoof = Capture::new(
         b"pub mod core {\n\
               pub mod fmt {\n\
-                  pub trait Debug { fn bad(&self) -> fn(); }\n\
+                  pub trait Debug { fn bad(&self) -> &'static dyn Send; }\n\
               }\n\
           }\n\
           pub enum S { A }\n\
           impl crate::core::fmt::Debug for S {\n\
-              fn bad(&self) -> fn() { spoof_target }\n\
-          }\n\
-          fn spoof_target() {\n\
+              fn bad(&self) -> &'static dyn Send { &() }\n\
           }\n\
           pub fn zero() -> u64 { 0 }\n",
     );
@@ -697,7 +709,7 @@ fn exclude_trait_refuses_non_allowlisted_select_spoof_and_unsafe_nested_items() 
         "local Debug trait spoof",
         &spoof,
         &out,
-        "unsupported type: Binder { value: fn()",
+        "marker-only trait objects without a principal trait are unsupported",
     );
 
     // Crate-wide escape hatches nested inside an excluded impl stay refused.
@@ -857,13 +869,13 @@ fn exclude_trait_keeps_unsafe_and_asm_items_required() {
 
     // A nested `unsafe fn` may perform unsafe operations without an `unsafe`
     // block, so its signature alone keeps it required (here it then fails
-    // for its own reason, a function-pointer return).
+    // for its own reason, a trait-object return).
     let unsafe_fn = Capture::new(
         b"pub enum S { A }\n\
           impl core::fmt::Display for S {\n\
               fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n\
                   #[allow(dead_code)]\n\
-                  unsafe fn poke() -> fn() { panic!() }\n\
+                  unsafe fn poke() -> &'static dyn Send { panic!() }\n\
                   f.write_str(\"s\")\n\
               }\n\
           }\n\
@@ -1081,4 +1093,39 @@ fn exclude_trait_refuses_nonlocal_callee_predicates_and_promoted_mir() {
         .unwrap();
     assert_refused("promoted MIR excluded item", &promoted_const, &out, "promoted");
     assert!(status(&out).to_string().contains("excluded"), "{out:?}");
+}
+
+/// Trait associated constants of type `&'static [T]` capture as `.rodata`
+/// slices whether a body names the impl directly or reaches it through a
+/// monomorphized generic call.
+#[test]
+fn trait_static_slice_assoc_consts_capture_as_rodata_slices() {
+    let source = br#"
+pub trait Tables {
+    const TABLE: &'static [u16];
+    const VALUES: &'static [Value];
+}
+#[derive(Clone, Copy)]
+pub struct Value { pub a: u16, pub b: u16 }
+pub struct Fixed;
+impl Tables for Fixed {
+    const TABLE: &'static [u16] = &[10, 20, 30];
+    const VALUES: &'static [Value] = &[Value { a: 1, b: 2 }];
+}
+pub fn second() -> u16 { <Fixed as Tables>::TABLE[1] }
+pub fn value_b() -> u16 { <Fixed as Tables>::VALUES[0].b }
+pub fn generic_len<T: Tables>() -> usize { T::TABLE.len() }
+pub fn fixed_len() -> usize { generic_len::<Fixed>() }
+"#;
+    for (root, needle) in [
+        ("second", "] 1 0 (some 3))"),
+        ("value_b", "] 1 0 (some 1))"),
+        ("fixed_len", "] 1 0 (some 3))"),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg(format!("--select={root}")).output().unwrap();
+        assert!(out.status.success(), "{root}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = fixture.lean_source();
+        assert!(lean.contains(needle), "{root}: {lean}");
+    }
 }

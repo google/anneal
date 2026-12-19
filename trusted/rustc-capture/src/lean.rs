@@ -10,13 +10,11 @@
 //! a numeric/Boolean literal. Function identities use numeric Unicode scalar
 //! constructors, so names never enter the emitted command or literal syntax.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::fmt::Write as _;
+use std::{cell::RefCell, collections::HashMap, fmt::Write as _};
 
 use crate::ir::{
-    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem,
-    RodataByte, Rvalue, Statement, SysrootNumKind, Terminator, Ty, UnOp,
+    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, RodataByte,
+    Rvalue, Statement, SysrootNumKind, Terminator, Ty, UnOp,
 };
 
 const LICENSE_PREAMBLE: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
@@ -257,10 +255,11 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             ity.width.lean_name(),
             ity.signed
         ),
-        Ty::Float { width } => format!(
-            "(Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.{})",
-            width.lean_name()
-        ),
+        Ty::Float { width } => {
+            format!("(Trusted.MirAst.MirTy.float Trusted.MirAst.FloatWidth.{})", width.lean_name())
+        }
+        Ty::FnDef { id } => format!("(Trusted.MirAst.MirTy.fnDef {id})"),
+        Ty::FnPtr { id } => format!("(Trusted.MirAst.MirTy.fnPtr {id})"),
         Ty::OverflowPair(ity) => format!(
             "(Trusted.MirAst.MirTy.tuple [(Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.{} {}), Trusted.MirAst.MirTy.bool])",
             ity.width.lean_name(),
@@ -270,18 +269,12 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             "(Trusted.MirAst.MirTy.tuple {})",
             list_pretty(fields, indent, |v, i| ty_at(tys, v, i))
         ),
-        Ty::Ref {
-            mutability,
-            pointee,
-        } => format!(
+        Ty::Ref { mutability, pointee } => format!(
             "(Trusted.MirAst.MirTy.ref Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        Ty::RawPtr {
-            mutability,
-            pointee,
-        } => format!(
+        Ty::RawPtr { mutability, pointee } => format!(
             "(Trusted.MirAst.MirTy.rawPtr Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
@@ -289,6 +282,11 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", ty_at(tys, elem, indent)),
         Ty::Str => "Trusted.MirAst.MirTy.str".into(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".into(),
+        Ty::Simd {
+            elem,
+            lanes,
+            align_log2,
+        } => format!("(Trusted.MirAst.MirTy.simd {} {lanes} {align_log2})", elem.lean_expr()),
         Ty::Array { elem, len } => {
             format!("(Trusted.MirAst.MirTy.array {} {len})", ty_at(tys, elem, indent))
         }
@@ -308,6 +306,18 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             );
             tys.intern(rhs)
         }
+        Ty::Union(uty) => {
+            let layout = uty.layout();
+            let rhs = format!(
+                "(Trusted.MirAst.MirTy.union_ (Trusted.MirAst.StructLayout.mk {} {} {} {}) {})",
+                layout.id(),
+                layout.size(),
+                layout.align_log2(),
+                list(layout.field_offsets(), usize::to_string),
+                list_pretty(uty.fields(), 2, |v, i| ty_at(tys, v, i))
+            );
+            tys.intern(rhs)
+        }
         Ty::RangeTo { elem } => {
             format!("(Trusted.MirAst.MirTy.rangeTo {})", ty_at(tys, elem, indent))
         }
@@ -317,6 +327,12 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         Ty::Range { elem } => format!("(Trusted.MirAst.MirTy.range {})", ty_at(tys, elem, indent)),
         Ty::Option { elem } => {
             format!("(Trusted.MirAst.MirTy.option {})", ty_at(tys, elem, indent))
+        }
+        Ty::UnsafeCell { inner } => {
+            format!("(Trusted.MirAst.MirTy.unsafeCell {})", ty_at(tys, inner, indent))
+        }
+        Ty::Atomic { inner } => {
+            format!("(Trusted.MirAst.MirTy.atomic {})", ty_at(tys, inner, indent))
         }
         Ty::RecAdt { id, defn } => {
             let rhs = format!("(Trusted.MirAst.MirTy.recAdt {id} {})", ty_at(tys, defn, 2));
@@ -410,17 +426,9 @@ fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
             format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {bits}))")
         }
         ConstLit::RodataBytes { bytes } => {
-            format!(
-                "(Trusted.MirAst.ConstLit.rodataBytes {})",
-                rodata_bytes_at(bytes, indent + 2)
-            )
+            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", rodata_bytes_at(bytes, indent + 2))
         }
-        ConstLit::RodataRef {
-            bytes,
-            align_log2,
-            offset_bytes,
-            slice_len,
-        } => {
+        ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
             let slice_str = match slice_len {
                 None => "none".into(),
                 Some(n) => format!("(some {n})"),
@@ -430,6 +438,7 @@ fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
                 rodata_bytes_at(bytes, indent + 2)
             )
         }
+        ConstLit::FnPtr { callee } => format!("(Trusted.MirAst.ConstLit.fnPtr {callee})"),
     }
 }
 
@@ -439,15 +448,10 @@ fn place_at(tys: &TyDefs, place: &Place, indent: usize) -> String {
     } else {
         let projs = list(&place.projection, |elem| match elem {
             PlaceElem::Deref => "Trusted.MirAst.ProjectionElem.deref".into(),
-            PlaceElem::Field { index, ty } => format!(
-                "(Trusted.MirAst.ProjectionElem.field {index} {})",
-                ty_at(tys, ty, indent)
-            ),
-            PlaceElem::ConstantIndex {
-                offset,
-                min_length,
-                from_end,
-            } => format!(
+            PlaceElem::Field { index, ty } => {
+                format!("(Trusted.MirAst.ProjectionElem.field {index} {})", ty_at(tys, ty, indent))
+            }
+            PlaceElem::ConstantIndex { offset, min_length, from_end } => format!(
                 "(Trusted.MirAst.ProjectionElem.constantIndex {offset} {min_length} {from_end})"
             ),
             PlaceElem::Subslice {
@@ -508,6 +512,7 @@ fn cast_kind(kind: CastKind) -> &'static str {
         CastKind::BoxAsRawPtr => unreachable!("refused by ir::check_cast_types"),
         CastKind::BoxAsRef => "boxAsRef",
         CastKind::Transmute => "transmute",
+        CastKind::UnsafeFnPointer => "unsafeFnPointer",
     }
 }
 
@@ -563,11 +568,7 @@ fn rvalue_at(tys: &TyDefs, value: &Rvalue, indent: usize) -> String {
             un_op(*op),
             operand_at(tys, opnd, indent)
         ),
-        Rvalue::Cast {
-            cast_kind: kind,
-            operand: opnd,
-            ty: target_ty,
-        } => format!(
+        Rvalue::Cast { cast_kind: kind, operand: opnd, ty: target_ty } => format!(
             "(Trusted.MirAst.Rvalue.cast Trusted.MirAst.CastKind.{} {} {})",
             cast_kind(*kind),
             operand_at(tys, opnd, indent),
@@ -586,10 +587,9 @@ fn rvalue_at(tys: &TyDefs, value: &Rvalue, indent: usize) -> String {
             mutability.lean_name(),
             place_at(tys, place, indent)
         ),
-        Rvalue::FakeAddressOf { place } => format!(
-            "(Trusted.MirAst.Rvalue.fakeAddressOf {})",
-            place_at(tys, place, indent)
-        ),
+        Rvalue::FakeAddressOf { place } => {
+            format!("(Trusted.MirAst.Rvalue.fakeAddressOf {})", place_at(tys, place, indent))
+        }
         Rvalue::AggregateTuple { fields } => format!(
             "(Trusted.MirAst.Rvalue.aggregateTuple {})",
             list_pretty(fields, indent, |v, i| operand_at(tys, v, i))
@@ -604,16 +604,29 @@ fn rvalue_at(tys: &TyDefs, value: &Rvalue, indent: usize) -> String {
             ty_at(tys, ty, indent),
             list_pretty(fields, indent, |v, i| operand_at(tys, v, i))
         ),
+        Rvalue::AggregateUnion { union_ty, field_idx, val } => format!(
+            "(Trusted.MirAst.Rvalue.aggregateUnion {} {field_idx} {})",
+            ty_at(tys, union_ty, indent),
+            operand_at(tys, val, indent)
+        ),
+        Rvalue::AggregateRawPtr { pointee_ty, mutability, data_ptr, meta } => format!(
+            "(Trusted.MirAst.Rvalue.aggregateRawPtr {} Trusted.MirAst.Mutability.{} {} {})",
+            ty_at(tys, pointee_ty, indent),
+            mutability.lean_name(),
+            operand_at(tys, data_ptr, indent),
+            operand_at(tys, meta, indent)
+        ),
         Rvalue::AggregateAdtEnum { ty, variant_idx, fields } => format!(
             "(Trusted.MirAst.Rvalue.aggregateAdtEnum {} {variant_idx} {})",
             ty_at(tys, ty, indent),
             list_pretty(fields, indent, |v, i| operand_at(tys, v, i))
         ),
-        Rvalue::Repeat {
-            operand,
-            elem_ty,
-            count,
-        } => format!(
+        Rvalue::ReifyFnPtr { callee, operand, ty } => format!(
+            "(Trusted.MirAst.Rvalue.reifyFnPtr {callee} {} {})",
+            operand_at(tys, operand, indent),
+            ty_at(tys, ty, indent)
+        ),
+        Rvalue::Repeat { operand, elem_ty, count } => format!(
             "(Trusted.MirAst.Rvalue.repeat_ {} {} {count})",
             operand_at(tys, operand, indent),
             ty_at(tys, elem_ty, indent)
@@ -628,21 +641,13 @@ fn rvalue_at(tys: &TyDefs, value: &Rvalue, indent: usize) -> String {
             ty_at(tys, elem_ty, indent),
             operand_at(tys, start, indent)
         ),
-        Rvalue::AggregateRange {
-            elem_ty,
-            start,
-            end,
-        } => format!(
+        Rvalue::AggregateRange { elem_ty, start, end } => format!(
             "(Trusted.MirAst.Rvalue.aggregateRange {} {} {})",
             ty_at(tys, elem_ty, indent),
             operand_at(tys, start, indent),
             operand_at(tys, end, indent)
         ),
-        Rvalue::AggregateOption {
-            variant_idx,
-            inner_ty,
-            payload,
-        } => {
+        Rvalue::AggregateOption { variant_idx, inner_ty, payload } => {
             let p_str = match payload {
                 None => "none".into(),
                 Some(op) => format!("(some {})", operand_at(tys, op, indent)),
@@ -681,7 +686,9 @@ fn statement_at(tys: &TyDefs, stmt: &Statement, indent: usize) -> String {
         // in-bounds `Sized` local, where `rustc`'s `eval_place`
         // (`local_to_place`) and `lean-miri`'s `Step.evalStatement` perform no
         // memory load and no liveness check.
-        Statement::PlaceMention { .. } | Statement::Nop => "Trusted.MirAst.StatementKind.nop".into(),
+        Statement::PlaceMention { .. } | Statement::Nop => {
+            "Trusted.MirAst.StatementKind.nop".into()
+        }
         Statement::PlaceMentionPlace { place } => {
             format!("(Trusted.MirAst.StatementKind.placeMention {})", place_at(tys, place, indent))
         }
@@ -700,6 +707,10 @@ fn statement_at(tys: &TyDefs, stmt: &Statement, indent: usize) -> String {
             operand_at(tys, src, indent),
             operand_at(tys, dst, indent),
             operand_at(tys, count, indent),
+        ),
+        Statement::SetDiscriminant { place, variant_idx } => format!(
+            "(Trusted.MirAst.StatementKind.setDiscriminant {} {variant_idx})",
+            place_at(tys, place, indent),
         ),
     }
 }
@@ -733,114 +744,72 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceGetUncheckedIndex => {
             "Trusted.MirAst.CoreCallOp.sliceGetUncheckedIndex".into()
         }
-        CoreCallOp::PtrAdd {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrAdd { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrAdd Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrOffset {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrOffset { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrOffset Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrSub {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrSub { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrSub Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrWrappingOffset {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrWrappingOffset { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrWrappingOffset Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrWrappingAdd {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrWrappingAdd { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrWrappingAdd Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrWrappingSub {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrWrappingSub { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrWrappingSub Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrByteOffset {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrByteOffset { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrByteOffset Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrByteAdd {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrByteAdd { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrByteAdd Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrByteSub {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrByteSub { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrByteSub Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrWrappingByteOffset {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrWrappingByteOffset { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrWrappingByteOffset Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrWrappingByteAdd {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrWrappingByteAdd { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrWrappingByteAdd Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrWrappingByteSub {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrWrappingByteSub { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrWrappingByteSub Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrIsNull {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrIsNull { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrIsNull Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
-        CoreCallOp::PtrNull {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrNull { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrNull Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
@@ -850,10 +819,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, elem, indent)
         ),
-        CoreCallOp::PtrIsAligned {
-            mutability,
-            pointee,
-        } => format!(
+        CoreCallOp::PtrIsAligned { mutability, pointee } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrIsAligned Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
@@ -863,14 +829,10 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, ty, indent)
         ),
-        CoreCallOp::PtrWriteUnaligned { ty } => format!(
-            "(Trusted.MirAst.CoreCallOp.ptrWriteUnaligned {})",
-            ty_at(tys, ty, indent)
-        ),
-        CoreCallOp::PtrCopyNonoverlapping {
-            src_mutability,
-            elem,
-        } => format!(
+        CoreCallOp::PtrWriteUnaligned { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.ptrWriteUnaligned {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::PtrCopyNonoverlapping { src_mutability, elem } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrCopyNonoverlapping Trusted.MirAst.Mutability.{} {})",
             src_mutability.lean_name(),
             ty_at(tys, elem, indent)
@@ -1129,6 +1091,39 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, ty, indent)
         ),
+        CoreCallOp::MaybeUninitUninit { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitUninit {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitNew { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitNew {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitZeroed { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitZeroed {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitWrite { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitWrite {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitAsPtr { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitAsPtr {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitAsMutPtr { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitAsMutPtr {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitAssumeInit { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.maybeUninitAssumeInit {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MaybeUninitAssumeInitRead { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.maybeUninitAssumeInitRead {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::MaybeUninitAssumeInitRef { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.maybeUninitAssumeInitRef {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::MaybeUninitAssumeInitMut { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.maybeUninitAssumeInitMut {})",
+            ty_at(tys, ty, indent)
+        ),
         CoreCallOp::MemSizeOf { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.memSizeOf {})", ty_at(tys, ty, indent))
         }
@@ -1143,6 +1138,63 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         }
         CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
         CoreCallOp::FmtWriteStr => "Trusted.MirAst.CoreCallOp.fmtWriteStr".into(),
+        CoreCallOp::SimdSplat { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdSplat {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdFromArray { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdFromArray {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdToArray { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdToArray {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdAdd { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdAdd {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdSub { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdSub {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdMul { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdMul {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdDiv { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdDiv {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdRem { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdRem {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdShl { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdShl {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdShr { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdShr {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdAnd { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdAnd {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdOr { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdOr {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdXor { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdXor {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdEq { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdEq {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdNe { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdNe {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdLt { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdLt {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdLe { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdLe {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdGt { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdGt {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::SimdGe { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.simdGe {})", ty_at(tys, ty, indent))
+        }
         CoreCallOp::PtrCast { mutability } => format!(
             "(Trusted.MirAst.CoreCallOp.ptrCast Trusted.MirAst.Mutability.{})",
             mutability.lean_name()
@@ -1237,6 +1289,73 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::CellIntoInner { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.cellIntoInner {})", ty_at(tys, inner, indent))
         }
+        CoreCallOp::AtomicNew { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicNew {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicLoad { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicLoad {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicStore { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicStore {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicSwap { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicSwap {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicCompareExchange { inner } => {
+            format!(
+                "(Trusted.MirAst.CoreCallOp.atomicCompareExchange {})",
+                ty_at(tys, inner, indent)
+            )
+        }
+        CoreCallOp::AtomicCompareExchangeWeak { inner } => {
+            format!(
+                "(Trusted.MirAst.CoreCallOp.atomicCompareExchangeWeak {})",
+                ty_at(tys, inner, indent)
+            )
+        }
+        CoreCallOp::AtomicFetchAdd { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchAdd {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchSub { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchSub {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchAnd { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchAnd {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchOr { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchOr {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchXor { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchXor {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchMax { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchMax {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFetchMin { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicFetchMin {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicAsPtr { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicAsPtr {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicGetMut { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicGetMut {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicIntoInner { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.atomicIntoInner {})", ty_at(tys, inner, indent))
+        }
+        CoreCallOp::AtomicFence => "Trusted.MirAst.CoreCallOp.atomicFence".into(),
+        CoreCallOp::AtomicCompilerFence => "Trusted.MirAst.CoreCallOp.atomicCompilerFence".into(),
+        CoreCallOp::SpinLoop => "Trusted.MirAst.CoreCallOp.spinLoop".into(),
+        CoreCallOp::ResultIsOk { ok_ty, err_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.resultIsOk {} {})",
+            ty_at(tys, ok_ty, indent),
+            ty_at(tys, err_ty, indent)
+        ),
+        CoreCallOp::ResultIsErr { ok_ty, err_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.resultIsErr {} {})",
+            ty_at(tys, ok_ty, indent),
+            ty_at(tys, err_ty, indent)
+        ),
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",
@@ -1274,18 +1393,15 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::VecNew { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.vecNew {})", ty_at(tys, elem, indent))
         }
-        CoreCallOp::VecWithCapacity { elem } => format!(
-            "(Trusted.MirAst.CoreCallOp.vecWithCapacity {})",
-            ty_at(tys, elem, indent)
-        ),
+        CoreCallOp::VecWithCapacity { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.vecWithCapacity {})", ty_at(tys, elem, indent))
+        }
         CoreCallOp::PanicAbort => "Trusted.MirAst.CoreCallOp.panicAbort".into(),
 
         CoreCallOp::VecLen => "Trusted.MirAst.CoreCallOp.vecLen".into(),
         CoreCallOp::VecPush => "Trusted.MirAst.CoreCallOp.vecPush".into(),
         CoreCallOp::VecResize => "Trusted.MirAst.CoreCallOp.vecResize".into(),
-        CoreCallOp::VecExtendFromSlice => {
-            "Trusted.MirAst.CoreCallOp.vecExtendFromSlice".into()
-        }
+        CoreCallOp::VecExtendFromSlice => "Trusted.MirAst.CoreCallOp.vecExtendFromSlice".into(),
         CoreCallOp::VecIndex => "Trusted.MirAst.CoreCallOp.vecIndex".into(),
         CoreCallOp::VecIndexMut => "Trusted.MirAst.CoreCallOp.vecIndexMut".into(),
         CoreCallOp::VecDeref => "Trusted.MirAst.CoreCallOp.vecDeref".into(),
@@ -1295,10 +1411,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),
         CoreCallOp::BoxDerefMut => "Trusted.MirAst.CoreCallOp.boxDerefMut".into(),
         CoreCallOp::BoxClone => "Trusted.MirAst.CoreCallOp.boxClone".into(),
-        CoreCallOp::BoxNew { pointee } => format!(
-            "(Trusted.MirAst.CoreCallOp.boxNew {})",
-            ty_at(tys, pointee, indent)
-        ),
+        CoreCallOp::BoxNew { pointee } => {
+            format!("(Trusted.MirAst.CoreCallOp.boxNew {})", ty_at(tys, pointee, indent))
+        }
         CoreCallOp::PartialEqNe { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.partialEqNe {})", ty_at(tys, ty, indent))
         }
@@ -1310,11 +1425,7 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
         Terminator::Goto { block } => {
             format!("(Trusted.MirAst.TerminatorKind.goto {block})")
         }
-        Terminator::SwitchInt {
-            operand: op,
-            targets,
-            otherwise,
-        } => {
+        Terminator::SwitchInt { operand: op, targets, otherwise } => {
             let child_pad = " ".repeat(indent + 2);
             let target_pad = " ".repeat(indent + 4);
             format!(
@@ -1332,57 +1443,44 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
         // `Assert` and returning `Call` keep their captured `UnwindAction`
         // (`ir::UnwindAction`, without the upstream terminate reason) rather
         // than a fixed `continue_`.
-        Terminator::Assert {
-            cond,
-            expected,
-            msg,
-            target,
-            unwind,
-        } => format!(
-            "(Trusted.MirAst.TerminatorKind.assert {} {expected} {} {target} Trusted.MirAst.UnwindAction.{})",
+        Terminator::Assert { cond, expected, msg, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.assert {} {expected} {} {target} {})",
             operand_at(tys, cond, indent + 2),
             assert_kind(*msg),
-            unwind.lean_name(),
+            unwind.lean_expr(),
         ),
-        Terminator::CoreCall {
-            op,
-            args,
-            dst,
-            target,
-            unwind,
-        } => {
+        Terminator::CoreCall { op, args, dst, target, unwind } => {
             let target_str = match target {
                 Some(block) => format!("(some {block})"),
                 None => "none".into(),
             };
             format!(
                 "(Trusted.MirAst.TerminatorKind.coreCall {} {} {} \
-                 {target_str} Trusted.MirAst.UnwindAction.{})",
+                 {target_str} {})",
                 core_call_op(tys, op, indent + 2),
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 place_at(tys, dst, indent + 2),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
-        Terminator::Drop {
-            place,
-            target,
-            unwind,
-        } => format!(
-            "(Trusted.MirAst.TerminatorKind.drop {} {target} Trusted.MirAst.UnwindAction.{})",
+        Terminator::OsSync { eff, args, dst, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.osSync {} {} {} {} {})",
+            eff.lean_expr(),
+            list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
+            place_at(tys, dst, indent + 2),
+            block_target_opt(*target),
+            unwind.lean_expr(),
+        ),
+        Terminator::Drop { place, target, unwind } => format!(
+            "(Trusted.MirAst.TerminatorKind.drop {} {target} {})",
             place_at(tys, place, indent + 2),
-            unwind.lean_name(),
+            unwind.lean_expr(),
         ),
         Terminator::Ret => "Trusted.MirAst.TerminatorKind.return_".into(),
         Terminator::Unreachable => "Trusted.MirAst.TerminatorKind.unreachable".into(),
+        Terminator::UnwindResume => "Trusted.MirAst.TerminatorKind.unwindResume".into(),
         Terminator::Unsupported => "Trusted.MirAst.TerminatorKind.unsupported".into(),
-        Terminator::Call {
-            callee,
-            args,
-            dst,
-            target,
-            unwind,
-        } => {
+        Terminator::Call { callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             format!(
                 "(Trusted.MirAst.TerminatorKind.call\n\
@@ -1390,19 +1488,13 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
-        Terminator::CallNe {
-            eq_callee,
-            args,
-            dst,
-            target,
-            unwind,
-        } => {
+        Terminator::CallNe { eq_callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             format!(
                 "(Trusted.MirAst.TerminatorKind.callNe\n\
@@ -1410,20 +1502,13 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
-        Terminator::CallVia {
-            via,
-            callee,
-            args,
-            dst,
-            target,
-            unwind,
-        } => {
+        Terminator::CallVia { via, callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             let via = match via {
                 crate::ir::CallVia::RefPartialEq { negate } => {
@@ -1443,20 +1528,13 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
-        Terminator::VtableCall {
-            trait_id,
-            slot_idx,
-            args,
-            dst,
-            target,
-            unwind,
-        } => {
+        Terminator::VtableCall { trait_id, slot_idx, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             format!(
                 "(Trusted.MirAst.TerminatorKind.vtableCall\n\
@@ -1465,19 +1543,30 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
-        Terminator::SysrootCall {
-            op,
-            args,
-            dst,
-            target,
-            unwind,
-        } => {
+        Terminator::CallIndirect { abi, func, args, dst, target, unwind } => {
+            let child_pad = " ".repeat(indent + 2);
+            format!(
+                "(Trusted.MirAst.TerminatorKind.callIndirect\n\
+                 {child_pad}{}\n\
+                 {child_pad}{}\n\
+                 {child_pad}{}\n\
+                 {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
+                 {child_pad}{}\n\
+                 {child_pad}{})",
+                abi.lean_call_abi_expr(),
+                operand_at(tys, func, indent + 2),
+                list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
+                block_target_opt(*target),
+                unwind.lean_expr(),
+            )
+        }
+        Terminator::SysrootCall { op, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             format!(
                 "(Trusted.MirAst.TerminatorKind.sysrootCall\n\
@@ -1485,13 +1574,13 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\
-                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                 {child_pad}{})",
                 sysroot_num_kind(op.kind),
                 op.ty.width.lean_name(),
                 op.ty.signed,
                 list_pretty(args, indent + 2, |v, i| operand_at(tys, v, i)),
                 block_target_opt(*target),
-                unwind.lean_name(),
+                unwind.lean_expr(),
             )
         }
     }
@@ -1554,10 +1643,11 @@ fn block_at(tys: &TyDefs, block: &ir::Block, block_indent: usize) -> String {
         "({{\n\
          {bf_pad}statements := {},\n\
          {bf_pad}terminator := {},\n\
-         {bf_pad}cleanup := false\n\
+         {bf_pad}cleanup := {}\n\
          {bc_pad}}} : Trusted.MirAst.BasicBlock)",
         list_pretty(&block.statements, bf_col, |v, i| statement_at(tys, v, i)),
-        terminator_at(tys, &block.terminator, bf_col)
+        terminator_at(tys, &block.terminator, bf_col),
+        block.cleanup
     )
 }
 
@@ -1588,6 +1678,30 @@ fn vtable_desc_at(tys: &TyDefs, vt: &ir::VTableDesc, indent: usize) -> String {
     )
 }
 
+fn render_tb_facts(f: &ir::TbLocalFacts) -> String {
+    let spans_lit = list(&f.freeze_spans, |sp| {
+        format!("{{ offset := {}, size := {}, frozen := {} }}", sp.offset, sp.size, sp.frozen)
+    });
+    format!(
+        "{{ isFreeze := {}, isUnpin := {}, isUnsafeUnpin := {}, \
+         freezeSpans := {spans_lit}, isDynTrait := {} }}",
+        f.is_freeze, f.is_unpin, f.is_unsafe_unpin, f.is_dyn_trait
+    )
+}
+
+fn render_tb_type_meta(body: &ir::Body) -> String {
+    let facts_list =
+        list(body.tb_local_facts(), |(lid, f)| format!("({lid}, {})", render_tb_facts(f)));
+    if body.tb_struct_field_facts().is_empty() {
+        format!("{{ localFacts := {facts_list} }}")
+    } else {
+        let sff_list = list(body.tb_struct_field_facts(), |((sid, fi), f)| {
+            format!("(({sid}, {fi}), {})", render_tb_facts(f))
+        });
+        format!("{{ localFacts := {facts_list}, structFieldFacts := {sff_list} }}")
+    }
+}
+
 fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str) -> String {
     let field_col = indent + 2;
     let field_pad = " ".repeat(field_col);
@@ -1600,6 +1714,12 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
             list_pretty(body.vtables(), field_col, |vt, i| vtable_desc_at(tys, vt, i))
         )
     };
+    let tb_meta_field =
+        if body.tb_local_facts().is_empty() && body.tb_struct_field_facts().is_empty() {
+            String::new()
+        } else {
+            format!(",\n{field_pad}tbMeta := {}", render_tb_type_meta(body))
+        };
     format!(
         "{{\n\
          {field_pad}argumentCount := {},\n\
@@ -1608,7 +1728,7 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
          {field_pad}basicBlocks := {basic_blocks},\n\
          {field_pad}identity := {},\n\
          {field_pad}isExternal := {},\n\
-         {field_pad}abi := {}{vtables_field}\n\
+         {field_pad}abi := {}{vtables_field}{tb_meta_field}\n\
          {close_pad}}}",
         body.arg_count(),
         body.is_unsafe(),
@@ -1693,23 +1813,8 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     let entries: Vec<String> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, b)| !b.tb_local_facts().is_empty())
-        .map(|(def_id, b)| {
-            let facts_list = list(b.tb_local_facts(), |(lid, f)| {
-                let spans_lit = list(&f.freeze_spans, |sp| {
-                    format!(
-                        "{{ offset := {}, size := {}, frozen := {} }}",
-                        sp.offset, sp.size, sp.frozen
-                    )
-                });
-                format!(
-                    "({lid}, {{ isFreeze := {}, isUnpin := {}, isUnsafeUnpin := {}, \
-                     freezeSpans := {spans_lit}, isDynTrait := {} }})",
-                    f.is_freeze, f.is_unpin, f.is_unsafe_unpin, f.is_dyn_trait
-                )
-            });
-            format!("({def_id}, {{ localFacts := {facts_list} }})")
-        })
+        .filter(|(_, b)| !b.tb_local_facts().is_empty() || !b.tb_struct_field_facts().is_empty())
+        .map(|(def_id, b)| format!("({def_id}, {})", render_tb_type_meta(b)))
         .collect();
     let body_meta_expr = list(&entries, Clone::clone);
     format!(
@@ -2032,7 +2137,7 @@ mod tests {
             0,
             false,
             vec![Ty::Unit, node.clone(), outer, node],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::f".into(),
         )
         .unwrap();
@@ -2048,9 +2153,13 @@ mod tests {
             let start = at(&def(k)) + def(k).len();
             &rendered[start..start + rendered[start..].find("\n\n").unwrap()]
         };
-        assert!(rhs(0).starts_with("(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk 7 "));
+        assert!(
+            rhs(0).starts_with("(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk 7 ")
+        );
         assert_eq!(rhs(1), "(Trusted.MirAst.MirTy.recAdt 7 ty_0)", "{rendered}");
-        assert!(rhs(2).starts_with("(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk 8 "));
+        assert!(
+            rhs(2).starts_with("(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk 8 ")
+        );
         assert!(rhs(2).contains("ty_1"), "{rendered}");
         assert_eq!(rhs(3), "(Trusted.MirAst.MirTy.recAdt 8 ty_2)", "{rendered}");
         assert!(!rendered.contains("abbrev ty_4 "), "{rendered}");
@@ -2081,6 +2190,7 @@ mod tests {
                     },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::unit_fn".into(),
         )
@@ -2137,6 +2247,7 @@ mod tests {
                     vec![Block {
                         statements: vec![Statement::Nop; if i == 0 { 70 } else { 0 }],
                         terminator: Terminator::Ret,
+                        cleanup: false,
                     }],
                     format!("rust-path-v1::fn_{i}"),
                 )
@@ -2162,9 +2273,9 @@ mod tests {
 
     fn goto_chain(identity: &str, len: u32) -> Body {
         let mut blocks: Vec<Block> = (1..len)
-            .map(|next| Block { statements: vec![], terminator: Terminator::Goto { block: next } })
+            .map(|next| Block { statements: vec![], terminator: Terminator::Goto { block: next }, cleanup: false })
             .collect();
-        blocks.push(Block { statements: vec![], terminator: Terminator::Ret });
+        blocks.push(Block { statements: vec![], terminator: Terminator::Ret, cleanup: false });
         Body::try_new(0, false, vec![Ty::Unit], blocks, identity.into()).unwrap()
     }
 
@@ -2200,7 +2311,10 @@ mod tests {
             unfolded = unfolded.replace(&name, &rendered[def_start..def_end]);
         }
         let squash = |text: &str| text.split_whitespace().collect::<String>();
-        assert_eq!(squash(&unfolded), squash(&list_pretty(large.blocks(), 4, |b, i| block_at(&TyDefs::default(), b, i))));
+        assert_eq!(
+            squash(&unfolded),
+            squash(&list_pretty(large.blocks(), 4, |b, i| block_at(&TyDefs::default(), b, i)))
+        );
 
         let shard = render_shard_module(0, &[large]);
         assert!(shard.contains("def body_0_blocks_c2 : _root_.List Trusted.MirAst.BasicBlock :="));
@@ -2276,8 +2390,9 @@ mod tests {
                         targets,
                         otherwise: 1,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             format!("rust-path-v1::{}", "f".repeat(86)),
         )
@@ -2290,7 +2405,7 @@ mod tests {
                     0,
                     false,
                     vec![Ty::Unit],
-                    vec![Block { statements: vec![], terminator: Terminator::Ret }],
+                    vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
                     format!("rust-path-v1::fn_{i}"),
                 )
                 .unwrap(),
@@ -2360,8 +2475,9 @@ mod tests {
                         targets: vec![(0, 1), (1, 1)],
                         otherwise: 1,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "rust-path-v1::multi_block_secret_fn".into(),
         )
@@ -2370,15 +2486,13 @@ mod tests {
             0,
             false,
             vec![Ty::Unit],
-            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::helper_fn".into(),
         )
         .unwrap();
-        let program = Program::try_new(
-            Scope::Crate { excluded_traits: BTreeSet::new() },
-            vec![body0, body1],
-        )
-        .unwrap();
+        let program =
+            Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body0, body1])
+                .unwrap();
         let rendered = render(&program);
         for expected in [
             "def body_0 : Trusted.MirAst.Body :=\n  {\n",
@@ -2415,15 +2529,13 @@ mod tests {
             0,
             false,
             vec![Ty::Never],
-            vec![Block { statements: vec![], terminator: Terminator::Unsupported }],
+            vec![Block { statements: vec![], terminator: Terminator::Unsupported, cleanup: false }],
             "rust-path-v1::div_call".into(),
         )
         .unwrap();
-        let div_prog = Program::try_new(
-            Scope::Crate { excluded_traits: BTreeSet::new() },
-            vec![div_body],
-        )
-        .unwrap();
+        let div_prog =
+            Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![div_body])
+                .unwrap();
         let div_rendered = render(&div_prog);
         assert!(
             div_rendered.contains("terminator := Trusted.MirAst.TerminatorKind.unsupported,"),
@@ -2441,6 +2553,7 @@ mod tests {
             vec![Block {
                 statements: vec![Statement::PlaceMention { local: 1 }, Statement::Nop],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::place_mention_nop".into(),
         )
@@ -2463,12 +2576,10 @@ mod tests {
             vec![Block {
                 statements: vec![Statement::Assign {
                     local: 0,
-                    value: Rvalue::Use {
-                        operand: Operand::Copy { local: 1 },
-                        with_retag: false,
-                    },
+                    value: Rvalue::Use { operand: Operand::Copy { local: 1 }, with_retag: false },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::portable".into(),
         )
@@ -2480,11 +2591,9 @@ mod tests {
             "rust-path-v1::ext_stub".into(),
         )
         .unwrap();
-        let program = Program::try_new(
-            Scope::Crate { excluded_traits: BTreeSet::new() },
-            vec![normal, stub],
-        )
-        .unwrap();
+        let program =
+            Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![normal, stub])
+                .unwrap();
         let rendered = render(&program);
         assert!(rendered.contains("mirProfileVersion := 2"), "{rendered}");
         assert_eq!(rendered.matches("isExternal := false").count(), 1, "{rendered}");
@@ -2498,15 +2607,13 @@ mod tests {
         let body = Body::try_new(
             1,
             false,
-            vec![
-                Ty::Unit,
-                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u64_ty) },
-            ],
+            vec![Ty::Unit, Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u64_ty) }],
             vec![Block {
                 statements: vec![Statement::PlaceMentionPlace {
                     place: Place { local: 1, projection: vec![PlaceElem::Deref] },
                 }],
                 terminator: Terminator::Ret,
+                cleanup: false,
             }],
             "rust-path-v1::place_mention_place".into(),
         )
@@ -2523,5 +2630,38 @@ mod tests {
             "{rendered}"
         );
         assert!(!rendered.contains("Trusted.MirAst.StatementKind.nop"), "{rendered}");
+    }
+
+    #[test]
+    fn render_lowers_set_discriminant_to_statement_kind_set_discriminant() {
+        let body = Body::try_new(
+            1,
+            true,
+            vec![
+                Ty::Unit,
+                Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Ordering) },
+            ],
+            vec![Block {
+                statements: vec![Statement::SetDiscriminant {
+                    place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                    variant_idx: 2,
+                }],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+            "rust-path-v1::set_discriminant_render".into(),
+        )
+        .unwrap();
+        let program =
+            Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body])
+                .unwrap();
+        let rendered = render(&program);
+        assert!(
+            rendered.contains(
+                "(Trusted.MirAst.StatementKind.setDiscriminant \
+                 (Trusted.MirAst.Place.mk 1 [Trusted.MirAst.ProjectionElem.deref]) 2)"
+            ),
+            "{rendered}"
+        );
     }
 }

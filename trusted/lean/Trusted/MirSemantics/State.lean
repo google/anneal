@@ -752,12 +752,31 @@ mutual
     | .box _ => true
     | .tuple fs => tyListHasRefV2 fs
     | .struct_ _ fs | .adtEnum _ fs => tyListHasRefV2 fs
+    | .union_ _ fs => tyListHasRefV2 fs
     | .recAdt _ defn => tyHasRefV2 defn
+    | .unsafeCell p => tyHasRefV2 p
+    | .atomic _ => false
     | .vec _ => true
     -- A back edge is under a `Box` or `Vec` of its binder, already counted.
-    | .bool | .int _ _ | .nonZero _ _ | .float _ | .unit | .never | .char
-    | .ordering | .enum _ | .rawPtr _ _ | .slice _ | .str | .fmtFormatter
-    | .recSelf _ | .dynTrait _ | .dynMetadata _
+    | .bool
+    | .int _ _
+    | .nonZero _ _
+    | .float _
+    | .simd _ _ _
+    | .unit
+    | .never
+    | .char
+    | .ordering
+    | .enum _
+    | .rawPtr _ _
+    | .slice _
+    | .str
+    | .recSelf _
+    | .dynTrait _
+    | .dynMetadata _
+    | .fmtFormatter
+    | .fnDef _
+    | .fnPtr _
     | .unsupported => false
 
   noncomputable def tyListHasRefV2 : List MirTy → Bool
@@ -794,7 +813,9 @@ noncomputable def operandListMentionsLocalV2 (lid : LocalId) :
 /-- Return `true` when `rv` mentions local `lid` in any operand or place. -/
 noncomputable def rvalueMentionsLocalV2 (lid : LocalId) : Rvalue → Bool
   | .use op | .useRetag op | .unaryOp _ op | .cast _ op _
-  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op =>
+  | .reifyFnPtr _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op =>
     operandMentionsLocalV2 lid op
   | .binaryOp _ lhs rhs =>
     operandMentionsLocalV2 lid lhs || operandMentionsLocalV2 lid rhs
@@ -802,6 +823,8 @@ noncomputable def rvalueMentionsLocalV2 (lid : LocalId) : Rvalue → Bool
     placeMentionsLocalV2 lid p
   | .aggregateRange _ startOp endOp =>
     operandMentionsLocalV2 lid startOp || operandMentionsLocalV2 lid endOp
+  | .aggregateRawPtr _ _ dataOp metaOp =>
+    operandMentionsLocalV2 lid dataOp || operandMentionsLocalV2 lid metaOp
   | .aggregateOption _ _ (some op) => operandMentionsLocalV2 lid op
   | .aggregateOption _ _ none | .aggregateOrdering _ => false
   | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
@@ -818,8 +841,13 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
   | .assert cond _ _ _ _ => operandMentionsLocalV2 lid cond
   | .call _ args dst _ _ | .coreCall _ args dst _ _
   | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
-  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _
+  | .osSync _ args dst _ _ =>
     operandListMentionsLocalV2 lid args || placeMentionsLocalV2 lid dst
+  | .callIndirect _ func args dst _ _ =>
+    operandMentionsLocalV2 lid func ||
+      operandListMentionsLocalV2 lid args ||
+      placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
 /-- Check static well-typedness of `.fakeAddressOf src` into unprojected local
@@ -878,6 +906,7 @@ noncomputable def stmtRespectsFakePtrMetadataLocalV2 (locals : List MirTy)
   | .intrinsicCopyNonoverlapping _ src dst count =>
     !operandMentionsLocalV2 lid src && !operandMentionsLocalV2 lid dst &&
       !operandMentionsLocalV2 lid count
+  | .setDiscriminant p _ => !placeMentionsLocalV2 lid p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => true
 
 /-- Return `true` when local `lid` of `body` is a compiler-synthesized
@@ -962,6 +991,79 @@ local (including raw pointers nested inside tuples or arrays). -/
 noncomputable def bodyHasRawPtrLocalV2 (body : Body) : Bool :=
   bodyHasRawPtrLocalLoopV2 body 0 body.locals
 
+/-- Return `true` when `op` is a constant function pointer (`ConstLit.fnPtr`),
+which evaluates to a reified pointer with reserved symbolic provenance
+`some 0`. -/
+noncomputable def operandIsFnPtrConstV2 : Operand → Bool
+  | .constant ⟨_, .fnPtr _⟩ => true
+  | _ => false
+
+/-- Return `true` when evaluating `rv` can produce a function pointer that
+carries provenance: `Rvalue.reifyFnPtr`, a constant function pointer operand,
+or a `transmute` into a type containing `MirTy.fnPtr` (decoding copies the
+source bytes' provenance into the function pointer). Every other way of
+obtaining a function pointer value copies one that already exists. -/
+noncomputable def rvalueHasFnPtrProvSourceV2 : Rvalue → Bool
+  | .reifyFnPtr _ _ _ => true
+  | .cast .transmute op ty => tyHasFnPtrV2 ty || operandIsFnPtrConstV2 op
+  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op =>
+    operandIsFnPtrConstV2 op
+  | .binaryOp _ lhs rhs =>
+    operandIsFnPtrConstV2 lhs || operandIsFnPtrConstV2 rhs
+  | .aggregateRange _ startOp endOp =>
+    operandIsFnPtrConstV2 startOp || operandIsFnPtrConstV2 endOp
+  | .aggregateRawPtr _ _ dataOp metaOp =>
+    operandIsFnPtrConstV2 dataOp || operandIsFnPtrConstV2 metaOp
+  | .aggregateOption _ _ (some op) => operandIsFnPtrConstV2 op
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops =>
+    ops.any operandIsFnPtrConstV2
+  | .discriminant _ | .ref _ _ | .addressOf _ _ | .fakeAddressOf _
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => false
+
+/-- Return `true` when a call writing its result to `dst` may store a
+provenance-carrying function pointer: the type of `dst`'s base local, or of
+that local's pointee when `dst` writes through it, contains `MirTy.fnPtr`. -/
+noncomputable def callDstHasFnPtrV2 (locals : List MirTy) (dst : Place) : Bool :=
+  match getElem? locals dst.localId with
+  | some (.rawPtr _ pt) | some (.ref _ pt) => tyHasFnPtrV2 pt
+  | some ty => tyHasFnPtrV2 ty
+  | none => false
+
+/-- Return `true` when `term` can introduce a provenance-carrying function
+pointer into the body: a constant function pointer operand, or a call whose
+destination may hold a function pointer (`callDstHasFnPtrV2`). -/
+noncomputable def terminatorHasFnPtrProvSourceV2 (locals : List MirTy) :
+    TerminatorKind → Bool
+  | .call _ args dst _ _ | .coreCall _ args dst _ _
+  | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _
+  | .osSync _ args dst _ _ =>
+    args.any operandIsFnPtrConstV2 || callDstHasFnPtrV2 locals dst
+  | .callIndirect _ func args dst _ _ =>
+    operandIsFnPtrConstV2 func || args.any operandIsFnPtrConstV2 ||
+      callDstHasFnPtrV2 locals dst
+  | .switchInt discr _ => operandIsFnPtrConstV2 discr
+  | .assert cond _ _ _ _ => operandIsFnPtrConstV2 cond
+  | .goto _ | .return_ | .unreachable | .unwindResume | .drop _ _ _
+  | .unsupported => false
+
+/-- Return `true` when `body` can obtain a function pointer carrying
+provenance (a reified pointer with reserved symbolic provenance `some 0`, or a
+data pointer transmuted to a function pointer): from a parameter whose type
+contains `MirTy.fnPtr`, from an rvalue (`rvalueHasFnPtrProvSourceV2`), or from a
+terminator (`terminatorHasFnPtrProvSourceV2`). -/
+noncomputable def bodyHasFnPtrProvSourceV2 (body : Body) : Bool :=
+  ((body.locals.drop 1).take body.argumentCount).any tyHasFnPtrV2 ||
+    body.basicBlocks.any (fun bb =>
+      bb.statements.any (fun stmt =>
+        match stmt with
+        | .assign _ rv => rvalueHasFnPtrProvSourceV2 rv
+        | _ => false) ||
+      terminatorHasFnPtrProvSourceV2 body.locals bb.terminator)
+
 /-- Return `true` when `body` has both reference-typed and non-fake
 raw-pointer-typed locals.
 
@@ -1008,9 +1110,21 @@ This does not cover the aliasing permission of raw-pointer arguments: a
 raw-pointer-only body that writes through a `*mut` argument the caller derived
 from a live `&T` is undefined behavior that Profile v2 does not detect. Callers
 must pass raw pointers whose provenance permits the accesses the body makes,
-which receipts record as an assumption. -/
+which receipts record as an assumption.
+
+A source of provenance-carrying function pointers (`bodyHasFnPtrProvSourceV2`)
+counts as a reference too. Raw-addressing a function-pointer local, or
+dereferencing a raw pointer to a function pointer, is otherwise admitted
+(`tyHasPtrOrRefLeafV2` excludes `MirTy.fnPtr`), so integer bits can round-trip
+through a function pointer. If the body could also obtain a reified pointer
+(reserved symbolic provenance `some 0`, offset `callee + 1`), it could store
+that pointer in raw-addressable memory and read the bytes back as an integer,
+observing the symbolic body index instead of the address Miri reports. With
+no such source, every function pointer a raw-pointer body stores comes from
+provenance-free bits. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
-  tyListHasRefV2 body.locals && bodyHasRawPtrLocalV2 body
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+    bodyHasRawPtrLocalV2 body
 
 /-- Return `true` when the return place (`_0`) or any parameter local
 (`_1..=argumentCount`) of `body` is or contains a two-level `&&T` reference.
@@ -1028,27 +1142,25 @@ entries, and per-allocation root tags) onto `FrameState` and `MemoryState`
 without altering `State` or `FrameState`, keeping Profile v1 and Profile v2
 proofs definitionally intact. -/
 
-/-- Per-body type facts and policy configuration for Tree Borrows execution.
-`pointeeSizes` is an explicit temporary seam supplying dynamic byte sizes for
-unsized `&dyn Trait` pointees until the Join PR wires `VTableDesc.size`. -/
-structure TbTypeMeta where
-  localFacts : List (LocalId × MiriTypeFacts) := []
-  pointeeSizes : List (LocalId × Nat) := []
-  implicitWrites : Bool := true
-  retagSafeUse : Bool := true
+-- Re-export `TbTypeMeta` (defined in `Trusted.MirAst.Body` for `Body.tbMeta`)
+-- under `Trusted.MirSemantics`.
+export Trusted.MirAst (TbTypeMeta)
 
-/-- Program-level Tree Borrows metadata indexed by `DefId` (defaults to `{}`:
-all types `Freeze` + `Unpin`, `implicitWrites = true`, `retagSafeUse = true`).
--/
+/-- Program-level Tree Borrows metadata overrides indexed by `DefId`. Entries
+in `bodyMeta` override the corresponding body's embedded `Body.tbMeta` (used by
+differential and negative-control canaries); when `bodyMeta` omits a `DefId`
+(including `MirProfileV3Tb`'s `{ bodyMeta := [] }`), execution reads
+`Body.tbMeta` directly. -/
 structure TbProgramMeta where
   bodyMeta : List (DefId × TbTypeMeta) := []
 
-/-- Lookup `TbTypeMeta` for `defId`, defaulting to `{}`. -/
-noncomputable def lookupBodyTbMeta (defId : DefId) :
+/-- Lookup `TbTypeMeta` for `defId` in an explicit `progMeta.bodyMeta`
+override list, falling back to `fallback` (typically `body.tbMeta`). -/
+noncomputable def lookupBodyTbMeta (defId : DefId) (fallback : TbTypeMeta) :
     List (DefId × TbTypeMeta) → TbTypeMeta
-  | [] => { localFacts := [] }
+  | [] => fallback
   | (d, m) :: rest =>
-    if Nat.beq d defId then m else lookupBodyTbMeta defId rest
+    if Nat.beq d defId then m else lookupBodyTbMeta defId fallback rest
 
 /-- Lookup `MiriTypeFacts` for `lid`, defaulting to `Freeze + Unpin`. -/
 noncomputable def lookupLocalFacts (lid : LocalId) :
@@ -1056,6 +1168,15 @@ noncomputable def lookupLocalFacts (lid : LocalId) :
   | [] => { isFreeze := true }
   | (i, f) :: rest =>
     if Nat.beq i lid then f else lookupLocalFacts lid rest
+
+/-- Lookup `MiriTypeFacts` for field `fieldIdx` of struct `structId`,
+defaulting to `Freeze + Unpin`. -/
+noncomputable def lookupStructFieldFacts (structId fieldIdx : Nat) :
+    List ((Nat × Nat) × MiriTypeFacts) → MiriTypeFacts
+  | [] => { isFreeze := true }
+  | ((sid, fi), f) :: rest =>
+    if Nat.beq sid structId && Nat.beq fi fieldIdx then f
+    else lookupStructFieldFacts structId fieldIdx rest
 
 /-- Lookup explicit unsized pointee byte size (e.g. `&dyn Tr`) for `lid`.
 Temporary seam superseded by `VTableDesc.size` in the `D3-A`/`D3-B` Join PR. -/
@@ -1193,6 +1314,7 @@ mutual
   /-- Structural core of `tbReborrowVal`, recursing strictly on `val : Val`
   (never well-founded recursion, keeping kernel `whnf` fast). -/
   noncomputable def tbReborrowValCore (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
       (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool)
       (val : Val) (st : StateTb) (ty : MirTy) (tval : TbTagVal)
       (facts : MiriTypeFacts) (ptSizeOpt : Option Nat) :
@@ -1229,31 +1351,36 @@ mutual
       | .optionVal Option.none, .option _ => if badMeta then .error .unsupported else .ok (st, .none)
       | .optionVal (Option.some iv), .option inner =>
         if badMeta then .error .unsupported
-        else match tbReborrowValCore vtables frameIdOpt mode implicitWrites iv st inner
+        else match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites iv st inner
             (match tval with | .some x => x | _ => .none) facts Option.none with
           | .error k => .error k | .ok (st1, it') => .ok (st1, .some it')
-      | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts =>
+      | .tuple vs, .tuple ts =>
         if badMeta then .error .unsupported
-        else match tbReborrowValList vtables frameIdOpt mode implicitWrites vs st ts
+        else match tbReborrowValList vtables sff frameIdOpt mode implicitWrites vs st ts
             (match tval with | .seq x => x | _ => []) facts with
+          | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
+      | .tuple vs, .struct_ lay ts =>
+        if badMeta then .error .unsupported
+        else match tbReborrowStructFields vtables sff frameIdOpt mode implicitWrites lay.id 0 vs st ts
+            (match tval with | .seq x => x | _ => []) with
           | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
       | .tuple vs, .recAdt id defn =>
         if badMeta then .error .unsupported
         else match unfoldRecV2 id defn with
-          | .struct_ _ ts => match tbReborrowValList vtables frameIdOpt mode implicitWrites vs st ts
-              (match tval with | .seq x => x | _ => []) facts with
+          | .struct_ lay ts => match tbReborrowStructFields vtables sff frameIdOpt mode implicitWrites
+              lay.id 0 vs st ts (match tval with | .seq x => x | _ => []) with
             | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
           | _ => .error .unsupported
       | .array vs, .array elem _ =>
         if badMeta then .error .unsupported
-        else match tbReborrowValArray vtables frameIdOpt mode implicitWrites vs st elem
+        else match tbReborrowValArray vtables sff frameIdOpt mode implicitWrites vs st elem
             (match tval with | .seq x => x | _ => []) facts with
           | .error k => .error k | .ok (st1, tvs') => .ok (st1, .seq tvs')
       | .adtVal vi pv, .adtEnum _ variants =>
         if badMeta then .error .unsupported
         else match getElem? variants vi with
           | Option.none => .error .unsupported
-          | Option.some vTy => match tbReborrowValCore vtables frameIdOpt mode implicitWrites pv st vTy
+          | Option.some vTy => match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites pv st vTy
               (match tval with | .some x => x | _ => .none) facts Option.none with
             | .error k => .error k | .ok (st1, pt') => .ok (st1, .some pt')
       | .adtVal vi pv, .recAdt id defn =>
@@ -1261,78 +1388,185 @@ mutual
         else match unfoldRecV2 id defn with
           | .adtEnum _ variants => match getElem? variants vi with
             | Option.none => .error .unsupported
-            | Option.some vTy => match tbReborrowValCore vtables frameIdOpt mode implicitWrites pv st vTy
+            | Option.some vTy => match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites pv st vTy
                 (match tval with | .some x => x | _ => .none) facts Option.none with
               | .error k => .error k | .ok (st1, pt') => .ok (st1, .some pt')
           | _ => .error .unsupported
       | _, _ => .error .unsupported
 
   noncomputable def tbReborrowValList (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
       (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool) :
       List Val → StateTb → List MirTy → List TbTagVal → MiriTypeFacts →
         Except FaultKind (StateTb × List TbTagVal)
     | v :: vs, st, t :: ts, tvals, facts =>
-      match tbReborrowValCore vtables frameIdOpt mode implicitWrites v st t (tvals.headD .none) facts Option.none with
+      match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites v st t (tvals.headD .none) facts Option.none with
       | .error k => .error k
-      | .ok (st1, tv') => match tbReborrowValList vtables frameIdOpt mode implicitWrites vs st1 ts tvals.tail facts with
+      | .ok (st1, tv') => match tbReborrowValList vtables sff frameIdOpt mode implicitWrites vs st1 ts tvals.tail facts with
         | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
     | [], st, [], _, _ => .ok (st, [])
     | _, _, _, _, _ => .error .unsupported
 
+  noncomputable def tbReborrowStructFields (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool)
+      (structId : Nat) :
+      Nat → List Val → StateTb → List MirTy → List TbTagVal →
+        Except FaultKind (StateTb × List TbTagVal)
+    | idx, v :: vs, st, t :: ts, tvals =>
+      let fFacts := lookupStructFieldFacts structId idx sff
+      match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites v st t (tvals.headD .none) fFacts Option.none with
+      | .error k => .error k
+      | .ok (st1, tv') =>
+        match tbReborrowStructFields vtables sff frameIdOpt mode implicitWrites structId (idx + 1) vs st1 ts tvals.tail with
+        | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
+    | _, [], st, [], _ => .ok (st, [])
+    | _, _, _, _, _ => .error .unsupported
+
   noncomputable def tbReborrowValArray (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
       (frameIdOpt : Option Nat) (mode : MiriRetagMode) (implicitWrites : Bool) :
       List Val → StateTb → MirTy → List TbTagVal → MiriTypeFacts →
         Except FaultKind (StateTb × List TbTagVal)
     | v :: vs, st, elem, tvals, facts =>
-      match tbReborrowValCore vtables frameIdOpt mode implicitWrites v st elem (tvals.headD .none) facts Option.none with
+      match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites v st elem (tvals.headD .none) facts Option.none with
       | .error k => .error k
-      | .ok (st1, tv') => match tbReborrowValArray vtables frameIdOpt mode implicitWrites vs st1 elem tvals.tail facts with
+      | .ok (st1, tv') => match tbReborrowValArray vtables sff frameIdOpt mode implicitWrites vs st1 elem tvals.tail facts with
         | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
     | [], st, _, _, _ => .ok (st, [])
 end
 
 /-- Perform a Tree Borrows reborrow over `(ty, val, tval)` matching `mode`,
-`facts`, and optional `vtables` (resolving `VTableDesc.size` and
-`RetagPermV2.sharedReadWrite` for `&dyn Trait` / `&mut dyn Trait`). Fast-paths
-tag-free values via `!tyHasRefV2 ty`, recurses structurally on `val` into
-options, tuples, structs, arrays, payload enums (`.adtEnum`), and recursive
-ADTs (`.recAdt`), and fails closed with `.error .unsupported` on any unmatched
-reference-bearing `(ty, val)` shape. -/
+`facts`, optional `vtables` (resolving `VTableDesc.size` and
+`RetagPermV2.sharedReadWrite` for `&dyn Trait` / `&mut dyn Trait`), and
+optional per-struct-field `sff`. Fast-paths tag-free values via `!tyHasRefV2`,
+recurses structurally on `val` into options, tuples, structs, arrays, payload
+enums (`.adtEnum`), and recursive ADTs (`.recAdt`), and fails closed with
+`.error .unsupported` on any unmatched reference-bearing `(ty, val)` shape. -/
 noncomputable def tbReborrowVal (st : StateTb) (frameIdOpt : Option Nat)
     (mode : MiriRetagMode) (implicitWrites : Bool) (ty : MirTy) (val : Val)
     (tval : TbTagVal) (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
-    (vtables : List VTableDesc := []) :
+    (vtables : List VTableDesc := [])
+    (sff : List ((Nat × Nat) × MiriTypeFacts) := []) :
     Except FaultKind (StateTb × TbTagVal) :=
   if !tyHasRefV2 ty then
     .ok (st, tval)
   else
-    tbReborrowValCore vtables frameIdOpt mode implicitWrites val st ty tval facts
+    tbReborrowValCore vtables sff frameIdOpt mode implicitWrites val st ty tval facts
       ptSizeOpt
 
-/-- Field type admitted inside a Profile v3 TB struct: heap-handle-free
-Profile v2 owned data or a raw pointer to a heap-handle-free admitted Profile
-v2 pointee (e.g. `WriteBackOnDrop { copy: T, slf: *mut Unalign<T> }`). -/
-noncomputable def isSupportedTbStructFieldTy : MirTy → Bool
-  | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
-  | .rawPtr _ pt => isSupportedV2PointeeTy pt && !tyHasHeapHandleV2 pt
-  | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty
+mutual
+  /-- Field type admitted inside a Profile v3 TB struct:
+  - a raw pointer to a heap-handle-free admitted Profile v2 pointee (e.g.
+    `WriteBackOnDrop { copy: T, slf: *mut Unalign<T> }`);
+  - a reference to a heap-handle-free `Freeze` Profile v2 pointee, a
+    sized-no-ref slice, `str`, or a nested struct or payload enum whose fields
+    satisfy this predicate in turn (e.g. `InflateStream { state: &mut State }`
+    and `State { head: Option<&mut gz_header> }`), never a reference to a
+    reference or raw pointer;
+  - heap-handle-free Profile v2 owned data;
+  - a nested struct, a fixed-size array of structs, or a payload enum of
+    payload structs, provided it contains no `.unsafeCell` or `.atomic` and
+    its fields satisfy this predicate in turn.
+
+  A reference field is a memory-resident reference: Tree Borrows tracks its
+  tag in `memTags` like a raw-pointer field, and `FnEntry` retags of a
+  reference to the enclosing aggregate stay shallow (`tbReborrowValCore`
+  reborrows only the outer pointer, matching Miri), so caller-side aliasing
+  of the nested reference is an assumption
+  (`DisclosedGap.callerNestedRefAliasing`).
+
+  Nested aggregates must be `Freeze` because Tree Borrows execution takes
+  freeze facts from `TbProgramMeta`, whose missing entries default to
+  `isFreeze := true` (`lookupLocalFacts`, `lookupStructFieldFacts`). Profile
+  v3 capture lowers `UnsafeCell<T>` to a plain `.struct_`, which this
+  predicate cannot tell apart, so capture also refuses nested aggregates
+  containing one (`Ty::has_interior_mutability_tb` in `rustc-capture`). By
+  induction on the field type, every admitted field is free of `Vec`/`Box`
+  handles. -/
+  noncomputable def isSupportedTbStructFieldTy : MirTy → Bool
+    | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
+    | .rawPtr _ pt => isSupportedV2PointeeTy pt && !tyHasHeapHandleV2 pt
+    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
+    | .ref _ .str => true
+    | .ref _ (.struct_ l fs) =>
+      !tyListContainsUnsafeCellOrAtomic fs &&
+        (isSupportedV2PointeeTy (.struct_ l fs) &&
+            !tyHasHeapHandleV2 (.struct_ l fs) ||
+          isSupportedTbStructFieldListTy fs)
+    | .ref _ (.adtEnum l vs) =>
+      !tyListContainsUnsafeCellOrAtomic vs &&
+        (isSupportedV2PointeeTy (.adtEnum l vs) &&
+            !tyHasHeapHandleV2 (.adtEnum l vs) ||
+          isSupportedTbVariantListTy vs)
+    | .ref _ (.ref _ _) | .ref _ (.rawPtr _ _) => false
+    | .ref _ pt =>
+      isSupportedV2PointeeTy pt && !tyHasHeapHandleV2 pt &&
+        !tyContainsUnsafeCellOrAtomic pt
+    | .struct_ l fs =>
+      isOwnedDataTyV2 (.struct_ l fs) && !tyHasHeapHandleV2 (.struct_ l fs) ||
+        !tyListContainsUnsafeCellOrAtomic fs && isSupportedTbStructFieldListTy fs
+    | .array (.struct_ l fs) n =>
+      isOwnedDataTyV2 (.array (.struct_ l fs) n) &&
+          !tyHasHeapHandleV2 (.array (.struct_ l fs) n) ||
+        !tyListContainsUnsafeCellOrAtomic fs && isSupportedTbStructFieldListTy fs
+    | .adtEnum l vs =>
+      isOwnedDataTyV2 (.adtEnum l vs) && !tyHasHeapHandleV2 (.adtEnum l vs) ||
+        !tyListContainsUnsafeCellOrAtomic vs && isSupportedTbVariantListTy vs
+    | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty
+
+  /-- Every type in the list satisfies `isSupportedTbStructFieldTy`. -/
+  noncomputable def isSupportedTbStructFieldListTy : List MirTy → Bool
+    | [] => true
+    | f :: fs =>
+      isSupportedTbStructFieldTy f && isSupportedTbStructFieldListTy fs
+
+  /-- Every variant is a payload struct whose fields satisfy
+  `isSupportedTbStructFieldTy`. -/
+  noncomputable def isSupportedTbVariantListTy : List MirTy → Bool
+    | [] => true
+    | .struct_ _ fs :: vs =>
+      isSupportedTbStructFieldListTy fs && isSupportedTbVariantListTy vs
+    | _ :: _ => false
+end
 
 /-- Structs whose fields satisfy `isSupportedTbStructFieldTy`. -/
 noncomputable def isSupportedTbStructTy : MirTy → Bool
   | .struct_ _ fs => fs.all isSupportedTbStructFieldTy
   | _ => false
 
+/-- Pointee admitted behind a Profile v3 TB reference or raw-pointer local: an
+`isSupportedTbStructTy` struct, a payload enum admitted as a TB struct field
+(e.g. `Option<&mut T>` lowered to `.adtEnum`), or a raw pointer or reference
+admitted as a TB struct field, so a pointer-to-pointer local is exactly two
+pointers deep (`*mut *mut T`, `&mut *const T`, `&mut &mut T`). -/
+noncomputable def isSupportedTbPointeeTy : MirTy → Bool
+  | .rawPtr m pt => isSupportedTbStructFieldTy (.rawPtr m pt)
+  | .ref m pt => isSupportedTbStructFieldTy (.ref m pt)
+  | .adtEnum l vs => isSupportedTbStructFieldTy (.adtEnum l vs)
+  | ty => isSupportedTbStructTy ty
+
 /-- Profile v3 Tree Borrows local type admission: extends
-`isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, references to
-them, and raw pointers to heap-handle-free TB structs (preserving Profile v2's
-`Vec`/`Box` handle encapsulation invariant). -/
+`isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, payload enums
+admitted as TB struct fields (such as `Option<&mut T>` and `Option<*mut T>`
+lowered to `.adtEnum`), and references and raw pointers to
+`isSupportedTbPointeeTy` pointees, which must be heap-handle-free behind a raw
+pointer (preserving Profile v2's `Vec`/`Box` handle encapsulation invariant). -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
   isSupportedV2LocalTy ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
-    | .ref _ pt => isSupportedTbStructTy pt
-    | .rawPtr _ pt => isSupportedTbStructTy pt && !tyHasHeapHandleV2 pt
+    | .adtEnum _ _ => isSupportedTbStructFieldTy ty
+    | .ref _ pt => isSupportedTbPointeeTy pt
+    | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
     | _ => false
+
+/-- A pointee admitted only under Tree Borrows (`isSupportedTbPointeeTy`)
+behind a reference that Profile v2 does not already admit as a local, so
+Profile v2 references to references (`& &T`) keep `refValidInMem`'s checks
+under `refValidInMemTb`. -/
+noncomputable def isTbOnlyPointeeTy (reqMut : Mutability) (pointee : MirTy) : Bool :=
+  isSupportedTbPointeeTy pointee && !isSupportedV2LocalTy (.ref reqMut pointee)
 
 /-- Check liveness, bounds, optional alignment, and optional mutability of
 allocation `aid` at `[off, off + size)`. -/
@@ -1352,11 +1586,134 @@ noncomputable def checkRefAllocTb (m : MemoryState) (aid : AllocId)
       .error .undefined
     else .ok a
 
+/-- Return `true` iff `[off, off + sz)` overlaps a `frozen = false` span. -/
+noncomputable def tbSpansHaveUnfrozen (off sz : Nat)
+    (spans : List MiriFreezeSpan) : Bool :=
+  spans.any (fun sp =>
+    !sp.frozen && Nat.blt 0 sz && Nat.blt 0 sp.size &&
+      Nat.blt off (sp.offset + sp.size) && Nat.blt sp.offset (off + sz))
+
+/-- Return `true` iff `[off, off + sz)` overlaps a `frozen = true` span. -/
+noncomputable def tbSpansHaveFrozen (off sz : Nat)
+    (spans : List MiriFreezeSpan) : Bool :=
+  spans.any (fun sp =>
+    sp.frozen && Nat.blt 0 sz && Nat.blt 0 sp.size &&
+      Nat.blt off (sp.offset + sp.size) && Nat.blt sp.offset (off + sz))
+
+/-- Validate `count` contiguous `chunkSize`-byte elements from `baseOff`. -/
+noncomputable def tbRefArrayChunksValid
+    (check : Nat → List AllocByte → Except FaultKind Unit)
+    (chunkSize : Nat) :
+    Nat → Nat → List AllocByte → Except FaultKind Unit
+  | 0, _, _ => .ok ()
+  | n + 1, off, bs =>
+    match check off (bs.take chunkSize) with
+    | .error k => .error k
+    | .ok () =>
+      tbRefArrayChunksValid check chunkSize n (off + chunkSize)
+        (bs.drop chunkSize)
+
+/-- Decode and validate fully-frozen pointee bytes `bs` at type `ty`. -/
+noncomputable def tbDecodeOwnedValid (m : MemoryState) (isMut : Bool)
+    (visited : List AllocId) (ty : MirTy) (bs : List AllocByte) :
+    Except FaultKind Unit :=
+  match decodeValV2 profileV2TargetEndian ty bs with
+  | .ok (Option.some decVal) => recOwnedValidFromV2 m isMut visited ty decVal
+  | .ok Option.none => .error .undefined
+  | .error k => .error k
+
+mutual
+  /-- Pointee-byte validation under Tree Borrows freeze spans: skips byte
+  decoding for `.unsafeCell`, `.atomic`, and every `frozen = false` span,
+  while preserving `decodeValV2` + `recOwnedValidFromV2` on frozen spans. -/
+  noncomputable def tbRefBytesValidWithSpans (m : MemoryState) (isMut : Bool)
+      (visited : List AllocId) (spans : List MiriFreezeSpan)
+      (baseOff sz : Nat) : MirTy → List AllocByte → Except FaultKind Unit
+    | .unsafeCell _, _ => .ok ()
+    | .atomic _, _ => .ok ()
+    | .struct_ l fs, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans then .ok ()
+      else if !tbSpansHaveUnfrozen baseOff sz spans &&
+          !tyContainsUnsafeCellOrAtomic (.struct_ l fs) then
+        tbDecodeOwnedValid m isMut visited (.struct_ l fs) bs
+      else
+        tbRefStructFieldsValidWithSpans m isMut visited spans baseOff bs
+          l.fieldOffsets fs
+    | .array elem len, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans then .ok ()
+      else if !tbSpansHaveUnfrozen baseOff sz spans &&
+          !tyContainsUnsafeCellOrAtomic elem then
+        tbDecodeOwnedValid m isMut visited (.array elem len) bs
+      else
+        match layoutOfTyV2 elem with
+        | Option.none => .error .unsupported
+        | Option.some eLay =>
+          tbRefArrayChunksValid
+            (fun off chunk =>
+              tbRefBytesValidWithSpans m isMut visited spans off eLay.size
+                elem chunk)
+            eLay.size len baseOff bs
+    | .recAdt id defn, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans then .ok ()
+      else if !tbSpansHaveUnfrozen baseOff sz spans &&
+          !tyContainsUnsafeCellOrAtomic (.recAdt id defn) then
+        tbDecodeOwnedValid m isMut visited (.recAdt id defn) bs
+      else
+        tbRefBytesValidWithSpans m isMut visited spans baseOff sz defn bs
+    | ty, bs =>
+      if !tbSpansHaveFrozen baseOff sz spans ||
+          tbSpansHaveUnfrozen baseOff sz spans ||
+          tyContainsUnsafeCellOrAtomic ty then
+        .ok ()
+      else
+        tbDecodeOwnedValid m isMut visited ty bs
+
+  noncomputable def tbRefStructFieldsValidWithSpans (m : MemoryState)
+      (isMut : Bool) (visited : List AllocId) (spans : List MiriFreezeSpan)
+      (baseOff : Nat) (bs : List AllocByte) :
+      List Nat → List MirTy → Except FaultKind Unit
+    | [], [] => .ok ()
+    | off :: offs, f :: fs =>
+      match layoutOfTyV2 f with
+      | Option.none => .error .unsupported
+      | Option.some fLay =>
+        match tbRefBytesValidWithSpans m isMut visited spans (baseOff + off)
+            fLay.size f ((bs.drop off).take fLay.size) with
+        | .error k => .error k
+        | .ok () =>
+          tbRefStructFieldsValidWithSpans m isMut visited spans baseOff bs
+            offs fs
+    | _, _ => .error .unsupported
+end
+
+/-- Validate opaque thin-pointer bounds, liveness, alignment, and mutability
+without decoding pointee bytes (for `.unsafeCell` and `.atomic`). -/
+noncomputable def tbCheckOpaquePtrValid (m : MemoryState)
+    (reqMut : Mutability) (lay : LayoutData) (p : PtrVal) :
+    Except FaultKind Unit :=
+  match p.allocId with
+  | Option.none =>
+    if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+        !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0
+        then
+      .error .undefined
+    else .ok ()
+  | Option.some aid =>
+    match checkRefAllocTb m aid p.offsetBytes.toNat lay.size
+        (Option.some lay.alignLog2) reqMut with
+    | .error k => .error k
+    | .ok _ => .ok ()
+
 /-- Validate reference validity under Tree Borrows: delegates `.dynTrait`
-pointees to `refValidInMemWithVTables vtables`, accepts synthetic `pointeeSizes`
-when `facts.isDynTrait = true` on non-`.dynTrait` pointees, accepts
-`isSupportedTbStructTy` struct pointees, and delegates all other pointees to
-`refValidInMem`. -/
+pointees to `refValidInMemWithVTables vtables`, accepts synthetic
+`pointeeSizes` when `facts.isDynTrait = true`, treats `.unsafeCell` and
+`.atomic` bytes as opaque, skips byte decoding on `frozen = false` freeze
+spans, accepts `isTbOnlyPointeeTy` structs, payload enums, raw pointers, and
+references, and delegates all other pointees to `refValidInMem`.
+
+The check is shallow, like Miri's retag-time validity check: references
+stored inside the pointee are decoded but not followed. Entry and return
+validity additionally follow them (`tbEntryNestedRefsValid`). -/
 noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (v : Val) (facts : MiriTypeFacts)
     (ptSizeOpt : Option Nat) (vtables : List VTableDesc := []) :
@@ -1369,71 +1726,137 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
     | .ptr p, Option.some sz | .slicePtr p _, Option.some sz =>
       match p.allocId with
       | Option.none =>
-        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 sz then .error .undefined else .ok ()
+        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 sz then
+          .error .undefined
+        else .ok ()
       | Option.some aid =>
-        match checkRefAllocTb m aid p.offsetBytes.toNat sz Option.none reqMut with
+        match checkRefAllocTb m aid p.offsetBytes.toNat sz
+            Option.none reqMut with
         | .error k => .error k
         | .ok _ => .ok ()
     | _, _ => refValidInMem m reqMut pointee v
-  else if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee &&
-      isSupportedTbStructTy pointee then
+  else match pointee with
+  | .unsafeCell _ | .atomic _ =>
     match v, layoutOfTyV2 pointee with
-    | .ptr p, Option.some lay =>
-      let isMut := Mutability.beq reqMut .mut
-      let decodeValid (visited : List AllocId) (bs : List AllocByte) :=
-        match decodeValV2 profileV2TargetEndian pointee bs with
-        | .ok (Option.some decVal) => recOwnedValidFromV2 m isMut visited pointee decVal
-        | .ok Option.none => .error .undefined
-        | .error k => .error k
-      match p.allocId with
-      | Option.none =>
-        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
-            !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then .error .undefined
-        else decodeValid [] []
-      | Option.some aid =>
-        match checkRefAllocTb m aid p.offsetBytes.toNat lay.size (Option.some lay.alignLog2) reqMut with
-        | .error k => .error k
-        | .ok a => decodeValid [aid] ((a.bytes.drop p.offsetBytes.toNat).take lay.size)
+    | .ptr p, Option.some lay => tbCheckOpaquePtrValid m reqMut lay p
     | _, _ => .error .unsupported
-  else refValidInMem m reqMut pointee v
+  | _ =>
+    if (!facts.isFreeze || !facts.freezeSpans.isEmpty) &&
+        (isSupportedV2PointeeTy pointee || isOwnedDataTyV2 pointee ||
+          isTbOnlyPointeeTy reqMut pointee) then
+      match v, layoutOfTyV2 pointee with
+      | .ptr p, Option.some lay =>
+        match miriNormalizeFreezeSpans lay.size facts with
+        | Option.none => .error .undefined
+        | Option.some spans =>
+          let isMut := Mutability.beq reqMut .mut
+          match p.allocId with
+          | Option.none =>
+            if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+                !Nat.beq
+                  (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2))
+                  0 then
+              .error .undefined
+            else
+              tbRefBytesValidWithSpans m isMut [] spans 0 lay.size
+                pointee []
+          | Option.some aid =>
+            match checkRefAllocTb m aid p.offsetBytes.toNat lay.size
+                (Option.some lay.alignLog2) reqMut with
+            | .error k => .error k
+            | .ok a =>
+              tbRefBytesValidWithSpans m isMut [aid] spans 0 lay.size
+                pointee ((a.bytes.drop p.offsetBytes.toNat).take lay.size)
+      | _, _ => refValidInMem m reqMut pointee v
+    else if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee &&
+        isTbOnlyPointeeTy reqMut pointee then
+      match v, layoutOfTyV2 pointee with
+      | .ptr p, Option.some lay =>
+        let isMut := Mutability.beq reqMut .mut
+        let spans := [{ offset := 0, size := lay.size, frozen := true }]
+        let checkBytes (visited : List AllocId) (bs : List AllocByte) :=
+          if tyContainsUnsafeCellOrAtomic pointee then
+            tbRefBytesValidWithSpans m isMut visited spans 0 lay.size
+              pointee bs
+          else tbDecodeOwnedValid m isMut visited pointee bs
+        match p.allocId with
+        | Option.none =>
+          if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+              !Nat.beq
+                (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2))
+                0 then
+            .error .undefined
+          else checkBytes [] []
+        | Option.some aid =>
+          match checkRefAllocTb m aid p.offsetBytes.toNat lay.size
+              (Option.some lay.alignLog2) reqMut with
+          | .error k => .error k
+          | .ok a =>
+            checkBytes [aid]
+              ((a.bytes.drop p.offsetBytes.toNat).take lay.size)
+      | _, _ => .error .unsupported
+    else refValidInMem m reqMut pointee v
 
 mutual
   noncomputable def refsValidInMemTbCore (vtables : List VTableDesc)
-      (m : MemoryState) : Val → MirTy → Except FaultKind Unit
-    | v, .ref reqMut pt => refValidInMemTb m reqMut pt v { isFreeze := true } Option.none vtables
-    | .dynPtr _ vtId, .rawPtr _ (.dynTrait traitId) =>
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (m : MemoryState) : Val → MirTy → MiriTypeFacts → Except FaultKind Unit
+    | v, .ref reqMut pt, facts => refValidInMemTb m reqMut pt v facts Option.none vtables
+    | .dynPtr _ vtId, .rawPtr _ (.dynTrait traitId), _ =>
       match tbDynPointeeSize vtables traitId vtId with
       | Option.some _ => .ok () | Option.none => .error .undefined
-    | _, .rawPtr _ (.dynTrait _) => .error .unsupported
-    | .dynMeta vtId, .dynMetadata traitId =>
+    | _, .rawPtr _ (.dynTrait _), _ => .error .unsupported
+    | .dynMeta vtId, .dynMetadata traitId, _ =>
       match tbDynPointeeSize vtables traitId vtId with
       | Option.some _ => .ok () | Option.none => .error .undefined
-    | _, .dynMetadata _ => .error .unsupported
-    | .optionVal (Option.some iv), .option inner => refsValidInMemTbCore vtables m iv inner
-    | .optionVal Option.none, .option _ => .ok ()
-    | v, .vec elem => ownedValidInMem m true (.vec elem) v
-    | v, .box pt => ownedValidInMem m true (.box pt) v
-    | .tuple vs, .tuple ts | .tuple vs, .struct_ _ ts => refsValidInMemTbList vtables m vs ts
-    | .array vs, .array elem n =>
+    | _, .dynMetadata _, _ => .error .unsupported
+    | .optionVal (Option.some iv), .option inner, _ =>
+      refsValidInMemTbCore vtables sff m iv inner { isFreeze := true }
+    | .optionVal Option.none, .option _, _ => .ok ()
+    | v, .vec elem, _ => ownedValidInMem m true (.vec elem) v
+    | v, .box pt, _ => ownedValidInMem m true (.box pt) v
+    | .tuple vs, .tuple ts, _ => refsValidInMemTbList vtables sff m vs ts
+    | .tuple vs, .struct_ lay ts, _ => refsValidInMemTbStructFields vtables sff m lay.id 0 vs ts
+    | .array vs, .array elem n, _ =>
       if tyHasHeapHandleV2 elem then ownedValidInMem m true (.array elem n) (.array vs)
-      else refsValidInMemTbArray vtables m vs elem
-    | v, .recAdt id defn => ownedValidInMem m true (.recAdt id defn) v
-    | .adtVal vi pv, .adtEnum l vs =>
-      if isRefEnumTyV2 (.adtEnum l vs) then match getElem? vs vi with
-        | Option.some vTy => refsValidInMemTbCore vtables m pv vTy | Option.none => .error .unsupported
+      else refsValidInMemTbArray vtables sff m vs elem
+    | v, .recAdt id defn, _ => ownedValidInMem m true (.recAdt id defn) v
+    | .adtVal vi pv, .adtEnum l vs, _ =>
+      -- Payload enums carrying references or raw pointers (`Result<&T, E>`,
+      -- or `Option<&mut T>` / `Option<*mut T>` lowered to `.adtEnum` under
+      -- Profile v3) validate only the active variant's payload. Owned-data
+      -- enums keep the owned-buffer walk, which skips reference leaves.
+      if isRefEnumTyV2 (.adtEnum l vs) ||
+          (!isOwnedDataTyV2 (.adtEnum l vs) &&
+            isSupportedTbStructFieldTy (.adtEnum l vs)) then match getElem? vs vi with
+        | Option.some vTy => refsValidInMemTbCore vtables sff m pv vTy { isFreeze := true }
+        | Option.none => .error .unsupported
       else ownedValidInMem m true (.adtEnum l vs) (.adtVal vi pv)
-    | _, ty => if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok () else .error .unsupported
+    | _, ty, _ => if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok () else .error .unsupported
 
   noncomputable def refsValidInMemTbList (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
       (m : MemoryState) : List Val → List MirTy → Except FaultKind Unit
-    | v :: vs, t :: ts => match refsValidInMemTbCore vtables m v t with
-      | .error k => .error k | .ok () => refsValidInMemTbList vtables m vs ts
+    | v :: vs, t :: ts => match refsValidInMemTbCore vtables sff m v t { isFreeze := true } with
+      | .error k => .error k | .ok () => refsValidInMemTbList vtables sff m vs ts
     | [], [] => .ok () | _, _ => .error .unsupported
 
+  noncomputable def refsValidInMemTbStructFields (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
+      (m : MemoryState) (structId : Nat) :
+      Nat → List Val → List MirTy → Except FaultKind Unit
+    | idx, v :: vs, t :: ts =>
+      let fFacts := lookupStructFieldFacts structId idx sff
+      match refsValidInMemTbCore vtables sff m v t fFacts with
+      | .error k => .error k
+      | .ok () => refsValidInMemTbStructFields vtables sff m structId (idx + 1) vs ts
+    | _, [], [] => .ok () | _, _, _ => .error .unsupported
+
   noncomputable def refsValidInMemTbArray (vtables : List VTableDesc)
+      (sff : List ((Nat × Nat) × MiriTypeFacts))
       (m : MemoryState) : List Val → MirTy → Except FaultKind Unit
-    | v :: vs, elem => match refsValidInMemTbCore vtables m v elem with
-      | .error k => .error k | .ok () => refsValidInMemTbArray vtables m vs elem
+    | v :: vs, elem => match refsValidInMemTbCore vtables sff m v elem { isFreeze := true } with
+      | .error k => .error k | .ok () => refsValidInMemTbArray vtables sff m vs elem
     | [], _ => .ok ()
 end
 
@@ -1443,7 +1866,8 @@ vs `.error .undefined` on nested composites and failing closed on non-default
 composite metadata. -/
 noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
     (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
-    (vtables : List VTableDesc := []) : Except FaultKind Unit :=
+    (vtables : List VTableDesc := [])
+    (sff : List ((Nat × Nat) × MiriTypeFacts) := []) : Except FaultKind Unit :=
   if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok ()
   else match ty with
     | .ref reqMut pt => refValidInMemTb m reqMut pt v facts ptSizeOpt vtables
@@ -1464,17 +1888,135 @@ noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
       else ownedValidInMem m true ty v
     | _ =>
       if ptSizeOpt.isSome || !tbFactsIsDefault facts then .error .unsupported
-      else refsValidInMemTbCore vtables m v ty
+      else refsValidInMemTbCore vtables sff m v ty { isFreeze := true }
 
-/-- Validate entry/return references under Tree Borrows. -/
+/-- Decode the pointee of a validated thin reference `v` to `pt` from `m`
+(`none` for a provenance-free pointer, which `refValidInMemTb` admits only for
+zero-sized pointees). Uninitialized or undecodable pointee bytes are
+`.undefined`. -/
+noncomputable def tbLoadRefPointee (m : MemoryState) (pt : MirTy) (v : Val) :
+    Except FaultKind (Option Val) :=
+  match v, layoutOfTyV2 pt with
+  | .ptr p, Option.some lay =>
+    match p.allocId with
+    | Option.none => .ok Option.none
+    | Option.some aid =>
+      match findAllocation aid m.allocations with
+      | Option.none => .error .undefined
+      | Option.some a =>
+        match decodeValV2 profileV2TargetEndian pt
+            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+        | .ok (Option.some dv) => .ok (Option.some dv)
+        | .ok Option.none => .error .undefined
+        | .error k => .error k
+  | _, _ => .error .unsupported
+
+mutual
+  /-- Reference nesting depth of `ty`: `1 + depth pt` for `.ref _ pt`, the
+  maximum over aggregate components, and `0` otherwise. A type whose depth is
+  at least `2` stores a reference behind a reference (`&&T`,
+  `&mut StructWithRef`). It bounds how often `tbNestedRefsValidAt` follows a
+  stored reference, since each step moves to a proper pointee type. -/
+  noncomputable def tyRefNestDepthTb : MirTy → Nat
+    | .ref _ pt => tyRefNestDepthTb pt + 1
+    | .struct_ _ fs | .tuple fs | .adtEnum _ fs => tyListRefNestDepthTb fs
+    | .array elem _ => tyRefNestDepthTb elem
+    | _ => 0
+
+  noncomputable def tyListRefNestDepthTb : List MirTy → Nat
+    | [] => 0
+    | t :: ts => Nat.max (tyRefNestDepthTb t) (tyListRefNestDepthTb ts)
+end
+
+mutual
+  /-- Walk a value `v : ty` structurally on `v`, and at every reference
+  (`.ref reqMut pt`) validate it with `refValidInMemTb` (default facts) when
+  `validateRefs` holds and, when `pt` stores references in turn, decode the
+  pointee (`tbLoadRefPointee`) and hand it to `follow`. Only the active variant
+  of a payload enum is inspected. -/
+  noncomputable def tbNestedRefsWalk (m : MemoryState) (validateRefs : Bool)
+      (follow : MirTy → Val → Except FaultKind Unit) :
+      MirTy → Val → Except FaultKind Unit
+    | .ref reqMut pt, v =>
+      let here : Except FaultKind Unit :=
+        if validateRefs then
+          refValidInMemTb m reqMut pt v { isFreeze := true } Option.none
+        else .ok ()
+      match here with
+      | .error k => .error k
+      | .ok () =>
+        if !tyHasRefV2 pt then .ok ()
+        else match tbLoadRefPointee m pt v with
+          | .error k => .error k
+          | .ok Option.none => .ok ()
+          | .ok (Option.some dv) => follow pt dv
+    | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
+      tbNestedRefsWalkList m validateRefs follow fs vs
+    | .array elem _, .array vs => tbNestedRefsWalkArray m validateRefs follow elem vs
+    | .adtEnum _ variants, .adtVal vi pv =>
+      match getElem? variants vi with
+      | Option.some vTy => tbNestedRefsWalk m validateRefs follow vTy pv
+      | Option.none => .error .undefined
+    | _, _ => .ok ()
+
+  noncomputable def tbNestedRefsWalkList (m : MemoryState) (validateRefs : Bool)
+      (follow : MirTy → Val → Except FaultKind Unit) :
+      List MirTy → List Val → Except FaultKind Unit
+    | t :: ts, v :: vs =>
+      match tbNestedRefsWalk m validateRefs follow t v with
+      | .error k => .error k
+      | .ok () => tbNestedRefsWalkList m validateRefs follow ts vs
+    | [], [] => .ok ()
+    | _, _ => .error .undefined
+
+  noncomputable def tbNestedRefsWalkArray (m : MemoryState) (validateRefs : Bool)
+      (follow : MirTy → Val → Except FaultKind Unit) (elem : MirTy) :
+      List Val → Except FaultKind Unit
+    | v :: vs =>
+      match tbNestedRefsWalk m validateRefs follow elem v with
+      | .error k => .error k
+      | .ok () => tbNestedRefsWalkArray m validateRefs follow elem vs
+    | [] => .ok ()
+end
+
+/-- Validate every reference stored in a decoded pointee value `v : ty`, and,
+transitively, the references stored in their pointees, following at most
+`fuel` references deep (structural on `fuel`). Fuel `tyRefNestDepthTb ty`
+always suffices, so cyclic caller pointer graphs (`a.next = &b`,
+`b.next = &a`) terminate without being cut short. -/
+noncomputable def tbNestedRefsValidAt (m : MemoryState) :
+    Nat → MirTy → Val → Except FaultKind Unit
+  | 0 => fun _ _ => .error .unsupported
+  | fuel + 1 => tbNestedRefsWalk m true (tbNestedRefsValidAt m fuel)
+
+/-- Follow every reference in an entry or return value `v : ty` (whose own
+validity `refsValidInMemTb` has already checked) into its pointee, and
+validate the references stored there, transitively (`tbNestedRefsValidAt`).
+
+Rust requires a reference to point to a valid value, and the references in
+that value are part of it, so `ValidEntryArgsTbWith` assumes them, and
+`ValidMirReturnValTbWith` checks them, transitively. This keeps a returned
+`&'a &'a T` or `&'a mut StructWithRef<'a>` from carrying a reference into a
+deallocated callee frame. Execution itself retags and validates only the
+outer reference (`tbRetagParamsLoop`, `refValidInMemTb`), matching Miri. -/
+noncomputable def tbEntryNestedRefsValid (m : MemoryState) (ty : MirTy)
+    (v : Val) : Except FaultKind Unit :=
+  tbNestedRefsWalk m false (tbNestedRefsValidAt m (tyRefNestDepthTb ty)) ty v
+
+/-- Validate entry/return references under Tree Borrows, following references
+stored behind references (`tbEntryNestedRefsValid`). -/
 noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
     (idx : Nat) (tys : List MirTy) (vs : List Val)
     (vtables : List VTableDesc := []) : Bool :=
   match tys, vs with
   | ty :: tys, v :: vs =>
     let okHere := match refsValidInMemTb m ty v (lookupLocalFacts idx tmeta.localFacts)
-        (lookupPointeeSize idx tmeta.pointeeSizes) vtables with
-      | .ok () => true | .error _ => false
+        (lookupPointeeSize idx tmeta.pointeeSizes) vtables tmeta.structFieldFacts with
+      | .ok () =>
+        if Nat.ble (tyRefNestDepthTb ty) 1 then true
+        else match tbEntryNestedRefsValid m ty v with
+          | .ok () => true | .error _ => false
+      | .error _ => false
     okHere && entryRefsValidTb tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
 
@@ -1513,7 +2055,7 @@ noncomputable def tbRetagParamsLoop (tmeta : TbTypeMeta) (st : StateTb)
   | ty :: tys, v :: vs, tv :: tvs =>
     match tbReborrowVal st frameIdOpt .fnEntry tmeta.implicitWrites ty v tv
         (lookupLocalFacts idx tmeta.localFacts) (lookupPointeeSize idx tmeta.pointeeSizes)
-        vtables with
+        vtables tmeta.structFieldFacts with
     | .error k => .error k
     | .ok (st1, tv') => match tbRetagParamsLoop tmeta st1 frameIdOpt (idx + 1) tys vs tvs vtables with
       | .error k => .error k | .ok (st2, rest') => .ok (st2, tv' :: rest')
@@ -1542,9 +2084,11 @@ noncomputable def tbSeedEntrySliceElems
 
 mutual
   /-- Record root-stamped `MemPtrTag` entries for provenance-bearing raw
-  pointers and heap handles (`Box`/`Vec`) inside a decoded caller-supplied
-  pointee at `(aid, baseOff)`, invoking `seedNested` into inner owned heap
-  allocations when their pointee/element types carry pointers or handles. -/
+  pointers, references, and heap handles (`Box`/`Vec`) inside a decoded
+  caller-supplied pointee at `(aid, baseOff)`, invoking `seedNested` into the
+  pointees of stored references and inner owned heap allocations when their
+  pointee/element types carry references, pointers, or handles. Only the
+  active variant of a payload enum is inspected. -/
   noncomputable def tbSeedPointeePtrTags (roots : List (AllocId × Nat))
       (seedNested : AllocId → Nat → MirTy → List MemPtrTag → List MemPtrTag)
       (aid baseOff : Nat) (val : Val) (ty : MirTy) (acc : List MemPtrTag) :
@@ -1562,6 +2106,22 @@ mutual
       | Option.none => accIn
     match val, ty with
     | .ptr p, .rawPtr _ _ | .slicePtr p _, .rawPtr _ _ | .dynPtr p _, .rawPtr _ _ =>
+      match p.allocId with
+      | Option.some targetAid => stampRoot targetAid baseOff acc
+      | Option.none => acc
+    -- A reference stored in the pointee (`InflateStream.state: &mut State`)
+    -- gets its target's root tag, like a raw pointer, and its own pointee is
+    -- seeded in turn when it stores references, raw pointers, or handles, so
+    -- `(*(*strm).state).head` resolves a tag at every level.
+    | .ptr p, .ref _ pt =>
+      match p.allocId with
+      | Option.none => acc
+      | Option.some targetAid =>
+        let acc1 := stampRoot targetAid baseOff acc
+        if tyHasRefV2 pt || tyHasRawPtrTb pt || tyHasHeapHandleV2 pt then
+          seedNested targetAid p.offsetBytes.toNat pt acc1
+        else acc1
+    | .slicePtr p _, .ref _ _ =>
       match p.allocId with
       | Option.some targetAid => stampRoot targetAid baseOff acc
       | Option.none => acc
@@ -1627,32 +2187,49 @@ mutual
     | [], acc => acc
 end
 
-/-- Decode one entry pointee at `(aid, off)` with heap fuel `fuel` (matching
-`recOwnedValidAtV2`) and seed root-stamped `MemPtrTag` entries for raw pointers
-and nested `Box`/`Vec` heap handles inside `pt`. -/
+/-- Decode one entry pointee at `(aid, off)` with fuel `fuel` (matching
+`recOwnedValidAtV2`) and seed root-stamped `MemPtrTag` entries for raw
+pointers, stored references, and nested `Box`/`Vec` heap handles inside `pt`.
+`visited` holds the pointee locations already entered on the current path, so
+a cyclic caller pointer graph (`a.next = &b`, `b.next = &a`) is entered once
+per path rather than until the fuel runs out. Skipping a location only omits
+tags, and a dereference through a pointer slot without a tag faults
+(`tbLookupMemTag`), so the cut can never grant access. -/
 noncomputable def tbSeedDecodedPointeeAt (roots : List (AllocId × Nat))
     (m : MemoryState) :
-    Nat → AllocId → Nat → MirTy → List MemPtrTag → List MemPtrTag
-  | 0, _, _, _, acc => acc
-  | fuel + 1, aid, off, pt, acc =>
-    match layoutOfTyV2 pt, findAllocation aid m.allocations with
-    | Option.some lay, Option.some a =>
-      let sliceBytes := (a.bytes.drop off).take lay.size
-      match decodeValV2 profileV2TargetEndian pt sliceBytes with
-      | .ok (Option.some decVal) =>
-        tbSeedPointeePtrTags roots (tbSeedDecodedPointeeAt roots m fuel)
-          aid off decVal pt acc
-      | _ => acc
-    | _, _ => acc
+    Nat → List (AllocId × Nat) → AllocId → Nat → MirTy → List MemPtrTag →
+      List MemPtrTag
+  | 0, _, _, _, _, acc => acc
+  | fuel + 1, visited, aid, off, pt, acc =>
+    if visited.any (fun x => Nat.beq x.1 aid && Nat.beq x.2 off) then acc
+    else
+      match layoutOfTyV2 pt, findAllocation aid m.allocations with
+      | Option.some lay, Option.some a =>
+        let sliceBytes := (a.bytes.drop off).take lay.size
+        match decodeValV2 profileV2TargetEndian pt sliceBytes with
+        | .ok (Option.some decVal) =>
+          tbSeedPointeePtrTags roots
+            (tbSeedDecodedPointeeAt roots m fuel ((aid, off) :: visited))
+            aid off decVal pt acc
+        | _ => acc
+      | _, _ => acc
 
 mutual
   /-- Seed `memTags` for a caller-supplied entry argument value `(val, ty)`,
-  covering `.ref`/`.rawPtr` pointees, slices, `VTableDesc` concrete trait-object
-  pointees, owned `.box`/`.vec` heap allocations, and composite entry values. -/
+  covering `.ref`/`.rawPtr` pointees (including pointees that store
+  references, such as `&mut StructWithRef`), slices, `VTableDesc` concrete
+  trait-object pointees, owned `.box`/`.vec` heap allocations, and composite
+  entry values.
+
+  Stored references get their target allocation's root tag, not a tag
+  derived from the caller's own borrow of them, so the body may use them
+  with the caller's full permission: caller-side aliasing of references
+  behind references is assumed (`DisclosedGap.callerNestedRefAliasing`), as
+  it is for raw pointers (`DisclosedGap.callerRawPtrAliasing`). -/
   noncomputable def tbSeedEntryValMemTags (vtables : List VTableDesc)
       (roots : List (AllocId × Nat)) (m : MemoryState) (fuel : Nat)
       (val : Val) (ty : MirTy) (acc : List MemPtrTag) : List MemPtrTag :=
-    let seedOne := tbSeedDecodedPointeeAt roots m fuel
+    let seedOne := tbSeedDecodedPointeeAt roots m fuel []
     let seedSlice (elem : MirTy) (p : PtrVal) (len : UInt64) :=
       if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then
         match p.allocId, layoutOfTyV2 elem with
@@ -1662,7 +2239,7 @@ mutual
       else acc
     match val, ty with
     | .ptr p, .ref _ pt | .ptr p, .rawPtr _ pt =>
-      if tyHasRawPtrTb pt || tyHasHeapHandleV2 pt then
+      if tyHasRefV2 pt || tyHasRawPtrTb pt || tyHasHeapHandleV2 pt then
         match p.allocId with | Option.some aid => seedOne aid p.offsetBytes.toNat pt acc | Option.none => acc
       else acc
     | .dynPtr p vtId, .ref _ (.dynTrait tid) | .dynPtr p vtId, .rawPtr _ (.dynTrait tid) =>
@@ -1762,7 +2339,7 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
         if !checkArgsMatchV2 q.args paramTys then .error .unsupported
         else
           let tbEntryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
-          let entryMeta := lookupBodyTbMeta p.entryDefId progMeta.bodyMeta
+          let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
           if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
             .error .undefined
           else if (entryMeta.implicitWrites ||
@@ -1916,7 +2493,7 @@ mutual
   capacity/length, and fat-pointer length bytes must carry no provenance. -/
   noncomputable def tbValBytesProvOk (bytes : List AllocByte) (val : Val)
       (ty : MirTy) : Bool :=
-    if !tyHasRefV2 ty && !tyHasRawPtrTb ty && !tyHasDynV2 ty then
+    if !tyHasRefV2 ty && !tyHasRawPtrTb ty && !tyHasDynV2 ty && !tyHasFnPtrV2 ty then
       tbBytesHaveNoProv bytes
     else
       match val, ty with
@@ -1926,8 +2503,10 @@ mutual
       | .dynPtr _ _, .ref _ (.dynTrait _) | .dynPtr _ _, .rawPtr _ (.dynTrait _)
       | .dynMeta _, .dynMetadata _ =>
         true
-      | .ptr _, .ref _ _ | .ptr _, .rawPtr _ _ | .boxPtr _ Option.none, .box _ =>
+      | .ptr _, .ref _ _ | .ptr _, .rawPtr _ _ | .ptr _, .fnPtr _
+      | .boxPtr _ Option.none, .box _ =>
         true
+      | .tuple vs, .tuple fs => tbTupleBytesProvOk bytes 0 vs fs
       | .vec _ _ _, .vec _ =>
         tbBytesHaveNoProv (bytes.take 8) && tbBytesHaveNoProv ((bytes.drop vecLenOffsetV2).take 8)
       | .tuple vs, .struct_ l fs => tbFieldBytesProvOk bytes vs fs l.fieldOffsets
@@ -1988,6 +2567,21 @@ mutual
       tbValBytesProvOk ((bytes.drop off).take elemSize) v elem &&
         tbArrayBytesProvOk bytes (off + elemSize) elem elemSize vs
     | [] => true
+
+  noncomputable def tbTupleBytesProvOk (bytes : List AllocByte) (off : Nat) :
+      List Val → List MirTy → Bool
+    | v :: vs, f :: fs =>
+      match layoutOfTyV2 f with
+      | Option.some lay =>
+        let align := Nat.pow 2 lay.alignLog2
+        let alignedOff :=
+          if Nat.beq align 0 then off
+          else Nat.mul (Nat.div (off + align - 1) align) align
+        tbValBytesProvOk ((bytes.drop alignedOff).take lay.size) v f &&
+          tbTupleBytesProvOk bytes (alignedOff + lay.size) vs fs
+      | Option.none => false
+    | [], [] => true
+    | _, _ => false
 end
 
 /-- Verify CTFE `OFFSET_IS_ADDR = false` provenance discipline on memory bytes

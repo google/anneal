@@ -589,7 +589,7 @@ noncomputable def evalStatement (body : Body) (frame : FrameState)
               mem := memAfterWrite
             }
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => .fault .unsupported
+  | .setDiscriminant _ _ | .unsupported => .fault .unsupported
 
 /-- Evaluate a `SwitchTargets` branch list against discriminant bits `discrBits`
 at width `w`, matching `SwitchInt` in
@@ -1012,9 +1012,10 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
         else
           .fault .unsupported
       | _ => .fault .unsupported
+  | .osSync _ _ _ _ _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
-  | .vtableCall _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+  | .vtableCall _ _ _ _ _ _ | .callIndirect _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
     .fault .unsupported
 
 end Trusted.MirSemantics

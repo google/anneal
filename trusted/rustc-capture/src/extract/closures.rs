@@ -41,7 +41,7 @@ use rustc_middle::{
 use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::{
-    Result,
+    RawTerminator, Result,
     generics::{is_uninstantiated_callable, item_identity},
     places::place,
     rvalues::operand,
@@ -269,6 +269,7 @@ pub(super) fn closure_aggregate<'tcx>(
     def: DefId,
     args: ty::GenericArgsRef<'tcx>,
     ops: &[mir::Operand<'tcx>],
+    mut fn_ptrs: Option<&mut super::FnPtrCollector<'_, 'tcx>>,
 ) -> Result<ir::Rvalue> {
     let closure_raw = ty::Ty::new_closure(tcx, def, args);
     let struct_ir = super::types::ty(tcx, closure_raw)?;
@@ -280,7 +281,15 @@ pub(super) fn closure_aggregate<'tcx>(
     }
     // `closure_ty` has refused upvar types that mention a closure, so no
     // operand here holds one.
-    let fields = ops.iter().map(|op| operand(tcx, typing_env, op)).collect::<Result<Vec<_>>>()?;
+    let mut fields = Vec::with_capacity(ops.len());
+    for op in ops {
+        fields.push(super::rvalues::operand_with_fn_ptrs(
+            tcx,
+            typing_env,
+            op,
+            fn_ptrs.as_deref_mut(),
+        )?);
+    }
     Ok(ir::Rvalue::AggregateStruct { ty: struct_ir, fields })
 }
 
@@ -292,8 +301,9 @@ pub(super) struct ClosureCall {
 }
 
 /// Locals appended after a MIR body's own locals to hold untupled closure
-/// arguments, and the assignments to them that must run before the call
-/// that is being lowered.
+/// Appended locals, current-block prelude statements, and synthesized
+/// continuation basic blocks created when lowering untupled closure calls or
+/// elaborated drop glue.
 ///
 /// A captured `Call` takes only unprojected locals and constants as operands
 /// (`Trusted.MirSemantics.moveDefinitelyDisjoint`), so the field operand
@@ -301,25 +311,34 @@ pub(super) struct ClosureCall {
 /// `_m`, which the call then moves. The fresh locals have no storage
 /// markers, so they are live for the whole call frame, like `rustc`'s own
 /// always-live temporaries (`always_storage_live_locals`), and the original
-/// locals keep their indices.
-pub(super) struct ClosureTemps {
+/// locals and basic blocks keep their indices.
+pub(super) struct ClosureTemps<'tcx> {
     first: usize,
     tys: Vec<ir::Ty>,
+    raw_tys: Vec<Option<ty::Ty<'tcx>>>,
     prelude: Vec<ir::Statement>,
+    first_block: usize,
+    extra_blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
 }
 
-impl ClosureTemps {
-    /// No temporaries yet, for a body with `first` locals.
-    pub(super) fn new(first: usize) -> Self {
-        Self { first, tys: Vec::new(), prelude: Vec::new() }
+impl<'tcx> ClosureTemps<'tcx> {
+    /// No temporaries or extra blocks yet, for a body with `first` locals and
+    /// `first_block` basic blocks.
+    pub(super) fn new(first: usize, first_block: usize) -> Self {
+        Self {
+            first,
+            tys: Vec::new(),
+            raw_tys: Vec::new(),
+            prelude: Vec::new(),
+            first_block,
+            extra_blocks: Vec::new(),
+        }
     }
 
     /// Append a local of type `ty` assigned from `rvalue` just before the call
     /// being lowered, and return its index.
     fn push_rvalue(&mut self, ty: ir::Ty, rvalue: ir::Rvalue) -> Result<u32> {
-        let local = u32::try_from(self.first + self.tys.len())
-            .map_err(|_| "too many locals for untupled closure arguments".to_owned())?;
-        self.tys.push(ty);
+        let local = self.push_uninit_with_raw(ty, None)?;
         self.prelude.push(ir::Statement::Assign { local, value: rvalue });
         Ok(local)
     }
@@ -332,7 +351,7 @@ impl ClosureTemps {
 
     /// Append a reference local of type `ty` created by borrowing `place` just
     /// before the call being lowered, and return its index.
-    fn push_ref(
+    pub(super) fn push_ref(
         &mut self,
         ty: ir::Ty,
         mutability: ir::Mutability,
@@ -341,14 +360,104 @@ impl ClosureTemps {
         self.push_rvalue(ty, ir::Rvalue::Ref { mutability, place })
     }
 
-    /// The assignments to append to the block whose call was just lowered.
+    /// Append a local of type `ty` (recording optional `raw_ty` for Tree
+    /// Borrows metadata) that no prelude statement assigns, and return its
+    /// index.
+    pub(super) fn push_uninit_with_raw(
+        &mut self,
+        ty: ir::Ty,
+        raw_ty: Option<ty::Ty<'tcx>>,
+    ) -> Result<u32> {
+        let local = u32::try_from(self.first + self.tys.len())
+            .map_err(|_| "too many locals for lowered closure/drop temporaries".to_owned())?;
+        self.tys.push(ty);
+        self.raw_tys.push(raw_ty);
+        Ok(local)
+    }
+
+    /// Append a local of type `ty` that no prelude statement assigns, and
+    /// return its index.
+    pub(super) fn push_uninit(&mut self, ty: ir::Ty) -> Result<u32> {
+        self.push_uninit_with_raw(ty, None)
+    }
+
+    /// Append statements to the prelude of the block currently being lowered.
+    pub(super) fn push_prelude_stmts(&mut self, stmts: impl IntoIterator<Item = ir::Statement>) {
+        self.prelude.extend(stmts);
+    }
+
+    /// Reserve a new synthesized basic block appended after the compiler's
+    /// basic blocks, returning its block index.
+    pub(super) fn reserve_block_with_cleanup(&mut self, cleanup: bool) -> Result<u32> {
+        let id = u32::try_from(self.first_block + self.extra_blocks.len())
+            .map_err(|_| "too many basic blocks for lowered drop glue".to_owned())?;
+        self.extra_blocks.push((
+            Vec::new(),
+            RawTerminator::Resolved(ir::Terminator::Unreachable),
+            cleanup,
+        ));
+        Ok(id)
+    }
+
+    pub(super) fn reserve_block(&mut self) -> Result<u32> {
+        self.reserve_block_with_cleanup(false)
+    }
+
+    /// Populate a previously reserved synthesized basic block.
+    pub(super) fn set_block_with_cleanup(
+        &mut self,
+        block_id: u32,
+        stmts: Vec<ir::Statement>,
+        term: RawTerminator,
+        cleanup: bool,
+    ) {
+        let slot = (block_id as usize)
+            .checked_sub(self.first_block)
+            .expect("synthesized block id below first_block");
+        self.extra_blocks[slot] = (stmts, term, cleanup);
+    }
+
+    pub(super) fn set_block(
+        &mut self,
+        block_id: u32,
+        stmts: Vec<ir::Statement>,
+        term: RawTerminator,
+    ) {
+        self.set_block_with_cleanup(block_id, stmts, term, false);
+    }
+
+    /// Append a complete synthesized basic block and return its block index.
+    pub(super) fn push_block_with_cleanup(
+        &mut self,
+        stmts: Vec<ir::Statement>,
+        term: RawTerminator,
+        cleanup: bool,
+    ) -> Result<u32> {
+        let id = self.reserve_block_with_cleanup(cleanup)?;
+        self.set_block_with_cleanup(id, stmts, term, cleanup);
+        Ok(id)
+    }
+
+    pub(super) fn push_block(
+        &mut self,
+        stmts: Vec<ir::Statement>,
+        term: RawTerminator,
+    ) -> Result<u32> {
+        self.push_block_with_cleanup(stmts, term, false)
+    }
+
+    /// Assignments to append to the block whose terminator was just lowered.
     pub(super) fn take_prelude(&mut self) -> Vec<ir::Statement> {
         std::mem::take(&mut self.prelude)
     }
 
-    /// The types of the appended locals, in index order.
-    pub(super) fn into_tys(self) -> Vec<ir::Ty> {
-        self.tys
+    /// Consume the builder into its appended local IR types, optional raw
+    /// `rustc` types (for Tree Borrows metadata), and synthesized basic blocks.
+    pub(super) fn into_parts(
+        self,
+    ) -> (Vec<ir::Ty>, Vec<Option<ty::Ty<'tcx>>>, Vec<(Vec<ir::Statement>, RawTerminator, bool)>)
+    {
+        (self.tys, self.raw_tys, self.extra_blocks)
     }
 }
 
@@ -430,7 +539,7 @@ pub(super) fn closure_call<'tcx>(
     callee_did: DefId,
     generic_args: ty::GenericArgsRef<'tcx>,
     args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
-    temps: &mut ClosureTemps,
+    temps: &mut ClosureTemps<'tcx>,
 ) -> Result<Option<ClosureCall>> {
     enum EnvAdapter {
         Direct,
@@ -593,7 +702,7 @@ pub(super) fn closure_call<'tcx>(
     Ok(Some(ClosureCall { callee: local, args: lowered }))
 }
 
-fn erase<'tcx>(
+pub(super) fn erase<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
@@ -742,7 +851,7 @@ pub(super) fn closure_body_signature<'tcx>(
 /// If `t` is a plain closure value `C`, `&C`, or `&mut C`, return the inner
 /// closure `DefId`. Any type that embeds a closure inside another wrapper
 /// (tuple, struct, array, `Option`, raw pointer, nested ref) returns `None`.
-fn plain_closure_def(t: ty::Ty<'_>) -> Option<DefId> {
+pub(super) fn plain_closure_def(t: ty::Ty<'_>) -> Option<DefId> {
     match *t.kind() {
         ty::Closure(def, _) => Some(def),
         ty::Ref(_, pointee, _) => match *pointee.kind() {
@@ -928,6 +1037,17 @@ pub(super) fn check_closure_escapes<'tcx>(
                 if target.is_some()
                     && !dest_mentions
                     && is_admitted_generic_closure_call(tcx, local_decls, func, args)
+                {
+                    continue;
+                }
+                if target.is_some()
+                    && !dest_mentions
+                    && super::calls::is_admitted_cell_map_split_closure_call(
+                        tcx,
+                        local_decls,
+                        func,
+                        args,
+                    )
                 {
                     continue;
                 }

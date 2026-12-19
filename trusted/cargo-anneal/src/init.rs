@@ -166,9 +166,11 @@ namespace Proof
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 -- `Expected.claim` is `UnitTheoremV2` or `CrateTheoremV2`. Replace the
--- placeholder hole below with a `BodyVerifiedV2` proof (static admission
--- and `WellFormedV2` for every valid `Query`) for each captured body in
--- `Captured.program.bodies`, for example by evaluating `execProgV2`.
+-- placeholder hole below with a `BodyVerifiedWithCallSafetyV2` proof for
+-- each captured body in `Captured.program.bodies`: a `BodyVerifiedV2` proof
+-- (static admission and `WellFormedV2` for every valid `Query`, for example
+-- by evaluating `execProgV2`) and, when the program calls an intra-crate
+-- `unsafe fn`, `CallSiteSafetyV2` for every valid `Query`.
 public theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
   exact ?_
@@ -395,11 +397,14 @@ pub fn run(args: InitArgs) -> Result<String, String> {
             .map(|parent| parent.join("proof"))
             .unwrap_or_else(|| PathBuf::from("proof"))
     });
-    let (spec, proof, profile_note) = match args.profile {
-        InitProfile::V1 => (cargo_spec_lean(), cargo_proof_lean(), ""),
+    let (spec, proof, example_cmd, profile_note) = match args.profile {
+        InitProfile::V1 => {
+            (cargo_spec_lean(), cargo_proof_lean(), "cargo anneal skill --example", "")
+        }
         InitProfile::V2 => (
             cargo_spec_lean_v2(),
             cargo_proof_lean_v2(),
+            "cargo anneal skill --example --profile v2",
             "\nThe v2 starter checks only if capture emits MIR Profile v2\n(`program.mir_profile_version = 2`); scalar-only crates need the default\n`--profile v1` starter.\n",
         ),
     };
@@ -411,7 +416,11 @@ pub fn run(args: InitArgs) -> Result<String, String> {
     let select_flag = args.select.as_deref().map(|s| format!(" --select {s}")).unwrap_or_default();
     let list = created.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n");
     Ok(format!(
-        "Initialized Anneal proof files:\n{list}\n\nNext step:\n  Edit Spec.lean and Proof.lean, then run:\n  cargo anneal verify --manifest-path {} --proof-dir {}{select_flag}\n{profile_note}",
+        "Initialized Anneal proof files:\n{list}\n\nNote:\n  `Proof.lean` starts with an \
+         incomplete `exact ?_` starter stub and will fail\n  verification until you complete the \
+         proof (run `cargo anneal init --standalone`\n  or `{example_cmd}` for a complete passing \
+         proof).\n\nNext step:\n  Edit Spec.lean and Proof.lean, then run:\n  cargo anneal \
+         verify --manifest-path {} --proof-dir {}{select_flag}\n{profile_note}",
         manifest.display(),
         proof_dir.display()
     ))
@@ -882,8 +891,12 @@ mod tests {
         assert_eq!(
             summary,
             format!(
-                "Initialized Anneal proof files:\n  {}\n  {}\n\nNext step:\n  Edit Spec.lean and \
-                 Proof.lean, then run:\n  cargo anneal verify --manifest-path {} --proof-dir {}\n",
+                "Initialized Anneal proof files:\n  {}\n  {}\n\nNote:\n  `Proof.lean` starts \
+                 with an incomplete `exact ?_` starter stub and will fail\n  verification until \
+                 you complete the proof (run `cargo anneal init --standalone`\n  or `cargo \
+                 anneal skill --example` for a complete passing proof).\n\nNext step:\n  Edit \
+                 Spec.lean and Proof.lean, then run:\n  cargo anneal verify --manifest-path {} \
+                 --proof-dir {}\n",
                 proof_dir.join("Spec.lean").display(),
                 proof_dir.join("Proof.lean").display(),
                 manifest.display(),
@@ -929,6 +942,13 @@ mod tests {
         assert!(proof.starts_with("module\nprelude\npublic import Expected\n"));
         assert!(proof.contains("public theorem verify : Expected.claim := by\n"), "{proof}");
         assert!(proof.contains("UnitTheoremV2") && proof.contains("BodyVerifiedV2"), "{proof}");
+        // The scaffold names the complete per-body obligation, which includes
+        // call-site safety, not only the `BodyVerifiedV2` building block.
+        assert!(
+            proof.contains("`BodyVerifiedWithCallSafetyV2` proof")
+                && proof.contains("`CallSiteSafetyV2`"),
+            "{proof}"
+        );
     }
 
     #[test]

@@ -252,7 +252,7 @@ theorem evalOpenOperand_noParam_congr (prog : OpenProgram)
           rw [hClosed]
       | none =>
           cases hLit : c.lit with
-          | scalar _ | rodataBytes _ | rodataRef _ _ _ _ =>
+          | scalar _ | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ =>
               dsimp only [evalOpenOperand]
               rw [hClosed, hLit]
           | zeroSized =>
@@ -959,7 +959,7 @@ theorem openEvalDetStep_assign_noParam_congr (prog : OpenProgram)
                     hAdt hAssoc ob hNoP r₁.2.2 dst resV]
           | cast kind opnd castTy =>
               cases kind with
-              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute => rfl
+              | unsupported | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer => rfl
               | intToInt =>
                   dsimp only
                   dsimp only [openRvalueNoParam] at hRv
@@ -1550,7 +1550,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                           | error _ => intro h; cases h
                           | ok r3 => intro h; cases h; exact ⟨_, rfl, rfl, rfl⟩
               | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-              | unsupported => cases h
+              | setDiscriminant _ _ | unsupported => cases h
           | none =>
               intro h
               dsimp only at h
@@ -1685,7 +1685,8 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                               | optionVal optV => cases optV <;> (cases h)
               | unreachable | unwindResume
               | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-              | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+              | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+              | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _ =>
                   intro h; dsimp only [attachCallers] at h; cases h
 
 /-- `evalOpenOperand` preserves `frame.defId`. -/
@@ -1763,7 +1764,7 @@ theorem evalOpenOperand_preserves_defId (prog : OpenProgram) (env : OpenExecEnv)
           | ok _ => intro h; cases h; rfl
       | none =>
           cases hLit : c.lit with
-          | scalar _ | rodataBytes _ | rodataRef _ _ _ _ =>
+          | scalar _ | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ =>
               dsimp only [evalOpenOperand] at h
               rw [hCl, hLit] at h
               cases h
@@ -2207,7 +2208,7 @@ theorem openEvalDetStep_preserves_framesNoParam (prog : OpenProgram)
                               | cast kind opnd castTy =>
                                   cases kind with
                                   | unsupported | ptrToPtr | intToPtr | ptrToInt
-                                  | unsize | boxAsRef | transmute =>
+                                  | unsize | boxAsRef | transmute | unsafeFnPointer =>
                                       cases hStep
                                   | intToInt =>
                                       dsimp only at hStep

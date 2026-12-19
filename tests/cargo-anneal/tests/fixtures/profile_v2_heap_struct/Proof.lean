@@ -484,7 +484,8 @@ private theorem evalStepV2_term {p : Program} {s : State} {frame : FrameState}
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p s =
       evalTerminatorV2 body bb frame s.mem s.callerMem p.panicStrategy
@@ -592,8 +593,8 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
-         evalCorePanicAbort p.panicStrategy uw
-           (extractCallerMemory cm mem) p.hasLocalPanicHandler
+         evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+           mem cm p.panicStrategy uw p.hasLocalPanicHandler
        | .ok resVal mem2 =>
          match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
          | .error k => .fault k
@@ -1373,7 +1374,8 @@ private theorem owned_hash_slice_ok {m : MemoryState} {bp : PtrVal}
                 Nat.blt 0 (len.toNat * 32) &&
                 !Mutability.beq a.mutability .mut) rfl]
               try dsimp only
-              rw [ib_false (false || Nat.beq 32 0) rfl, validate_eq, hBuf]
+              rw [ib_false (false || Nat.beq 32 0) rfl,
+                ib_false (tyContainsUnsafeCellOrAtomic hashT) rfl, validate_eq, hBuf]
               exact ⟨rfl, fun b hb => by cases hb; exact ⟨a, hFind⟩⟩
 
 /-! ## Reference and Load Helpers -/
@@ -1384,7 +1386,8 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
     (hAdm : isOwnedDataTyV2 (.struct_ l fs) = true)
     (hLay : layoutOfTyV2 (.struct_ l fs) = some lay)
     (hPos : Nat.blt 0 lay.size = true)
-    (hRef : refValidInMem m .shared (.struct_ l fs) (.ptr pv) = .ok ()) :
+    (hRef : refValidInMem m .shared (.struct_ l fs) (.ptr pv) = .ok ())
+    (hNoCell : tyContainsUnsafeCellOrAtomic (.struct_ l fs) = false := by rfl) :
     ∃ (aid : AllocId) (a : Allocation) (w : Val),
       pv.allocId = some aid ∧
       findAllocation aid m.allocations = some a ∧
@@ -1420,6 +1423,7 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
         rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
           !Mutability.beq a.mutability .mut) rfl] at hRef
         try dsimp only at hRef
+        rw [ib_false _ hNoCell] at hRef
         cases hDec : decodeValV2 profileV2TargetEndian (.struct_ l fs)
             ((a.bytes.drop pv.offsetBytes.toNat).take lay.size) with
         | error k => rw [hDec] at hRef; cases hRef
@@ -1821,6 +1825,7 @@ private theorem verifier_facts {cm : CallerMemory} {pv : PtrVal}
     rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 16 &&
       !Mutability.beq a.mutability .mut) rfl]
     try dsimp only
+    rw [ib_false (tyContainsUnsafeCellOrAtomic boxT) rfl]
     have hWin : (a.bytes.drop pv.offsetBytes.toNat).take 16 =
         (((a.bytes.drop pv.offsetBytes.toNat).take 16).drop 0).take 16 := by
       rw [field_window a.bytes pv.offsetBytes.toNat 0 16 16 (Nat.le_refl _),

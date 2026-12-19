@@ -263,7 +263,7 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
   cases mty with
   | int w s =>
       cases lit with
-      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
       | scalar bits =>
           dsimp only [evalConstLit] at h
           revert h
@@ -279,7 +279,7 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
               rfl
   | bool =>
       cases lit with
-      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
       | scalar bits =>
           dsimp only [evalConstLit] at h
           revert h
@@ -298,11 +298,11 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
                   | false => intro h; cases h
   | unit =>
       cases lit with
-      | scalar _ | rodataBytes _ | rodataRef _ _ _ _ => cases h
+      | scalar _ | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
       | zeroSized => cases h; rfl
   | char =>
       cases lit with
-      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
       | scalar bits =>
           dsimp only [evalConstLit] at h
           revert h
@@ -316,7 +316,7 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
               | true => intro h; cases h; rfl
   | ordering =>
       cases lit with
-      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => cases h
+      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
       | scalar bits =>
           dsimp only [evalConstLit] at h
           revert h
@@ -330,7 +330,7 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
               | some ord => intro h; cases h; rfl
   | enum ety =>
       cases lit with
-      | rodataBytes _ | rodataRef _ _ _ _ => cases h
+      | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases h
       | zeroSized =>
           dsimp only [evalConstLit] at h
           revert h
@@ -383,7 +383,8 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
                       exact enumTy_beq_self ety
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
   | array _ _ | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
+  | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       cases lit <;> cases h
 
 theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (res : Val)
@@ -412,7 +413,8 @@ theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (re
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | array _ _ | unsupported | option _ | range _ | box _ | vec _
       | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-      | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => cases h
+      | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
+      | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
 
 mutual
 theorem toClosedMirTy?_isClosed :
@@ -1731,8 +1733,18 @@ theorem checkVal_implies_checkValAgainstSpec :
                           | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str
                           | rangeTo _ | rangeFrom _ | array _ _
                           | unsupported | option _ | range _ | box _ | vec _
-                          | struct_ _ _ | recAdt _ _ | recSelf _
-                          | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+                          | struct_ _ _
+                          | recAdt _ _
+                          | recSelf _
+                          | adtEnum _ _
+                          | nonZero _ _
+                          | float _
+                          | dynTrait _
+                          | dynMetadata _
+                          | fmtFormatter
+                          | fnDef _
+                          | fnPtr _
+                          | union_ _ _ | simd _ _ _ | unsafeCell _ | atomic _ =>
                               cases hSupp
                           | int w s =>
                               cases cb with
@@ -1741,8 +1753,18 @@ theorem checkVal_implies_checkValAgainstSpec :
                               | slice _ | str | rangeTo _ | rangeFrom _
                               | array _ _ | unsupported | option _ | range _
                               | box _ | vec _
-                              | struct_ _ _ | recAdt _ _ | recSelf _
-                              | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+                              | struct_ _ _
+                              | recAdt _ _
+                              | recSelf _
+                              | adtEnum _ _
+                              | nonZero _ _
+                              | float _
+                              | dynTrait _
+                              | dynMetadata _
+                              | fmtFormatter
+                              | fnDef _
+                              | fnPtr _
+                              | union_ _ _ | simd _ _ _ | unsafeCell _ | atomic _ =>
                                   cases hSupp
                               | bool =>
                                   have haEq := toClosedMirTy?_eq_int ha

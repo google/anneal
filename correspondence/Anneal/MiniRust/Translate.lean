@@ -331,7 +331,7 @@ noncomputable def translateStmt (bodyLocals : List MirTy) :
   | .storageDead id => .storageDead id
   | .nop => .placeMention (.local 0)
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => .placeMention (.local 0)
+  | .setDiscriminant _ _ | .unsupported => .placeMention (.local 0)
 
 /-- Translate `SwitchTargets` branch entries for integer discriminant `(w, s)`,
 shifting target basic-block indices by `+ 1` past the `initBlock`. -/
@@ -644,7 +644,7 @@ noncomputable def stmtAdmitted (exact : Bool) (argCount : Nat)
       | none => false
       | some dstTy => rvalueAdmitted exact bodyLocals dstTy rv
   | .placeMention _ | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
-  | .unsupported => false
+  | .setDiscriminant _ _ | .unsupported => false
 
 /-- Check that all branch targets in `branches` are in-bounds basic blocks and
 all case keys are well-formed for `discrTy`. -/
@@ -778,7 +778,8 @@ theorem constAdmitted_of_exact (c : ConstOperand)
     | bool | int _ _ | unit | never | ordering | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
     | option _ | tuple _ | vec _ | box _ | unsupported | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+    | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
+    | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       cases lit <;> exact h
 
 /-- Every exact-admitted operand is forward-admitted. -/
@@ -833,7 +834,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
         exact h
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases h
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases h
     | intToInt =>
       dsimp only [rvalueAdmitted] at h; dsimp only [rvalueAdmitted]
       cases ho : operandAdmitted true bodyLocals opnd with
@@ -859,6 +860,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _
   | aggregateOrdering _ | aggregateAdtEnum _ _ _ =>
     cases h
 
@@ -872,7 +874,7 @@ theorem stmtAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
   | storageLive _ => exact h
   | storageDead _ => exact h
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases h
+  | setDiscriminant _ _ | unsupported => cases h
   | assign dst rv =>
     dsimp only [stmtAdmitted] at h; dsimp only [stmtAdmitted]
     cases hp : dst.projection.isEmpty with
@@ -945,7 +947,8 @@ theorem blockAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
       | callNe _ _ _ _ _ => rw [ht] at h; cases h
       | callVia _ _ _ _ _ _ => rw [ht] at h; cases h
       | vtableCall _ _ _ _ _ _ => rw [ht] at h; cases h
-      | drop _ _ _ => rw [ht] at h; cases h
+      | callIndirect _ _ _ _ _ _ => rw [ht] at h; cases h
+      | drop _ _ _ | osSync _ _ _ _ _ => rw [ht] at h; cases h
       | unsupported => rw [ht] at h; cases h
 
 /-- `MiniRustExactAdmitted` implies `MiniRustAdmitted`. -/
@@ -1435,7 +1438,7 @@ theorem translateConst_variantWF (c : ConstOperand)
       | _ => cases hadm
     | enum ety =>
       cases lit with
-      | rodataBytes _ | rodataRef _ _ _ _ => cases hadm
+      | rodataBytes _ | rodataRef _ _ _ _ | fnPtr _ => cases hadm
       | zeroSized =>
         dsimp only [constAdmitted, isZstEnumTy] at hadm
         cases hrepr : ety.tagRepr with
@@ -1481,7 +1484,8 @@ theorem translateConst_variantWF (c : ConstOperand)
                   exact mrType_beq_emptySizedTy_self tagW.byteSize tagW.byteSize
     | never | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _
     | rangeFrom _ | option _ | tuple _ | vec _ | box _ | unsupported
-    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
+    | dynTrait _ | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       cases lit <;> cases hadm
 
 theorem translateOperand_variantWF (bodyLocals : List MirTy) (opnd : Operand)
@@ -1523,7 +1527,8 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => exact hw
+          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
+          | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => exact hw
       | neg =>
         cases operandTy? bodyLocals opnd with
         | none => exact hw
@@ -1534,7 +1539,8 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
           | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _
-          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter => exact hw
+          | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter
+          | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => exact hw
   | binaryOp op lhs rhs =>
     dsimp only [rvalueAdmitted] at hadm
     cases hl : operandAdmitted false bodyLocals lhs with
@@ -1559,11 +1565,12 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _ | option _
           | tuple _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-          | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+          | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _
+          | dynMetadata _ | fmtFormatter | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
-    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsupported => cases hadm
+    | ptrToPtr | intToPtr | ptrToInt | unsize | boxAsRef | transmute | unsafeFnPointer | unsupported => cases hadm
     | intToInt =>
       dsimp only [rvalueAdmitted] at hadm
       cases hoa : operandAdmitted false bodyLocals opnd with
@@ -1585,7 +1592,8 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | unsupported =>
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _
+  | aggregateUnion _ _ _ | aggregateRawPtr _ _ _ _ | reifyFnPtr _ _ _ | unsupported =>
     cases hadm
 
 theorem translateStmt_wf (body : Body) (stmt : StatementKind)
@@ -1602,7 +1610,7 @@ theorem translateStmt_wf (body : Body) (stmt : StatementKind)
     rw [hlen]
     exact nat_blt_of_lt_tr h0
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => cases hadm
+  | setDiscriminant _ _ | unsupported => cases hadm
   | storageLive id =>
     dsimp only [stmtAdmitted] at hadm
     dsimp only [translateStmt, mrStmtWellFormed]
@@ -1841,7 +1849,8 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                             cases htm : bb.terminator with
                             | return_ => rfl
                             | unreachable | callNe _ _ _ | callVia _ _ _ _ _ _
-                            | vtableCall _ _ _ _ _ _ | drop _ _ _ => rfl
+                            | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+                            | drop _ _ _ | osSync _ _ _ _ _ => rfl
                             | goto target =>
                               rw [htm] at hbb
                               dsimp only [translateTerm, mrTermWellFormed]
@@ -1939,7 +1948,9 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                                     | range _ | rangeTo _ | rangeFrom _
                                     | option _ | tuple _ | vec _ | box _
                                     | unsupported | struct_ _ _ | recAdt _ _
-                                    | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter =>
+                                    | recSelf _ | adtEnum _ _ | nonZero _ _ | float _
+                                    | dynTrait _ | dynMetadata _ | fmtFormatter
+                                    | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                                       cases hbb
                             | unwindResume => rw [htm] at hbb; cases hbb
                             | assert _ _ _ _ _ => rw [htm] at hbb; cases hbb

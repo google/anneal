@@ -76,9 +76,13 @@ inductive RefRvalue where
   | aggregateOption (variantIdx : Nat) (innerTy : TyId)
       (payload : Option RefOperand)
   | aggregateStruct (structTy : TyId) (fields : List RefOperand)
+  | aggregateUnion (unionTy : TyId) (fieldIdx : FieldIdx) (val : RefOperand)
+  | aggregateRawPtr (pointeeTy : TyId) (mutability : Mutability)
+      (dataPtr : RefOperand) (metadata : RefOperand)
   | aggregateAdtEnum (enumTy : TyId) (variantIdx : Nat)
       (fields : List RefOperand)
   | aggregateOrdering (tagBits : Nat)
+  | reifyFnPtr (callee : DefId) (opnd : RefOperand) (ty : TyId)
   | unsupported
 
 /-- Reference MIR statement (`Miri.MIR.StatementKind`). -/
@@ -91,6 +95,7 @@ inductive RefStatementKind where
   | intrinsicAssume (cond : RefOperand)
   | intrinsicCopyNonoverlapping (elemTy : TyId)
       (src : RefOperand) (dst : RefOperand) (count : RefOperand)
+  | setDiscriminant (place : RefPlace) (variantIdx : Nat)
   | unsupported
 
 /-- Reference MIR terminator (`Miri.MIR.TerminatorKind`). -/
@@ -114,6 +119,10 @@ inductive RefTerminatorKind where
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
   | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List RefOperand)
       (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callIndirect (abi : CallAbi) (func : RefOperand) (args : List RefOperand)
+      (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | osSync (eff : FutexEff) (args : List RefOperand) (dst : RefPlace)
+      (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : RefPlace) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 
@@ -149,6 +158,7 @@ structure RefBody where
   isExternal : Bool := false
   abi : AbiKind := .rust
   vtables : List RefVTableDesc := []
+  tbMeta : TbTypeMeta := { localFacts := [] }
 
 /-- Reference program with a single-source deduplicated `types : List MirTy`
 table indexed by `TyId`.
@@ -236,6 +246,7 @@ mutual
     | .option elem => insertTy (.option elem) (collectTy acc elem)
     | .tuple fs => insertTy (.tuple fs) (collectTyList acc fs)
     | .struct_ l fs => insertTy (.struct_ l fs) (collectTyList acc fs)
+    | .union_ l fs => insertTy (.union_ l fs) (collectTyList acc fs)
     -- Self-recursive structs are Profile v2 only and have no `lean-miri`
     -- encoding; interning them alone keeps encoding fail-closed.
     | .recAdt i d => insertTy (.recAdt i d) acc
@@ -250,6 +261,14 @@ mutual
     | .dynMetadata tid => insertTy (.dynMetadata tid) acc
     -- `core::fmt::Formatter<'_>` is Profile v2 only, likewise interned alone.
     | .fmtFormatter => insertTy .fmtFormatter acc
+    -- Packed SIMD vectors are Profile v2 only, likewise interned alone.
+    | .simd e n a => insertTy (.simd e n a) acc
+    -- `FnDef`/`FnPtr` are Profile v2 only, likewise interned alone.
+    | .fnDef id => insertTy (.fnDef id) acc
+    | .fnPtr id => insertTy (.fnPtr id) acc
+    -- `UnsafeCell`/`Atomic` are Profile v2 concurrent only, interned alone.
+    | .unsafeCell inner => insertTy (.unsafeCell inner) acc
+    | .atomic inner => insertTy (.atomic inner) acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy
@@ -318,9 +337,14 @@ noncomputable def collectRvalue (acc : List MirTy) : Rvalue → List MirTy
     collectTy acc1 innerTy
   | .aggregateStruct structTy ops =>
     collectTy (ops.foldl collectOperand acc) structTy
+  | .aggregateUnion unionTy _ val =>
+    collectTy (collectOperand acc val) unionTy
+  | .aggregateRawPtr pointeeTy _ dataPtr metadata =>
+    collectTy (collectOperand (collectOperand acc dataPtr) metadata) pointeeTy
   | .aggregateAdtEnum enumTy _ ops =>
     collectTy (ops.foldl collectOperand acc) enumTy
   | .aggregateOrdering _ => acc
+  | .reifyFnPtr _ opnd ty => collectTy (collectOperand acc opnd) ty
   | .unsupported => acc
 
 /-- Intern all `MirTy` descriptors carried in a `StatementKind`. -/
@@ -330,6 +354,7 @@ noncomputable def collectStmt (acc : List MirTy) : StatementKind → List MirTy
   | .intrinsicAssume cond => collectOperand acc cond
   | .intrinsicCopyNonoverlapping elemTy src dst count =>
     collectTy (collectOperand (collectOperand (collectOperand acc src) dst) count) elemTy
+  | .setDiscriminant p _ => collectPlace acc p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => acc
 
 /-- Intern all `MirTy` descriptors carried in a `TerminatorKind`. -/
@@ -338,8 +363,11 @@ noncomputable def collectTerminator (acc : List MirTy) :
   | .switchInt d _ => collectOperand acc d
   | .assert c _ _ _ _ => collectOperand acc c
   | .call _ args dst _ _ | .coreCall _ args dst _ _ | .callNe _ args dst _ _
-  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _ =>
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _
+  | .osSync _ args dst _ _ =>
     collectPlace (args.foldl collectOperand acc) dst
+  | .callIndirect _ func args dst _ _ =>
+    collectPlace (args.foldl collectOperand (collectOperand acc func)) dst
   | .sysrootCall op args dst _ _ =>
     collectPlace
       (args.foldl collectOperand (collectTy acc (.int op.width op.signed)))
@@ -418,9 +446,16 @@ noncomputable def encodeRvalue (ts : List MirTy) : Rvalue → RefRvalue
       (optMap (encodeOperand ts) payload)
   | .aggregateStruct structTy ops =>
     .aggregateStruct (lookupTyId ts structTy) (ops.map (encodeOperand ts))
+  | .aggregateUnion unionTy fieldIdx val =>
+    .aggregateUnion (lookupTyId ts unionTy) fieldIdx (encodeOperand ts val)
+  | .aggregateRawPtr pointeeTy mutability dataPtr metadata =>
+    .aggregateRawPtr (lookupTyId ts pointeeTy) mutability
+      (encodeOperand ts dataPtr) (encodeOperand ts metadata)
   | .aggregateAdtEnum enumTy vi ops =>
     .aggregateAdtEnum (lookupTyId ts enumTy) vi (ops.map (encodeOperand ts))
   | .aggregateOrdering tagBits => .aggregateOrdering tagBits
+  | .reifyFnPtr callee opnd ty =>
+    .reifyFnPtr callee (encodeOperand ts opnd) (lookupTyId ts ty)
   | .unsupported => .unsupported
 
 /-- Encode a `StatementKind` against type table `ts`. -/
@@ -435,6 +470,7 @@ noncomputable def encodeStmt (ts : List MirTy) :
   | .intrinsicCopyNonoverlapping elemTy src dst count =>
     .intrinsicCopyNonoverlapping (lookupTyId ts elemTy)
       (encodeOperand ts src) (encodeOperand ts dst) (encodeOperand ts count)
+  | .setDiscriminant p vi => .setDiscriminant (encodePlace ts p) vi
   | .unsupported => .unsupported
 
 /-- Encode a `TerminatorKind` against type table `ts`. -/
@@ -458,6 +494,11 @@ noncomputable def encodeTerminator (ts : List MirTy) :
     .callVia via callee (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .vtableCall tid slot args dst t u =>
     .vtableCall tid slot (args.map (encodeOperand ts)) (encodePlace ts dst) t u
+  | .callIndirect abi func args dst t u =>
+    .callIndirect abi (encodeOperand ts func) (args.map (encodeOperand ts))
+      (encodePlace ts dst) t u
+  | .osSync eff args dst t u =>
+    .osSync eff (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .drop place t u => .drop (encodePlace ts place) t u
   | .unsupported => .unsupported
 
@@ -482,7 +523,8 @@ noncomputable def encodeBody (ts : List MirTy) (b : Body) : RefBody :=
    b.identity,
    b.isExternal,
    b.abi,
-   b.vtables.map (encodeVTableDesc ts)⟩
+   b.vtables.map (encodeVTableDesc ts),
+   b.tbMeta⟩
 
 /-- Total encoder from `Program` to `RefProg`. -/
 noncomputable def encodeProg (p : Program) : RefProg :=
@@ -559,10 +601,21 @@ noncomputable def decodeRvalue (ts : List MirTy) : RefRvalue → Option Rvalue
   | .aggregateStruct tyId ops =>
     optMap2 Rvalue.aggregateStruct
       (MirSemantics.getElem? ts tyId) (mapOption (decodeOperand ts) ops)
+  | .aggregateUnion tyId fieldIdx val =>
+    optMap2 (fun ty v => Rvalue.aggregateUnion ty fieldIdx v)
+      (MirSemantics.getElem? ts tyId) (decodeOperand ts val)
+  | .aggregateRawPtr tyId mutability dataPtr metadata =>
+    match MirSemantics.getElem? ts tyId, decodeOperand ts dataPtr,
+        decodeOperand ts metadata with
+    | some ty, some d, some m => some (.aggregateRawPtr ty mutability d m)
+    | _, _, _ => none
   | .aggregateAdtEnum tyId vi ops =>
     optMap2 (fun ty fs => Rvalue.aggregateAdtEnum ty vi fs)
       (MirSemantics.getElem? ts tyId) (mapOption (decodeOperand ts) ops)
   | .aggregateOrdering tagBits => some (.aggregateOrdering tagBits)
+  | .reifyFnPtr callee opnd tyId =>
+    optMap2 (Rvalue.reifyFnPtr callee) (decodeOperand ts opnd)
+      (MirSemantics.getElem? ts tyId)
   | .unsupported => some .unsupported
 
 /-- Decode a `RefStatementKind` against type table `ts`. -/
@@ -581,6 +634,8 @@ noncomputable def decodeStmt (ts : List MirTy) :
     | some ty, some sOp, some dOp, some cOp =>
       some (.intrinsicCopyNonoverlapping ty sOp dOp cOp)
     | _, _, _, _ => none
+  | .setDiscriminant p vi =>
+    optMap (fun p' => .setDiscriminant p' vi) (decodePlace ts p)
   | .unsupported => some .unsupported
 
 /-- Decode a `RefTerminatorKind` against type table `ts`. -/
@@ -612,6 +667,15 @@ noncomputable def decodeTerminator (ts : List MirTy) :
   | .vtableCall tid slot args dst t u =>
     optMap2 (fun args' dst' => .vtableCall tid slot args' dst' t u)
       (mapOption (decodeOperand ts) args) (decodePlace ts dst)
+  | .callIndirect abi func args dst t u =>
+    match decodeOperand ts func, mapOption (decodeOperand ts) args,
+        decodePlace ts dst with
+    | some func', some args', some dst' =>
+      some (.callIndirect abi func' args' dst' t u)
+    | _, _, _ => none
+  | .osSync eff args dst t u =>
+    optMap2 (fun args' dst' => .osSync eff args' dst' t u)
+      (mapOption (decodeOperand ts) args) (decodePlace ts dst)
   | .drop place t u =>
     optMap (fun place' => .drop place' t u) (decodePlace ts place)
   | .unsupported => some .unsupported
@@ -641,7 +705,7 @@ noncomputable def decodeBody (ts : List MirTy) (b : RefBody) : Option Body :=
       mapOption (decodeVTableDesc ts) b.vtables with
   | some locals, some bbs, some vts =>
     some ⟨b.argumentCount, locals, bbs, b.isUnsafe, b.identity,
-      b.isExternal, b.abi, vts⟩
+      b.isExternal, b.abi, vts, b.tbMeta⟩
   | _, _, _ => none
 
 /-- Total decoder inverting `encodeProg` (`∀ p, decodeProg (encodeProg p) =

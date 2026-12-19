@@ -14,24 +14,30 @@ use std::ops::ControlFlow;
 use rustc_abi::Size;
 use rustc_ast::Mutability;
 use rustc_hir as hir;
-use rustc_hir::LangItem;
-use rustc_hir::def::{DefKind, Res};
-use rustc_hir::intravisit;
-use rustc_middle::mir;
-use rustc_middle::mir::interpret::{AllocRange, GlobalAlloc};
-use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
+use rustc_hir::{
+    LangItem,
+    def::{DefKind, Res},
+    intravisit,
+};
+use rustc_middle::{
+    mir,
+    mir::interpret::{AllocRange, GlobalAlloc},
+    ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
+};
 use rustc_span::def_id::LocalDefId;
 
-use crate::{extract, ir, tripwires};
-
 use super::{ExclusionIndex, ExtraAttr, admit_safe_trait, check_non_callable_attrs};
+use crate::{extract, ir, tripwires};
 
 /// Check that a non-generic `Const`/`AssocConst` type contains only pure
 /// immutable value data (scalars, `Ordering`, tuples, arrays, local plain
 /// structs, non-`usize` pure-value `core::ops::{Range, RangeTo, RangeFrom}<I>`
-/// lowered to synthetic structs, or local/`core::result::Result` enums without
-/// `Drop`, `UnsafeCell`, unsafe fields, heap handles, or unmodeled
-/// representations/attributes).
+/// lowered to synthetic structs, `core::marker::PhantomData<T>` markers that
+/// `extract::ty` lowers to `MirTy.unit`, or local/`core::result::Result` enums
+/// without `UnsafeCell`, unsafe fields, heap handles, or unmodeled
+/// representations/attributes). A `Drop` impl does not affect compile-time
+/// constant value representation; any runtime drop is checked on the using
+/// body's MIR `Drop` terminator.
 pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
     tcx: TyCtxt<'tcx>,
     ty: ty::Ty<'tcx>,
@@ -39,6 +45,11 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
 ) -> extract::Result<()> {
     match *ty.kind() {
         ty::Bool | ty::Char | ty::Never | ty::Int(_) | ty::Uint(_) => Ok(()),
+        ty::FnPtr(_, hdr)
+            if extract::admitted_fn_ptr_abi(tcx, hdr.abi(), hdr.c_variadic()).is_ok() =>
+        {
+            extract::ty(tcx, ty).map(|_| ())
+        }
         ty::Tuple(elems) => {
             for elem in elems {
                 const_ty_is_pure_value(tcx, elem, context)?;
@@ -65,15 +76,29 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
             }
         }
         ty::Adt(adt, args)
+            if args.len() == 1
+                && adt.is_struct()
+                && adt.is_phantom_data()
+                && extract::core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::marker::PhantomData") =>
+        {
+            // A `PhantomData<T>` value stores no bytes, so `T` (even
+            // `UnsafeCell<_>` or a pointer) contributes no runtime data.
+            // `extract::ty` lowers it to `MirTy.unit` only after checking that
+            // `PhantomData<T>` is concrete, `Freeze`, `Unpin`, `Drop`-free, and
+            // a 1-aligned ZST; anything else fails closed here.
+            match extract::ty(tcx, ty)? {
+                ir::Ty::Unit => Ok(()),
+                _ => Err(format!("{context}: unsupported PhantomData constant type {ty:?}")),
+            }
+        }
+        ty::Adt(adt, args)
             if adt.is_enum()
                 && ((adt.did().is_local() && args.is_empty())
                     || (args.len() == 2
                         && extract::core_def_path(tcx, adt.did()).as_deref()
                             == Some("core::result::Result"))) =>
         {
-            if adt.has_dtor(tcx) {
-                return Err(format!("{context}: Drop enum constant type {ty:?} is unsupported"));
-            }
             let typing_env = TypingEnv::fully_monomorphized();
             if ty.has_unsafe_fields() || !ty.is_freeze(tcx, typing_env) {
                 return Err(format!(
@@ -86,9 +111,8 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
             for variant in adt.variants() {
                 for field in &variant.fields {
                     let field_ty = field.ty(tcx, args);
-                    let normalized = tcx
-                        .try_normalize_erasing_regions(typing_env, field_ty)
-                        .map_err(|_| {
+                    let normalized =
+                        tcx.try_normalize_erasing_regions(typing_env, field_ty).map_err(|_| {
                             format!("{context}: unnormalizable field type {field_ty:?}")
                         })?;
                     if normalized.has_non_region_param()
@@ -104,6 +128,37 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
             }
             extract::ty(tcx, ty).map(|_| ())
         }
+        ty::Adt(adt, _)
+            if adt.is_struct()
+                && adt.repr().simd()
+                && !adt.repr().scalable()
+                && (adt.did().is_local() || extract::core_def_path(tcx, adt.did()).is_some()) =>
+        {
+            if let Some(local_def) = adt.did().as_local() {
+                check_non_callable_attrs(tcx, local_def, ExtraAttr::Repr, context)?;
+            }
+            match extract::ty(tcx, ty)? {
+                ir::Ty::Simd { .. } => Ok(()),
+                _ => Err(format!("{context}: unsupported SIMD constant type {ty:?}")),
+            }
+        }
+        ty::Adt(adt, args) if adt.did().is_local() && adt.is_union() && args.is_empty() => {
+            let Some(local_def) = adt.did().as_local() else {
+                return Err(format!("{context}: non-local union constant type {ty:?}"));
+            };
+            check_non_callable_attrs(tcx, local_def, ExtraAttr::Repr, context)?;
+            extract::ty(tcx, ty).map(|_| ())
+        }
+        // Sysroot `core::mem::MaybeUninit<T>` admitted for pointer-free `T`
+        // (`extract::ty` refuses every other payload), lowered to a
+        // `MirTy.union_` whose constant is its byte image with uninitialized
+        // bytes preserved.
+        ty::Adt(adt, args) if args.len() == 1 && extract::is_core_maybe_uninit_adt(tcx, adt) => {
+            match extract::ty(tcx, ty)? {
+                ir::Ty::Union(_) => Ok(()),
+                _ => Err(format!("{context}: unsupported MaybeUninit constant type {ty:?}")),
+            }
+        }
         ty::Adt(adt, args)
             if adt.is_struct()
                 && ((adt.did().is_local() && args.is_empty())
@@ -114,9 +169,6 @@ pub(in crate::capture) fn const_ty_is_pure_value<'tcx>(
                             Some(extract::CoreRange::Full)
                         ))) =>
         {
-            if adt.has_dtor(tcx) {
-                return Err(format!("{context}: Drop struct constant type {ty:?} is unsupported"));
-            }
             if ty.has_unsafe_fields() || !ty.is_freeze(tcx, TypingEnv::fully_monomorphized()) {
                 return Err(format!(
                     "{context}: interior-mutable or unsafe-field constant type {ty:?} is unsupported"
@@ -185,6 +237,17 @@ pub(in crate::capture) fn check_const_value_pure<'tcx>(
         }
         mir::ConstValue::Scalar(scalar) => {
             if scalar.try_to_scalar_int().is_ok() {
+                Ok(())
+            } else if let mir::interpret::Scalar::Ptr(ptr, _) = scalar
+                && matches!(ty.kind(), ty::FnPtr(..))
+                && let (prov, offset) = ptr.prov_and_relative_offset()
+                && offset == Size::ZERO
+                && let GlobalAlloc::Function { instance } =
+                    tcx.global_alloc(prov.alloc_id())
+                && matches!(instance.def, ty::InstanceKind::Item(_))
+                && instance.def_id().is_local()
+                && !tcx.is_foreign_item(instance.def_id())
+            {
                 Ok(())
             } else {
                 Err(format!("{context}: provenance-bearing scalar constant is unsupported"))

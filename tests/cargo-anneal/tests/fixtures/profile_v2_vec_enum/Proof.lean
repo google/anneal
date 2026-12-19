@@ -352,7 +352,8 @@ private theorem evalStepV2_term {p : Program} {s : State} {frame : FrameState}
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _
-      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _ => false
+      | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+      | .callIndirect _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p s =
       evalTerminatorV2 body bb frame s.mem s.callerMem p.panicStrategy
@@ -460,8 +461,8 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
-         evalCorePanicAbort p.panicStrategy uw
-           (extractCallerMemory cm mem) p.hasLocalPanicHandler
+         evalSingleFrameUnwindPanicV2 body { frame with locals := locals1 }
+           mem cm p.panicStrategy uw p.hasLocalPanicHandler
        | .ok resVal mem2 =>
          match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
          | .error k => .fault k

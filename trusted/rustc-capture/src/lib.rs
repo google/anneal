@@ -267,6 +267,11 @@ pub struct Args {
     /// ref/raw-pointer mixing and `*const -> *mut` refusals.
     #[arg(long, conflicts_with = "stdlib_crate")]
     experimental_tree_borrows: bool,
+    /// Opt-in concurrent weak-memory MIR capture (`mirProfileVersion := 2`),
+    /// admitting `UnsafeCell<T>`, `Atomic<T>`, `core::sync::atomic::Ordering`,
+    /// atomic operations, and confined raw pointers derived from `UnsafeCell`.
+    #[arg(long, conflicts_with_all = ["stdlib_crate", "experimental_tree_borrows"])]
+    concurrent: bool,
 }
 
 fn parse_nonzero_usize(raw: &str) -> Result<usize, String> {

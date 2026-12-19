@@ -11,35 +11,35 @@
 guard_id = "extract_reject_cleanup_block"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "body_inner cleanup-block refusal (diagnostic-precedence pin)"
+description = "body_inner non-Rust ABI cleanup-block refusal (diagnostic-precedence pin)"
 anchor = '''
         if let Some((id, _)) = body
             .basic_blocks
             .iter_enumerated()
             .find(|(_, block)| block.is_cleanup)
         {
-            if !abi.is_rust() {
-                return Err(format!(
-                    "cleanup block {id:?} is unsupported: export has a local with drop glue; \
-                     `Drop::drop` may unwind, so rustc emits cleanup blocks"
-                ));
-            }
-            return Err(format!("cleanup block {id:?} is unsupported"));
+            return Err(format!(
+                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
+            ));
         }'''
 replacement = "        let _ = &body.basic_blocks;"
 negative_source = """
-pub struct Guard;
+pub union Guard {
+    _x: u8,
+}
 impl Drop for Guard {
     fn drop(&mut self) {}
 }
 pub fn callee() {}
-pub fn selected() {
-    let _guard = Guard;
+pub extern "C" fn selected() {
+    let _guard = Guard { _x: 0 };
     callee();
 }
 """
+allow_foreign_exports = true
 expected_baseline_diagnostic = "cleanup block bb"
-expected_fallback_diagnostic = "structs with a Drop impl are unsupported: Guard"
+expected_fallback_diagnostic = "with a Drop impl are unsupported: Guard"
 allow_downstream_fallback = true
 
 [[guards]]
@@ -159,7 +159,7 @@ replacement = "    let _ = (tcx, typing_env, body);"
 negative_source = """
 pub fn pme<T>() -> usize {
     if false {
-        let _ = const { assert!(core::mem::size_of::<T>() > 0); None::<fn()> };
+        let _ = const { assert!(core::mem::size_of::<T>() > 0); None::<&'static dyn Send> };
     }
     2
 }
@@ -168,7 +168,7 @@ capture_scope = "instantiate"
 instantiate_json = "{\"path\":\"pme\",\"args\":[\"()\"]}"
 expected_baseline_status = "compiler_failed"
 expected_baseline_diagnostic = "E0080"
-expected_fallback_diagnostic = "unsupported type:"
+expected_fallback_diagnostic = "marker-only trait objects without a principal trait are unsupported"
 allow_downstream_fallback = true
 
 [[guards]]
@@ -195,24 +195,27 @@ allow_unstable_features = ["register_tool"]
 guard_id = "extract_cleanup_elision_requires_panic_abort"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "body_inner dead cleanup-block elision requires -Cpanic=abort (fails closed under -Cpanic=unwind)"
+description = "body_inner dead cleanup-block elision requires -Cpanic=abort (under -Cpanic=unwind cleanup blocks stay live rather than erased)"
 anchor = """
     let elide_dead_cleanup_blocks =
         abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;"""
 replacement = """
     let elide_dead_cleanup_blocks = abi.is_rust();"""
 negative_source = """
-extern crate alloc;
-unsafe extern "C-unwind" { fn foreign_may_unwind() -> !; }
-pub fn selected(flag: bool, x: u32) -> u32 {
-    let _v = alloc::vec::Vec::<u8>::new();
-    if flag {
-        unsafe { foreign_may_unwind() }
+pub struct Guard(pub u8);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe { core::arch::asm!("nop", options(nomem, nostack)); }
     }
-    x
+}
+pub fn callee() {}
+pub fn selected() -> Guard {
+    let g = Guard(0);
+    callee();
+    g
 }
 """
-expected_baseline_diagnostic = "cleanup block bb"
+expected_baseline_diagnostic = "unsupported terminator"
 
 [[guards]]
 guard_id = "extract_cleanup_elision_requires_rust_abi"
@@ -239,3 +242,90 @@ pub extern "C" fn selected(flag: bool, x: u32) -> u32 {
 expected_baseline_diagnostic = "cleanup block bb"
 panic_strategy = "abort"
 allow_foreign_exports = true
+
+[[guards]]
+guard_id = "extract_fn_ptr_abi_reject_c_unwind"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_fn_ptr_abi rejects unwinding foreign fn-pointer ABIs (extern \"C-unwind\") on indirect calls"
+anchor = '''
+    match abi {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        other => Err(format!(
+            "fn-pointer ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) ABIs are admitted"
+        )),
+    }'''
+replacement = '''
+    match abi {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        _ => Ok(ir::AbiKind::Rust),
+    }'''
+negative_source = """
+pub fn selected(f: extern "C-unwind" fn(u32) -> u32, x: u32) -> u32 {
+    f(x)
+}
+"""
+expected_baseline_diagnostic = "fn-pointer ABI"
+
+[[guards]]
+guard_id = "extract_fn_ptr_abi_reject_c_variadic"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "admitted_fn_ptr_abi rejects C-variadic fn pointers on indirect calls"
+anchor = '''
+    if c_variadic {
+        return Err("C-variadic function pointers are unsupported".into());
+    }'''
+replacement = '''
+    if false {
+        return Err("C-variadic function pointers are unsupported".into());
+    }'''
+negative_source = """
+pub unsafe fn selected(f: unsafe extern "C" fn(u32, ...) -> u32, x: u32) -> u32 {
+    unsafe { f(x) }
+}
+"""
+expected_baseline_diagnostic = "C-variadic function pointers are unsupported"
+
+[[guards]]
+guard_id = "extract_unsafe_fn_ptr_reject_c_unwind"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "capture"
+description = "UnsafeFnPointer coercion rejects unwinding foreign fn-pointer ABIs via admitted_fn_ptr_abi"
+anchor = '''
+            let src_abi = super::admitted_fn_ptr_abi(tcx, src_hdr.abi(), src_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}: \
+                         {reason}"
+                    )
+                })?;
+            let dst_abi = super::admitted_fn_ptr_abi(tcx, dst_hdr.abi(), dst_hdr.c_variadic())
+                .map_err(|reason| {
+                    format!(
+                        "unsupported UnsafeFnPointer coercion from {src_norm:?} to {dst_norm:?}: \
+                         {reason}"
+                    )
+                })?;'''
+replacement = '''
+            let src_abi = ir::AbiKind::Rust;
+            let dst_abi = ir::AbiKind::Rust;'''
+negative_source = """
+pub fn selected(f: extern "C-unwind" fn(u32) -> u32) -> unsafe extern "C-unwind" fn(u32) -> u32 {
+    f
+}
+"""
+expected_baseline_diagnostic = "unsupported UnsafeFnPointer coercion"

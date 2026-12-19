@@ -682,6 +682,358 @@ params = [
 ]
 
 [[intrinsics]]
+id = "simd_splat"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdSplat"
+rust_variant = "SimdSplat"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::intrinsics::simd::simd_splat",
+  "core::core_simd::vector::Simd::<T, N>::splat",
+  "core::simd::Simd::<T, N>::splat",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Compiler SIMD intrinsic replicating a scalar lane across a #[repr(simd)] vector."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_from_array"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdFromArray"
+rust_variant = "SimdFromArray"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_simd::vector::Simd::<T, N>::from_array",
+  "core::simd::Simd::<T, N>::from_array",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Constructs a #[repr(simd)] core::simd::Simd<T, N> value from [T; N] without exposing private fields."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_to_array"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdToArray"
+rust_variant = "SimdToArray"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = [
+  "core::core_simd::vector::Simd::<T, N>::to_array",
+  "core::simd::Simd::<T, N>::to_array",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Extracts [T; N] lanes from a #[repr(simd)] core::simd::Simd<T, N> value."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_add"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdAdd"
+rust_variant = "SimdAdd"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_add"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise wrapping integer addition on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_sub"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdSub"
+rust_variant = "SimdSub"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_sub"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise wrapping integer subtraction on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_mul"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdMul"
+rust_variant = "SimdMul"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_mul"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise wrapping integer multiplication on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_div"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdDiv"
+rust_variant = "SimdDiv"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_div"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise integer division with UB on a zero divisor or signed MIN / -1 on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_rem"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdRem"
+rust_variant = "SimdRem"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_rem"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise integer remainder with UB on a zero divisor or signed MIN % -1 on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_shl"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdShl"
+rust_variant = "SimdShl"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_shl"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise left shift with UB on a shift amount outside 0..BITS on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_shr"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdShr"
+rust_variant = "SimdShr"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_shr"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise right shift with UB on a shift amount outside 0..BITS on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_and"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdAnd"
+rust_variant = "SimdAnd"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_and"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise bitwise AND on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_or"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdOr"
+rust_variant = "SimdOr"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_or"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise bitwise OR on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_xor"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdXor"
+rust_variant = "SimdXor"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_xor"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise bitwise XOR on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_eq"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdEq"
+rust_variant = "SimdEq"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_eq"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise == producing a !0/0 integer mask vector on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_ne"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdNe"
+rust_variant = "SimdNe"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_ne"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise != producing a !0/0 integer mask vector on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_lt"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdLt"
+rust_variant = "SimdLt"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_lt"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise < producing a !0/0 integer mask vector on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_le"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdLe"
+rust_variant = "SimdLe"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_le"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise <= producing a !0/0 integer mask vector on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_gt"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdGt"
+rust_variant = "SimdGt"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_gt"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise > producing a !0/0 integer mask vector on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "simd_ge"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "simdGe"
+rust_variant = "SimdGe"
+rust_style = "struct"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::intrinsics::simd::simd_ge"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Compiler SIMD intrinsic: lane-wise >= producing a !0/0 integer mask vector on #[repr(simd)] integer lanes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
 id = "mem_size_of_val"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -1267,9 +1619,117 @@ params = [
 ]
 
 [[intrinsics]]
+id = "maybe_uninit_uninit"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitUninit"
+rust_variant = "MaybeUninitUninit"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::uninit"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Produces an all-uninit union slot via the maybe_uninit lang item."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_new"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitNew"
+rust_variant = "MaybeUninitNew"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::new"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Writes T into the ManuallyDrop arm of the maybe_uninit union."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_zeroed"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitZeroed"
+rust_variant = "MaybeUninitZeroed"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::zeroed"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Calls intrinsics::write_bytes on an uninit union slot."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_write"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitWrite"
+rust_variant = "MaybeUninitWrite"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::write"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Stores T through &mut MaybeUninit<T> without dropping old bytes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_as_ptr"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitAsPtr"
+rust_variant = "MaybeUninitAsPtr"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::as_ptr"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Casts &MaybeUninit<T> to *const T preserving provenance."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_as_mut_ptr"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitAsMutPtr"
+rust_variant = "MaybeUninitAsMutPtr"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::as_mut_ptr"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Casts &mut MaybeUninit<T> to *mut T preserving provenance."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
 id = "maybe_uninit_assume_init"
 tier = "tier2_intrinsic"
-status = "planned"
+status = "implemented"
 category = "mem_intrinsic"
 lean_ctor = "maybeUninitAssumeInit"
 rust_variant = "MaybeUninitAssumeInit"
@@ -1280,6 +1740,60 @@ can_panic = false
 diverges = false
 requires_unsafe = true
 tier1_ineligible_reason = "Reads uninit union slot and asserts validity."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_assume_init_read"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitAssumeInitRead"
+rust_variant = "MaybeUninitAssumeInitRead"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::assume_init_read"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Copies T out of a union slot via ptr::read and asserts validity."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_assume_init_ref"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitAssumeInitRef"
+rust_variant = "MaybeUninitAssumeInitRef"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::assume_init_ref"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Reborrows union slot as &T asserting initialized valid bytes."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "maybe_uninit_assume_init_mut"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "mem_intrinsic"
+lean_ctor = "maybeUninitAssumeInitMut"
+rust_variant = "MaybeUninitAssumeInitMut"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = ["core::mem::maybe_uninit::MaybeUninit::assume_init_mut"]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Reborrows union slot as &mut T asserting initialized valid bytes."
 params = [
   { name = "ty", kind = "ty" },
 ]
@@ -1777,3 +2291,129 @@ lean_ctor = "fmtWriteStr"
 rust_variant = "FmtWriteStr"
 reason = "existing_tier2_unmigrated"
 note = "Nondeterministic 3-way demonic core::fmt::Formatter::write_str contract via ValidChoiceV2."
+
+[[excluded]]
+lean_ctor = "atomicNew"
+rust_variant = "AtomicNew"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::new wrapper constructor."
+
+[[excluded]]
+lean_ctor = "atomicLoad"
+rust_variant = "AtomicLoad"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::load transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicStore"
+rust_variant = "AtomicStore"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::store transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicSwap"
+rust_variant = "AtomicSwap"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::swap RMW transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicCompareExchange"
+rust_variant = "AtomicCompareExchange"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::compare_exchange transition (fail-closed on SeqCst until T1c)."
+
+[[excluded]]
+lean_ctor = "atomicCompareExchangeWeak"
+rust_variant = "AtomicCompareExchangeWeak"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::compare_exchange_weak transition with demonic spurious failure."
+
+[[excluded]]
+lean_ctor = "atomicFetchAdd"
+rust_variant = "AtomicFetchAdd"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_add RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchSub"
+rust_variant = "AtomicFetchSub"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_sub RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchAnd"
+rust_variant = "AtomicFetchAnd"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_and RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchOr"
+rust_variant = "AtomicFetchOr"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_or RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchXor"
+rust_variant = "AtomicFetchXor"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_xor RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchMax"
+rust_variant = "AtomicFetchMax"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_max RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicFetchMin"
+rust_variant = "AtomicFetchMin"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 Atomic<T>::fetch_min RMW transition."
+
+[[excluded]]
+lean_ctor = "atomicAsPtr"
+rust_variant = "AtomicAsPtr"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::as_ptr raw-pointer derivation."
+
+[[excluded]]
+lean_ctor = "atomicGetMut"
+rust_variant = "AtomicGetMut"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::get_mut exclusive mutable reference derivation."
+
+[[excluded]]
+lean_ctor = "atomicIntoInner"
+rust_variant = "AtomicIntoInner"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b Atomic<T>::into_inner unwrap."
+
+[[excluded]]
+lean_ctor = "atomicFence"
+rust_variant = "AtomicFence"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b ORC11 core::sync::atomic::fence synchronization transition."
+
+[[excluded]]
+lean_ctor = "atomicCompilerFence"
+rust_variant = "AtomicCompilerFence"
+reason = "existing_tier2_unmigrated"
+note = "Concurrent T1b core::sync::atomic::compiler_fence ordering validation."
+
+[[excluded]]
+lean_ctor = "spinLoop"
+rust_variant = "SpinLoop"
+reason = "existing_tier2_unmigrated"
+note = "core::hint::spin_loop no-op scheduling hint."
+
+[[excluded]]
+lean_ctor = "resultIsOk"
+rust_variant = "ResultIsOk"
+reason = "tier1_candidate"
+note = "core::result::Result::is_ok discriminant predicate; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "resultIsErr"
+rust_variant = "ResultIsErr"
+reason = "tier1_candidate"
+note = "core::result::Result::is_err discriminant predicate; candidate for Tier-1 MIR lowering."

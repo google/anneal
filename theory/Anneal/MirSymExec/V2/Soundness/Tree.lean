@@ -96,8 +96,8 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
       (match out with
        | .fault k => StepResult.fault k
        | .panicked =>
-         evalCorePanicAbort p.panicStrategy unwind
-           (extractCallerMemory cm m) p.hasLocalPanicHandler
+         evalSingleFrameUnwindPanicV2 body { frameV2 defId b i l with locals := l1 }
+           m cm p.panicStrategy unwind p.hasLocalPanicHandler
        | .ok resVal mem2 =>
          match writePlaceV2 body.locals l1 mem2 ⟨dstLid, []⟩ dstTy resVal with
          | .error k => .fault k
@@ -463,7 +463,8 @@ private theorem symExecTreeV2WithTrees_extractObs {p : Program} {body : Body}
             | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | callVia _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | vtableCall _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
-            | drop _ _ _ => rw [hT0] at hEx; cases hEx
+            | callIndirect _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | drop _ _ _ | osSync _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | unsupported => rw [hT0] at hEx; cases hEx
 
 private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
@@ -739,7 +740,8 @@ private theorem symExecTreeV2WithTrees_ret_noDyn {body : Body}
             | callNe _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | callVia _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | vtableCall _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
-            | drop _ _ _ => rw [hT0] at hEx; cases hEx
+            | callIndirect _ _ _ _ _ _ => rw [hT0] at hEx; cases hEx
+            | drop _ _ _ | osSync _ _ _ _ _ => rw [hT0] at hEx; cases hEx
             | unsupported => rw [hT0] at hEx; cases hEx
 
 /-- A successful `.ret retTy ...` leaf emitted by `symExecTreeV2` witnesses
@@ -997,7 +999,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | bool | unit | never | char | ordering | enum _ | tuple _
                   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                   | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | dynTrait _ | dynMetadata _ | fmtFormatter | adtEnum _ _
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
                   | unsupported => cases hExec
             | assert cond expected msg target unwind =>
               rw [hTerm] at hExec; dsimp only at hExec
@@ -1318,7 +1320,8 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                                                             wpUntilV2_step_eq hStepOk
                                                               hTail⟩
             | unreachable | unwindResume | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _
+            | callIndirect _ _ _ _ _ _ | drop _ _ _ | osSync _ _ _ _ _
             | unsupported =>
               rw [hTerm] at hExec; cases hExec
 

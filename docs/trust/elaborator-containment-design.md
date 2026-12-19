@@ -444,7 +444,7 @@ explicitly passed (producing a tainted Receipt v3).
     (discarding `.ir`/`.ir.sig`), and serialized Door 1 promotion atomically
     `fs::rename`s them into `stage/lib/` before unlocking downstream
     dependents.
-  - Inspectors: strictly `{"result.json"}` (≤ 64 MiB by default, configurable
+  - Inspectors: strictly `{"result.json"}` (≤ 128 MiB by default, configurable
     up to 1 GiB via `--max-inspector-output-bytes`), or an empty `out/`
     directory when Lean aborts before writing `result.json`, checked on **both**
     exit `0` and exit `1`.

@@ -505,14 +505,12 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "StubBodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw pointers"
 anchor = """
     Nat.beq body.locals.length (body.argumentCount + 1) &&
-    !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
     Nat.beq body.locals.length (body.argumentCount + 1) &&
-    !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     true &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
@@ -648,4 +646,15 @@ replacement = """
         | none => False"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_tb_unsafe_call_discharges_safety_pre"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_terminator_calls_unsafe_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "terminatorCallsUnsafeV2 conservatively treats .callIndirect as calling unsafe whenever any program body is unsafe"
+anchor = "  | .callIndirect _ _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)"
+replacement = "  | .callIndirect _ _ _ _ _ _ => false"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_terminator_calls_unsafe_indirect"
 needs_wf_helper = false

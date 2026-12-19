@@ -38,23 +38,23 @@ pub fn id(x: usize) -> usize {
 }
 
 // === case: uncalled_private_fn_rejected ===
-//@ fail(capture): "unused_bad: unsupported type"
+//@ fail(capture): "unused_bad: marker-only trait objects without a principal trait are unsupported"
 
-fn unused_bad(s: fn()) -> usize {
+fn unused_bad(s: &'static dyn Send) -> usize {
     let _ = s;
     0
 }
 
 pub fn id(x: usize) -> usize {
-    let _ = unused_bad as fn(fn()) -> usize;
+    let _ = unused_bad as fn(&'static dyn Send) -> usize;
     x
 }
 
 // === case: dead_private_fn_also_rejected ===
-//@ fail(capture): "completely_unused: unsupported type"
+//@ fail(capture): "completely_unused: marker-only trait objects without a principal trait are unsupported"
 
 #[allow(dead_code)]
-fn completely_unused(s: fn()) -> usize {
+fn completely_unused(s: &'static dyn Send) -> usize {
     let _ = s;
     0
 }

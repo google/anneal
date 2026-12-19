@@ -238,14 +238,16 @@ description = "execCoreCallWithMemOutcome routes CoreCallOp.partialEqNe to execC
 anchor = '''
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
-  | .partialEqNe _ =>
+  | .partialEqNe _
+  | .simdSplat _ | .simdFromArray _ | .simdToArray _ =>
     match execCoreCallOp m op args dstTy with
     | .ok v => .ok v m
     | .error k => .fault k
   | .sliceIndexRange _ _'''
 replacement = '''
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
-  | .arrayEq _ _ =>
+  | .arrayEq _ _
+  | .simdSplat _ | .simdFromArray _ | .simdToArray _ =>
     match execCoreCallOp m op args dstTy with
     | .ok v => .ok v m
     | .error k => .fault k
@@ -319,11 +321,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallOp .ptrCast requires argument raw-pointer mutability to match reqMut (preventing *const T -> *mut U)"
 anchor = '''
-      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then'''
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut then'''
 replacement = '''
-      if false || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then'''
+      if false || !Mutability.beq reqMut dstMut then'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_core_ptr_cast_mutability"
 sanity_module = "StepCoreDispatchSanity"
@@ -335,11 +335,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallOp .ptrCast requires destination raw-pointer mutability to match reqMut (preventing *const T -> *mut U)"
 anchor = '''
-      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
-          isUnsizedTy dstPt then'''
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut then'''
 replacement = '''
-      if !Mutability.beq reqMut argMut || false ||
-          isUnsizedTy dstPt then'''
+      if !Mutability.beq reqMut argMut || false then'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_core_ptr_cast_mutability"
 sanity_module = "StepCoreDispatchSanity"
@@ -946,6 +944,61 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_core_call_maybe_uninit_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "isMaybeUninitTyV2 requires the ManuallyDrop field to wrap exactly the MaybeUninit payload type"
+anchor = """
+  | .union_ lay [.unit, .struct_ mdLay [f]] =>
+    isTransparentWrapperStructV2 inner mdLay [f] &&"""
+replacement = """
+  | .union_ lay [.unit, .struct_ mdLay [f]] =>
+    true &&"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_maybe_uninit_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_maybe_uninit_assume_init_undef"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "maybeUninitAssumeInit faults .undefined when the bytes do not decode to a valid payload value"
+anchor = """
+          match decodeValV2 profileV2TargetEndian ty bs with
+          | .ok (some v) => if checkValV2 v ty then .ok v else .error .undefined
+          | .ok none => .error .undefined"""
+replacement = """
+          match decodeValV2 profileV2TargetEndian ty bs with
+          | .ok (some v) => if checkValV2 v ty then .ok v else .error .undefined
+          | .ok none => .ok .unit"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_maybe_uninit_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_maybe_uninit_assume_init_ref_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "maybeUninitAssumeInitRef validates a valid payload value behind the returned reference"
+anchor = """
+      match refValidInMem m .shared muTy (.ptr p) with
+      | .error k => .error k
+      | .ok () =>
+        match refValidInMem m .shared ty (.ptr p) with
+        | .error k => .error k
+        | .ok () => .ok (.ptr p)"""
+replacement = """
+      match refValidInMem m .shared muTy (.ptr p) with
+      | .error k => .error k
+      | .ok () => .ok (.ptr p)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_maybe_uninit_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_ptr_arith_preserves_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -972,5 +1025,445 @@ replacement = """
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure .none"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_tb_ptr_arith_preserves_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_splat_arg_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simdSplat requires the scalar operand type to match elem.toMirTy"
+anchor = """
+  | .simdSplat ty, [(argTy, argVal)] =>
+    match ty with
+    | .simd elem lanes alignLog2 =>
+      if !MirTy.beq dstTy ty || !MirTy.beq argTy elem.toMirTy ||"""
+replacement = """
+  | .simdSplat ty, [(argTy, argVal)] =>
+    match ty with
+    | .simd elem lanes alignLog2 =>
+      if !MirTy.beq dstTy ty || false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_core_call_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_from_array_len"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simdFromArray requires the array operand length to match the SIMD lane count"
+anchor = """
+  | .simdFromArray ty, [(.array argElem argLen, .array vs)] =>
+    match ty with
+    | .simd elem lanes alignLog2 =>
+      if !MirTy.beq dstTy ty || !MirTy.beq argElem elem.toMirTy ||
+          !Nat.beq argLen lanes || !simdAdmitted elem lanes alignLog2 ||"""
+replacement = """
+  | .simdFromArray ty, [(.array argElem argLen, .array vs)] =>
+    match ty with
+    | .simd elem lanes alignLog2 =>
+      if !MirTy.beq dstTy ty || !MirTy.beq argElem elem.toMirTy ||
+          false || !simdAdmitted elem lanes alignLog2 ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_core_call_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_to_array_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simdToArray requires destination type to equal [elem.toMirTy; lanes]"
+anchor = """
+  | .simdToArray ty, [(.simd argElem argLanes argAlign, .array vs)] =>
+    match ty with
+    | .simd elem lanes alignLog2 =>
+      if !MirTy.beq (.simd argElem argLanes argAlign) ty ||
+          !MirTy.beq dstTy (.array elem.toMirTy lanes) ||"""
+replacement = """
+  | .simdToArray ty, [(.simd argElem argLanes argAlign, .array vs)] =>
+    match ty with
+    | .simd elem lanes alignLog2 =>
+      if !MirTy.beq (.simd argElem argLanes argAlign) ty ||
+          false ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_core_call_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_adt_option_is_some_reborrows_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb runs a transient FnEntry reborrow and TB read access on payload-enum Option::{is_some,is_none}"
+anchor = """
+        runSlice .shared inMut optTy (.ptr p) t0 fun st1 selfTag =>
+          let stReadRes : Except FaultKind StateTb :=
+            if Nat.beq lay.size 0 then .ok st1
+            else
+              tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
+                p.offsetBytes.toNat lay.size .read
+          match stReadRes with
+          | .error k => (.fault k, .none, st1)
+          | .ok st2 =>
+            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            | .fault k => (.fault k, .none, st2)
+            | .panicked => (.panicked, .none, st2)
+            | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })"""
+replacement = """
+        execPure .none"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_adt_option_take_writes_tb_access"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb enforces Tree Borrows write access on payload-enum Option::take"
+anchor = """
+          let stWriteRes : Except FaultKind StateTb :=
+            if Nat.beq lay.size 0 then .ok st1
+            else
+              tbAccessMem st1 (Option.some aid) (tbExtractPtrTag? selfTag)
+                p.offsetBytes.toNat lay.size .write"""
+replacement = """
+          let stWriteRes : Except FaultKind StateTb := .ok st1"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_adt_option_take_no_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb fails closed on payload-enum Option::take over reference/heap-handle payloads"
+anchor = """
+    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
+        (layoutOfTyV2 (.option inner)).isSome || tyHasRefV2 optTy then"""
+replacement = """
+    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
+        (layoutOfTyV2 (.option inner)).isSome || false then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_adt_option_unwrap_preserves_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbUnwrapAdtOptionTag extracts inner provenance tag from payload-enum Option::Some(v) tags"
+anchor = """
+noncomputable def tbUnwrapAdtOptionTag (inner : MirTy) (t0 : TbTagVal) :
+    Except FaultKind TbTagVal :=
+  match t0 with
+  | .some (.seq [tv]) => .ok tv
+  | _ => if tyHasRefV2 inner || tyHasRawPtrTb inner then .error .unsupported else .ok .none"""
+replacement = """
+noncomputable def tbUnwrapAdtOptionTag (inner : MirTy) (t0 : TbTagVal) :
+    Except FaultKind TbTagVal :=
+  match t0 with
+  | .some (.seq [_]) => .ok .none
+  | _ => if tyHasRefV2 inner || tyHasRawPtrTb inner then .error .unsupported else .ok .none"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_adt_option_unwrap_malformed_tag_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "tbUnwrapAdtOptionTag fails closed .unsupported on malformed tags when inner carries references or raw pointers"
+anchor = """
+noncomputable def tbUnwrapAdtOptionTag (inner : MirTy) (t0 : TbTagVal) :
+    Except FaultKind TbTagVal :=
+  match t0 with
+  | .some (.seq [tv]) => .ok tv
+  | _ => if tyHasRefV2 inner || tyHasRawPtrTb inner then .error .unsupported else .ok .none"""
+replacement = """
+noncomputable def tbUnwrapAdtOptionTag (inner : MirTy) (t0 : TbTagVal) :
+    Except FaultKind TbTagVal :=
+  match t0 with
+  | .some (.seq [tv]) => .ok tv
+  | _ => .ok .none"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_adt_option_unwrap_reborrows_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb reborrows unwrapped payload-enum Option::Some(&T) references under Tree Borrows"
+anchor = """
+      match tbUnwrapAdtOptionTag inner t0 with
+      | .error k => (.fault k, .none, st)
+      | .ok innerTag => reborrowRes st resVal mem2 innerTag"""
+replacement = """
+      match tbUnwrapAdtOptionTag inner t0 with
+      | .error k => (.fault k, .none, st)
+      | .ok innerTag => (.ok resVal mem2, innerTag, { st with mem := mem2 })"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_lanewise_operand_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execSimdLanewiseV2 requires the left operand type to equal the SIMD vector type"
+anchor = """
+      if !MirTy.beq lTy ty || !MirTy.beq rTy ty ||
+          !simdAdmitted (.int w s) lanes alignLog2 ||"""
+replacement = """
+      if false || !MirTy.beq rTy ty ||
+          !simdAdmitted (.int w s) lanes alignLog2 ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_cmp_mask_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "SIMD comparison masks must have the operand lane width"
+anchor = """
+          if IntWidth.beq dw w && Nat.beq dLanes lanes &&"""
+replacement = """
+          if true && Nat.beq dLanes lanes &&"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_shl_unchecked"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_shl faults on a lane shift amount of at least the lane width"
+anchor = """
+  | .simdShl ty, _ => execSimdLanewiseV2 .shlUnchecked ty args dstTy"""
+replacement = """
+  | .simdShl ty, _ => execSimdLanewiseV2 .shl ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_add_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_add applies wrapping BinOp.add per lane"
+anchor = """
+  | .simdAdd ty, _ => execSimdLanewiseV2 .add ty args dstTy"""
+replacement = """
+  | .simdAdd ty, _ => execSimdLanewiseV2 .sub ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_sub_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_sub applies wrapping BinOp.sub per lane"
+anchor = """
+  | .simdSub ty, _ => execSimdLanewiseV2 .sub ty args dstTy"""
+replacement = """
+  | .simdSub ty, _ => execSimdLanewiseV2 .add ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_mul_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_mul applies wrapping BinOp.mul per lane"
+anchor = """
+  | .simdMul ty, _ => execSimdLanewiseV2 .mul ty args dstTy"""
+replacement = """
+  | .simdMul ty, _ => execSimdLanewiseV2 .add ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_div_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_div applies BinOp.div per lane"
+anchor = """
+  | .simdDiv ty, _ => execSimdLanewiseV2 .div ty args dstTy"""
+replacement = """
+  | .simdDiv ty, _ => execSimdLanewiseV2 .rem ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_rem_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_rem applies BinOp.rem per lane"
+anchor = """
+  | .simdRem ty, _ => execSimdLanewiseV2 .rem ty args dstTy"""
+replacement = """
+  | .simdRem ty, _ => execSimdLanewiseV2 .div ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_shr_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_shr faults on a lane shift amount of at least the lane width"
+anchor = """
+  | .simdShr ty, _ => execSimdLanewiseV2 .shrUnchecked ty args dstTy"""
+replacement = """
+  | .simdShr ty, _ => execSimdLanewiseV2 .shr ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_and_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_and applies BinOp.bitAnd per lane"
+anchor = """
+  | .simdAnd ty, _ => execSimdLanewiseV2 .bitAnd ty args dstTy"""
+replacement = """
+  | .simdAnd ty, _ => execSimdLanewiseV2 .bitOr ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_or_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_or applies BinOp.bitOr per lane"
+anchor = """
+  | .simdOr ty, _ => execSimdLanewiseV2 .bitOr ty args dstTy"""
+replacement = """
+  | .simdOr ty, _ => execSimdLanewiseV2 .bitXor ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_xor_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_xor applies BinOp.bitXor per lane"
+anchor = """
+  | .simdXor ty, _ => execSimdLanewiseV2 .bitXor ty args dstTy"""
+replacement = """
+  | .simdXor ty, _ => execSimdLanewiseV2 .bitAnd ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_eq_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_eq applies BinOp.eq per lane"
+anchor = """
+  | .simdEq ty, _ => execSimdLanewiseV2 .eq ty args dstTy"""
+replacement = """
+  | .simdEq ty, _ => execSimdLanewiseV2 .ne ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_ne_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_ne applies BinOp.ne per lane"
+anchor = """
+  | .simdNe ty, _ => execSimdLanewiseV2 .ne ty args dstTy"""
+replacement = """
+  | .simdNe ty, _ => execSimdLanewiseV2 .eq ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_lt_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_lt applies strict BinOp.lt per lane"
+anchor = """
+  | .simdLt ty, _ => execSimdLanewiseV2 .lt ty args dstTy"""
+replacement = """
+  | .simdLt ty, _ => execSimdLanewiseV2 .le ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_le_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_le applies BinOp.le per lane"
+anchor = """
+  | .simdLe ty, _ => execSimdLanewiseV2 .le ty args dstTy"""
+replacement = """
+  | .simdLe ty, _ => execSimdLanewiseV2 .lt ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_gt_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_gt applies strict BinOp.gt per lane"
+anchor = """
+  | .simdGt ty, _ => execSimdLanewiseV2 .gt ty args dstTy"""
+replacement = """
+  | .simdGt ty, _ => execSimdLanewiseV2 .ge ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_simd_ge_binop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "simd_ge applies BinOp.ge per lane"
+anchor = """
+  | .simdGe ty, _ => execSimdLanewiseV2 .ge ty args dstTy"""
+replacement = """
+  | .simdGe ty, _ => execSimdLanewiseV2 .gt ty args dstTy"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_simd_lanewise_binop_map"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

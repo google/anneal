@@ -54,6 +54,7 @@ USER_SKILLS: tuple[tuple[str, str], ...] = (
     ("spec-authoring", "trusted/cargo-anneal/assets/skills/spec-authoring/SKILL.md"),
     ("proof-scaling", "trusted/cargo-anneal/assets/skills/proof-scaling/SKILL.md"),
     ("boundary-audit", "trusted/cargo-anneal/assets/skills/boundary-audit/SKILL.md"),
+    ("report-upstream", "trusted/cargo-anneal/assets/skills/report-upstream/SKILL.md"),
 )
 
 CORE_DOCS: tuple[tuple[str, str, str], ...] = (
@@ -438,6 +439,8 @@ def render_llms_txt(
         ),
         (f"- [Acknowledgments]({base}/acknowledgments/): External papers, "
          "tools, and libraries that shaped Anneal."),
+        (f"- [Blog]({base}/blog/): Technical notes and updates "
+         f"(Atom: `{base}/blog/atom.xml`, RSS: `{base}/blog/rss.xml`)."),
         f"- [Benchmarks]({base}/bench/): Verification performance dashboards.",
         (f"- [Full Concise User Bundle]({base}/llms-full.txt): Single-file "
          "Markdown bundle combining README, the `cargo-anneal` skill, and "

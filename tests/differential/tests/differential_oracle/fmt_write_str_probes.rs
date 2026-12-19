@@ -16,9 +16,9 @@
 //!    `Formatter::write_str` calls.
 //! 2. 3-way demonic choice parity across `evalStepV2Choice` (`c = 0` returning
 //!    `Ok(())`, `c = 1` returning `Err(fmt::Error)`, and `c = 2` panicking
-//!    under `panicStrategy = .abort` vs. failing closed `.unsupported` under
-//!    `.unwind`), plus live Miri execution for `Ok(())` and `Err(fmt::Error)`
-//!    using custom `core::fmt::Write` sinks.
+//!    into `.aborted` under `panicStrategy = .abort` vs. `.unwound` under
+//!    `.unwind`), plus live Miri execution for `Ok(())`, `Err(fmt::Error)`, and
+//!    a panicking `core::fmt::Write` sink under `-Cpanic=unwind`.
 //! 3. Deliberate-UB probes (null/dangling/dead/immutable `&mut Formatter`,
 //!    dangling/uninit `&str`) and fail-closed non-UTF-8 `&str` refusal
 //!    (`.fault .unsupported`), verified with `decide +kernel` and live Miri.
@@ -36,9 +36,12 @@ use anneal_differential_tests::{
 };
 use serde_json::Value;
 
-use super::prov_scalar_and_ptr_splice_probes::{
-    BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case,
-    observed_to_leg, ptr_arg, render_lean_query_literal,
+use super::{
+    prov_scalar_and_ptr_splice_probes::{
+        BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, le_bytes_with_prov, mk_miri_case,
+        observed_to_leg, ptr_arg, render_lean_query_literal,
+    },
+    unwind_cleanup_probes::capture_and_compile_unwind,
 };
 
 /// Definitions shared by the captured Profile v2 crate and the live Miri crate.
@@ -107,6 +110,13 @@ impl fmt::Write for ErrSink {
     }
 }
 
+struct PanicSink;
+impl fmt::Write for PanicSink {
+    fn write_str(&mut self, _s: &str) -> fmt::Result {
+        panic!("fmt_write_str_sink_panic");
+    }
+}
+
 fn run_with_sink<W: fmt::Write, F: Fn(&mut fmt::Formatter<'_>) -> u8>(mut w: W, cb: F) -> u8 {
     let out = core::cell::Cell::new(0u8);
     struct Capture<'a, F>(&'a core::cell::Cell<u8>, F);
@@ -126,6 +136,14 @@ pub fn miri_direct_write_ok() -> u8 {
 
 pub fn miri_direct_write_err() -> u8 {
     run_with_sink(ErrSink, |f| direct_write_code(f, core::hint::black_box("err")))
+}
+
+pub fn miri_direct_write_panic_unwind() -> u8 {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_with_sink(PanicSink, |f| direct_write_code(f, core::hint::black_box("boom")))
+    }));
+    assert!(res.is_err());
+    1
 }
 
 pub fn miri_alloc_error_fmt_ok() -> u8 {
@@ -215,12 +233,16 @@ fn fmt_write_str_differential_probes_pass_live() {
     let src_path = cap_dir.join("fmt_write_str_v2.rs");
     fs::write(&src_path, FMT_WRITE_STR_DEFS).expect("write fmt_write_str_v2.rs");
     let selected = ["direct_write_code", "alloc_error_fmt_code", "order_fmt_code"];
-    let compiled = env.capture_and_compile_v2(&cap_dir, "fmt_write_str_v2", &src_path, &selected);
+    // Capture under `--panic unwind` so `f.write_str(s)` carries live
+    // `UnwindAction::Continue` matching `-Cpanic=unwind` Miri execution.
+    let (lean_out_dir, lean_path) =
+        capture_and_compile_unwind(&env, &cap_dir, "fmt_write_str_v2", &src_path, &selected, false);
 
     // Structural capture assertions on `capture.json`.
-    let cap_doc: Value =
-        serde_json::from_slice(&fs::read(&compiled.capture_json).expect("read capture.json"))
-            .expect("parse capture.json");
+    let cap_doc: Value = serde_json::from_slice(
+        &fs::read(lean_out_dir.join("capture.json")).expect("read capture.json"),
+    )
+    .expect("parse capture.json");
     let bodies = cap_doc["program"]["bodies"].as_array().expect("bodies array");
     for needle in ["direct_write_code", "AllocError", "Order"] {
         let body = bodies
@@ -311,6 +333,10 @@ private noncomputable def isAborted : Option (StepResult State TerminalOut) → 
   | some (.done (.aborted _)) => true\n\
   | _ => false\n\
 \n\
+private noncomputable def isUnwound : Option (StepResult State TerminalOut) → Bool\n\
+  | some (.done (.unwound _)) => true\n\
+  | _ => false\n\
+\n\
 private noncomputable def isUnsupported : Option (StepResult State TerminalOut) → Bool\n\
   | some (.fault .unsupported) => true\n\
   | _ => false\n\
@@ -328,11 +354,11 @@ private noncomputable def isUnsupported : Option (StepResult State TerminalOut) 
         batch_lean.push_str(&format!("theorem case_{id} : {check} = true := by decide +kernel\n"));
     }
 
-    // Choice 2 (demonic panic) panics under `.abort` and fails closed
-    // `.unsupported` under `.unwind`; deterministic `evalStepV2` fails closed
-    // `.unsupported` on `fmtWriteStr`; non-UTF-8 `&str` fails closed
-    // `.unsupported` (not UB); and immutable/dead `&mut Formatter` faults
-    // `.undefined`.
+    // Choice 2 (demonic panic) aborts under `.abort` and unwinds cleanly to
+    // `.done (.unwound _)` under `.unwind` (`T2-20c`); deterministic
+    // `evalStepV2` fails closed `.unsupported` on `fmtWriteStr`; non-UTF-8
+    // `&str` fails closed `.unsupported` (not UB); and immutable/dead
+    // `&mut Formatter` faults `.undefined`.
     let q_direct_lit = render_lean_query_literal(&q_direct_ok);
     let q_non_utf8 = LeanQuery {
         args: vec![ptr_arg(Some(2), 0), str_arg(Some(3), 0, 1)],
@@ -380,8 +406,8 @@ theorem case_direct_write_choice2_abort_panics :
     isAborted (runCaseChoice 2 prog_direct_abort {q_direct_lit}) = true := by
   decide +kernel
 
-theorem case_direct_write_choice2_unwind_unsupported :
-    isUnsupported (runCaseChoice 2 prog_direct_unwind {q_direct_lit}) = true := by
+theorem case_direct_write_choice2_unwind_unwinds :
+    isUnwound (runCaseChoice 2 prog_direct_unwind {q_direct_lit}) = true := by
   decide +kernel
 
 theorem case_direct_write_choice3_unsupported :
@@ -411,12 +437,12 @@ private theorem valid_choice_v2_never_3 (p : Program) (s : State) :
 "#
     ));
 
-    env.check_lean_file(&cap_dir, &compiled.lean_path, "FmtWriteStrMatrix.lean", &batch_lean);
+    env.check_lean_file(&cap_dir, &lean_path, "FmtWriteStrMatrix.lean", &batch_lean);
 
     let miri_src_path = work_dir.join("fmt_write_str_miri.rs");
     fs::write(&miri_src_path, format!("{FMT_WRITE_STR_DEFS}\n{FMT_WRITE_STR_MIRI_WRAPPERS}"))
         .expect("write Miri source");
-    let miri_cases: Vec<_> = probes
+    let mut miri_cases: Vec<_> = probes
         .iter()
         .map(|(id, _, _, _, kind)| {
             let miri_fn = format!("miri_{id}");
@@ -430,10 +456,25 @@ private theorem valid_choice_v2_never_3 (p : Program) (s : State) :
             mk_miri_case(id, &miri_src_path, &miri_fn, exp, ret)
         })
         .collect();
+    miri_cases.push(mk_miri_case(
+        "direct_write_panic_unwind",
+        &miri_src_path,
+        "miri_direct_write_panic_unwind",
+        Expectation::Pass,
+        Some(MirValue::Int { int_kind: IntKind::U8, bits: 1 }),
+    ));
     let miri_outcomes = env
         .miri_session
         .run_cases(&miri_cases)
         .expect("execute live Miri batch for fmt_write_str probes");
+
+    let unwind_miri_leg = observed_to_leg(&miri_outcomes["direct_write_panic_unwind"]);
+    let unwind_expected_leg =
+        LegOutcome::Ok(canonical_mir_value(&MirValue::Int { int_kind: IntKind::U8, bits: 1 }));
+    assert_eq!(
+        unwind_miri_leg, unwind_expected_leg,
+        "live Miri PanicSink unwind must match Lean .done (.unwound _)"
+    );
 
     for (id, _, _, _, kind) in &probes {
         let lean_leg = match *kind {

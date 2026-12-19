@@ -11,8 +11,8 @@
 
 name: Publish Docs on GitHub Pages
 on:
-  # These workflow names are coupled to `.github/workflows/ci-core-trusted.yml`
-  # and `.github/workflows/anneal-perf.yml`. Triggering on `ci-core-trusted.yml`
+  # These workflow names are coupled to `.github/workflows/ci-trusted.yml`
+  # and `.github/workflows/anneal-perf.yml`. Triggering on `ci-trusted.yml`
   # publishes Pages once main-branch CI succeeds; triggering on `anneal-perf.yml`
   # refreshes Pages if performance telemetry finishes publishing to
   # `benchmark-data` after `CI (Trusted)` has completed (or on scheduled/manual
@@ -63,7 +63,7 @@ jobs:
         )
       )
     permissions:
-      actions: read # Query canonical ci-core-trusted.yml push runs and perf publish step status
+      actions: read # Query canonical ci-trusted.yml push runs and perf publish step status
       contents: read # Resolve refs/heads/main tip SHA
     outputs:
       deploy: ${{ steps.coordinate.outputs.deploy }}
@@ -157,7 +157,7 @@ jobs:
           RESPONSE="$(
             gh api --method GET \
               -H 'X-GitHub-Api-Version: 2022-11-28' \
-              "repos/$REPOSITORY/actions/workflows/ci-core-trusted.yml/runs" \
+              "repos/$REPOSITORY/actions/workflows/ci-trusted.yml/runs" \
               -f branch=main \
               -f event=push \
               -f head_sha="$SOURCE_SHA" \
@@ -177,7 +177,7 @@ jobs:
           )"
 
           if [ -z "$RUN" ]; then
-            echo "No ci-core-trusted.yml push run exists for $SOURCE_SHA" \
+            echo "No ci-trusted.yml push run exists for $SOURCE_SHA" \
               >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

@@ -20,7 +20,7 @@ href = "#preface"
 [[extra.toc]]
 title = "Field Reports"
 page = "1"
-href = "#field-reports"
+path = "@/blog/_index.md"
 
 [[extra.toc]]
 title = "Promise"

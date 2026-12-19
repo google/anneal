@@ -17,9 +17,9 @@ use crate::common::*;
 fn unsupported_calls_fail_closed() {
     let bad_call_cases: &[(&str, &[u8], &str)] = &[
         (
-            "indirect_fn_ptr_call",
-            b"pub fn selected(f: fn(u16) -> u16, x: u16) -> u16 { f(x) }\n",
-            "unsupported",
+            "indirect_extern_c_unwind_fn_ptr_call",
+            b"pub fn selected(f: extern \"C-unwind\" fn(u16) -> u16, x: u16) -> u16 { f(x) }\n",
+            "fn-pointer ABI",
         ),
         (
             "external_non_whitelisted_core_call",
@@ -1688,4 +1688,386 @@ fn profile_v2_refuses_unmodeled_fmt_formatter_uses() {
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
         fixture.assert_no_capture_artifacts();
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn profile_v2_captures_zerocopy_x86_64_simd_known_layout_bodies() {
+    let fixture = Capture::new(
+        br#"
+use core::arch::x86_64::{
+    __m128, __m128d, __m128i, __m256, __m256d, __m256i, __m512, __m512bh, __m512d, __m512i,
+};
+use core::ptr::NonNull;
+
+macro_rules! simd_kl_pair {
+    ($meta_fn:ident, $raw_fn:ident, $ty:ty) => {
+        pub fn $meta_fn(_ptr: *mut $ty) -> () {}
+        pub fn $raw_fn(bytes: NonNull<u8>, _meta: ()) -> NonNull<$ty> {
+            bytes.cast::<$ty>()
+        }
+    };
+}
+
+simd_kl_pair!(m128_meta, m128_raw, __m128);
+simd_kl_pair!(m128d_meta, m128d_raw, __m128d);
+simd_kl_pair!(m128i_meta, m128i_raw, __m128i);
+simd_kl_pair!(m256_meta, m256_raw, __m256);
+simd_kl_pair!(m256d_meta, m256d_raw, __m256d);
+simd_kl_pair!(m256i_meta, m256i_raw, __m256i);
+simd_kl_pair!(m512_meta, m512_raw, __m512);
+simd_kl_pair!(m512d_meta, m512d_raw, __m512d);
+simd_kl_pair!(m512i_meta, m512i_raw, __m512i);
+simd_kl_pair!(m512bh_meta, m512bh_raw, __m512bh);
+"#,
+    );
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json = fixture.manifest();
+    let bodies = json["program"]["bodies"].as_array().expect("bodies");
+    assert_eq!(bodies.len(), 20, "expected 20 x86_64 SIMD KnownLayout bodies: {json}");
+    for body in bodies {
+        let has_simd = body["local_tys"].to_string().contains("\"kind\":\"simd\"");
+        assert!(has_simd, "expected Ty::Simd in body local_tys: {body}");
+    }
+}
+
+#[test]
+fn profile_v2_captures_portable_simd_splat_and_array_conversions() {
+    let fixture = Capture::new(
+        br#"
+#![feature(portable_simd)]
+use core::simd::Simd;
+
+pub fn splat_u32x4(x: u32) -> Simd<u32, 4> {
+    Simd::splat(x)
+}
+
+pub fn roundtrip_u32x3_packed(a: [u32; 3]) -> [u32; 3] {
+    Simd::from_array(a).to_array()
+}
+"#,
+    );
+    let output = fixture
+        .command()
+        .args(["--scope=crate", "--allow-unstable-feature=portable_simd"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json = fixture.manifest();
+    let text = json.to_string();
+    assert!(text.contains("\"kind\":\"simd_splat\""), "missing simd_splat: {json}");
+    assert!(text.contains("\"kind\":\"simd_from_array\""), "missing simd_from_array: {json}");
+    assert!(text.contains("\"kind\":\"simd_to_array\""), "missing simd_to_array: {json}");
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_simd_types_and_ops() {
+    let pointer_lanes = Capture::new(
+        br#"
+#![feature(portable_simd)]
+use core::simd::Simd;
+
+pub fn selected(x: Simd<*const u8, 4>) -> Simd<*const u8, 4> {
+    x
+}
+"#,
+    );
+    let out_ptr = pointer_lanes
+        .selected_command()
+        .arg("--allow-unstable-feature=portable_simd")
+        .output()
+        .unwrap();
+    assert_eq!(out_ptr.status.code(), Some(1), "{out_ptr:?}");
+    let failure = status(&out_ptr);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    let ptr_reason = failure["unsupported"][0]["reason"].as_str().unwrap_or_default();
+    assert!(
+        ptr_reason.contains("unsupported SIMD lane type"),
+        "expected SIMD lane refusal reason, got: {failure}"
+    );
+    pointer_lanes.assert_no_capture_artifacts();
+
+    let simd_add = Capture::new(
+        br#"
+#![feature(portable_simd)]
+use core::simd::Simd;
+
+pub fn selected(a: Simd<u32, 4>, b: Simd<u32, 4>) -> Simd<u32, 4> {
+    a + b
+}
+"#,
+    );
+    let out_add = simd_add
+        .selected_command()
+        .arg("--allow-unstable-feature=portable_simd")
+        .output()
+        .unwrap();
+    assert_eq!(out_add.status.code(), Some(1), "{out_add:?}");
+    let failure = status(&out_add);
+    assert_eq!(failure["status"], "unsupported", "{failure}");
+    let add_reason = failure["unsupported"][0]["reason"].as_str().unwrap_or_default();
+    assert!(
+        add_reason.contains("unsupported core/alloc call"),
+        "expected unmodeled SIMD call refusal reason, got: {failure}"
+    );
+    simd_add.assert_no_capture_artifacts();
+}
+
+/// Pointer-free `core::mem::MaybeUninit<T>`: the inherent `uninit`, `new`,
+/// `zeroed`, `write`, `assume_init`, `assume_init_read`, `assume_init_ref`,
+/// and `assume_init_mut` calls capture as `CoreCallOp`s in Profile v2, the
+/// type lowers to the `.union_` `[(), ManuallyDrop<T>]`,
+/// `[u8; 4] <-> [MaybeUninit<u8>; 4]` transmutes are admitted, and
+/// `Option<MaybeUninit<NonZero<u64>>>` keeps `rustc`'s 16-byte layout (a union
+/// has no niche).
+#[test]
+fn profile_v2_captures_maybe_uninit_pointer_free_ops() {
+    let fixture = Capture::new(
+        b"use core::mem::MaybeUninit;\n\
+          use core::num::NonZero;\n\
+          #[derive(Copy, Clone)]\n\
+          pub struct Pair { pub a: u16, pub b: u32 }\n\
+          pub fn mu_uninit_write(x: u32) -> u32 {\n\
+              let mut m = MaybeUninit::<u32>::uninit();\n\
+              let r: &mut u32 = m.write(x);\n\
+              *r = r.wrapping_add(1);\n\
+              unsafe { m.assume_init() }\n\
+          }\n\
+          pub fn mu_new_read(p: Pair) -> u32 {\n\
+              let m = MaybeUninit::new(p);\n\
+              let q = unsafe { m.assume_init_read() };\n\
+              q.b\n\
+          }\n\
+          pub fn mu_zeroed_ref() -> u64 {\n\
+              let m = MaybeUninit::<u64>::zeroed();\n\
+              unsafe { *m.assume_init_ref() }\n\
+          }\n\
+          pub fn mu_assume_init_mut(x: u8) -> u8 {\n\
+              let mut m = MaybeUninit::new(x);\n\
+              let r = unsafe { m.assume_init_mut() };\n\
+              *r = r.wrapping_mul(2);\n\
+              unsafe { m.assume_init() }\n\
+          }\n\
+          pub fn mu_bytes_roundtrip(b: [u8; 4]) -> [u8; 4] {\n\
+              let m: [MaybeUninit<u8>; 4] = unsafe { core::mem::transmute(b) };\n\
+              unsafe { core::mem::transmute::<[MaybeUninit<u8>; 4], [u8; 4]>(m) }\n\
+          }\n\
+          pub fn mu_option_nonzero_size() -> usize {\n\
+              core::mem::size_of::<Option<MaybeUninit<NonZero<u64>>>>()\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "MaybeUninit ops should capture cleanly:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean_path = fixture.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.maybeUninitUninit",
+        "Trusted.MirAst.CoreCallOp.maybeUninitNew",
+        "Trusted.MirAst.CoreCallOp.maybeUninitZeroed",
+        "Trusted.MirAst.CoreCallOp.maybeUninitWrite",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAssumeInit ",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAssumeInitRead",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAssumeInitRef",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAssumeInitMut",
+        "Trusted.MirAst.CastKind.transmute",
+        "Trusted.MirAst.MirTy.union_",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+    let cap: Value =
+        serde_json::from_slice(&std::fs::read(fixture.output.join("capture.json")).unwrap())
+            .unwrap();
+    let bodies = cap["program"]["bodies"].as_array().expect("bodies array");
+    let body = |fn_name: &str| {
+        bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap_or("").ends_with(fn_name))
+            .unwrap_or_else(|| panic!("missing captured body {fn_name}"))
+            .clone()
+    };
+    // `MaybeUninit<u32>` is the union `[(), ManuallyDrop<u32>]` with `u32`'s
+    // layout.
+    let uninit = body("mu_uninit_write");
+    let mu_u32 = uninit["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|blk| {
+            let term = &blk["terminator"];
+            (term["kind"] == "core_call" && term["op"]["kind"] == "maybe_uninit_uninit")
+                .then(|| term["op"]["ty"].clone())
+        })
+        .expect("maybe_uninit_uninit core call");
+    assert_eq!(mu_u32["kind"], "int", "{mu_u32}");
+    let local_tys = uninit["local_tys"].as_array().expect("local_tys");
+    let mu = local_tys
+        .iter()
+        .find(|t| t["kind"] == "union")
+        .unwrap_or_else(|| panic!("no union local in {uninit}"));
+    assert_eq!(mu["layout"]["size"], 4, "{mu}");
+    assert_eq!(mu["layout"]["align_log2"], 2, "{mu}");
+    let fields = mu["fields"].as_array().expect("union fields");
+    assert_eq!(fields.len(), 2, "{mu}");
+    assert_eq!(fields[0]["kind"], "unit", "{mu}");
+    assert_eq!(fields[1]["kind"], "struct", "{mu}");
+    // `size_of::<Option<MaybeUninit<NonZero<u64>>>>()` is 16: the union has
+    // no niche, so `Option` adds a separate tag.
+    let size_body = body("mu_option_nonzero_size");
+    let size_ty = size_body["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|blk| {
+            let term = &blk["terminator"];
+            (term["kind"] == "core_call" && term["op"]["kind"] == "mem_size_of")
+                .then(|| term["op"]["ty"].clone())
+        })
+        .expect("mem_size_of core call");
+    assert_eq!(size_ty["kind"], "adt_enum", "{size_ty}");
+    assert_eq!(size_ty["layout"]["size"], 16, "{size_ty}");
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+/// Under `--experimental-tree-borrows`, `MaybeUninit::{as_ptr, as_mut_ptr}`
+/// capture as `CoreCallOp`s (Profile v2 refuses bodies mixing references and
+/// raw pointers).
+#[test]
+fn tree_borrows_captures_maybe_uninit_as_ptr_ops() {
+    let fixture = Capture::new(
+        b"use core::mem::MaybeUninit;\n\
+          pub fn selected(x: u32) -> u32 {\n\
+              let mut m = MaybeUninit::<u32>::uninit();\n\
+              let p: *mut u32 = m.as_mut_ptr();\n\
+              unsafe { p.write(x) };\n\
+              let q: *const u32 = m.as_ptr();\n\
+              unsafe { q.read() }\n\
+          }\n",
+    );
+    let out = fixture
+        .selected_command()
+        .arg("--experimental-tree-borrows")
+        .arg("--panic=abort")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "MaybeUninit raw-pointer ops should capture under Tree Borrows:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = fixture.lean_source();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.maybeUninitUninit",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAsMutPtr",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAsPtr",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+}
+
+/// `MaybeUninit<T>` of a payload that is not pointer-free data, and inherent
+/// `MaybeUninit` methods outside the admitted table, fail closed with specific
+/// errors.
+#[test]
+fn profile_v2_refuses_maybe_uninit_of_non_pointer_free_payloads() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "maybe_uninit_mut_ref",
+            b"use core::mem::MaybeUninit;\n\
+              pub fn selected(r: &mut u8) -> MaybeUninit<&mut u8> {\n\
+                  MaybeUninit::new(r)\n\
+              }\n",
+            "MaybeUninit of a type holding a reference or raw pointer",
+        ),
+        (
+            "maybe_uninit_raw_ptr",
+            b"use core::mem::MaybeUninit;\n\
+              pub fn selected() -> MaybeUninit<*const u8> {\n\
+                  MaybeUninit::uninit()\n\
+              }\n",
+            "MaybeUninit of a type holding a reference or raw pointer",
+        ),
+        (
+            "maybe_uninit_cell",
+            b"use core::cell::Cell;\n\
+              use core::mem::MaybeUninit;\n\
+              pub fn selected(x: u8) -> MaybeUninit<Cell<u8>> {\n\
+                  MaybeUninit::new(Cell::new(x))\n\
+              }\n",
+            "MaybeUninit of an interior-mutable",
+        ),
+        (
+            "maybe_uninit_fn_ptr",
+            b"use core::mem::MaybeUninit;\n\
+              pub fn selected(f: fn()) -> MaybeUninit<fn()> {\n\
+                  MaybeUninit::new(f)\n\
+              }\n",
+            "outside the pointer-free Profile v2 data fragment",
+        ),
+        (
+            "maybe_uninit_unadmitted_method",
+            b"use core::mem::MaybeUninit;\n\
+              pub fn selected(m: &mut MaybeUninit<u8>) {\n\
+                  unsafe { m.assume_init_drop() }\n\
+              }\n",
+            "unsupported MaybeUninit inherent method",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// `const` items of pointer-free `MaybeUninit<T>` type capture as `.union_`
+/// byte images, keeping uninitialized bytes.
+#[test]
+fn profile_v2_captures_maybe_uninit_constants() {
+    let fixture = Capture::new(
+        b"use core::mem::MaybeUninit;\n\
+          pub const MU_SEVEN: MaybeUninit<u32> = MaybeUninit::new(7);\n\
+          pub fn mu_const_item() -> u32 {\n\
+              unsafe { MU_SEVEN.assume_init() }\n\
+          }\n\
+          pub const MU_UNINIT: MaybeUninit<u8> = MaybeUninit::uninit();\n\
+          pub fn mu_uninit_const(x: u8) -> u8 {\n\
+              let mut m = MU_UNINIT;\n\
+              m.write(x);\n\
+              unsafe { m.assume_init() }\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "MaybeUninit constants should capture cleanly:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.maybeUninitWrite",
+        "Trusted.MirAst.CoreCallOp.maybeUninitAssumeInit ",
+        "Trusted.MirAst.MirTy.union_",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+    let cap: Value =
+        serde_json::from_slice(&std::fs::read(fixture.output.join("capture.json")).unwrap())
+            .unwrap();
+    let text = cap.to_string();
+    assert!(text.contains("\"uninit\""), "expected an uninitialized rodata byte in {text}");
 }

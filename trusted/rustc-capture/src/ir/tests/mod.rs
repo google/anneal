@@ -68,9 +68,9 @@ fn single_block_body(
     terminator: Terminator,
     identity: &str,
 ) -> Result<Body, String> {
-    let mut blocks = vec![Block { statements, terminator }];
+    let mut blocks = vec![Block { statements, terminator, cleanup: false }];
     if !matches!(blocks[0].terminator, Terminator::Ret) {
-        blocks.push(Block { statements: vec![], terminator: Terminator::Ret });
+        blocks.push(Block { statements: vec![], terminator: Terminator::Ret, cleanup: false });
     }
     Body::try_new(arg_count, false, locals, blocks, identity.into())
 }

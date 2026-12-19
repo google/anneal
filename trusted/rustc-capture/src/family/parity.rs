@@ -291,7 +291,7 @@ fn normalize_blocks(body: &ir::Body) -> Result<Vec<ir::Block>, String> {
             .map(|stmt| normalize_statement(local_tys, stmt))
             .collect::<Result<Vec<_>, _>>()?;
         let terminator = normalize_terminator(local_tys, &blk.terminator)?;
-        out.push(ir::Block { statements, terminator });
+        out.push(ir::Block { statements, terminator, cleanup: false });
     }
     Ok(out)
 }
@@ -409,8 +409,9 @@ mod tests {
                         target: 1,
                         unwind: ir::UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret, cleanup: false },
             ],
         );
         let con_norm = mk_body(
@@ -425,8 +426,9 @@ mod tests {
                         },
                     }],
                     terminator: ir::Terminator::Goto { block: 1 },
+                    cleanup: false,
                 },
-                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret, cleanup: false },
             ],
         );
         compare_normalized_bodies(&fam_norm, &con_norm)
@@ -446,6 +448,7 @@ mod tests {
                     },
                 }],
                 terminator: ir::Terminator::Ret,
+                cleanup: false,
             }],
         );
         let con_sub = mk_body(
@@ -460,6 +463,7 @@ mod tests {
                     },
                 }],
                 terminator: ir::Terminator::Ret,
+                cleanup: false,
             }],
         );
         let op_err = compare_normalized_bodies(&fam_add, &con_sub)
@@ -478,6 +482,7 @@ mod tests {
                     value: ir::Rvalue::UseRetag { operand: ir::Operand::Move { local: 1 } },
                 }],
                 terminator: ir::Terminator::Ret,
+                cleanup: false,
             }],
         );
         let con_no_retag = mk_body(
@@ -491,6 +496,7 @@ mod tests {
                     },
                 }],
                 terminator: ir::Terminator::Ret,
+                cleanup: false,
             }],
         );
         let retag_err = compare_normalized_bodies(&fam_retag, &con_no_retag)
@@ -510,15 +516,16 @@ mod tests {
                         target: 1,
                         unwind: ir::UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret, cleanup: false },
             ],
         );
         let con_goto = mk_body(
             vec![ir::Ty::Unit, box_u32],
             vec![
-                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Goto { block: 1 } },
-                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Goto { block: 1 }, cleanup: false },
+                ir::Block { statements: Vec::new(), terminator: ir::Terminator::Ret, cleanup: false },
             ],
         );
         let drop_err = compare_normalized_bodies(&fam_drop, &con_goto)

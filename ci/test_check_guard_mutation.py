@@ -2409,8 +2409,9 @@ class GuardMutationUnitTests(unittest.TestCase):
         self,
     ):
         # For `extract_eval_required_consts` (baseline `"compiler_failed"` with
-        # `"E0080"` and fallback `"unsupported type:"`), only the expected
-        # downstream `unsupported` fallback counts as `KILLED`;
+        # `"E0080"` and fallback `"marker-only trait objects without a principal
+        # trait are unsupported"`), only the expected downstream `unsupported`
+        # fallback counts as `KILLED`;
         # `compiler_failed` with `E0080` is `SURVIVED`, while `compiler_failed`
         # without `E0080` or an unrelated `unsupported` diagnostic is `ERROR`.
         guard = next(
@@ -2486,7 +2487,12 @@ class GuardMutationUnitTests(unittest.TestCase):
                         "status": "unsupported",
                         "diagnostics": [],
                         "unsupported": [
-                            {"reason": "unsupported type: &'{erased} ()"}
+                            {
+                                "reason": (
+                                    "marker-only trait objects without a"
+                                    " principal trait are unsupported"
+                                )
+                            }
                         ],
                     },
                     "",
@@ -2499,7 +2505,12 @@ class GuardMutationUnitTests(unittest.TestCase):
                         "status": "unsupported",
                         "diagnostics": [],
                         "unsupported": [
-                            {"reason": "unsupported type: &'{erased} ()"}
+                            {
+                                "reason": (
+                                    "marker-only trait objects without a"
+                                    " principal trait are unsupported"
+                                )
+                            }
                         ],
                     },
                     "",

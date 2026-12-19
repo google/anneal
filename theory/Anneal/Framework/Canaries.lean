@@ -2145,7 +2145,7 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
             exact Bool.noConfusion hDom.1
   have hRefuteNoUbV2 :
       ∀ (kind : AssertKind),
-        (∀ cm, evalAssertFailure kind .abort .continue_ cm false false = .fault .unsupported) →
+        assertMsgMayPanicV2 kind false = false →
         ∀ (gaps : List DisclosedGap),
         ¬ BodyRefutesUB MirProfileV2 (canaryPtrAssertProgV2 kind) 0 gaps
           (canaryPtrAssertBody kind) canaryPtrRefuteSpec := by
@@ -2257,9 +2257,14 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
               have hStep0 : ∀ w, evalStepV2Choice ep w s0 = .fault .unsupported := fun w => by
                 have hNoFmt : Anneal.MirWp.programHasNoFmtWriteStr ep = true := rfl
                 rw [Anneal.MirWp.evalStepV2Choice_eq_of_noFmt hNoFmt]
-                change evalAssertFailure kind .abort .continue_
-                  (extractCallerMemory cm mem0) false false = .fault .unsupported
-                exact hAf (extractCallerMemory cm mem0)
+                change (if assertMsgMayPanicV2 kind false then
+                  evalSingleFrameUnwindPanicV2 (canaryPtrAssertBody kind)
+                    { defId := 0, blockIdx := 0, stmtIdx := 0,
+                      locals := [.immediate none, .immediate (some (.bool false))] }
+                    mem0 cm .abort .continue_ false
+                else .fault .unsupported) = .fault .unsupported
+                rw [hAf]
+                rfl
               have hStates : ∀ st, ReachesV2 ep s0 st → st = s0 := by
                 intro st hR
                 induction hR with
@@ -2288,8 +2293,8 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
             dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2, checkValV2] at hChk
             exact Bool.noConfusion hChk
   refine ⟨?_, ?_, ?_, hRefuteNoUb .misalignedPtrDeref, hRefuteNoUb .nullPtrDeref,
-    hRefuteNoUbV2 .misalignedPtrDeref (fun _ => rfl),
-    hRefuteNoUbV2 .nullPtrDeref (fun _ => rfl), ?_, ?_⟩
+    hRefuteNoUbV2 .misalignedPtrDeref rfl,
+    hRefuteNoUbV2 .nullPtrDeref rfl, ?_, ?_⟩
   · intro hEnv
     have hGap :=
       modelGaps_of_envelopeTheorem _ hEnv

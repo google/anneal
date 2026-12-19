@@ -361,10 +361,13 @@ const TERMINATOR_EDGES: &[(&str, &[(&str, Edge)])] = &[
     ("call_ne", &[("target", Edge::OptionalBlock)]),
     ("call_via", &[("target", Edge::OptionalBlock)]),
     ("vtable_call", &[("target", Edge::OptionalBlock)]),
+    ("call_indirect", &[("target", Edge::OptionalBlock)]),
+    ("os_sync", &[("target", Edge::OptionalBlock)]),
     ("drop", &[("target", Edge::Block)]),
     ("ret", &[]),
     ("unreachable", &[]),
     ("unsupported", &[]),
+    ("unwind_resume", &[]),
 ];
 
 /// The successor blocks of a terminator.
@@ -829,6 +832,28 @@ mod tests {
                 serde_json::json!({ "kind": "float", "width": "f64" }),
                 "(MirTy.float FloatWidth.f64)",
             ),
+            (
+                serde_json::json!({
+                    "kind": "simd",
+                    "elem": { "kind": "float", "width": "f32" },
+                    "lanes": 4,
+                    "align_log2": 4,
+                }),
+                "(MirTy.simd (SimdElemTy.float FloatWidth.f32) 4 4)",
+            ),
+            (serde_json::json!({ "kind": "fn_def", "id": 19 }), "(MirTy.fnDef 19)"),
+            (serde_json::json!({ "kind": "fn_ptr", "id": 23 }), "(MirTy.fnPtr 23)"),
+            (
+                serde_json::json!({ "kind": "unsafe_cell", "inner": { "kind": "bool" } }),
+                "(MirTy.unsafeCell MirTy.bool)",
+            ),
+            (
+                serde_json::json!({
+                    "kind": "atomic",
+                    "inner": { "kind": "int", "width": "i32", "signed": false },
+                }),
+                "(MirTy.atomic (MirTy.int IntWidth.i32 false))",
+            ),
         ];
         for (ty, expected) in cases.into_iter().chain(more) {
             assert_eq!(lean_ty(&ty).unwrap(), expected);
@@ -884,7 +909,7 @@ mod tests {
             // One value carrying every field any type kind reads.
             let ty = serde_json::json!({
                 "kind": kind, "width": "i8", "signed": true, "mutability": "shared",
-                "pointee": unit, "elem": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
+                "pointee": unit, "elem": unit, "inner": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
                 "trait_id": 0,
                 "variants": [unit],
                 "discr_width": "i8", "discr_signed": true,
@@ -903,6 +928,11 @@ mod tests {
             if kind == "float" {
                 // Float widths are `f32`/`f64`, not integer widths.
                 ty["width"] = serde_json::json!("f32");
+            }
+            if kind == "simd" {
+                ty["elem"] = serde_json::json!({ "kind": "float", "width": "f32" });
+                ty["lanes"] = serde_json::json!(4);
+                ty["align_log2"] = serde_json::json!(4);
             }
             let rendered = lean_ty(&ty).unwrap_or_else(|e| panic!("{variant}: {e}"));
             let arm = emitter

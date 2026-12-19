@@ -488,12 +488,16 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
 // sorted alphabetically so concurrent probe PRs touch disjoint lines while
 // staying in the `differential_oracle` binary matched by
 // `.config/nextest.toml`.
+#[path = "differential_oracle/cell_map_split_probes.rs"]
+mod cell_map_split_probes;
 #[path = "differential_oracle/const_generic_adt_probes.rs"]
 mod const_generic_adt_probes;
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
 mod drop_cleanup_abort_probes;
 #[path = "differential_oracle/enum_uninhabited_overaligned_probes.rs"]
 mod enum_uninhabited_overaligned_probes;
+#[path = "differential_oracle/ffi_abi_call_probes.rs"]
+mod ffi_abi_call_probes;
 #[path = "differential_oracle/float_neg_and_cmp_probes.rs"]
 mod float_neg_and_cmp_probes;
 #[path = "differential_oracle/float_scalar_probes.rs"]
@@ -502,8 +506,14 @@ mod float_scalar_probes;
 mod fmt_write_str_probes;
 #[path = "differential_oracle/generic_call_probes.rs"]
 mod generic_call_probes;
+#[path = "differential_oracle/fndef_fnptr_probes.rs"]
+mod fndef_fnptr_probes;
+#[path = "differential_oracle/fnptr_indirect_call_probes.rs"]
+mod fnptr_indirect_call_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
+#[path = "differential_oracle/maybe_uninit_probes.rs"]
+mod maybe_uninit_probes;
 #[path = "differential_oracle/mem_swap_cmp_probes.rs"]
 mod mem_swap_cmp_probes;
 #[path = "differential_oracle/mut_str_and_range_inclusive_probes.rs"]
@@ -532,6 +542,8 @@ mod ptr_or_ref_struct_probes;
 mod ptr_read_unaligned_ctfe_litmus;
 #[path = "differential_oracle/ptr_rw_copy_swap_probes.rs"]
 mod ptr_rw_copy_swap_probes;
+#[path = "differential_oracle/raw_slice_len_and_wide_ptr_cast_probes.rs"]
+mod raw_slice_len_and_wide_ptr_cast_probes;
 #[path = "differential_oracle/raw_str_ptr_probes.rs"]
 mod raw_str_ptr_probes;
 #[path = "differential_oracle/ref_int_ord_cmp_probes.rs"]
@@ -540,6 +552,10 @@ mod ref_int_ord_cmp_probes;
 mod runtime_checks_and_noop_stmts_probes;
 #[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
 mod rvalues_v2_widening_litmus;
+#[path = "differential_oracle/set_discriminant_probes.rs"]
+mod set_discriminant_probes;
+#[path = "differential_oracle/simd_lanewise_probes.rs"]
+mod simd_lanewise_probes;
 #[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
 mod slice_raw_parts_tb_probes;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
@@ -556,9 +572,15 @@ mod subslice_probes;
 mod track_caller_probes;
 #[path = "differential_oracle/transmute_probes.rs"]
 mod transmute_probes;
+#[path = "differential_oracle/union_and_rawptr_probes.rs"]
+mod union_and_rawptr_probes;
 #[path = "differential_oracle/unreachable_unchecked_probes.rs"]
 mod unreachable_unchecked_probes;
 #[path = "differential_oracle/unsafe_callee_probes.rs"]
 mod unsafe_callee_probes;
 #[path = "differential_oracle/unsafe_cell_probes.rs"]
 mod unsafe_cell_probes;
+#[path = "differential_oracle/unwind_cleanup_probes.rs"]
+mod unwind_cleanup_probes;
+#[path = "differential_oracle/user_drop_elaboration_probes.rs"]
+mod user_drop_elaboration_probes;

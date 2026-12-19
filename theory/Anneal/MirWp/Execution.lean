@@ -427,8 +427,9 @@ theorem safeFrom_and_no_done_of_productiveInvariant
 /-- Rewrite the active single-frame `defId` of `s` to `d`. -/
 @[expose] def retagDefId (d : DefId) (s : State) : State :=
   match s.frames with
+  | [] => s
   | [f] => { s with frames := [{ f with defId := d }] }
-  | _ => s
+  | _ :: _ :: _ => s
 
 /-- True iff `s` has a single active stack frame at `defId = 0`. -/
 @[expose] def IsSingleFrame0 (s : State) : Prop :=
@@ -525,7 +526,7 @@ theorem evalStatement_frame_retag (body : Body) (defId : DefId)
                   injection hStep with hEq; subst hEq
                   exact ⟨_, rfl, h_id⟩
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-  | unsupported => exact ⟨(fun _ h => by cases h), rfl⟩
+  | setDiscriminant _ _ | unsupported => exact ⟨(fun _ h => by cases h), rfl⟩
 
 private theorem evalAssertFailure_ne_step (msg : AssertKind)
     (ps : PanicStrategy) (unwind : UnwindAction) (cm : CallerMemory)
@@ -723,7 +724,8 @@ theorem evalTerminator_frame_retag (body : Body) (bb : BasicBlock)
             exact ⟨(fun _ h => by cases h), rfl⟩
   | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
-  | vtableCall _ _ _ _ _ _ | drop _ _ _ | unsupported =>
+  | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+  | osSync _ _ _ _ _ | drop _ _ _ | unsupported =>
     exact ⟨(fun _ h => by cases h), rfl⟩
 
 private theorem basicBlocks_getElem_hasCall_false
@@ -977,7 +979,8 @@ theorem evalStep_entryProg_frame {p : Program} {defId : DefId} {body : Body}
               exact hTerm
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+            | osSync _ _ _ _ _ | drop _ _ _
             | unsupported =>
               exact evalStep_attachCallers_nil_pair hTerm.1 hTerm.2
     | none =>
@@ -1011,7 +1014,8 @@ theorem evalStep_entryProg_frame {p : Program} {defId : DefId} {body : Body}
               exact hTerm
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _
+            | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+            | osSync _ _ _ _ _ | drop _ _ _
             | unsupported =>
               exact evalStep_attachCallers_nil_pair hTerm.1 hTerm.2
 
@@ -1094,7 +1098,8 @@ private theorem evalStep_entryProg_any_ps {p : Program} {defId : DefId}
                 exact Or.inr ⟨msg, unwind, cm, hL, hR⟩
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+            | osSync _ _ _ _ _ | drop _ _ _ =>
               cases hAny with
               | inl hEq =>
                 exact Or.inl (evalStep_attachCallers_nil_pair hInv hEq).2
@@ -1144,7 +1149,8 @@ private theorem evalStep_entryProg_any_ps {p : Program} {defId : DefId}
                 exact Or.inr ⟨msg, unwind, cm, hL, hR⟩
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | drop _ _ _ =>
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | vtableCall _ _ _ _ _ _ | callIndirect _ _ _ _ _ _
+            | osSync _ _ _ _ _ | drop _ _ _ =>
               cases hAny with
               | inl hEq =>
                 exact Or.inl (evalStep_attachCallers_nil_pair hInv hEq).2
@@ -1758,6 +1764,7 @@ theorem checkVal_u64_bvZeroExtend (w : BitVec 64) :
 evaluates to `out`. -/
 @[expose] def EvalAssignVal (body : Body) (s : State) (out : Val) : Prop :=
   match s.frames with
+  | [] => False
   | [frame] =>
     match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
     | some bb =>
@@ -1769,9 +1776,12 @@ evaluates to `out`. -/
           | .ok (val, _, _) => val = out
           | .error _ => False
         | none => False
-      | _ => False
+      | none | some (.storageLive _) | some (.storageDead _) | some .nop
+      | some (.placeMention _) | some (.intrinsicAssume _)
+      | some (.intrinsicCopyNonoverlapping _ _ _ _) | some (.setDiscriminant _ _)
+      | some .unsupported => False
     | none => False
-  | _ => False
+  | _ :: _ :: _ => False
 
 /-- Relational predicate asserting that stepping an `.assign` statement to a
 `u64` local while overriding the written value with `overrideVal` reaches
@@ -1779,6 +1789,7 @@ evaluates to `out`. -/
 @[expose] def EvalAssignWith (body : Body) (s : State)
     (overrideVal : Val) (next : State) : Prop :=
   match s.frames with
+  | [] => False
   | [frame] =>
     match frame.sysrootOp? with
     | some _ => False
@@ -1836,8 +1847,11 @@ evaluates to `out`. -/
                         mem := memAfterWrite
                       } : StepResult State TerminalOut) = .step next
                     | .error _ => False
-        | _ => False
-  | _ => False
+        | none | some (.storageLive _) | some (.storageDead _) | some .nop
+        | some (.placeMention _) | some (.intrinsicAssume _)
+        | some (.intrinsicCopyNonoverlapping _ _ _ _) | some (.setDiscriminant _ _)
+        | some .unsupported => False
+  | _ :: _ :: _ => False
 
 private theorem step_eq_evalAssignWith_of_truncate {body : Body}
     {s next : State} {val : Val} {bits : BitVec 128}
@@ -1889,7 +1903,7 @@ private theorem step_eq_evalAssignWith_of_truncate {body : Body}
               cases stmt with
               | nop | storageLive _ | storageDead _ | placeMention _
               | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
-              | unsupported =>
+              | setDiscriminant _ _ | unsupported =>
                 cases h_next
               | assign dst rvalue =>
                 dsimp only at h_val h_next

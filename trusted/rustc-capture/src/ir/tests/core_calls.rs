@@ -60,6 +60,7 @@ fn core_panic_ops_validate_diverging_signatures() {
                     target: None,
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             }],
             "rust-path-v1::panic_abort_ok".into(),
         )
@@ -82,6 +83,7 @@ fn core_panic_ops_validate_diverging_signatures() {
                 target: Some(0),
                 unwind: UnwindAction::Unreachable,
             },
+            cleanup: false,
         }],
         "rust-path-v1::panic_abort_bad_target".into(),
     )
@@ -129,6 +131,7 @@ fn core_panic_ops_validate_diverging_signatures() {
                     target: None,
                     unwind: UnwindAction::Unreachable,
                 },
+                cleanup: false,
             }],
             "rust-path-v1::panic_abort_bad_args".into(),
         )
@@ -148,6 +151,7 @@ fn core_panic_ops_validate_diverging_signatures() {
                 target: None,
                 unwind: UnwindAction::Unreachable,
             },
+            cleanup: false,
         }],
         "rust-path-v1::panic_abort_bad_dst".into(),
     )
@@ -480,10 +484,12 @@ fn core_panic_ops_validate_diverging_signatures() {
                         target: 1,
                         unwind: UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: Vec::new(),
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::assert_profile_routing".into(),
@@ -566,10 +572,12 @@ fn box_and_vec_core_calls_and_box_as_ref_reject_mismatched_types() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
                 Block {
                     statements: vec![],
                     terminator: Terminator::Ret,
+                    cleanup: false,
                 },
             ],
             "rust-path-v1::box_vec_core_call".into(),
@@ -1524,6 +1532,46 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         )
         .is_ok()
     );
+    let raw_const_u8_slice = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let raw_mut_u8_slice = Ty::RawPtr {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
+    let raw_const_str = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Str) };
+    // Same-pointee wide-to-wide `PtrCast` (e.g. `NonNull::<[u8]>::as_ptr`,
+    // `NonNull::<str>::as_ptr`) and `str` wide-to-thin `PtrCast` are admitted.
+    for (dst, arg, mutability) in [
+        (raw_mut_u8_slice.clone(), raw_mut_u8_slice.clone(), Mutability::Mut),
+        (raw_const_u16_slice.clone(), raw_const_u16_slice.clone(), Mutability::Shared),
+        (raw_mut_str.clone(), raw_mut_str.clone(), Mutability::Mut),
+        (raw_const_str.clone(), raw_const_str.clone(), Mutability::Shared),
+        (raw_mut_u8.clone(), raw_mut_str.clone(), Mutability::Mut),
+        (raw_const_u8.clone(), raw_const_str.clone(), Mutability::Shared),
+    ] {
+        assert!(call_body(dst, vec![arg], CoreCallOp::PtrCast { mutability }).is_ok());
+    }
+    assert_invalid_call(
+        "ptr_cast_unsized_dst_mismatch_slice_elem",
+        raw_const_u8_slice,
+        vec![raw_const_u16_slice.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
+    assert_invalid_call(
+        "ptr_cast_unsized_dst_slice_to_str",
+        raw_mut_str.clone(),
+        vec![raw_mut_u8_slice.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Mut },
+    );
+    assert_invalid_call(
+        "ptr_cast_thin_to_unsized_dst",
+        raw_const_u16_slice,
+        vec![raw_const_u8.clone()],
+        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+    );
     assert_invalid_call(
         "ptr_cast_mut_mismatch",
         raw_const_u8,
@@ -1542,15 +1590,29 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty()) }],
         CoreCallOp::PtrCast { mutability: Mutability::Mut },
     );
-    assert_invalid_call(
-        "ptr_cast_unsized_dst",
-        raw_const_u16_slice.clone(),
-        vec![raw_const_u16_slice],
-        CoreCallOp::PtrCast { mutability: Mutability::Shared },
+
+    // Raw-pointer `CoreCallOp::SliceLen` (`*const [T]::len` / `*mut [T]::len`).
+    let usize_ty_len = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    assert!(
+        call_body(usize_ty_len.clone(), vec![raw_mut_u8_slice.clone()], CoreCallOp::SliceLen)
+            .is_ok()
     );
+    assert!(
+        call_body(
+            usize_ty_len.clone(),
+            vec![Ty::RawPtr {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(u32_ty()) }),
+            }],
+            CoreCallOp::SliceLen,
+        )
+        .is_ok()
+    );
+    assert_invalid_call("slice_len_raw_str_rejected", usize_ty_len.clone(), vec![raw_mut_str.clone()], CoreCallOp::SliceLen);
+    assert_invalid_call("slice_len_raw_bad_dst", u32_ty(), vec![raw_mut_u8_slice], CoreCallOp::SliceLen);
 
     // `NonNull::new_unchecked(ptr: *mut T) -> NonNull<T>`, with `NonNull<T>`
-    // modeled as `*mut T`, for thin and slice pointees.
+    // modeled as `*mut T`, for thin, slice, and `str` pointees.
     let raw_mut = |pointee: Ty| Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(pointee) };
     let raw_const = |pointee: Ty| Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(pointee) };
     let u16_slice = Ty::Slice { elem: Box::new(u16_ty.clone()) };
@@ -1567,6 +1629,14 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
             raw_mut(u16_slice.clone()),
             vec![raw_mut(u16_slice.clone())],
             CoreCallOp::NonNullNewUnchecked { pointee: u16_slice },
+        )
+        .is_ok()
+    );
+    assert!(
+        call_body(
+            raw_mut(Ty::Str),
+            vec![raw_mut(Ty::Str)],
+            CoreCallOp::NonNullNewUnchecked { pointee: Ty::Str },
         )
         .is_ok()
     );
@@ -2254,8 +2324,9 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
                         target: Some(1),
                         unwind: UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                Block { statements: Vec::new(), terminator: Terminator::Ret },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
             "demo::md_box_copy".into(),
         )
@@ -2286,8 +2357,9 @@ fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
                         target: Some(1),
                         unwind: UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                Block { statements: Vec::new(), terminator: Terminator::Ret },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
             "demo::ptr_move_disjoint".into(),
         )
@@ -2480,8 +2552,9 @@ fn ptr_read_write_copy_swap_ir_validation_and_move_disjoint() {
                         target: Some(1),
                         unwind: UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                Block { statements: Vec::new(), terminator: Terminator::Ret },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
             ],
             "demo::ptr_rw_copy_swap".into(),
         )
@@ -2610,8 +2683,9 @@ fn slice_as_ptr_and_from_raw_parts_ir_validation() {
                         target: Some(1),
                         unwind: UnwindAction::Continue,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "test::slice_raw_parts".into(),
             BTreeSet::new(),
@@ -2690,8 +2764,9 @@ fn slice_as_ptr_and_from_raw_parts_ir_validation() {
                     target: Some(1),
                     unwind: UnwindAction::Continue,
                 },
+                cleanup: false,
             },
-            Block { statements: vec![], terminator: Terminator::Ret },
+            Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
         ],
         "test::slice_as_ptr_v2_refused".into(),
     )
@@ -2773,8 +2848,9 @@ fn fmt_write_str_ir_validation_matrix() {
                         target: Some(1),
                         unwind: UnwindAction::Unreachable,
                     },
+                    cleanup: false,
                 },
-                Block { statements: vec![], terminator: Terminator::Ret },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
             ],
             "test::fmt_write_str".into(),
         )
@@ -2798,4 +2874,523 @@ fn fmt_write_str_ir_validation_matrix() {
     ] {
         assert!(mk(dst, args).is_err(), "FmtWriteStr must reject {label}");
     }
+}
+
+#[test]
+fn simd_core_call_ops_validate_signatures() {
+    let u32_elem = SimdElemTy::Int(IntTy { width: IntWidth::I32, signed: false });
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let i32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: true });
+    let simd4 = Ty::Simd { elem: u32_elem, lanes: 4, align_log2: 4 };
+    let arr4 = Ty::Array { elem: Box::new(u32_ty.clone()), len: 4 };
+    let arr3 = Ty::Array { elem: Box::new(u32_ty.clone()), len: 3 };
+    let bad_simd = Ty::Simd { elem: u32_elem, lanes: 3, align_log2: 4 };
+
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::simd_core_call".into(),
+        )
+    };
+
+    assert!(mk(simd4.clone(), vec![u32_ty.clone()], CoreCallOp::SimdSplat { ty: simd4.clone() }).is_ok());
+    assert!(
+        mk(simd4.clone(), vec![arr4.clone()], CoreCallOp::SimdFromArray { ty: simd4.clone() })
+            .is_ok()
+    );
+    assert!(
+        mk(arr4.clone(), vec![simd4.clone()], CoreCallOp::SimdToArray { ty: simd4.clone() }).is_ok()
+    );
+
+    for (label, dst, args, op) in [
+        (
+            "splat_wrong_lane_signedness",
+            simd4.clone(),
+            vec![i32_ty],
+            CoreCallOp::SimdSplat { ty: simd4.clone() },
+        ),
+        (
+            "splat_unadmitted_simd",
+            bad_simd.clone(),
+            vec![u32_ty],
+            CoreCallOp::SimdSplat { ty: bad_simd },
+        ),
+        (
+            "from_array_wrong_len",
+            simd4.clone(),
+            vec![arr3.clone()],
+            CoreCallOp::SimdFromArray { ty: simd4.clone() },
+        ),
+        (
+            "to_array_wrong_dst_len",
+            arr3,
+            vec![simd4.clone()],
+            CoreCallOp::SimdToArray { ty: simd4 },
+        ),
+    ] {
+        assert!(mk(dst, args, op).is_err(), "SIMD CoreCallOp must reject {label}");
+    }
+}
+
+/// Pointer-free `core::mem::MaybeUninit::<T>::*` calls: argument and
+/// destination types must match the `core` signatures with `MaybeUninit<T>`
+/// lowered to the `.union_` `[(), ManuallyDrop<T>]` with `T`'s layout, and
+/// the reference-taking calls enforce `moveDefinitelyDisjoint` operands.
+#[test]
+fn maybe_uninit_core_calls_validate_signatures_and_operands() {
+    let i32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: true });
+    let md = |inner: Ty, size: usize, align_log2: u32, key: &str| {
+        Ty::Struct(
+            StructTy::try_new_synthetic_ptr_or_ref(
+                key.into(),
+                size,
+                align_log2,
+                vec![0],
+                vec![inner],
+            )
+            .expect("transparent ManuallyDrop"),
+        )
+    };
+    let mu = |md_ty: Ty, size: usize, align_log2: u32, key: &str| {
+        Ty::Union(
+            UnionTy::try_new_synthetic(key.into(), size, align_log2, vec![Ty::Unit, md_ty])
+                .expect("MaybeUninit union"),
+        )
+    };
+    let md_i32 = md(i32_ty.clone(), 4, 2, "anneal:adt:v1:core::mem::ManuallyDrop<i32>");
+    let mu_i32 = mu(md_i32.clone(), 4, 2, "anneal:adt:v1:core::mem::MaybeUninit<i32>");
+    // Same fields, but padded to 8 bytes: not `MaybeUninit<i32>`.
+    let mu_i32_padded = mu(md_i32.clone(), 8, 2, "anneal:adt:v1:padded_mu");
+    // Fields in the wrong order.
+    let mu_i32_swapped = Ty::Union(
+        UnionTy::try_new_synthetic(
+            "anneal:adt:v1:swapped_mu".into(),
+            4,
+            2,
+            vec![md_i32.clone(), Ty::Unit],
+        )
+        .expect("swapped union"),
+    );
+    let mu_u32 = mu(
+        md(u32_ty(), 4, 2, "anneal:adt:v1:core::mem::ManuallyDrop<u32>"),
+        4,
+        2,
+        "anneal:adt:v1:core::mem::MaybeUninit<u32>",
+    );
+    let shared = |t: Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t) };
+    let mutable = |t: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(t) };
+    let raw = |m: Mutability, t: Ty| Ty::RawPtr { mutability: m, pointee: Box::new(t) };
+
+    // `as_ptr`/`as_mut_ptr` return raw pointers from references, which
+    // Profile v2's no-mix rule refuses, so raw-pointer results are checked
+    // under Tree Borrows (Profile v3).
+    let call_body_n =
+        |arg_count: usize, dst_ty: Ty, arg_tys: Vec<Ty>, args: Vec<Operand>, op: CoreCallOp| {
+            let mode = if matches!(dst_ty, Ty::RawPtr { .. }) {
+                AliasingMode::TreeBorrowsV3
+            } else {
+                AliasingMode::NoAliasingV2
+            };
+            let mut locals = vec![dst_ty];
+            locals.extend(arg_tys);
+            Body::try_new_with_mode(
+                arg_count,
+                true,
+                locals,
+                vec![
+                    Block {
+                        statements: vec![],
+                        terminator: Terminator::CoreCall {
+                            op,
+                            args,
+                            dst: place(0, vec![]),
+                            target: Some(1),
+                            unwind: UnwindAction::Continue,
+                        },
+                        cleanup: false,
+                    },
+                    Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+                ],
+                "rust-path-v1::maybe_uninit_sig_guard".into(),
+                BTreeSet::new(),
+                AbiKind::Rust,
+                mode,
+            )
+        };
+    let call_body = |dst_ty: Ty, arg_tys: Vec<Ty>, args: Vec<Operand>, op: CoreCallOp| {
+        call_body_n(arg_tys.len(), dst_ty, arg_tys, args, op)
+    };
+    let copies = |n: usize| (0..n).map(|i| Operand::Copy { local: (i + 1) as u32 }).collect();
+    let ok = |label: &str, dst_ty: Ty, arg_tys: Vec<Ty>, op: CoreCallOp| {
+        let n = arg_tys.len();
+        if let Err(err) = call_body(dst_ty, arg_tys, copies(n), op) {
+            panic!("{label}: expected admission, got `{err}`");
+        }
+    };
+    let invalid = |label: &str, dst_ty: Ty, arg_tys: Vec<Ty>, op: CoreCallOp| {
+        let n = arg_tys.len();
+        let err = call_body(dst_ty, arg_tys, copies(n), op)
+            .expect_err(&format!("{label}: expected CoreCall rejection"));
+        assert!(err.contains("invalid CoreCall"), "{label}: unexpected error `{err}`");
+    };
+    // In Profile v2, `as_ptr` mixes reference and raw-pointer locals.
+    let err = single_block_body(
+        1,
+        vec![raw(Mutability::Shared, i32_ty.clone()), shared(mu_i32.clone())],
+        vec![],
+        Terminator::CoreCall {
+            op: CoreCallOp::MaybeUninitAsPtr { ty: i32_ty.clone() },
+            args: vec![Operand::Copy { local: 1 }],
+            dst: place(0, vec![]),
+            target: Some(1),
+            unwind: UnwindAction::Continue,
+        },
+        "rust-path-v1::maybe_uninit_as_ptr_v2",
+    )
+    .expect_err("as_ptr under Profile v2 must be refused");
+    assert!(err.contains("mixes reference and raw-pointer"), "unexpected error `{err}`");
+    let t = || i32_ty.clone();
+
+    // Positive: every op at its `core` signature.
+    ok("uninit", mu_i32.clone(), vec![], CoreCallOp::MaybeUninitUninit { ty: t() });
+    ok("new", mu_i32.clone(), vec![t()], CoreCallOp::MaybeUninitNew { ty: t() });
+    ok("zeroed", mu_i32.clone(), vec![], CoreCallOp::MaybeUninitZeroed { ty: t() });
+    ok(
+        "write",
+        mutable(t()),
+        vec![mutable(mu_i32.clone()), t()],
+        CoreCallOp::MaybeUninitWrite { ty: t() },
+    );
+    ok(
+        "as_ptr",
+        raw(Mutability::Shared, t()),
+        vec![shared(mu_i32.clone())],
+        CoreCallOp::MaybeUninitAsPtr { ty: t() },
+    );
+    ok(
+        "as_mut_ptr",
+        raw(Mutability::Mut, t()),
+        vec![mutable(mu_i32.clone())],
+        CoreCallOp::MaybeUninitAsMutPtr { ty: t() },
+    );
+    ok("assume_init", t(), vec![mu_i32.clone()], CoreCallOp::MaybeUninitAssumeInit { ty: t() });
+    ok(
+        "assume_init_read",
+        t(),
+        vec![shared(mu_i32.clone())],
+        CoreCallOp::MaybeUninitAssumeInitRead { ty: t() },
+    );
+    ok(
+        "assume_init_ref",
+        shared(t()),
+        vec![shared(mu_i32.clone())],
+        CoreCallOp::MaybeUninitAssumeInitRef { ty: t() },
+    );
+    ok(
+        "assume_init_mut",
+        mutable(t()),
+        vec![mutable(mu_i32.clone())],
+        CoreCallOp::MaybeUninitAssumeInitMut { ty: t() },
+    );
+
+    // Negative: argument and destination mismatches.
+    for (label, dst_ty, arg_tys, op) in [
+        (
+            "uninit_padded_dst",
+            mu_i32_padded.clone(),
+            vec![],
+            CoreCallOp::MaybeUninitUninit { ty: t() },
+        ),
+        (
+            "uninit_swapped_dst",
+            mu_i32_swapped.clone(),
+            vec![],
+            CoreCallOp::MaybeUninitUninit { ty: t() },
+        ),
+        ("uninit_wrong_t", mu_u32.clone(), vec![], CoreCallOp::MaybeUninitUninit { ty: t() }),
+        ("uninit_extra_arg", mu_i32.clone(), vec![t()], CoreCallOp::MaybeUninitUninit { ty: t() }),
+        ("zeroed_dst_is_t", t(), vec![], CoreCallOp::MaybeUninitZeroed { ty: t() }),
+        (
+            "new_arg_mismatch",
+            mu_i32.clone(),
+            vec![u32_ty()],
+            CoreCallOp::MaybeUninitNew { ty: t() },
+        ),
+        ("new_dst_is_md", md_i32.clone(), vec![t()], CoreCallOp::MaybeUninitNew { ty: t() }),
+        (
+            "write_shared_self",
+            mutable(t()),
+            vec![shared(mu_i32.clone()), t()],
+            CoreCallOp::MaybeUninitWrite { ty: t() },
+        ),
+        (
+            "write_val_mismatch",
+            mutable(t()),
+            vec![mutable(mu_i32.clone()), u32_ty()],
+            CoreCallOp::MaybeUninitWrite { ty: t() },
+        ),
+        (
+            "write_dst_shared",
+            shared(t()),
+            vec![mutable(mu_i32.clone()), t()],
+            CoreCallOp::MaybeUninitWrite { ty: t() },
+        ),
+        (
+            "as_ptr_mut_self",
+            raw(Mutability::Shared, t()),
+            vec![mutable(mu_i32.clone())],
+            CoreCallOp::MaybeUninitAsPtr { ty: t() },
+        ),
+        (
+            "as_ptr_dst_mut",
+            raw(Mutability::Mut, t()),
+            vec![shared(mu_i32.clone())],
+            CoreCallOp::MaybeUninitAsPtr { ty: t() },
+        ),
+        (
+            "as_mut_ptr_shared_self",
+            raw(Mutability::Mut, t()),
+            vec![shared(mu_i32.clone())],
+            CoreCallOp::MaybeUninitAsMutPtr { ty: t() },
+        ),
+        (
+            "as_mut_ptr_dst_to_mu",
+            raw(Mutability::Mut, mu_i32.clone()),
+            vec![mutable(mu_i32.clone())],
+            CoreCallOp::MaybeUninitAsMutPtr { ty: t() },
+        ),
+        ("assume_init_arg_is_t", t(), vec![t()], CoreCallOp::MaybeUninitAssumeInit { ty: t() }),
+        (
+            "assume_init_padded",
+            t(),
+            vec![mu_i32_padded.clone()],
+            CoreCallOp::MaybeUninitAssumeInit { ty: t() },
+        ),
+        (
+            "assume_init_dst_mismatch",
+            u32_ty(),
+            vec![mu_i32.clone()],
+            CoreCallOp::MaybeUninitAssumeInit { ty: t() },
+        ),
+        (
+            "assume_init_read_by_value",
+            t(),
+            vec![mu_i32.clone()],
+            CoreCallOp::MaybeUninitAssumeInitRead { ty: t() },
+        ),
+        (
+            "assume_init_ref_dst_mut",
+            mutable(t()),
+            vec![shared(mu_i32.clone())],
+            CoreCallOp::MaybeUninitAssumeInitRef { ty: t() },
+        ),
+        (
+            "assume_init_mut_shared_self",
+            mutable(t()),
+            vec![shared(mu_i32.clone())],
+            CoreCallOp::MaybeUninitAssumeInitMut { ty: t() },
+        ),
+        (
+            "assume_init_mut_wrong_t",
+            mutable(t()),
+            vec![mutable(mu_u32.clone())],
+            CoreCallOp::MaybeUninitAssumeInitMut { ty: t() },
+        ),
+    ] {
+        invalid(label, dst_ty, arg_tys, op);
+    }
+
+    // Reference-taking calls refuse a projected `MovePlace` operand
+    // (`moveDefinitelyDisjoint`), and `write` refuses projected operands.
+    // The operand moves field `.0` out of a `struct(&MaybeUninit<i32>)`.
+    let holder = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            "anneal:adt:v1:holder".into(),
+            8,
+            3,
+            vec![0],
+            vec![shared(mu_i32.clone())],
+        )
+        .expect("holder struct"),
+    );
+    let err = call_body_n(
+        0,
+        raw(Mutability::Shared, t()),
+        vec![holder],
+        vec![Operand::MovePlace {
+            place: place(1, vec![PlaceElem::Field { index: 0, ty: shared(mu_i32.clone()) }]),
+        }],
+        CoreCallOp::MaybeUninitAsPtr { ty: t() },
+    )
+    .expect_err("as_ptr: projected MovePlace must be refused");
+    assert!(err.contains("projected MovePlace"), "unexpected error `{err}`");
+    let err = call_body(
+        mutable(t()),
+        vec![mutable(mu_i32.clone()), shared(t())],
+        vec![
+            Operand::Copy { local: 1 },
+            Operand::CopyPlace { place: place(2, vec![PlaceElem::Deref]) },
+        ],
+        CoreCallOp::MaybeUninitWrite { ty: t() },
+    )
+    .expect_err("write: projected CopyPlace must be refused");
+    assert!(err.contains("unprojected locals or constants"), "unexpected error `{err}`");
+    // `write`'s destination must not alias a moved operand.
+    let err = single_block_body(
+        1,
+        vec![mutable(t()), t()],
+        vec![],
+        Terminator::CoreCall {
+            op: CoreCallOp::MaybeUninitWrite { ty: t() },
+            args: vec![Operand::Move { local: 0 }, Operand::Move { local: 1 }],
+            dst: place(0, vec![]),
+            target: Some(1),
+            unwind: UnwindAction::Continue,
+        },
+        "rust-path-v1::maybe_uninit_write_alias",
+    )
+    .expect_err("write: aliasing destination must be refused");
+    assert!(
+        err.contains("invalid CoreCall") || err.contains("aliases a Move operand"),
+        "unexpected error `{err}`"
+    );
+
+    // `UnionTy::is_maybe_uninit_of` refuses interior mutability and
+    // function pointers inside `T`.
+    let cell_i32 = Ty::UnsafeCell { inner: Box::new(i32_ty.clone()) };
+    let mu_cell = mu(
+        md(cell_i32.clone(), 4, 2, "anneal:adt:v1:core::mem::ManuallyDrop<UnsafeCell<i32>>"),
+        4,
+        2,
+        "anneal:adt:v1:core::mem::MaybeUninit<UnsafeCell<i32>>",
+    );
+    assert!(matches!(&mu_cell, Ty::Union(u) if !u.is_maybe_uninit_of(&cell_i32)));
+    assert!(matches!(&mu_i32, Ty::Union(u) if u.is_maybe_uninit_of(&i32_ty)));
+    assert!(matches!(&mu_i32_padded, Ty::Union(u) if !u.is_maybe_uninit_of(&i32_ty)));
+    assert!(matches!(&mu_i32_swapped, Ty::Union(u) if !u.is_maybe_uninit_of(&i32_ty)));
+    // Pointer-free `MaybeUninit<T>` is transmute data (`isTransmuteDataTyV2`).
+    assert!(mu_i32.is_transmute_data_v2());
+    assert!(!mu_cell.is_transmute_data_v2());
+}
+
+#[test]
+fn simd_lanewise_core_call_ops_validate_signatures() {
+    let int_elem = |width, signed| SimdElemTy::Int(IntTy { width, signed });
+    let u32x4 = Ty::Simd { elem: int_elem(IntWidth::I32, false), lanes: 4, align_log2: 4 };
+    let i32x4 = Ty::Simd { elem: int_elem(IntWidth::I32, true), lanes: 4, align_log2: 4 };
+    let i16x4 = Ty::Simd { elem: int_elem(IntWidth::I16, true), lanes: 4, align_log2: 3 };
+    let i32x2 = Ty::Simd { elem: int_elem(IntWidth::I32, true), lanes: 2, align_log2: 3 };
+    let f32x4 = Ty::Simd {
+        elem: SimdElemTy::Float { width: FloatWidth::F32 },
+        lanes: 4,
+        align_log2: 4,
+    };
+    let u32x3_unadmitted =
+        Ty::Simd { elem: int_elem(IntWidth::I32, false), lanes: 3, align_log2: 4 };
+
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            locals.len() - 1,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::simd_lanewise_core_call".into(),
+        )
+    };
+    let lanewise: [fn(Ty) -> CoreCallOp; 10] = [
+        |ty| CoreCallOp::SimdAdd { ty },
+        |ty| CoreCallOp::SimdSub { ty },
+        |ty| CoreCallOp::SimdMul { ty },
+        |ty| CoreCallOp::SimdDiv { ty },
+        |ty| CoreCallOp::SimdRem { ty },
+        |ty| CoreCallOp::SimdShl { ty },
+        |ty| CoreCallOp::SimdShr { ty },
+        |ty| CoreCallOp::SimdAnd { ty },
+        |ty| CoreCallOp::SimdOr { ty },
+        |ty| CoreCallOp::SimdXor { ty },
+    ];
+    let comparisons: [fn(Ty) -> CoreCallOp; 6] = [
+        |ty| CoreCallOp::SimdEq { ty },
+        |ty| CoreCallOp::SimdNe { ty },
+        |ty| CoreCallOp::SimdLt { ty },
+        |ty| CoreCallOp::SimdLe { ty },
+        |ty| CoreCallOp::SimdGt { ty },
+        |ty| CoreCallOp::SimdGe { ty },
+    ];
+
+    for op in lanewise {
+        assert_eq!(op(u32x4.clone()).simd_lanewise(), Some((&u32x4, false)));
+        assert!(mk(u32x4.clone(), vec![u32x4.clone(), u32x4.clone()], op(u32x4.clone())).is_ok());
+        for (label, dst, args, ty) in [
+            ("wrong_dst", i32x4.clone(), vec![u32x4.clone(), u32x4.clone()], u32x4.clone()),
+            ("wrong_rhs", u32x4.clone(), vec![u32x4.clone(), i32x4.clone()], u32x4.clone()),
+            ("one_arg", u32x4.clone(), vec![u32x4.clone()], u32x4.clone()),
+            ("float_lanes", f32x4.clone(), vec![f32x4.clone(), f32x4.clone()], f32x4.clone()),
+            (
+                "unadmitted_simd",
+                u32x3_unadmitted.clone(),
+                vec![u32x3_unadmitted.clone(), u32x3_unadmitted.clone()],
+                u32x3_unadmitted.clone(),
+            ),
+        ] {
+            assert!(mk(dst, args, op(ty)).is_err(), "lane-wise SIMD op must reject {label}");
+        }
+    }
+    for op in comparisons {
+        assert_eq!(op(u32x4.clone()).simd_lanewise(), Some((&u32x4, true)));
+        // `!0`/`0` masks may be signed (portable SIMD `Mask`) or unsigned.
+        for mask in [i32x4.clone(), u32x4.clone()] {
+            assert!(mk(mask, vec![u32x4.clone(), u32x4.clone()], op(u32x4.clone())).is_ok());
+        }
+        for (label, dst, args, ty) in [
+            ("narrow_mask", i16x4.clone(), vec![u32x4.clone(), u32x4.clone()], u32x4.clone()),
+            ("short_mask", i32x2.clone(), vec![u32x4.clone(), u32x4.clone()], u32x4.clone()),
+            (
+                "float_mask",
+                f32x4.clone(),
+                vec![u32x4.clone(), u32x4.clone()],
+                u32x4.clone(),
+            ),
+            ("float_lanes", i32x4.clone(), vec![f32x4.clone(), f32x4.clone()], f32x4.clone()),
+            ("wrong_lhs", i32x4.clone(), vec![i32x4.clone(), u32x4.clone()], u32x4.clone()),
+        ] {
+            assert!(mk(dst, args, op(ty)).is_err(), "SIMD comparison must reject {label}");
+        }
+    }
+    assert_eq!(CoreCallOp::SimdSplat { ty: u32x4 }.simd_lanewise(), None);
 }

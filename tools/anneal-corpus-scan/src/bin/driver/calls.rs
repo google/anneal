@@ -58,19 +58,32 @@ fn is_opt_scalar(t: Ty<'_>) -> bool {
         || matches!(t.kind(), ty::Tuple(ts) if ts.is_empty())
 }
 
-// Matches `ir::Ty::is_sized_no_ref` (scalars, `()`, `!`, fieldless enums, and
-// `Option<scalar|bool|()>` — excluding structs, arrays, handles, refs, ptrs).
-fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+// Matches `ir::Ty::is_sized_no_ref` (scalars, `NonZero`, `FnDef`/`FnPtr`, `()`,
+// `!`, packed SIMD, fieldless enums, and `Option<scalar|bool|()>` — excluding
+// structs, arrays, handles, refs, ptrs).
+pub(super) fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     if depth > MAX_WALK_DEPTH {
         return false;
     }
     match *t.kind() {
         ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => true,
         ty::Float(f) if matches!(f.bit_width(), 32 | 64) => true,
+        ty::FnDef(..) | ty::FnPtr(..) => true,
         ty::Tuple(ts) => ts.is_empty(),
-        ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
-        ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() && adt.is_enum() => {
-            !adt.has_dtor(tcx)
+        ty::Adt(adt, args)
+            if is_ordering_enum(tcx, adt, args)
+                || classify::is_core_nonzero(tcx, adt, args)
+                || classify::is_core_infallible(tcx, adt, args)
+                || classify::is_admitted_packed_simd_ty(tcx, t, adt, args) =>
+        {
+            true
+        }
+        ty::Adt(adt, args)
+            if adt.did().is_local()
+                && adt.is_enum()
+                && classify::local_adt_generics_ok(tcx, t, adt, args) =>
+        {
+            (!adt.variants().is_empty() || !adt.has_dtor(tcx))
                 && adt.variants().iter().all(|v| v.fields.is_empty())
                 && classify::enum_layout_ok(tcx, t, adt.variants().len())
         }
@@ -112,13 +125,18 @@ fn size_of_arg_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -
                 is_opt_scalar(i)
                     || classify::is_box_ty(tcx, i).is_some()
                     || classify::is_vec_ty(tcx, i).is_some()
+                    || walker::owned_data_info(tcx, tenv, i, &mut Vec::new(), 0).0
             })
         }
         _ => true,
     }
 }
 
-fn has_heap_handle<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, visiting: &mut Vec<DefId>) -> bool {
+pub(super) fn has_heap_handle<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    visiting: &mut Vec<DefId>,
+) -> bool {
     match *t.kind() {
         ty::Array(e, _) => has_heap_handle(tcx, e, visiting),
         ty::Tuple(ts) => ts.iter().any(|e| has_heap_handle(tcx, e, visiting)),
@@ -126,10 +144,22 @@ fn has_heap_handle<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, visiting: &mut Vec<DefI
             if classify::is_box_ty(tcx, t).is_some() || classify::is_vec_ty(tcx, t).is_some() {
                 return true;
             }
-            if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {
+            if args.len() == 1
+                && ((adt.is_enum() && classify::is_core_opt(tcx, adt.did()))
+                    || (adt.is_struct()
+                        && (classify::is_core_cell_or_unsafe_cell(tcx, adt, args)
+                            || classify::is_core_manually_drop(tcx, adt)
+                            || classify::is_core_range(tcx, adt.did()))))
+            {
                 return args[0].as_type().is_some_and(|e| has_heap_handle(tcx, e, visiting));
             }
-            if !adt.did().is_local() || !args.is_empty() || visiting.contains(&adt.did()) {
+            if args.len() == 2 && adt.is_enum() && classify::is_core_result_or_cf(tcx, adt.did()) {
+                return args.types().any(|e| has_heap_handle(tcx, e, visiting));
+            }
+            if !adt.did().is_local()
+                || !classify::local_adt_generics_ok(tcx, t, adt, args)
+                || visiting.contains(&adt.did())
+            {
                 return false;
             }
             let mono = TypingEnv::fully_monomorphized();
@@ -146,6 +176,104 @@ fn has_heap_handle<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, visiting: &mut Vec<DefI
         }
         _ => false,
     }
+}
+
+pub(super) fn admitted_fn_ptr_abi(
+    tcx: TyCtxt<'_>,
+    abi: ExternAbi,
+    c_variadic: bool,
+) -> Option<ExternAbi> {
+    if c_variadic {
+        return None;
+    }
+    match abi {
+        ExternAbi::Rust => Some(ExternAbi::Rust),
+        ExternAbi::C { unwind: false } => Some(ExternAbi::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Some(ExternAbi::System { unwind: false })
+        }
+        _ => None,
+    }
+}
+
+fn assoc_trait_did(tcx: TyCtxt<'_>, did: DefId) -> Option<DefId> {
+    let item = tcx.opt_associated_item(did)?;
+    match item.container {
+        ty::AssocContainer::Trait => Some(item.container_id(tcx)),
+        ty::AssocContainer::TraitImpl(_) => {
+            item.trait_item_def_id().and_then(|tid| tcx.trait_of_assoc(tid))
+        }
+        ty::AssocContainer::InherentImpl => None,
+    }
+}
+
+fn is_unsafe_trait_or_method(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    let Some(trait_did) = assoc_trait_did(tcx, did) else {
+        return false;
+    };
+    tcx.trait_def(trait_did).safety == rustc_hir::Safety::Unsafe
+        || tcx.fn_sig(did).instantiate_identity().skip_binder().safety().is_unsafe()
+}
+
+/// Mirror `rustc-capture`'s `extract/calls.rs::resolve_reifiable_fn_callee`:
+/// admits crate-local non-`#[track_caller]` `Fn`/`AssocFn` items (not unsafe
+/// trait methods, foreign items, shims, or unmodeled codegen attrs) with an
+/// admitted fn-pointer ABI.
+pub(super) fn reifiable_fn_callee_ok<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    callee_did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> Option<(LocalDefId, ExternAbi)> {
+    if gargs.has_non_region_param() || gargs.has_aliases() || gargs.references_error() {
+        return None;
+    }
+    let (eff_did, eff_args) = if tcx.trait_of_assoc(callee_did).is_some()
+        || tcx.generics_of(callee_did).count() != 0
+        || !gargs.is_empty()
+    {
+        let inst = ty::Instance::try_resolve(tcx, tenv, callee_did, gargs).ok().flatten()?;
+        let ty::InstanceKind::Item(d) = inst.def else {
+            return None;
+        };
+        (d, inst.args)
+    } else {
+        (callee_did, gargs)
+    };
+    let local = eff_did.as_local()?;
+    if tcx.is_foreign_item(eff_did)
+        || !matches!(tcx.def_kind(eff_did), DefKind::Fn | DefKind::AssocFn)
+        || is_unsafe_trait_or_method(tcx, eff_did)
+        || tcx.codegen_fn_attrs(eff_did).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
+        || has_unmodeled_codegen_attrs(tcx, eff_did)
+    {
+        return None;
+    }
+    let bound_sig = tcx.fn_sig(eff_did).instantiate(tcx, eff_args);
+    let norm_sig = tcx.try_normalize_erasing_regions(tenv, bound_sig).ok()?;
+    let sig = tcx.instantiate_bound_regions_with_erased(norm_sig);
+    let abi = admitted_fn_ptr_abi(tcx, sig.abi(), sig.c_variadic())?;
+    Some((local, abi))
+}
+
+enum CoreCallOutcome {
+    Supported(&'static str, bool),
+    CorePtrUnsupportedPointee,
+    Unsupported,
+}
+
+fn core_ptr_pointee_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, pt: Ty<'tcx>) -> bool {
+    let sized = tcx
+        .layout_of(tenv.as_query_input(pt))
+        .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok());
+    sized
+        && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt))
+        && (is_sized_no_ref(tcx, pt, 0)
+            || (walker::owned_data_info(tcx, tenv, pt, &mut Vec::new(), 0).0
+                && !has_heap_handle(tcx, pt, &mut Vec::new()))
+            || walker::is_const_plain_data(tcx, pt, &mut Vec::new(), 0))
 }
 
 fn size_of_val_elem_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -> bool {
@@ -215,13 +343,245 @@ fn core_call_supported<'tcx>(
     args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
     def: DefId,
     gargs: ty::GenericArgsRef<'tcx>,
-) -> Option<(&'static str, bool)> {
-    if gargs.iter().any(|a| a.as_region().is_none() && (a.has_param() || a.has_aliases())) {
+) -> CoreCallOutcome {
+    let Some(path) = ctfe::core_or_alloc_def_path(tcx, def) else {
+        return CoreCallOutcome::Unsupported;
+    };
+    let non_concrete =
+        gargs.iter().any(|a| a.as_region().is_none() && (a.has_param() || a.has_aliases()));
+    let ptr_res = |ok: bool, cid: &'static str, uns: bool| {
+        if ok && !non_concrete {
+            CoreCallOutcome::Supported(cid, uns)
+        } else {
+            CoreCallOutcome::CorePtrUnsupportedPointee
+        }
+    };
+    let ta = |i: usize| gargs.get(i).and_then(|a| a.as_type());
+    const SC: &str = "term_call_core_scalar_cmp_mem_option";
+    const SL: &str = "term_call_core_slice_ops";
+    match path.as_str() {
+        "core::ptr::const_ptr::<impl *const [T]>::len"
+        | "core::ptr::mut_ptr::<impl *mut [T]>::len" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|elem| {
+                    tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized())
+                        && !classify::has_ty_blockers(
+                            tcx,
+                            Ty::new_ptr(tcx, Ty::new_slice(tcx, elem), mutab),
+                        )
+                });
+            return ptr_res(ok, SL, false);
+        }
+        "core::ptr::const_ptr::<impl *const T>::add"
+        | "core::ptr::mut_ptr::<impl *mut T>::add"
+        | "core::ptr::const_ptr::<impl *const T>::offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::offset"
+        | "core::ptr::const_ptr::<impl *const T>::sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized())
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, true);
+        }
+        "core::ptr::const_ptr::<impl *const T>::wrapping_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_offset"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_add"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized())
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, false);
+        }
+        "core::ptr::const_ptr::<impl *const T>::byte_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_offset"
+        | "core::ptr::const_ptr::<impl *const T>::byte_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_add"
+        | "core::ptr::const_ptr::<impl *const T>::byte_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::byte_sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
+                        || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+                    pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, true);
+        }
+        "core::ptr::const_ptr::<impl *const T>::wrapping_byte_offset"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_offset"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_add"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_add"
+        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_sub"
+        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_sub" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
+                        || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+                    pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, false);
+        }
+        "core::ptr::read"
+        | "core::ptr::const_ptr::<impl *const T>::read"
+        | "core::ptr::mut_ptr::<impl *mut T>::read"
+        | "core::ptr::read_unaligned"
+        | "core::ptr::const_ptr::<impl *const T>::read_unaligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::read_unaligned"
+        | "core::ptr::write"
+        | "core::ptr::mut_ptr::<impl *mut T>::write"
+        | "core::ptr::write_unaligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::write_unaligned"
+        | "core::ptr::copy"
+        | "core::ptr::const_ptr::<impl *const T>::copy_to"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_to"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_from"
+        | "core::ptr::copy_nonoverlapping"
+        | "core::ptr::const_ptr::<impl *const T>::copy_to_nonoverlapping"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_to_nonoverlapping"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping"
+        | "core::ptr::swap"
+        | "core::ptr::mut_ptr::<impl *mut T>::swap" => {
+            let ok = !non_concrete && ta(0).is_some_and(|pt| core_ptr_pointee_ok(tcx, tenv, pt));
+            return ptr_res(ok, SC, true);
+        }
+        "core::ptr::const_ptr::<impl *const T>::is_null"
+        | "core::ptr::mut_ptr::<impl *mut T>::is_null" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    let pt_ok = matches!(*pt.kind(), ty::Slice(_))
+                        || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+                    pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, false);
+        }
+        "core::ptr::const_ptr::<impl *const T>::is_aligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {
+            let ok = !non_concrete && ta(0).is_some_and(|pt| core_ptr_pointee_ok(tcx, tenv, pt));
+            return ptr_res(ok, SC, false);
+        }
+        "core::ptr::const_ptr::<impl *const T>::cast"
+        | "core::ptr::mut_ptr::<impl *mut T>::cast" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).zip(ta(1)).is_some_and(|(src, dst)| {
+                    let src_ok = matches!(*src.kind(), ty::Slice(_) | ty::Str)
+                        || tcx.layout_of(tenv.as_query_input(src)).is_ok_and(|l| !l.is_unsized());
+                    let dst_ok =
+                        tcx.layout_of(tenv.as_query_input(dst)).is_ok_and(|l| !l.is_unsized());
+                    src_ok
+                        && dst_ok
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, src, mutab))
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, dst, mutab))
+                });
+            return ptr_res(ok, SC, false);
+        }
+        "core::ptr::null" | "core::ptr::null_mut" => {
+            let mutab = if path.ends_with("_mut") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|pt| {
+                    core_ptr_pointee_ok(tcx, tenv, pt)
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab))
+                });
+            return ptr_res(ok, SC, false);
+        }
+        "core::ptr::slice_from_raw_parts" | "core::ptr::slice_from_raw_parts_mut" => {
+            let mutab = if path.ends_with("_mut") { Mutability::Mut } else { Mutability::Not };
+            let ok = !non_concrete
+                && ta(0).is_some_and(|elem| {
+                    tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized())
+                        && is_sized_no_ref(tcx, elem, 0)
+                        && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, elem, mutab))
+                        && !classify::has_ty_blockers(
+                            tcx,
+                            Ty::new_ptr(tcx, Ty::new_slice(tcx, elem), mutab),
+                        )
+                });
+            return ptr_res(ok, SC, false);
+        }
+        _ => {}
+    }
+    if non_concrete {
+        return CoreCallOutcome::Unsupported;
+    }
+    match core_non_ptr_call_supported(tcx, tenv, body, args, def, &path, gargs) {
+        Some((cid, uns)) => CoreCallOutcome::Supported(cid, uns),
+        None => CoreCallOutcome::Unsupported,
+    }
+}
+
+/// Classify an inherent sysroot `MaybeUninit` method call, mirroring
+/// `trusted/rustc-capture`'s `extract::calls::core_ops::
+/// try_maybe_uninit_core_call_op`.
+///
+/// Returns `None` when `def` is not an inherent `MaybeUninit` method. Only the
+/// ten `impl<T> MaybeUninit<T>` methods with a `CoreCallOp` are admitted, and
+/// only when `MaybeUninit<T>` itself is an admitted pointer-free type (no
+/// type blockers).
+/// Other inherent methods, including those of `impl<T, const N: usize>
+/// MaybeUninit<[T; N]>`, are refused, as in capture. The `bool` is whether the
+/// callee is an `unsafe fn` (the `assume_init*` family).
+fn maybe_uninit_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> Option<Option<(&'static str, bool)>> {
+    const SC: &str = "term_call_core_scalar_cmp_mem_option";
+    if def.is_local()
+        || Some(def.krate) != ctfe::sysroot_core_crate(tcx)
+        || tcx.trait_of_assoc(def).is_some()
+    {
         return None;
     }
-    let path = ctfe::core_or_alloc_def_path(tcx, def)?;
-    if let Some(res) = core_num_op(tcx, &path, gargs) {
+    let impl_did = tcx.impl_of_assoc(def)?;
+    let impl_self = tcx.type_of(impl_did).instantiate_identity().skip_norm_wip();
+    let ty::Adt(adt, impl_args) = *impl_self.kind() else {
+        return None;
+    };
+    if !classify::is_core_maybe_uninit(tcx, adt) {
+        return None;
+    }
+    if impl_args.len() != 1
+        || !matches!(impl_args[0].as_type().map(|t| t.kind()), Some(ty::Param(_)))
+    {
+        return Some(None);
+    }
+    let uns = match tcx.item_name(def).as_str() {
+        "uninit" | "new" | "zeroed" | "write" | "as_ptr" | "as_mut_ptr" => false,
+        "assume_init" | "assume_init_read" | "assume_init_ref" | "assume_init_mut" => true,
+        _ => return Some(None),
+    };
+    let Some(inner) = gargs.first().and_then(|a| a.as_type()) else {
+        return Some(None);
+    };
+    let mu = Ty::new_maybe_uninit(tcx, inner);
+    Some((!classify::has_ty_blockers(tcx, mu)).then_some((SC, uns)))
+}
+
+fn core_non_ptr_call_supported<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
+    def: DefId,
+    path: &str,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> Option<(&'static str, bool)> {
+    if let Some(res) = core_num_op(tcx, path, gargs) {
         return Some(res);
+    }
+    if let Some(res) = maybe_uninit_call(tcx, def, gargs) {
+        return res;
     }
     let ta = |i: usize| gargs.get(i).and_then(|a| a.as_type());
     let is_usz = |t: Ty<'_>| matches!(t.kind(), ty::Uint(ty::UintTy::Usize));
@@ -234,7 +594,7 @@ fn core_call_supported<'tcx>(
     const SC: &str = "term_call_core_scalar_cmp_mem_option";
     const SL: &str = "term_call_core_slice_ops";
     const AB: &str = "term_call_alloc_vec_box";
-    match path.as_str() {
+    match path {
         "core::slice::<impl [T]>::len" => slice_len_elem_ok(ta(0)?).then_some((SL, false)),
         "core::slice::<impl [T]>::is_empty"
         | "core::slice::<impl [T]>::split_at"
@@ -311,6 +671,82 @@ fn core_call_supported<'tcx>(
         }
         "core::mem::size_of_val" => size_of_val_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
         "core::str::<impl str>::as_bytes" => gargs.is_empty().then_some((SC, false)),
+        "core::intrinsics::simd::simd_splat"
+        | "core::core_simd::vector::Simd::<T, N>::splat"
+        | "core::simd::Simd::<T, N>::splat"
+        | "core::core_simd::vector::Simd::<T, N>::from_array"
+        | "core::simd::Simd::<T, N>::from_array"
+        | "core::core_simd::vector::Simd::<T, N>::to_array"
+        | "core::simd::Simd::<T, N>::to_array" => {
+            let sig = tcx
+                .try_normalize_erasing_regions(tenv, tcx.fn_sig(def).instantiate(tcx, gargs))
+                .ok()?;
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            let [in_ty] = sig.inputs() else {
+                return None;
+            };
+            let simd_ty = if path.ends_with("::to_array") { *in_ty } else { sig.output() };
+            let ty::Adt(adt, a) = *simd_ty.kind() else {
+                return None;
+            };
+            classify::is_admitted_packed_simd_ty(tcx, simd_ty, adt, a)
+                .then_some((SC, path == "core::intrinsics::simd::simd_splat"))
+        }
+        // Lane-wise integer `core::intrinsics::simd` binary intrinsics
+        // (capture's `CoreCallOp::Simd{Add, ..., Ge}`); the comparisons
+        // return an integer mask vector of the same lane width and count.
+        "core::intrinsics::simd::simd_add"
+        | "core::intrinsics::simd::simd_sub"
+        | "core::intrinsics::simd::simd_mul"
+        | "core::intrinsics::simd::simd_div"
+        | "core::intrinsics::simd::simd_rem"
+        | "core::intrinsics::simd::simd_shl"
+        | "core::intrinsics::simd::simd_shr"
+        | "core::intrinsics::simd::simd_and"
+        | "core::intrinsics::simd::simd_or"
+        | "core::intrinsics::simd::simd_xor"
+        | "core::intrinsics::simd::simd_eq"
+        | "core::intrinsics::simd::simd_ne"
+        | "core::intrinsics::simd::simd_lt"
+        | "core::intrinsics::simd::simd_le"
+        | "core::intrinsics::simd::simd_gt"
+        | "core::intrinsics::simd::simd_ge" => {
+            let sig = tcx
+                .try_normalize_erasing_regions(tenv, tcx.fn_sig(def).instantiate(tcx, gargs))
+                .ok()?;
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            let [lhs, rhs] = sig.inputs() else {
+                return None;
+            };
+            let out = sig.output();
+            let int_simd = |t: Ty<'tcx>| {
+                let ty::Adt(adt, a) = *t.kind() else {
+                    return None;
+                };
+                if !classify::is_admitted_packed_simd_ty(tcx, t, adt, a) {
+                    return None;
+                }
+                let (lanes, lane) = t.simd_size_and_type(tcx);
+                let width = match *lane.kind() {
+                    ty::Int(i) => i.bit_width().unwrap_or(64),
+                    ty::Uint(u) => u.bit_width().unwrap_or(64),
+                    _ => return None,
+                };
+                Some((lanes, width))
+            };
+            let shape = int_simd(*lhs)?;
+            let is_cmp = matches!(
+                path,
+                "core::intrinsics::simd::simd_eq"
+                    | "core::intrinsics::simd::simd_ne"
+                    | "core::intrinsics::simd::simd_lt"
+                    | "core::intrinsics::simd::simd_le"
+                    | "core::intrinsics::simd::simd_gt"
+                    | "core::intrinsics::simd::simd_ge"
+            );
+            let out_ok = if is_cmp { int_simd(out) == Some(shape) } else { out == *lhs };
+            (*rhs == *lhs && out_ok).then_some((SC, true))
+        }
         _ if tcx.item_name(def).as_str() == "write_str"
             && tcx.opt_associated_item(def).is_some_and(|item| {
                 item.trait_item_def_id().is_none()
@@ -335,6 +771,10 @@ fn core_call_supported<'tcx>(
                     ty::Ref(_, pt, Mutability::Not) if pt.is_str()
                 ))
             .then_some((SC, false))
+        }
+        "core::mem::drop" => {
+            let ty = ta(0)?;
+            walker::drop_ty_ok(tcx, tenv, ty).then_some((SC, false))
         }
         "core::mem::replace" | "core::mem::swap" => {
             let ty = ta(0)?;
@@ -384,138 +824,15 @@ fn core_call_supported<'tcx>(
             let _ = ta(0)?;
             Some((SC, false))
         }
-        "core::ptr::const_ptr::<impl *const T>::add"
-        | "core::ptr::mut_ptr::<impl *mut T>::add"
-        | "core::ptr::const_ptr::<impl *const T>::offset"
-        | "core::ptr::mut_ptr::<impl *mut T>::offset"
-        | "core::ptr::const_ptr::<impl *const T>::sub"
-        | "core::ptr::mut_ptr::<impl *mut T>::sub" => {
-            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
-            let pt = ta(0)?;
-            let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (sized && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
-                .then_some((SC, true))
+        "core::num::nonzero::NonZero::<T>::get"
+        | "core::num::NonZero::<T>::get"
+        | "core::num::nonzero::NonZero::<T>::new"
+        | "core::num::NonZero::<T>::new" => {
+            matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_)).then_some((SC, false))
         }
-        "core::ptr::const_ptr::<impl *const T>::wrapping_offset"
-        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_offset"
-        | "core::ptr::const_ptr::<impl *const T>::wrapping_add"
-        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_add"
-        | "core::ptr::const_ptr::<impl *const T>::wrapping_sub"
-        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_sub" => {
-            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
-            let pt = ta(0)?;
-            let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (sized && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
-                .then_some((SC, false))
-        }
-        "core::ptr::const_ptr::<impl *const T>::byte_offset"
-        | "core::ptr::mut_ptr::<impl *mut T>::byte_offset"
-        | "core::ptr::const_ptr::<impl *const T>::byte_add"
-        | "core::ptr::mut_ptr::<impl *mut T>::byte_add"
-        | "core::ptr::const_ptr::<impl *const T>::byte_sub"
-        | "core::ptr::mut_ptr::<impl *mut T>::byte_sub" => {
-            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
-            let pt = ta(0)?;
-            let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
-                || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
-                .then_some((SC, true))
-        }
-        "core::ptr::const_ptr::<impl *const T>::wrapping_byte_offset"
-        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_offset"
-        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_add"
-        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_add"
-        | "core::ptr::const_ptr::<impl *const T>::wrapping_byte_sub"
-        | "core::ptr::mut_ptr::<impl *mut T>::wrapping_byte_sub" => {
-            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
-            let pt = ta(0)?;
-            let pt_ok = matches!(*pt.kind(), ty::Slice(_) | ty::Str)
-                || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
-                .then_some((SC, false))
-        }
-        "core::ptr::read"
-        | "core::ptr::const_ptr::<impl *const T>::read"
-        | "core::ptr::mut_ptr::<impl *mut T>::read"
-        | "core::ptr::read_unaligned"
-        | "core::ptr::const_ptr::<impl *const T>::read_unaligned"
-        | "core::ptr::mut_ptr::<impl *mut T>::read_unaligned"
-        | "core::ptr::write"
-        | "core::ptr::mut_ptr::<impl *mut T>::write"
-        | "core::ptr::write_unaligned"
-        | "core::ptr::mut_ptr::<impl *mut T>::write_unaligned"
-        | "core::ptr::copy"
-        | "core::ptr::const_ptr::<impl *const T>::copy_to"
-        | "core::ptr::mut_ptr::<impl *mut T>::copy_to"
-        | "core::ptr::mut_ptr::<impl *mut T>::copy_from"
-        | "core::ptr::copy_nonoverlapping"
-        | "core::ptr::const_ptr::<impl *const T>::copy_to_nonoverlapping"
-        | "core::ptr::mut_ptr::<impl *mut T>::copy_to_nonoverlapping"
-        | "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping"
-        | "core::ptr::swap"
-        | "core::ptr::mut_ptr::<impl *mut T>::swap" => {
-            let pt = ta(0)?;
-            let sized = tcx
-                .layout_of(tenv.as_query_input(pt))
-                .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok());
-            (sized
-                && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt))
-                && (is_sized_no_ref(tcx, pt, 0)
-                    || walker::is_const_plain_data(tcx, pt, &mut Vec::new(), 0)))
-            .then_some((SC, true))
-        }
-        "core::ptr::const_ptr::<impl *const T>::is_null"
-        | "core::ptr::mut_ptr::<impl *mut T>::is_null" => {
-            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
-            let pt = ta(0)?;
-            let pt_ok = matches!(*pt.kind(), ty::Slice(_))
-                || tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (pt_ok && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
-                .then_some((SC, false))
-        }
-        "core::ptr::const_ptr::<impl *const T>::is_aligned"
-        | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {
-            let pt = ta(0)?;
-            let sized = tcx
-                .layout_of(tenv.as_query_input(pt))
-                .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok());
-            (sized
-                && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt))
-                && (is_sized_no_ref(tcx, pt, 0)
-                    || walker::is_const_plain_data(tcx, pt, &mut Vec::new(), 0)))
-            .then_some((SC, false))
-        }
-        "core::ptr::const_ptr::<impl *const T>::cast"
-        | "core::ptr::mut_ptr::<impl *mut T>::cast" => {
-            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
-            let (src, dst) = (ta(0)?, ta(1)?);
-            let src_ok = matches!(*src.kind(), ty::Slice(_))
-                || tcx.layout_of(tenv.as_query_input(src)).is_ok_and(|l| !l.is_unsized());
-            let dst_ok = tcx.layout_of(tenv.as_query_input(dst)).is_ok_and(|l| !l.is_unsized());
-            (src_ok
-                && dst_ok
-                && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, src, mutab))
-                && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, dst, mutab)))
-            .then_some((SC, false))
-        }
-        "core::ptr::null" | "core::ptr::null_mut" => {
-            let mutab = if path.ends_with("_mut") { Mutability::Mut } else { Mutability::Not };
-            let pt = ta(0)?;
-            let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
-            (sized && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, pt, mutab)))
-                .then_some((SC, false))
-        }
-        "core::ptr::slice_from_raw_parts" | "core::ptr::slice_from_raw_parts_mut" => {
-            let mutab = if path.ends_with("_mut") { Mutability::Mut } else { Mutability::Not };
-            let elem = ta(0)?;
-            let sized = tcx.layout_of(tenv.as_query_input(elem)).is_ok_and(|l| !l.is_unsized());
-            (sized
-                && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, elem, mutab))
-                && !classify::has_ty_blockers(
-                    tcx,
-                    Ty::new_ptr(tcx, Ty::new_slice(tcx, elem), mutab),
-                ))
-            .then_some((SC, false))
+        "core::num::nonzero::NonZero::<T>::new_unchecked"
+        | "core::num::NonZero::<T>::new_unchecked" => {
+            matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_)).then_some((SC, true))
         }
         "core::cmp::PartialEq::eq" => match (ta(0)?.kind(), ta(1)?.kind()) {
             (ty::Array(e, len), ty::Array(..))
@@ -556,7 +873,7 @@ fn core_call_supported<'tcx>(
         | "alloc::vec::Vec::<T>::with_capacity"
         | "alloc::boxed::Box::<T>::new" => Some((AB, false)),
         _ if matches!(
-            path.as_str(),
+            path,
             "alloc::vec::Vec::<T, A>::len"
                 | "alloc::vec::Vec::<T>::len"
                 | "alloc::vec::Vec::<T, A>::push"
@@ -815,8 +1132,13 @@ fn record_local_callee<'tcx>(
     if matches!(tcx.def_kind(eff), DefKind::Closure) {
         return blk(rec, "term_call_closure_or_fnptr");
     }
-    if tcx.fn_sig(eff).instantiate_identity().skip_binder().safety().is_unsafe() {
-        blk(rec, "term_call_intra_unsafe_fn_callee");
+    let is_unsafe_fn = tcx.fn_sig(eff).instantiate_identity().skip_binder().safety().is_unsafe();
+    if is_unsafe_trait_or_method(tcx, eff) {
+        blk(rec, "item_unsafe_trait_or_impl");
+        if is_unsafe_fn {
+            uop(rec, UnsafeCls::FfiExternUnsafeFn, "item_unsafe_trait_or_impl", sp);
+        }
+    } else if is_unsafe_fn {
         uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_intra_unsafe_fn_callee", sp);
     }
     // Concrete calls to generic local functions, trait impls, and forwarded
@@ -846,6 +1168,35 @@ pub(super) fn walk_call<'tcx>(
         return;
     };
     let sp = term.source_info.span;
+    let func_raw_ty = func.ty(body, tcx);
+    let func_norm_ty = tcx
+        .try_normalize_erasing_regions(tenv, ty::Unnormalized::new(func_raw_ty))
+        .unwrap_or(func_raw_ty);
+    if let ty::FnPtr(_, hdr) = *func_norm_ty.kind() {
+        if target.is_none() {
+            blk(rec, "term_call_diverging_other_unsupported");
+            if hdr.safety().is_unsafe() {
+                uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_diverging_other_unsupported", sp);
+            }
+            return;
+        }
+        if !dest.projection.is_empty() {
+            blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+        }
+        let abi_ok = admitted_fn_ptr_abi(tcx, hdr.abi(), hdr.c_variadic()).is_some();
+        if !abi_ok {
+            blk(rec, "term_call_closure_or_fnptr");
+        }
+        if hdr.safety().is_unsafe() {
+            let cid = if abi_ok {
+                "term_call_intra_unsafe_fn_callee"
+            } else {
+                "term_call_closure_or_fnptr"
+            };
+            uop(rec, UnsafeCls::FfiExternUnsafeFn, cid, sp);
+        }
+        return;
+    }
     let mir::Operand::Constant(co) = func else {
         return blk(rec, "term_call_closure_or_fnptr");
     };
@@ -868,13 +1219,17 @@ pub(super) fn walk_call<'tcx>(
         let core_p = (Some(did.krate) == ctfe::sysroot_core_crate(tcx) && !did.is_local())
             .then(|| ctfe::core_or_alloc_def_path(tcx, did))
             .flatten();
-        let abort_ok = tcx.sess.panic_strategy() == PanicStrategy::Abort
-            && !tcx.lang_items().iter().any(|(li, d)| d.is_local() && li == LangItem::PanicImpl);
-        let panic_ok = abort_ok
-            && matches!(
-                core_p.as_deref(),
-                Some("core::panicking::panic" | "core::panicking::panic_nounwind")
-            )
+        let no_local_ph =
+            !tcx.lang_items().iter().any(|(li, d)| d.is_local() && li == LangItem::PanicImpl);
+        let path_ok = match core_p.as_deref() {
+            Some("core::panicking::panic") => true,
+            Some("core::panicking::panic_nounwind") => {
+                tcx.sess.panic_strategy() == PanicStrategy::Abort
+            }
+            _ => false,
+        };
+        let panic_ok = no_local_ph
+            && path_ok
             && gargs.is_empty()
             && args.len() == 1
             && dest.projection.is_empty()
@@ -982,7 +1337,14 @@ pub(super) fn walk_call<'tcx>(
             ty::InstanceKind::Item(d) => d,
             ty::InstanceKind::Virtual(..) => {
                 blk(rec, "term_call_dyn_trait");
-                return blk(rec, "trait_objects_and_vtables");
+                blk(rec, "trait_objects_and_vtables");
+                if sig0.safety().is_unsafe() || is_unsafe_trait_or_method(tcx, did) {
+                    blk(rec, "item_unsafe_trait_or_impl");
+                    if sig0.safety().is_unsafe() {
+                        uop(rec, UnsafeCls::FfiExternUnsafeFn, "item_unsafe_trait_or_impl", sp);
+                    }
+                }
+                return;
             }
             ty::InstanceKind::ClosureOnceShim { .. }
             | ty::InstanceKind::FnPtrShim(..)
@@ -998,9 +1360,11 @@ pub(super) fn walk_call<'tcx>(
             if dest_proj {
                 blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
             }
-            if sig0.safety().is_unsafe() {
-                blk(rec, "term_call_intra_unsafe_fn_callee");
-                uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_intra_unsafe_fn_callee", sp);
+            if sig0.safety().is_unsafe() || is_unsafe_trait_or_method(tcx, did) {
+                blk(rec, "item_unsafe_trait_or_impl");
+                if sig0.safety().is_unsafe() {
+                    uop(rec, UnsafeCls::FfiExternUnsafeFn, "item_unsafe_trait_or_impl", sp);
+                }
             }
             return blk(rec, "term_call_generic_callee");
         }
@@ -1046,20 +1410,76 @@ pub(super) fn walk_call<'tcx>(
     } else {
         (did, gargs)
     };
+    // Sysroot `core::cell::{Ref, RefMut}::map_split` lowers under
+    // `--experimental-tree-borrows` and `-Cpanic=abort` for static local
+    // closures and crate-local `FnDef` callbacks
+    // (`extract/calls/cell_map_split.rs`).
+    if matches!(
+        ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
+        Some("core::cell::Ref::<'b, T>::map_split" | "core::cell::RefMut::<'b, T>::map_split")
+    ) && tcx.sess.panic_strategy() == PanicStrategy::Abort
+        && gargs.len() == 5
+        && args.len() == 2
+        && !classify::mentions_closure(dest.ty(&body.local_decls, tcx).ty)
+        && let Some(f_ty) = gargs[4].as_type()
+    {
+        let mono = TypingEnv::fully_monomorphized();
+        let f_norm =
+            tcx.try_normalize_erasing_regions(mono, ty::Unnormalized::new(f_ty)).unwrap_or(f_ty);
+        match *f_norm.kind() {
+            ty::Closure(closure_def, closure_args) => {
+                let ckind = closure_args.as_closure().kind_ty().to_opt_closure_kind();
+                let has_ptr_or_ref =
+                    classify::ty_has_ptr_or_ref_leaf(tcx, f_norm, &mut Vec::new(), 0);
+                let ok = classify::is_static_closure_def(tcx, closure_def)
+                    && !f_norm.has_non_region_param()
+                    && !f_norm.has_non_region_infer()
+                    && !f_norm.references_error()
+                    && !f_norm.needs_drop(tcx, mono)
+                    && f_norm.is_freeze(tcx, mono)
+                    && f_norm.is_unpin(tcx, mono)
+                    && !(has_ptr_or_ref && ckind != Some(ty::ClosureKind::FnOnce));
+                if ok && let Some(local_def) = closure_def.as_local() {
+                    if dest_proj {
+                        blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+                    }
+                    rec.callees.insert(local_def.local_def_index.as_u32());
+                    return;
+                }
+            }
+            ty::FnDef(fn_did, fn_args) if fn_did.is_local() => {
+                return record_local_callee(tcx, rec, fn_did, true, fn_args, dest_proj, sp);
+            }
+            _ => {}
+        }
+    }
     if sysroot_special_call(tcx, tenv, did, gargs) {
         if dest_proj {
             blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
         }
         return;
     }
-    if let Some((cid, uns)) = core_call_supported(tcx, tenv, body, args, core_did, core_args) {
-        if dest_proj {
-            blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+    match core_call_supported(tcx, tenv, body, args, core_did, core_args) {
+        CoreCallOutcome::Supported(cid, uns) => {
+            if dest_proj {
+                blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+            }
+            if uns {
+                uop(rec, UnsafeCls::RawPtrDeref, cid, sp);
+            }
+            return;
         }
-        if uns {
-            uop(rec, UnsafeCls::RawPtrDeref, cid, sp);
+        CoreCallOutcome::CorePtrUnsupportedPointee => {
+            if gargs.has_param() {
+                blk(rec, "ty_param_const_generic");
+            }
+            blk(rec, "core_ptr_unsupported_pointee");
+            if sig0.safety().is_unsafe() {
+                uop(rec, UnsafeCls::RawPtrDeref, "core_ptr_unsupported_pointee", sp);
+            }
+            return;
         }
-        return;
+        CoreCallOutcome::Unsupported => {}
     }
     let np = |d| {
         rustc_middle::ty::print::with_no_trimmed_paths!(

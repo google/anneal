@@ -56,6 +56,26 @@ theorem positive_enum_v2_overflow_pair_local :
     isSupportedV2LocalTy (.ref .shared .bool) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_union_rejects_fn_ptr_field`: a union with a function-pointer
+field is not a Profile v2 data type, either directly or nested in a struct
+field, so a reified function pointer written to one field cannot be read back
+as an integer through another. -/
+theorem refute_enum_v2_union_rejects_fn_ptr_field :
+    isSupportedV2DataTy
+      (.union_ ⟨0, 8, 3, [0, 0]⟩ [.fnPtr 0, .int .isize false]) = false ∧
+    isSupportedV2DataTy
+      (.union_ ⟨0, 8, 3, [0, 0]⟩
+        [.struct_ ⟨1, 8, 3, [0]⟩ [.fnPtr 0], .int .isize false]) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Anti-overreach canary: unions without function-pointer fields, and structs
+with function-pointer fields, remain Profile v2 data types. -/
+theorem positive_enum_v2_union_int_fields :
+    isSupportedV2DataTy
+      (.union_ ⟨0, 8, 3, [0, 0]⟩ [.int .i32 false, .int .isize false]) = true ∧
+    isSupportedV2DataTy (.struct_ ⟨1, 8, 3, [0]⟩ [.fnPtr 0]) = true :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `enum_v2_overflow_pair_vec_elem`: a `Vec`'s elements are
 addressable, so no Profile v2 local may be a `Vec` of overflow pairs. -/
 theorem refute_enum_v2_overflow_pair_vec_elem :
@@ -850,5 +870,29 @@ theorem refute_enum_fmt_formatter_guards :
     isSupportedV2LocalTy (.ref .mut .fmtFormatter) = true ∧
     isSupportedV2LocalTy (.ref .shared .fmtFormatter) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `enum_simd_admitted_lanes_pos`, `enum_simd_admitted_lanes_max`,
+`enum_simd_admitted_size_mod_align`, and `enum_simd_check_val_len`:
+`simdAdmitted` rejects zero lanes, `> 32768` lanes, and non-packed trailing
+padding (`12 % 16 ≠ 0`), and `checkValV2` rejects lane-count mismatches. -/
+theorem refute_enum_simd_guards :
+    let u32Val : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 1⟩
+    simdAdmitted (.int .i32 false) 0 2 = false ∧
+    simdAdmitted (.int .i8 false) 32769 0 = false ∧
+    simdAdmitted (.int .i32 false) 3 4 = false ∧
+    checkValV2 (.array [u32Val, u32Val, u32Val])
+      (.simd (.int .i32 false) 4 4) = false ∧
+    simdAdmitted (.float .f32) 4 4 = true ∧
+    simdAdmitted (.int .i32 false) 3 2 = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `enum_v2_check_val_fnptr_nonnull`: `checkValV2` rejects a null
+64-bit scalar at `MirTy.fnPtr`, accepts a non-zero 64-bit unsigned scalar, and
+accepts `Val.unit` at `MirTy.fnDef`. -/
+theorem refute_enum_v2_check_val_fnptr_nonnull :
+    checkValV2 (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩) (.fnPtr 7) = false ∧
+    checkValV2 (.scalar ⟨.isize, false, BitVec.ofNat 128 1⟩) (.fnPtr 7) = true ∧
+    checkValV2 .unit (.fnDef 11) = true :=
+  ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

@@ -125,12 +125,14 @@ cargo run -p anneal-spec-lower -- --src-root SRC --out-dir OUT FILE...
 cargo run -p anneal-spec-lower -- --src-root SRC --check OUT FILE...
 ```
 
-Unselected items still undergo mode-independent checks (parsing, type-checking,
-and mode-independent effect conflicts), while format- and
-panic-strategy-specific effect diagnostics apply only to selected items (or to
-every item when no selection is given). `--target PATH` (repeatable) and
-`--claim C` lower only the selected items, together with the `#[anneal::pure]`
-helpers they reach. `--list-targets` prints every specified item, its claim,
+File-level parsing, `cfg(anneal)` soundness, duplicate-target, claim-collision,
+and `--safety-docs` checks (on cleanly parsed items) run across every input
+file. When `--target PATH` (repeatable) or `--claim C` is active, only the
+selected items and the `#[anneal::pure]` helpers they transitively reach are
+type-checked and lowered, so unselected items in other claims (even with
+unsupported types, clauses, or expressions) do not block incremental lowering;
+without a selection, every item and helper is checked and lowered.
+`--list-targets` prints every specified item, its claim,
 file, and kind (`inline` or `external`) as JSON, without type-checking clauses.
 `--format v2-module --crate-slug S --claim C` writes the selection as the Lean
 module `OUT/Specs/S/C.lean` in namespace `Specs.S.C` (spelled
@@ -176,8 +178,45 @@ below (including `.wrapping_{add,sub,mul,neg,shl,shr}`,
 `.saturating_{add,sub,mul,neg,div}`, and `.abs_diff`), helper calls,
 `math(e)`/`math { e }`, `no_overflow_{add,sub,mul,neg,div}`,
 `if c { a } else { b }` (with `else if` chains), `match s { pat => e, .. }`,
-`matches!(e, pat)`, and blocks `{ let x = e; .. value }`. Types: `bool`, `()`,
-and fixed-width integers.
+`matches!(e, pat)`, blocks `{ let x = e; .. value }`, and field projections
+(`x.field`, `x.0`, and nested projections such as `x.a.b` or `x.0.1`) on
+file-local structs and tuple structs. Types: `bool`, `()`, fixed-width
+integers, and non-generic acyclic file-local structs and tuple structs (enums,
+`Option`, `Result`, unions, references, slices, raw pointers, and generics fail
+closed).
+
+By-value struct and tuple-struct values lower to `Trusted.MirSemantics.Val`
+(`.tuple [f_0, ..., f_{n-1}]` in source field declaration order), and field
+projections lower through a generated `specField` helper (qualified inside
+`#[anneal::pure]` helper bodies so helper parameters cannot capture it). Under
+`--format v2-specs` without `--capture-json`, struct signatures emit structural
+`specTy_<Struct>` / `fn<k>_sigMatches` checks rather than guessing `rustc`'s
+`StructLayout`; when Profile v2 `--capture-json` is provided,
+`--format v2-specs`, `--format v1`, and `--format v2-module` validate every
+struct field recursively against the captured body and pin `rustc`'s exact
+`StructLayout` (without `--capture-json`, `v1`/`v2-module` fail closed on
+struct signatures).
+
+A struct name resolves within its file, through what `rustc` resolves it
+through first: its definition in the same module, an import of its name
+(`use path::Foo;`, possibly renamed with `as`), or its path (`inner::Foo`,
+`self::`, `super::`, or `crate::`). A glob import (`use path::*`) is never
+consulted: it ranks below items that a macro expands to, which the lowering
+cannot see, and it skips a struct that is private to the globbed module, so
+following it could name a struct other than the one `rustc` names, with other
+field positions. A projection lowers to a field's position, so the lowering
+also rejects whatever makes that position depend on the build configuration:
+a struct with a field under `#[cfg(..)]`, and a struct whose definition,
+import, or enclosing inline module is under `#[cfg(..)]`. A `cfg_attr` that
+adds no `cfg`, such as one that adds a `derive` or a `repr`, is accepted.
+
+Besides projecting its fields, a specification may bind a struct value with
+`let`, pass it to and return it from a `#[anneal::pure]` helper, choose between
+two values of one struct with `if`, and compare two with `==` or `!=`. A
+comparison lowers to Lean's `=` on the two `Val`s, which compares the fields
+structurally and consults no `PartialEq` impl; like equality of `()` values,
+it is not decidable. `match`, casts, arithmetic, and ordering comparisons on a
+struct value are rejected.
 
 Every integer lowers to its mathematical `Int` value via `scalarAsInt`.
 Arithmetic on machine integers must say what it means: `math(a) + math(b)` is
@@ -243,8 +282,8 @@ as in Rust, and lowers to the decidable `0 < p ∧ p &&& (p - 1) = 0`, where `p`
 is `Int.toNat a`, bound once by `let «power_of_two»`. Like the intrinsics, these
 methods take operands of one fixed-width integer type, even inside `math`, where
 their integer results are mathematical, and in `max_steps` an unsigned result is
-a step count. Field accesses and other methods are rejected, as is a method call
-directly after a cast, which Rust also rejects.
+a step count. Field accesses on primitives and unsupported methods are rejected,
+as is a method call directly after a cast, which Rust also rejects.
 
 Four more methods follow Rust's definitions. `a.div_ceil(b)` takes unsigned
 operands, as in Rust, and a divisor guarded as for `/`, and lowers to
@@ -533,7 +572,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_OLD_IN_PRECONDITION` / `E_ANNEAL_UNSUPPORTED_OLD` | `old(...)` |
 | `E_ANNEAL_SAFETY_REQUIRES_ON_SAFE_FN` | `safety_requires` on a safe function |
 | `E_ANNEAL_SAFETY_DOC_MISSING` / `E_ANNEAL_SAFETY_DOC_MISMATCH` | a function with safety precondition clauses (`safety_requires`, or `requires` on `unsafe fn`) that is missing a `/// # Safety` doc comment or whose `/// # Safety` section is not byte-identical to the canonical generated Markdown (enforced by default via `--safety-docs=error`; downgrade with `--safety-docs=warn` or opt out with `--safety-docs=allow` / `--allow-safety-docs`) |
-| `E_ANNEAL_SPEC_UNKNOWN_IDENT` / `E_ANNEAL_SPEC_UNKNOWN_FN` | unbound names (with a did-you-mean hint) |
+| `E_ANNEAL_SPEC_UNKNOWN_IDENT` / `E_ANNEAL_SPEC_UNKNOWN_FN` / `E_ANNEAL_SPEC_UNKNOWN_FIELD` | unbound names or unknown/out-of-range struct/tuple-struct fields (with did-you-mean hints) |
 | `E_ANNEAL_SPEC_TYPE_MISMATCH` / `E_ANNEAL_SPEC_LITERAL_RANGE` / `E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED` | ill-typed expressions |
 | `E_ANNEAL_SPEC_SHADOWING` | an `ensures` binder that shadows a parameter, and a `let` or pattern binding that shadows a parameter, the `ensures` binder, an enclosing binding, or a helper |
 | `E_ANNEAL_PURE_RECURSION` | recursive helpers |

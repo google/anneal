@@ -166,6 +166,7 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
   | .placeMention _ => .error (.unsupportedStmt stmt)
   | .intrinsicAssume _ => .error (.unsupportedStmt stmt)
   | .intrinsicCopyNonoverlapping _ _ _ _ => .error (.unsupportedStmt stmt)
+  | .setDiscriminant _ _ => .error (.unsupportedStmt stmt)
   | .unsupported => .error (.unsupportedStmt stmt)
 
 /-- Validate statically that every branch case constant in an integer
@@ -375,7 +376,11 @@ is handled by the caller `symExecTreeV2WithTrees`). -/
     .error (.unsupportedTerm (.callVia via c args dst tgt uw))
   | .vtableCall tid slot args dst tgt uw =>
     .error (.unsupportedTerm (.vtableCall tid slot args dst tgt uw))
+  | .callIndirect abi func args dst tgt uw =>
+    .error (.unsupportedTerm (.callIndirect abi func args dst tgt uw))
   | .drop p tgt uw => .error (.unsupportedTerm (.drop p tgt uw))
+  | .osSync eff args dst tgt uw =>
+    .error (.unsupportedTerm (.osSync eff args dst tgt uw))
   | .unsupported => .error (.unsupportedTerm .unsupported)
 
 /-- Core recursive `SymTreeV2` executor with pre-indexed `BinTree` locals &

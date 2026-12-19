@@ -182,6 +182,35 @@ Every other external `Call` remains `.unsupported`.
   > big-endian (network) byte order."
   > "Returns the memory representation of this integer as a byte array in
   > native byte order."
+- `.simdSplat ty`, `.simdFromArray ty`, and `.simdToArray ty` are the pure
+  value-level portable SIMD constructors and conversions for an admitted
+  `MirTy.simd` vector `ty`: `core::intrinsics::simd::simd_splat` /
+  `core::simd::Simd::<T, N>::splat` (`library/core/src/intrinsics/simd/mod.rs`
+  and `library/portable-simd/crates/core_simd/src/vector.rs`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), `Simd::<T, N>::from_array`, and
+  `Simd::<T, N>::to_array`.
+- `.simdAdd ty`, `.simdSub ty`, `.simdMul ty`, `.simdDiv ty`, `.simdRem ty`,
+  `.simdShl ty`, `.simdShr ty`, `.simdAnd ty`, `.simdOr ty`, `.simdXor ty`,
+  `.simdEq ty`, `.simdNe ty`, `.simdLt ty`, `.simdLe ty`, `.simdGt ty`, and
+  `.simdGe ty` are the lane-wise `core::intrinsics::simd` intrinsics
+  `simd_add`, `simd_sub`, `simd_mul`, `simd_div`, `simd_rem`, `simd_shl`,
+  `simd_shr`, `simd_and`, `simd_or`, `simd_xor`, `simd_eq`, `simd_ne`,
+  `simd_lt`, `simd_le`, `simd_gt`, and `simd_ge` on two operands of the
+  admitted `MirTy.simd` vector `ty`
+  (`library/core/src/intrinsics/simd/mod.rs:64-134,182-201,279-343`, same
+  pin):
+
+  > "For integers, wrapping arithmetic is used."
+  > "For integers, `rhs` must not contain any zero elements.
+  > Additionally for signed integers, `<int>::MIN / -1` is undefined
+  > behavior."
+  > "Each element of `rhs` must be less than `<int>::BITS`."
+  > "`U` must be a vector of integers with the same number of elements and
+  > element size as `T`.
+  > Returns `0` for false and `!0` for true."
+
+  `ty` names the operand vector `T`; the comparisons return the integer mask
+  vector `U`. See `execSimdLanewiseV2`.
 - `.memSizeOf ty` is `core::mem::size_of::<T>()` for sized Profile v2 types
   (`library/core/src/mem/mod.rs:373-375`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
@@ -321,6 +350,16 @@ Every other external `Call` remains `.unsupported`.
   as_ptr, get, set, replace, get_mut, into_inner}` (`library/core/src/cell.rs`,
   same pin) under Profile v3 Tree Borrows (`MirProfileV3Tb`), failing closed
   with `.fault .unsupported` in Profile v2.
+- `.maybeUninitUninit`, `.maybeUninitNew`, `.maybeUninitZeroed`,
+  `.maybeUninitWrite`, `.maybeUninitAsPtr`, `.maybeUninitAsMutPtr`,
+  `.maybeUninitAssumeInit`, `.maybeUninitAssumeInitRead`,
+  `.maybeUninitAssumeInitRef`, and `.maybeUninitAssumeInitMut` model
+  `core::mem::MaybeUninit::<T>::{uninit, new, zeroed, write, as_ptr,
+  as_mut_ptr, assume_init, assume_init_read, assume_init_ref,
+  assume_init_mut}` (`library/core/src/mem/maybe_uninit.rs`, same pin) for a
+  pointer-free, `Freeze` data type `T = ty`. `MaybeUninit<T>` is the
+  `.union_` with fields `[.unit, ManuallyDrop<T>]` and `T`'s layout (see
+  `isMaybeUninitTyV2` and `execCoreCallOp`).
 
 Each semantic definition cited above quotes the corresponding `core` safety
 contract at `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
@@ -378,6 +417,16 @@ inductive CoreCallOp where
   | manuallyDropNew (ty : MirTy)
   | manuallyDropIntoInner (ty : MirTy)
   | manuallyDropDeref (mutability : Mutability) (ty : MirTy)
+  | maybeUninitUninit (ty : MirTy)
+  | maybeUninitNew (ty : MirTy)
+  | maybeUninitZeroed (ty : MirTy)
+  | maybeUninitWrite (ty : MirTy)
+  | maybeUninitAsPtr (ty : MirTy)
+  | maybeUninitAsMutPtr (ty : MirTy)
+  | maybeUninitAssumeInit (ty : MirTy)
+  | maybeUninitAssumeInitRead (ty : MirTy)
+  | maybeUninitAssumeInitRef (ty : MirTy)
+  | maybeUninitAssumeInitMut (ty : MirTy)
   | memSizeOf (ty : MirTy)
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
@@ -462,6 +511,46 @@ inductive CoreCallOp where
   | cellReplace (inner : MirTy)
   | cellGetMut (inner : MirTy)
   | cellIntoInner (inner : MirTy)
+  | simdSplat (ty : MirTy)
+  | simdFromArray (ty : MirTy)
+  | simdToArray (ty : MirTy)
+  | simdAdd (ty : MirTy)
+  | simdSub (ty : MirTy)
+  | simdMul (ty : MirTy)
+  | simdDiv (ty : MirTy)
+  | simdRem (ty : MirTy)
+  | simdShl (ty : MirTy)
+  | simdShr (ty : MirTy)
+  | simdAnd (ty : MirTy)
+  | simdOr (ty : MirTy)
+  | simdXor (ty : MirTy)
+  | simdEq (ty : MirTy)
+  | simdNe (ty : MirTy)
+  | simdLt (ty : MirTy)
+  | simdLe (ty : MirTy)
+  | simdGt (ty : MirTy)
+  | simdGe (ty : MirTy)
+  | atomicNew (inner : MirTy)
+  | atomicLoad (inner : MirTy)
+  | atomicStore (inner : MirTy)
+  | atomicSwap (inner : MirTy)
+  | atomicCompareExchange (inner : MirTy)
+  | atomicCompareExchangeWeak (inner : MirTy)
+  | atomicFetchAdd (inner : MirTy)
+  | atomicFetchSub (inner : MirTy)
+  | atomicFetchAnd (inner : MirTy)
+  | atomicFetchOr (inner : MirTy)
+  | atomicFetchXor (inner : MirTy)
+  | atomicFetchMax (inner : MirTy)
+  | atomicFetchMin (inner : MirTy)
+  | atomicAsPtr (inner : MirTy)
+  | atomicGetMut (inner : MirTy)
+  | atomicIntoInner (inner : MirTy)
+  | atomicFence
+  | atomicCompilerFence
+  | spinLoop
+  | resultIsOk (okTy errTy : MirTy)
+  | resultIsErr (okTy errTy : MirTy)
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
@@ -553,6 +642,36 @@ inductive CallVia where
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)
 
+/-- Call-site calling-convention ABI tag on `TerminatorKind.callIndirect`,
+mirroring `Trusted.MirAst.AbiKind` (`Trusted.MirAst.Body`) so
+`Trusted.MirAst.Terminators` remains acyclic with `Trusted.MirAst.Body`. -/
+inductive CallAbi where
+  | rust
+  | c (unwind : Bool)
+  | system (unwind : Bool)
+
+/-- Futex effect of an OS synchronization call (`TerminatorKind.osSync`).
+Capture (`os_sync_futex_eff` in `trusted/rustc-capture/src/extract/calls.rs`)
+maps a direct call to one of these constructors only under `--concurrent`,
+and only when the callee is a crate-local `unsafe extern "Rust"` foreign
+declaration whose definition path ends in `sys::futex::futex_wait` or
+`sys::futex::futex_wake` with exactly the signature below. Every other
+foreign call remains refused by capture.
+
+- `.futexWait` is `futex_wait` with parameters `futex: &Atomic<u32>`,
+  `expected: u32`, and `timeout: Option<u64>`, returning `bool`.
+- `.futexWake` is `futex_wake` with parameter `futex: &Atomic<u32>`,
+  returning `bool`. -/
+inductive FutexEff where
+  | futexWait
+  | futexWake
+
+/-- Explicit structural equality on `FutexEff`. -/
+noncomputable def FutexEff.beq : FutexEff → FutexEff → Bool
+  | .futexWait, .futexWait => true
+  | .futexWake, .futexWake => true
+  | _, _ => false
+
 /-- A MIR basic-block terminator (`rustc_middle::mir::TerminatorKind` in
 `compiler/rustc_middle/src/mir/syntax.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -632,10 +751,22 @@ Constructor correspondence:
   `TerminatorKind::Call` resolved to `rustc_middle::ty::InstanceKind::Virtual`
   at vtable slot `slotIdx` from `TyCtxt::vtable_entries`
   (`Trusted.MirSemantics.evalVtableCallV2`).
+- `.callIndirect abi func args dst target unwind` is an indirect call through a
+  `MirTy.fnPtr _` operand `func` with call-site calling convention `abi`,
+  corresponding to `TerminatorKind::Call` whose callee operand has type
+  `TyKind::FnPtr` with an admitted non-variadic non-unwinding ABI
+  (`ExternAbi::Rust`, `ExternAbi::C { unwind: false }`, or Linux
+  `ExternAbi::System { unwind: false }`)
+  (`Trusted.MirSemantics.evalCallIndirectV2`, `evalCallIndirectTb`).
+- `.osSync eff args dst target unwind` is a direct `FnDef`
+  `TerminatorKind::Call` of the crate-local `unsafe extern "Rust"` futex
+  declaration that `eff` names (`FutexEff`), captured only under
+  `--concurrent`. No profile executes it yet: every evaluator faults with
+  `.unsupported`.
 - `.unsupported` represents all other `TerminatorKind` variants
-  (`UnwindTerminate`, other `Drop`s, non-vtable indirect or unverified external
-  `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and
-  `InlineAsm`). -/
+  (`UnwindTerminate`, other `Drop`s, unadmitted-ABI indirect or unverified
+  external `Call`, `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`,
+  `FalseUnwind`, and `InlineAsm`). -/
 inductive TerminatorKind where
   | goto (target : BasicBlockId)
   | switchInt (discr : Operand) (targets : SwitchTargets)
@@ -656,6 +787,10 @@ inductive TerminatorKind where
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | vtableCall (traitId : Nat) (slotIdx : Nat) (args : List Operand)
       (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callIndirect (abi : CallAbi) (func : Operand) (args : List Operand)
+      (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
+  | osSync (eff : FutexEff) (args : List Operand) (dst : Place)
+      (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 

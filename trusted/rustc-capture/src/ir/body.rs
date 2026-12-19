@@ -10,19 +10,28 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use super::rvalues::{
-    BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp, check_binary_types,
-    check_cast_types_for_mode, check_unary_types, refuse_overflow_pair_pointee,
-    AliasingMode,
+use super::{
+    rvalues::{
+        AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
+        check_binary_types, check_cast_types_for_mode, check_unary_types,
+        refuse_overflow_pair_pointee,
+    },
+    terminators::{
+        AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, UnwindAction, VTableDesc,
+        check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
+    },
+    types::{
+        AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
+        check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
+    },
 };
-use super::terminators::{
-    AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, VTableDesc,
-    check_move_definitely_disjoint, check_move_disjoint, check_switch_targets,
-};
-use super::types::{
-    AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
-    check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
-};
+
+/// Whether `mu` is the pointer-free lowering of `core::mem::MaybeUninit<inner>`
+/// ([`super::UnionTy::is_maybe_uninit_of`], matching
+/// `Trusted.MirSemantics.isMaybeUninitTyV2`).
+fn is_maybe_uninit_ty(mu: &Ty, inner: &Ty) -> bool {
+    matches!(mu, Ty::Union(uty) if uty.is_maybe_uninit_of(inner))
+}
 
 fn is_transparent_1_wrapper(wrapper: &Ty, inner: &Ty) -> bool {
     let Ty::Struct(sty) = wrapper else {
@@ -52,10 +61,16 @@ fn is_transparent_2_wrapper(wrapper: &Ty, inner: &Ty) -> bool {
         && sty.layout().align_log2 == inner_align
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Block {
     pub statements: Vec<Statement>,
     pub terminator: Terminator,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cleanup: bool,
 }
 
 impl Block {
@@ -116,6 +131,11 @@ pub(super) fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
         | Rvalue::AggregateAdtEnum { fields: ops, .. } => {
             ops.iter().any(|op| operand_mentions_local_v2(op, lid))
         }
+        Rvalue::AggregateUnion { val, .. } => operand_mentions_local_v2(val, lid),
+        Rvalue::AggregateRawPtr { data_ptr, meta, .. } => {
+            operand_mentions_local_v2(data_ptr, lid) || operand_mentions_local_v2(meta, lid)
+        }
+        Rvalue::ReifyFnPtr { operand, .. } => operand_mentions_local_v2(operand, lid),
     }
 }
 
@@ -124,10 +144,11 @@ pub(super) fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool 
         Terminator::Goto { .. }
         | Terminator::Ret
         | Terminator::Unreachable
+        | Terminator::UnwindResume
         | Terminator::Unsupported => false,
         Terminator::SwitchInt { operand, .. } => operand_mentions_local_v2(operand, lid),
         Terminator::Assert { cond, .. } => operand_mentions_local_v2(cond, lid),
-        Terminator::CoreCall { args, dst, .. } => {
+        Terminator::CoreCall { args, dst, .. } | Terminator::OsSync { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid))
                 || place_mentions_local_v2(dst, lid)
         }
@@ -138,6 +159,11 @@ pub(super) fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool 
         | Terminator::VtableCall { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid)) || *dst == lid
         }
+        Terminator::CallIndirect { func, args, dst, .. } => {
+            operand_mentions_local_v2(func, lid)
+                || args.iter().any(|op| operand_mentions_local_v2(op, lid))
+                || *dst == lid
+        }
         Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
     }
 }
@@ -146,21 +172,16 @@ pub(super) fn fake_address_of_types_match_v2(local_tys: &[Ty], dst_id: u32, src:
     if src.local == dst_id || src.projection.as_slice() != [PlaceElem::Deref] {
         return false;
     }
-    let (Some(base_ty), Some(dst_ty)) = (
-        local_tys.get(src.local as usize),
-        local_tys.get(dst_id as usize),
-    ) else {
+    let (Some(base_ty), Some(dst_ty)) =
+        (local_tys.get(src.local as usize), local_tys.get(dst_id as usize))
+    else {
         return false;
     };
     let (Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }) = base_ty else {
         return false;
     };
     !matches!(&**pointee, Ty::OverflowPair(_))
-        && *dst_ty
-            == Ty::RawPtr {
-                mutability: Mutability::Shared,
-                pointee: pointee.clone(),
-            }
+        && *dst_ty == Ty::RawPtr { mutability: Mutability::Shared, pointee: pointee.clone() }
 }
 
 /// Mirror `Trusted.MirSemantics.isFakePtrMetadataLocalV2`: `lid > arg_count`,
@@ -180,13 +201,7 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
     let Ok(lid_u32) = u32::try_from(lid) else {
         return false;
     };
-    if !matches!(
-        local_tys.get(lid),
-        Some(Ty::RawPtr {
-            mutability: Mutability::Shared,
-            ..
-        })
-    ) {
+    if !matches!(local_tys.get(lid), Some(Ty::RawPtr { mutability: Mutability::Shared, .. })) {
         return false;
     }
     let mut saw_fake_assign = false;
@@ -204,10 +219,7 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
                         saw_fake_assign = true;
                     } else if rvalue_mentions_local_v2(value, lid_u32) {
                         let ok = match value {
-                            Rvalue::Unary {
-                                op: UnOp::PtrMetadata,
-                                operand,
-                            } => match operand {
+                            Rvalue::Unary { op: UnOp::PtrMetadata, operand } => match operand {
                                 Operand::Copy { local } | Operand::Move { local } => {
                                     *local == lid_u32
                                 }
@@ -229,10 +241,7 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
                     }
                     if rvalue_mentions_local_v2(value, lid_u32) {
                         let ok = match value {
-                            Rvalue::Unary {
-                                op: UnOp::PtrMetadata,
-                                operand,
-                            } => match operand {
+                            Rvalue::Unary { op: UnOp::PtrMetadata, operand } => match operand {
                                 Operand::Copy { local } | Operand::Move { local } => {
                                     *local == lid_u32
                                 }
@@ -248,8 +257,7 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
                         }
                     }
                 }
-                Statement::StorageLive { .. } | Statement::StorageDead { .. } | Statement::Nop => {
-                }
+                Statement::StorageLive { .. } | Statement::StorageDead { .. } | Statement::Nop => {}
                 // Intentionally stricter (fail-closed) than Lean/eval, which
                 // lower `PlaceMention` to `.nop` (`lean.rs`): rustc does not
                 // emit `PlaceMention` on synthetic `FakeForPtrMetadata` temps.
@@ -277,6 +285,11 @@ pub(super) fn is_fake_ptr_metadata_local_v2(
                         || operand_mentions_local_v2(dst, lid_u32)
                         || operand_mentions_local_v2(count, lid_u32)
                     {
+                        return false;
+                    }
+                }
+                Statement::SetDiscriminant { place, .. } => {
+                    if place_mentions_local_v2(place, lid_u32) {
                         return false;
                     }
                 }
@@ -370,6 +383,7 @@ pub(crate) fn validate_local_tys_for_mode(
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
         }
+        AliasingMode::ConcurrentV2 => validate_local_ty_fragment(local_tys),
         AliasingMode::TreeBorrowsV3 => {
             validate_local_tb_fragment(local_tys)?;
             let has_non_fake_raw_ptr = local_tys
@@ -406,6 +420,101 @@ pub(crate) fn validate_local_tys_with_exemptions(
         return Err("body mixes reference and raw-pointer locals, which Profile v2 \
              refuses because it does not model Rust's pointer aliasing rules"
             .to_string());
+    }
+    Ok(())
+}
+
+/// Checks `Trusted.Concurrency.rawPtrsConfinedToUnsafeCellV2`: raw pointers in
+/// a concurrent body may come from `UnsafeCell::get` / `Atomic::as_ptr`, but
+/// never from `BinOp::Offset`, `CastKind::IntToPtr`, size-widening
+/// `CastKind::PtrToPtr`, `Rvalue::AddressOf` on a ref-bearing local, or
+/// `CoreCallOp::PtrAdd`.
+pub(crate) fn check_raw_ptrs_confined_to_unsafe_cell(
+    local_tys: &[Ty],
+    blocks: &[Block],
+) -> Result<(), String> {
+    let check_op_ty = |op: &Operand| -> Option<Ty> {
+        match op {
+            Operand::Copy { local } | Operand::Move { local } => {
+                local_tys.get(*local as usize).cloned()
+            }
+            Operand::CopyPlace { place } | Operand::MovePlace { place } => {
+                let mut cur = local_tys.get(place.local as usize)?.clone();
+                for elem in &place.projection {
+                    cur = match elem {
+                        PlaceElem::Deref => match cur {
+                            Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => *pointee,
+                            _ => return None,
+                        },
+                        PlaceElem::Field { ty, .. } => ty.clone(),
+                        PlaceElem::ConstantIndex { .. } | PlaceElem::Index { .. } => match cur {
+                            Ty::Array { elem, .. } | Ty::Slice { elem } => *elem,
+                            _ => return None,
+                        },
+                        PlaceElem::Subslice { .. } => match cur {
+                            Ty::Array { elem, .. } | Ty::Slice { elem } => Ty::Slice { elem },
+                            _ => return None,
+                        },
+                        PlaceElem::Downcast { .. } => cur,
+                    };
+                }
+                Some(cur)
+            }
+            Operand::Constant { ty, .. } => Some(ty.clone()),
+        }
+    };
+    for block in blocks {
+        for stmt in &block.statements {
+            if let Statement::Assign { value, .. } = stmt {
+                match value {
+                    Rvalue::Binary { op: BinOp::Offset, .. } => {
+                        return Err("concurrent raw pointers prohibit BinOp::Offset".into());
+                    }
+                    Rvalue::Cast { cast_kind: CastKind::IntToPtr, .. } => {
+                        return Err("concurrent raw pointers prohibit IntToPtr casts".into());
+                    }
+                    Rvalue::Cast { cast_kind: CastKind::PtrToPtr, operand, ty } => {
+                        let Some(Ty::RawPtr { pointee: src_pt, .. }) = check_op_ty(operand) else {
+                            return Err(
+                                "concurrent PtrToPtr cast requires raw-pointer operand".into(),
+                            );
+                        };
+                        let Ty::RawPtr { pointee: dst_pt, .. } = ty else {
+                            return Err(
+                                "concurrent PtrToPtr cast requires raw-pointer target".into(),
+                            );
+                        };
+                        let (Some((src_sz, _)), Some((dst_sz, _))) =
+                            (src_pt.v2_layout(), dst_pt.v2_layout())
+                        else {
+                            return Err("concurrent PtrToPtr cast requires sized pointees".into());
+                        };
+                        if dst_sz > src_sz {
+                            return Err("concurrent PtrToPtr cast cannot widen pointee size".into());
+                        }
+                    }
+                    Rvalue::AddressOf { place, .. } => {
+                        let Some(root_ty) = local_tys.get(place.local as usize) else {
+                            return Err("AddressOf base local out of bounds".into());
+                        };
+                        if root_ty.has_ref_v2() {
+                            return Err(
+                                "concurrent raw pointers prohibit AddressOf of reference-bearing \
+                                 local"
+                                    .into(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if matches!(
+            &block.terminator,
+            Terminator::CoreCall { op: CoreCallOp::PtrAdd { .. }, .. }
+        ) {
+            return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
+        }
     }
     Ok(())
 }
@@ -475,6 +584,12 @@ pub struct Body {
     /// `capture.json` when empty so Profile v1/v2 captures stay byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tb_local_facts: Vec<(usize, TbLocalFacts)>,
+    /// Per-struct-field Tree Borrows facts keyed by `(struct_id, field_idx)`,
+    /// populated only under `AliasingMode::TreeBorrowsV3` for structs carrying
+    /// a direct reference or `Box` field to a `!Freeze` pointee (such as
+    /// `core::cell::BorrowRef`). Omitted from `capture.json` when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) tb_struct_field_facts: Vec<((u32, usize), TbLocalFacts)>,
 }
 
 impl Body {
@@ -610,10 +725,12 @@ impl Body {
             ));
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
+        // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
+        // references behind references in signatures under Tree Borrows.
         if let Some((idx, ty)) = local_tys
             .iter()
             .enumerate()
-            .find(|(_, ty)| ty.has_nested_ref_v2())
+            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
         {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
@@ -632,6 +749,7 @@ impl Body {
             callees: BTreeSet::new(),
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
+            tb_struct_field_facts: Vec::new(),
         })
     }
     #[cfg(test)]
@@ -768,9 +886,11 @@ impl Body {
                 local_tys.len()
             ));
         }
-        let fake_meta_locals =
-            collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
+        let fake_meta_locals = collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
         validate_local_tys_for_mode(&local_tys, &fake_meta_locals, mode)?;
+        if mode == AliasingMode::ConcurrentV2 {
+            check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks)?;
+        }
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
@@ -787,12 +907,9 @@ impl Body {
         let record_move_operand = |op: &Operand, promoted: &mut BTreeSet<u32>| {
             if let Operand::MovePlace { place } = op
                 && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
-                && local_tys
-                    .get(place.local as usize)
-                    .is_some_and(|t| {
-                        !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_))
-                            && t.v2_layout().is_some()
-                    })
+                && local_tys.get(place.local as usize).is_some_and(|t| {
+                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_)) && t.v2_layout().is_some()
+                })
             {
                 promoted.insert(place.local);
             }
@@ -813,11 +930,7 @@ impl Body {
                 record_move_operand(operand, promoted);
             }
             Rvalue::Binary { left, right, .. }
-            | Rvalue::AggregateRange {
-                start: left,
-                end: right,
-                ..
-            } => {
+            | Rvalue::AggregateRange { start: left, end: right, .. } => {
                 record_move_operand(left, promoted);
                 record_move_operand(right, promoted);
             }
@@ -829,6 +942,12 @@ impl Body {
                     record_move_operand(op, promoted);
                 }
             }
+            Rvalue::AggregateUnion { val, .. } => record_move_operand(val, promoted),
+            Rvalue::AggregateRawPtr { data_ptr, meta, .. } => {
+                record_move_operand(data_ptr, promoted);
+                record_move_operand(meta, promoted);
+            }
+            Rvalue::ReifyFnPtr { operand, .. } => record_move_operand(operand, promoted),
             Rvalue::AggregateOption { payload, .. } => {
                 if let Some(op) = payload {
                     record_move_operand(op, promoted);
@@ -846,15 +965,23 @@ impl Body {
                 }
             }
             match &block.terminator {
-                Terminator::SwitchInt { operand, .. } | Terminator::Assert { cond: operand, .. } => {
+                Terminator::SwitchInt { operand, .. }
+                | Terminator::Assert { cond: operand, .. } => {
                     record_move_operand(operand, &mut promoted_locals);
                 }
                 Terminator::CoreCall { args, .. }
+                | Terminator::OsSync { args, .. }
                 | Terminator::Call { args, .. }
                 | Terminator::SysrootCall { args, .. }
                 | Terminator::CallNe { args, .. }
                 | Terminator::CallVia { args, .. }
                 | Terminator::VtableCall { args, .. } => {
+                    for op in args {
+                        record_move_operand(op, &mut promoted_locals);
+                    }
+                }
+                Terminator::CallIndirect { func, args, .. } => {
+                    record_move_operand(func, &mut promoted_locals);
                     for op in args {
                         record_move_operand(op, &mut promoted_locals);
                     }
@@ -874,16 +1001,19 @@ impl Body {
                 Terminator::Goto { .. }
                 | Terminator::Ret
                 | Terminator::Unreachable
+                | Terminator::UnwindResume
                 | Terminator::Unsupported => {}
             }
         }
         // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
         // `&&T` references are admitted only as intra-body locals, never in
-        // return or parameter signatures.
+        // return or parameter signatures. Tree Borrows (`BodyStaticAdmittedTb`,
+        // `bodyCallAdmittedTb`) lifts this: its entry and return validity
+        // follows references behind references.
         if let Some((idx, ty)) = local_tys[..=arg_count]
             .iter()
             .enumerate()
-            .find(|(_, ty)| ty.has_nested_ref_v2())
+            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
         {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
@@ -912,13 +1042,18 @@ impl Body {
                 match elem {
                     PlaceElem::Deref => {
                         if saw_deref || step != 0 || downcast_variant.is_some() {
-                            return Err("nested or post-field deref projections are unsupported".into());
+                            return Err(
+                                "nested or post-field deref projections are unsupported".into()
+                            );
                         }
                         saw_deref = true;
                         match &cur {
-                            Ty::Ref { mutability, pointee } | Ty::RawPtr { mutability, pointee } => {
+                            Ty::Ref { mutability, pointee }
+                            | Ty::RawPtr { mutability, pointee } => {
                                 if require_mut_deref && *mutability != Mutability::Mut {
-                                    return Err("cannot write through shared pointer/reference".into());
+                                    return Err(
+                                        "cannot write through shared pointer/reference".into()
+                                    );
                                 }
                                 // An unsized slice pointee is admitted only
                                 // as the base of optional `Subslice`
@@ -939,7 +1074,9 @@ impl Body {
                                 saw_slice_deref = !pointee.is_sized();
                                 cur = (**pointee).clone();
                             }
-                            _ => return Err(format!("cannot deref non-pointer local type {cur:?}")),
+                            _ => {
+                                return Err(format!("cannot deref non-pointer local type {cur:?}"));
+                            }
                         }
                     }
                     PlaceElem::Downcast { variant_idx } => {
@@ -995,14 +1132,18 @@ impl Body {
                                 ));
                             }
                             if saw_slice_deref {
-                                return Err(format!("in-memory downcast of {cur:?} is unsupported"));
+                                return Err(format!(
+                                    "in-memory downcast of {cur:?} is unsupported"
+                                ));
                             }
                             cur = Ty::AdtEnum(Box::new(aty));
                             downcast_variant = Some(*variant_idx);
                             continue;
                         }
                         if !matches!(cur, Ty::Option { .. }) || *variant_idx != 1 {
-                            return Err(format!("unsupported downcast variant {variant_idx} on {cur:?}"));
+                            return Err(format!(
+                                "unsupported downcast variant {variant_idx} on {cur:?}"
+                            ));
                         }
                         // In memory, the payload of `Option<bool>`,
                         // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
@@ -1022,10 +1163,7 @@ impl Body {
                         downcast_variant = Some(*variant_idx);
                     }
                     PlaceElem::Field { index, ty } => {
-                        let usize_ty = Ty::Int(IntTy {
-                            width: IntWidth::Isize,
-                            signed: false,
-                        });
+                        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
                         if let Some(variant) = downcast_variant.take() {
                             if let Ty::AdtEnum(aty) = &cur {
                                 let expected = aty
@@ -1045,7 +1183,9 @@ impl Body {
                                 continue;
                             }
                             if variant != 1 || *index != 0 {
-                                return Err(format!("unsupported downcast field {index} for variant {variant}"));
+                                return Err(format!(
+                                    "unsupported downcast field {index} for variant {variant}"
+                                ));
                             }
                             let Ty::Option { elem: inner } = &cur else {
                                 return Err("downcast field requires Option".into());
@@ -1061,6 +1201,7 @@ impl Body {
                         let expected_field = match &cur {
                             Ty::Tuple { fields } => fields.get(*index).cloned(),
                             Ty::Struct(sty) => sty.fields().get(*index).cloned(),
+                            Ty::Union(uty) => uty.fields().get(*index).cloned(),
                             // `Trusted.MirSemantics.stepProjectedTyV2`: a
                             // recursive struct's fields are those of its
                             // one-step unfolding.
@@ -1092,11 +1233,7 @@ impl Body {
                         }
                         cur = expected;
                     }
-                    PlaceElem::ConstantIndex {
-                        offset,
-                        min_length,
-                        from_end,
-                    } => {
+                    PlaceElem::ConstantIndex { offset, min_length, from_end } => {
                         let Ty::Array { elem, len } = &cur else {
                             return Err(format!(
                                 "ConstantIndex projection requires fixed-size array type, got {cur:?}"
@@ -1179,12 +1316,11 @@ impl Body {
                     }
                     PlaceElem::Index { local } => {
                         if downcast_variant.is_some() {
-                            return Err("downcast projection must be followed by field projection".into());
+                            return Err(
+                                "downcast projection must be followed by field projection".into()
+                            );
                         }
-                        let usize_ty = Ty::Int(IntTy {
-                            width: IntWidth::Isize,
-                            signed: false,
-                        });
+                        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
                         let index_ty = check_local(local_tys, *local, "index")?;
                         if *index_ty != usize_ty {
                             return Err(format!(
@@ -1197,7 +1333,9 @@ impl Body {
                             ));
                         };
                         if matches!(cur, Ty::Slice { .. }) && !saw_deref {
-                            return Err("Index projection on an unsized slice requires a deref".into());
+                            return Err(
+                                "Index projection on an unsized slice requires a deref".into()
+                            );
                         }
                         cur = (**elem).clone();
                     }
@@ -1286,9 +1424,7 @@ impl Body {
                                     PlaceElem::Downcast { variant_idx },
                                     PlaceElem::Field { index: 0, .. },
                                 ],
-                            ) => aty
-                                .variant(*variant_idx)
-                                .is_some_and(|v| v.fields().len() == 1),
+                            ) => aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1),
                             (
                                 Ty::RecAdt { defn, .. },
                                 [
@@ -1324,12 +1460,12 @@ impl Body {
                 {
                     check_place(local_tys, place, "operand", false, false, true)
                 }
-                Operand::MovePlace { .. } => Err(
-                    "projected move operands other than a field chain of a local \
+                Operand::MovePlace { .. } => {
+                    Err("projected move operands other than a field chain of a local \
                      with a layout (`move (*p)`, indices) are unsupported: \
                      Profile v2 models partial deinitialization by a move only for locals"
-                        .into(),
-                ),
+                        .into())
+                }
                 Operand::Constant { ty, lit } => {
                     validate_constant(ty, lit)?;
                     Ok(ty.clone())
@@ -1337,15 +1473,9 @@ impl Body {
             }
         };
         let check_rvalue = |local_tys: &[Ty], dst_ty: &Ty, value: &Rvalue| -> Result<(), String> {
-            let usize_ty = Ty::Int(IntTy {
-                width: IntWidth::Isize,
-                signed: false,
-            });
+            let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
             match value {
-                Rvalue::Use {
-                    operand,
-                    with_retag,
-                } => {
+                Rvalue::Use { operand, with_retag } => {
                     check_use_retag(dst_ty, *with_retag)?;
                     let op_ty = check_operand(local_tys, operand)?;
                     if &op_ty != dst_ty {
@@ -1374,11 +1504,7 @@ impl Body {
                     let op_ty = check_operand(local_tys, operand)?;
                     check_unary_types(*op, &op_ty, dst_ty)?;
                 }
-                Rvalue::Cast {
-                    cast_kind,
-                    operand,
-                    ty,
-                } => {
+                Rvalue::Cast { cast_kind, operand, ty } => {
                     let src_ty = check_operand(local_tys, operand)?;
                     check_cast_types_for_mode(*cast_kind, &src_ty, ty, dst_ty, mode)?;
                 }
@@ -1393,14 +1519,8 @@ impl Body {
                     )?;
                     let expected_discr = match &src_ty {
                         Ty::Enum(ety) => ety.discr(),
-                        Ty::Ordering => IntTy {
-                            width: IntWidth::I8,
-                            signed: true,
-                        },
-                        Ty::Option { .. } => IntTy {
-                            width: IntWidth::Isize,
-                            signed: true,
-                        },
+                        Ty::Ordering => IntTy { width: IntWidth::I8, signed: true },
+                        Ty::Option { .. } => IntTy { width: IntWidth::Isize, signed: true },
                         // `Trusted.MirSemantics.evalAdtDiscriminantOfVal`, on a
                         // payload enum or a recursive one.
                         Ty::AdtEnum(aty) => aty.layout().discr(),
@@ -1436,20 +1556,12 @@ impl Body {
                         // `validate_local_tys_with_exemptions`; refuse it here
                         // too rather than keep an unreachable rule.
                         if mode == AliasingMode::NoAliasingV2 && matches!(base, Ty::RawPtr { .. }) {
-                            return Err(
-                                "Rvalue::Ref through a raw pointer is unsupported: \
+                            return Err("Rvalue::Ref through a raw pointer is unsupported: \
                                  Profile v2 does not derive references from raw pointers"
-                                    .into(),
-                            );
+                                .into());
                         }
                         if *mutability == Mutability::Mut
-                            && matches!(
-                                base,
-                                Ty::Ref {
-                                    mutability: Mutability::Shared,
-                                    ..
-                                }
-                            )
+                            && matches!(base, Ty::Ref { mutability: Mutability::Shared, .. })
                         {
                             return Err("cannot reborrow &mut from shared & reference".into());
                         }
@@ -1457,10 +1569,7 @@ impl Body {
                     let role = if *mutability == Mutability::Mut { "ref_mut" } else { "ref" };
                     let pointee = check_place(local_tys, place, role, true, false, true)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::Ref")?;
-                    let expected = Ty::Ref {
-                        mutability: *mutability,
-                        pointee: Box::new(pointee),
-                    };
+                    let expected = Ty::Ref { mutability: *mutability, pointee: Box::new(pointee) };
                     if *dst_ty != expected {
                         return Err(format!(
                             "Rvalue::Ref type {expected:?} disagrees with destination {dst_ty:?}"
@@ -1482,25 +1591,17 @@ impl Body {
                         // is already refused by
                         // `validate_local_tys_with_exemptions`; refuse it here
                         // too rather than keep an unreachable rule.
-                        if mode == AliasingMode::NoAliasingV2 && matches!(base, Ty::Ref { .. }) {
-                            return Err(
-                                "Rvalue::AddressOf through a reference is unsupported: \
+                        if mode != AliasingMode::TreeBorrowsV3 && matches!(base, Ty::Ref { .. }) {
+                            return Err("Rvalue::AddressOf through a reference is unsupported: \
                                  Profile v2 does not derive raw pointers from references"
-                                    .into(),
-                            );
+                                .into());
                         }
                         // `&raw mut *p` through a `*const T` is a borrow-check
                         // error, so this is unreachable. Refusing it keeps a
                         // `*const T` from yielding a `*mut T`, matching the
                         // `PtrToPtr` refusal in [`check_cast_types`].
                         if *mutability == Mutability::Mut
-                            && matches!(
-                                base,
-                                Ty::RawPtr {
-                                    mutability: Mutability::Shared,
-                                    ..
-                                }
-                            )
+                            && matches!(base, Ty::RawPtr { mutability: Mutability::Shared, .. })
                         {
                             return Err(
                                 "cannot take `&raw mut` through a `*const` raw pointer".into()
@@ -1521,10 +1622,8 @@ impl Body {
                     }
                     let pointee = check_place(local_tys, place, "addressOf", true, false, true)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::AddressOf")?;
-                    let expected = Ty::RawPtr {
-                        mutability: *mutability,
-                        pointee: Box::new(pointee),
-                    };
+                    let expected =
+                        Ty::RawPtr { mutability: *mutability, pointee: Box::new(pointee) };
                     if *dst_ty != expected {
                         return Err(format!(
                             "Rvalue::AddressOf type {expected:?} disagrees with destination {dst_ty:?}"
@@ -1534,7 +1633,7 @@ impl Body {
                 Rvalue::FakeAddressOf { place } => {
                     if place.projection.as_slice() != [PlaceElem::Deref] {
                         return Err(
-                            "Rvalue::FakeAddressOf requires a single Deref projection".into(),
+                            "Rvalue::FakeAddressOf requires a single Deref projection".into()
                         );
                     }
                     let base = check_local(local_tys, place.local, "fakeAddressOf")?;
@@ -1547,10 +1646,8 @@ impl Body {
                     let pointee =
                         check_place(local_tys, place, "fakeAddressOf", true, false, true)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::FakeAddressOf")?;
-                    let expected = Ty::RawPtr {
-                        mutability: Mutability::Shared,
-                        pointee: Box::new(pointee),
-                    };
+                    let expected =
+                        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(pointee) };
                     if *dst_ty != expected {
                         return Err(format!(
                             "Rvalue::FakeAddressOf type {expected:?} disagrees with destination {dst_ty:?}"
@@ -1585,11 +1682,7 @@ impl Body {
                     }
                 }
                 Rvalue::AggregateArray { elem_ty, elems } => {
-                    let Ty::Array {
-                        elem: dst_elem,
-                        len: dst_len,
-                    } = dst_ty
-                    else {
+                    let Ty::Array { elem: dst_elem, len: dst_len } = dst_ty else {
                         return Err(format!(
                             "AggregateArray requires Array destination type, got {dst_ty:?}"
                         ));
@@ -1614,7 +1707,9 @@ impl Body {
                     let sty = match (ty, &unfolded) {
                         (Ty::Struct(sty), _) | (Ty::RecAdt { .. }, Some(Ty::Struct(sty))) => sty,
                         _ => {
-                            return Err(format!("AggregateStruct requires a struct type, got {ty:?}"));
+                            return Err(format!(
+                                "AggregateStruct requires a struct type, got {ty:?}"
+                            ));
                         }
                     };
                     if ty != dst_ty {
@@ -1623,7 +1718,9 @@ impl Body {
                         ));
                     }
                     if fields.len() != sty.fields().len() {
-                        return Err("AggregateStruct arity disagrees with the struct field count".into());
+                        return Err(
+                            "AggregateStruct arity disagrees with the struct field count".into()
+                        );
                     }
                     for (field_op, expected_ty) in fields.iter().zip(sty.fields()) {
                         let got = check_operand(local_tys, field_op)?;
@@ -1634,22 +1731,126 @@ impl Body {
                         }
                     }
                 }
-                Rvalue::Repeat {
-                    operand,
-                    elem_ty,
-                    count,
-                } => {
-                    let Ty::Array {
-                        elem: dst_elem,
-                        len: dst_len,
-                    } = dst_ty
-                    else {
+                Rvalue::AggregateUnion { union_ty, field_idx, val } => {
+                    let Ty::Union(uty) = union_ty else {
+                        return Err(format!(
+                            "AggregateUnion requires a union type, got {union_ty:?}"
+                        ));
+                    };
+                    if union_ty != dst_ty {
+                        return Err(format!(
+                            "AggregateUnion type {union_ty:?} disagrees with destination {dst_ty:?}"
+                        ));
+                    }
+                    if !union_ty.is_supported_v2_data() {
+                        return Err(format!(
+                            "AggregateUnion requires a Profile v2 data union, got {union_ty:?}"
+                        ));
+                    }
+                    let Some(expected_ty) = uty.fields().get(*field_idx) else {
+                        return Err(format!(
+                            "AggregateUnion field index {field_idx} out of bounds for {} fields",
+                            uty.fields().len()
+                        ));
+                    };
+                    let got = check_operand(local_tys, val)?;
+                    if &got != expected_ty {
+                        return Err(format!(
+                            "AggregateUnion field type {got:?} disagrees with {expected_ty:?}"
+                        ));
+                    }
+                }
+                Rvalue::AggregateRawPtr { pointee_ty, mutability, data_ptr, meta } => {
+                    let expected_dst = Ty::RawPtr {
+                        mutability: *mutability,
+                        pointee: Box::new(pointee_ty.clone()),
+                    };
+                    if dst_ty != &expected_dst {
+                        return Err(format!(
+                            "AggregateRawPtr type {expected_dst:?} disagrees with destination {dst_ty:?}"
+                        ));
+                    }
+                    if matches!(pointee_ty, Ty::OverflowPair(_)) {
+                        return Err(format!(
+                            "AggregateRawPtr pointee {pointee_ty:?} is unsupported"
+                        ));
+                    }
+                    let data_ty = check_operand(local_tys, data_ptr)?;
+                    match data_ty {
+                        Ty::RawPtr { mutability: data_mut, pointee: data_pt }
+                            if data_pt.is_sized() =>
+                        {
+                            if data_mut == Mutability::Shared && *mutability == Mutability::Mut {
+                                return Err(
+                                    "AggregateRawPtr cannot fabricate *mut from *const".into()
+                                );
+                            }
+                        }
+                        other => {
+                            return Err(format!(
+                                "AggregateRawPtr data operand must be a thin raw pointer, got {other:?}"
+                            ));
+                        }
+                    }
+                    let meta_ty = check_operand(local_tys, meta)?;
+                    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+                    match pointee_ty {
+                        Ty::Slice { elem } => {
+                            if !elem.is_sized() || meta_ty != usize_ty {
+                                return Err(format!(
+                                    "AggregateRawPtr slice metadata must be usize for sized elem, got {meta_ty:?}"
+                                ));
+                            }
+                        }
+                        Ty::Str => {
+                            if meta_ty != usize_ty {
+                                return Err(format!(
+                                    "AggregateRawPtr str metadata must be usize, got {meta_ty:?}"
+                                ));
+                            }
+                        }
+                        other if other.is_sized() => {
+                            if meta_ty != Ty::Unit {
+                                return Err(format!(
+                                    "AggregateRawPtr thin metadata must be (), got {meta_ty:?}"
+                                ));
+                            }
+                        }
+                        other => {
+                            return Err(format!(
+                                "AggregateRawPtr unsized pointee {other:?} is unsupported"
+                            ));
+                        }
+                    }
+                }
+                Rvalue::ReifyFnPtr { callee: _, operand, ty } => {
+                    if !matches!(ty, Ty::FnPtr { .. }) {
+                        return Err(format!(
+                            "ReifyFnPtr target type must be FnPtr, got {ty:?}"
+                        ));
+                    }
+                    if dst_ty != ty {
+                        return Err(format!(
+                            "ReifyFnPtr target type {ty:?} disagrees with destination {dst_ty:?}"
+                        ));
+                    }
+                    let src_ty = check_operand(local_tys, operand)?;
+                    if !matches!(src_ty, Ty::FnDef { .. }) {
+                        return Err(format!(
+                            "ReifyFnPtr operand must be FnDef, got {src_ty:?}"
+                        ));
+                    }
+                }
+                Rvalue::Repeat { operand, elem_ty, count } => {
+                    let Ty::Array { elem: dst_elem, len: dst_len } = dst_ty else {
                         return Err(format!(
                             "Repeat requires Array destination type, got {dst_ty:?}"
                         ));
                     };
                     if elem_ty != &**dst_elem || *count != *dst_len || !elem_ty.is_sized() {
-                        return Err("Repeat element type or length disagrees with destination array".into());
+                        return Err(
+                            "Repeat element type or length disagrees with destination array".into(),
+                        );
                     }
                     let got = check_operand(local_tys, operand)?;
                     if &got != elem_ty {
@@ -1660,10 +1861,7 @@ impl Body {
                 }
                 Rvalue::AggregateRangeTo { elem_ty, end } => {
                     if *elem_ty != usize_ty
-                        || *dst_ty
-                            != (Ty::RangeTo {
-                                elem: Box::new(usize_ty.clone()),
-                            })
+                        || *dst_ty != (Ty::RangeTo { elem: Box::new(usize_ty.clone()) })
                     {
                         return Err("AggregateRangeTo requires RangeTo<usize>".into());
                     }
@@ -1674,10 +1872,7 @@ impl Body {
                 }
                 Rvalue::AggregateRangeFrom { elem_ty, start } => {
                     if *elem_ty != usize_ty
-                        || *dst_ty
-                            != (Ty::RangeFrom {
-                                elem: Box::new(usize_ty.clone()),
-                            })
+                        || *dst_ty != (Ty::RangeFrom { elem: Box::new(usize_ty.clone()) })
                     {
                         return Err("AggregateRangeFrom requires RangeFrom<usize>".into());
                     }
@@ -1688,10 +1883,7 @@ impl Body {
                 }
                 Rvalue::AggregateRange { elem_ty, start, end } => {
                     if *elem_ty != usize_ty
-                        || *dst_ty
-                            != (Ty::Range {
-                                elem: Box::new(usize_ty.clone()),
-                            })
+                        || *dst_ty != (Ty::Range { elem: Box::new(usize_ty.clone()) })
                     {
                         return Err("AggregateRange requires Range<usize>".into());
                     }
@@ -1701,16 +1893,8 @@ impl Body {
                         return Err("AggregateRange bounds must be usize".into());
                     }
                 }
-                Rvalue::AggregateOption {
-                    variant_idx,
-                    inner_ty,
-                    payload,
-                } => {
-                    if *dst_ty
-                        != (Ty::Option {
-                            elem: Box::new(inner_ty.clone()),
-                        })
-                    {
+                Rvalue::AggregateOption { variant_idx, inner_ty, payload } => {
+                    if *dst_ty != (Ty::Option { elem: Box::new(inner_ty.clone()) }) {
                         return Err("AggregateOption requires Option<inner_ty> destination".into());
                     }
                     match (variant_idx, payload) {
@@ -1754,7 +1938,9 @@ impl Body {
                         ));
                     }
                     let Some(sty) = aty.variant(*variant_idx) else {
-                        return Err(format!("AggregateAdtEnum variant {variant_idx} is out of range"));
+                        return Err(format!(
+                            "AggregateAdtEnum variant {variant_idx} is out of range"
+                        ));
                     };
                     if fields.len() != sty.fields().len() {
                         return Err("AggregateAdtEnum arity disagrees with the variant".into());
@@ -1775,20 +1961,41 @@ impl Body {
                         ));
                     }
                     if !matches!(*tag_bits, 0 | 1 | 0xff) {
-                        return Err(format!(
-                            "invalid AggregateOrdering tag bits {tag_bits:#x}"
-                        ));
+                        return Err(format!("invalid AggregateOrdering tag bits {tag_bits:#x}"));
                     }
                 }
             }
             Ok(())
         };
         let num_blocks = blocks.len();
+        if blocks[0].cleanup {
+            return Err("entry basic block bb0 must not be a cleanup block".into());
+        }
         let check_block = |target: u32| -> Result<(), String> {
             if (target as usize) >= num_blocks {
                 return Err(format!(
                     "target basic block {target} out of bounds for {num_blocks} blocks"
                 ));
+            }
+            Ok(())
+        };
+        let check_normal_edge = |src_cleanup: bool, target: u32| -> Result<(), String> {
+            check_block(target)?;
+            if blocks[target as usize].cleanup != src_cleanup {
+                return Err(format!(
+                    "normal control-flow edge crosses cleanup boundary to bb{target}"
+                ));
+            }
+            Ok(())
+        };
+        let check_unwind = |unwind: UnwindAction| -> Result<(), String> {
+            if let UnwindAction::Cleanup { block: tgt } = unwind {
+                check_block(tgt)?;
+                if !blocks[tgt as usize].cleanup {
+                    return Err(format!(
+                        "UnwindAction::Cleanup target bb{tgt} is not a cleanup block"
+                    ));
+                }
             }
             Ok(())
         };
@@ -1907,68 +2114,153 @@ impl Body {
                             }
                         }
                     }
+                    Statement::SetDiscriminant { place, variant_idx } => {
+                        let dst_ty = if place.projection.is_empty() {
+                            check_local(&local_tys, place.local, "SetDiscriminant")?.clone()
+                        } else {
+                            let require_mut_deref =
+                                matches!(place.projection.first(), Some(PlaceElem::Deref));
+                            check_place(
+                                &local_tys,
+                                place,
+                                "assignment",
+                                false,
+                                require_mut_deref,
+                                true,
+                            )?
+                        };
+                        match &dst_ty {
+                            Ty::Enum(ety) => {
+                                if *variant_idx >= ety.discriminants().len() {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for enum with {} variants",
+                                        ety.discriminants().len()
+                                    ));
+                                }
+                            }
+                            Ty::Ordering => {
+                                if *variant_idx >= 3 {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for Ordering"
+                                    ));
+                                }
+                            }
+                            Ty::Option { elem } => {
+                                if *variant_idx >= 2 {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for Option"
+                                    ));
+                                }
+                                match elem.as_ref() {
+                                    Ty::Ref { .. } => {
+                                        if !place.projection.is_empty() {
+                                            return Err(format!(
+                                                "SetDiscriminant on projected non-addressable \
+                                                 Option<&T> place is unsupported: {place:?}"
+                                            ));
+                                        }
+                                    }
+                                    Ty::Vec { elem: vec_elem } => {
+                                        if vec_elem.v2_layout().is_none_or(|(sz, _)| sz == 0) {
+                                            return Err(format!(
+                                                "SetDiscriminant on Option<Vec<ZST>> is \
+                                                 unsupported: {dst_ty:?}"
+                                            ));
+                                        }
+                                    }
+                                    _ => {
+                                        if dst_ty.v2_layout().is_none() {
+                                            return Err(format!(
+                                                "SetDiscriminant on Option without Profile v2 \
+                                                 layout is unsupported: {dst_ty:?}"
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            Ty::AdtEnum(aty) => {
+                                if *variant_idx >= aty.variants().len() {
+                                    return Err(format!(
+                                        "SetDiscriminant variant index {variant_idx} out of \
+                                         bounds for payload enum with {} variants",
+                                        aty.variants().len()
+                                    ));
+                                }
+                            }
+                            Ty::RecAdt { defn, .. } => match defn.as_ref() {
+                                Ty::AdtEnum(aty) => {
+                                    if *variant_idx >= aty.variants().len() {
+                                        return Err(format!(
+                                            "SetDiscriminant variant index {variant_idx} out of \
+                                             bounds for recursive payload enum with {} variants",
+                                            aty.variants().len()
+                                        ));
+                                    }
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "SetDiscriminant on non-enum recursive ADT is \
+                                         unsupported: {dst_ty:?}"
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(format!(
+                                    "SetDiscriminant on non-enum type is unsupported: {dst_ty:?}"
+                                ));
+                            }
+                        }
+                    }
                     Statement::Nop => {}
                 }
             }
             match &block.terminator {
-                Terminator::Goto { block } => check_block(*block)?,
-                Terminator::SwitchInt {
-                    operand,
-                    targets,
-                    otherwise,
-                } => {
+                Terminator::Goto { block: tgt } => check_normal_edge(block.cleanup, *tgt)?,
+                Terminator::SwitchInt { operand, targets, otherwise } => {
                     let discr_ty = check_operand(&local_tys, operand)?;
                     check_switch_targets(&discr_ty, targets)?;
                     for &(_, target) in targets {
-                        check_block(target)?;
+                        check_normal_edge(block.cleanup, target)?;
                     }
-                    check_block(*otherwise)?;
+                    check_normal_edge(block.cleanup, *otherwise)?;
                 }
-                Terminator::Assert {
-                    cond,
-                    target,
-                    ..
-                } => {
+                Terminator::Assert { cond, target, unwind, .. } => {
                     let cond_ty = check_operand(&local_tys, cond)?;
                     if cond_ty != Ty::Bool {
                         return Err(format!("Assert condition must be bool, got {cond_ty:?}"));
                     }
-                    check_block(*target)?;
+                    check_normal_edge(block.cleanup, *target)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::CoreCall {
-                    op,
-                    args,
-                    dst,
-                    target,
-                    unwind: _,
-                } => {
+                Terminator::CoreCall { op, args, dst, target, unwind } => {
                     if !dst.projection.is_empty() {
                         return Err("CoreCall destination must be an unprojected local".into());
                     }
-                    let dst_ty = check_local(&local_tys, dst.local, "core call destination")?.clone();
+                    let dst_ty =
+                        check_local(&local_tys, dst.local, "core call destination")?.clone();
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let usize_ty = Ty::Int(IntTy {
-                        width: IntWidth::Isize,
-                        signed: false,
-                    });
-                    let isize_ty = Ty::Int(IntTy {
-                        width: IntWidth::Isize,
-                        signed: true,
-                    });
+                    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+                    let isize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: true });
                     // `get_unchecked(&self, index: I) -> &I::Output` takes and
                     // returns shared integer slices; a `&mut [Int]` receiver
                     // reaches the call through a shared reborrow.
                     match (op, arg_tys.as_slice()) {
-                        (
-                            CoreCallOp::SliceLen,
-                            [Ty::Ref { pointee, .. }],
-                        ) if matches!(
-                            &**pointee,
-                            Ty::Slice { elem: e } if e.is_sized_no_ref() || e.is_owned_data()
-                        ) && dst_ty == usize_ty => {}
+                        (CoreCallOp::SliceLen, [Ty::Ref { pointee, .. }])
+                            if matches!(
+                                &**pointee,
+                                Ty::Slice { elem: e } if e.is_sized_no_ref() || e.is_owned_data()
+                            ) && dst_ty == usize_ty => {}
+                        (CoreCallOp::SliceLen, [Ty::RawPtr { pointee, .. }])
+                            if matches!(
+                                &**pointee,
+                                Ty::Slice { elem: e } if e.is_supported_v2_pointee()
+                            ) && dst_ty == usize_ty => {}
                         (
                             CoreCallOp::SliceAsPtr { elem },
                             [Ty::Ref {
@@ -2033,40 +2325,34 @@ impl Body {
                                 } => {}
                         (
                             CoreCallOp::SliceGetUncheckedRangeTo,
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, Ty::RangeTo { elem: idx_ty }],
+                            [Ty::Ref { mutability: in_mut, pointee }, Ty::RangeTo { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && matches!(&**pointee, Ty::Slice { elem: e } if matches!(&**e, Ty::Int(_)))
                             && *in_mut == Mutability::Shared
-                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt } if dst_pt == pointee) => {}
+                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt } if dst_pt == pointee) =>
+                            {}
                         (
                             CoreCallOp::SliceGetUncheckedRangeFrom,
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, Ty::RangeFrom { elem: idx_ty }],
+                            [
+                                Ty::Ref { mutability: in_mut, pointee },
+                                Ty::RangeFrom { elem: idx_ty },
+                            ],
                         ) if **idx_ty == usize_ty
                             && matches!(&**pointee, Ty::Slice { elem: e } if matches!(&**e, Ty::Int(_)))
                             && *in_mut == Mutability::Shared
-                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt } if dst_pt == pointee) => {}
+                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt } if dst_pt == pointee) =>
+                            {}
                         (
                             CoreCallOp::SliceGetUncheckedRange,
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, Ty::Range { elem: idx_ty }],
+                            [Ty::Ref { mutability: in_mut, pointee }, Ty::Range { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && matches!(&**pointee, Ty::Slice { elem: e } if matches!(&**e, Ty::Int(_)))
                             && *in_mut == Mutability::Shared
-                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt } if dst_pt == pointee) => {}
+                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee: dst_pt } if dst_pt == pointee) =>
+                            {}
                         (
                             CoreCallOp::SliceGetUncheckedIndex,
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, idx_ty],
+                            [Ty::Ref { mutability: in_mut, pointee }, idx_ty],
                         ) if *idx_ty == usize_ty
                             && matches!(&**pointee, Ty::Slice { elem: e } if e.is_sized_no_ref())
                             && *in_mut == Mutability::Shared
@@ -2080,14 +2366,8 @@ impl Body {
                                         }
                             ) => {}
                         (
-                            CoreCallOp::PtrAdd {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }, count_ty],
+                            CoreCallOp::PtrAdd { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, count_ty],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && pointee.is_sized()
@@ -2098,18 +2378,9 @@ impl Body {
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
                         (
-                            CoreCallOp::PtrOffset {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrWrappingOffset {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }, count_ty],
+                            CoreCallOp::PtrOffset { mutability, pointee }
+                            | CoreCallOp::PtrWrappingOffset { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, count_ty],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && pointee.is_sized()
@@ -2120,22 +2391,10 @@ impl Body {
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
                         (
-                            CoreCallOp::PtrSub {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrWrappingAdd {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrWrappingSub {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }, count_ty],
+                            CoreCallOp::PtrSub { mutability, pointee }
+                            | CoreCallOp::PtrWrappingAdd { mutability, pointee }
+                            | CoreCallOp::PtrWrappingSub { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, count_ty],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && pointee.is_sized()
@@ -2146,18 +2405,9 @@ impl Body {
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
                         (
-                            CoreCallOp::PtrByteOffset {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrWrappingByteOffset {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }, count_ty],
+                            CoreCallOp::PtrByteOffset { mutability, pointee }
+                            | CoreCallOp::PtrWrappingByteOffset { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, count_ty],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && (pointee.is_sized()
@@ -2169,26 +2419,11 @@ impl Body {
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
                         (
-                            CoreCallOp::PtrByteAdd {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrByteSub {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrWrappingByteAdd {
-                                mutability,
-                                pointee,
-                            }
-                            | CoreCallOp::PtrWrappingByteSub {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }, count_ty],
+                            CoreCallOp::PtrByteAdd { mutability, pointee }
+                            | CoreCallOp::PtrByteSub { mutability, pointee }
+                            | CoreCallOp::PtrWrappingByteAdd { mutability, pointee }
+                            | CoreCallOp::PtrWrappingByteSub { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, count_ty],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && (pointee.is_sized()
@@ -2200,14 +2435,8 @@ impl Body {
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
                         (
-                            CoreCallOp::PtrIsNull {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }],
+                            CoreCallOp::PtrIsNull { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && (pointee.is_supported_v2_pointee()
@@ -2217,10 +2446,7 @@ impl Body {
                                 ))
                             && dst_ty == Ty::Bool => {}
                         (
-                            CoreCallOp::PtrNull {
-                                mutability,
-                                pointee,
-                            },
+                            CoreCallOp::PtrNull { mutability, pointee },
                             [],
                         ) if pointee.is_sized()
                             && pointee.is_supported_v2_pointee()
@@ -2231,10 +2457,7 @@ impl Body {
                                 } => {}
                         (
                             CoreCallOp::PtrSliceFromRawParts { mutability, elem },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }, len_ty],
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, len_ty],
                         ) if arg_mut == mutability
                             && **arg_pt == *elem
                             && elem.is_sized_no_ref()
@@ -2247,14 +2470,8 @@ impl Body {
                                     }),
                                 } => {}
                         (
-                            CoreCallOp::PtrIsAligned {
-                                mutability,
-                                pointee,
-                            },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }],
+                            CoreCallOp::PtrIsAligned { mutability, pointee },
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
                         ) if arg_mut == mutability
                             && **arg_pt == *pointee
                             && pointee.is_sized()
@@ -2262,10 +2479,7 @@ impl Body {
                             && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::PtrReadUnaligned { mutability, ty },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }],
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
                         ) if arg_mut == mutability
                             && **arg_pt == *ty
                             && ty.is_sized()
@@ -2273,27 +2487,19 @@ impl Body {
                             && dst_ty == *ty => {}
                         (
                             CoreCallOp::PtrWriteUnaligned { ty },
-                            [Ty::RawPtr {
-                                mutability: Mutability::Mut,
-                                pointee: arg_pt,
-                            }, val_ty],
+                            [Ty::RawPtr { mutability: Mutability::Mut, pointee: arg_pt }, val_ty],
                         ) if **arg_pt == *ty
                             && *val_ty == *ty
                             && ty.is_sized()
                             && ty.is_supported_v2_pointee()
                             && dst_ty == Ty::Unit => {}
                         (
-                            CoreCallOp::PtrCopyNonoverlapping {
-                                src_mutability,
-                                elem,
-                            },
-                            [Ty::RawPtr {
-                                mutability: s_mut,
-                                pointee: s_pt,
-                            }, Ty::RawPtr {
-                                mutability: Mutability::Mut,
-                                pointee: d_pt,
-                            }, count_ty],
+                            CoreCallOp::PtrCopyNonoverlapping { src_mutability, elem },
+                            [
+                                Ty::RawPtr { mutability: s_mut, pointee: s_pt },
+                                Ty::RawPtr { mutability: Mutability::Mut, pointee: d_pt },
+                                count_ty,
+                            ],
                         ) if s_mut == src_mutability
                             && **s_pt == *elem
                             && **d_pt == *elem
@@ -2303,13 +2509,11 @@ impl Body {
                             && dst_ty == Ty::Unit => {}
                         (
                             CoreCallOp::PtrCopyFromNonoverlapping { elem },
-                            [Ty::RawPtr {
-                                mutability: Mutability::Mut,
-                                pointee: d_pt,
-                            }, Ty::RawPtr {
-                                mutability: Mutability::Shared,
-                                pointee: s_pt,
-                            }, count_ty],
+                            [
+                                Ty::RawPtr { mutability: Mutability::Mut, pointee: d_pt },
+                                Ty::RawPtr { mutability: Mutability::Shared, pointee: s_pt },
+                                count_ty,
+                            ],
                         ) if **d_pt == *elem
                             && **s_pt == *elem
                             && elem.is_sized()
@@ -2391,16 +2595,14 @@ impl Body {
                         // pointees `ptrIsNull` admits.
                         (
                             CoreCallOp::NonNullNewUnchecked { pointee },
-                            [Ty::RawPtr {
-                                mutability: Mutability::Mut,
-                                pointee: arg_pt,
-                            }],
+                            [Ty::RawPtr { mutability: Mutability::Mut, pointee: arg_pt }],
                         ) if **arg_pt == *pointee
                             && (pointee.is_supported_v2_pointee()
                                 || matches!(
                                     pointee,
                                     Ty::Slice { elem } if elem.is_sized_no_ref()
-                                ))
+                                )
+                                || matches!(pointee, Ty::Str))
                             && dst_ty
                                 == Ty::RawPtr {
                                     mutability: Mutability::Mut,
@@ -2438,34 +2640,14 @@ impl Body {
                             && dst_ty == Ty::Int(*int_ty) => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
-                            [
-                                Ty::Ref {
-                                    pointee: pt1,
-                                    ..
-                                },
-                                Ty::Ref {
-                                    pointee: pt2,
-                                    ..
-                                },
-                            ],
+                            [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
                         ) if elem.is_array_eq_elem_supported()
-                            && **pt1
-                                == (Ty::Array {
-                                    elem: Box::new(elem.clone()),
-                                    len: *len,
-                                })
-                            && **pt2
-                                == (Ty::Array {
-                                    elem: Box::new(elem.clone()),
-                                    len: *len,
-                                })
+                            && **pt1 == (Ty::Array { elem: Box::new(elem.clone()), len: *len })
+                            && **pt2 == (Ty::Array { elem: Box::new(elem.clone()), len: *len })
                             && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::SliceIndexRange { mutability, elem },
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, Ty::Range { elem: idx_ty }],
+                            [Ty::Ref { mutability: in_mut, pointee }, Ty::Range { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
                             && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
@@ -2482,16 +2664,14 @@ impl Body {
                             && dst_ty
                                 == Ty::Ref {
                                     mutability: *mutability,
-                                    pointee: Box::new(Ty::Slice {
-                                        elem: Box::new(elem.clone()),
-                                    }),
+                                    pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
                                 } => {}
                         (
                             CoreCallOp::SliceIndexRangeFrom { mutability, elem },
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, Ty::RangeFrom { elem: idx_ty }],
+                            [
+                                Ty::Ref { mutability: in_mut, pointee },
+                                Ty::RangeFrom { elem: idx_ty },
+                            ],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
                             && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
@@ -2508,22 +2688,15 @@ impl Body {
                             && dst_ty
                                 == Ty::Ref {
                                     mutability: *mutability,
-                                    pointee: Box::new(Ty::Slice {
-                                        elem: Box::new(elem.clone()),
-                                    }),
+                                    pointee: Box::new(Ty::Slice { elem: Box::new(elem.clone()) }),
                                 } => {}
-                        (
-                            CoreCallOp::SliceIsEmpty { elem },
-                            [Ty::Ref { pointee, .. }],
-                        ) if elem.is_sized_no_ref()
-                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
-                            && dst_ty == Ty::Bool => {}
+                        (CoreCallOp::SliceIsEmpty { elem }, [Ty::Ref { pointee, .. }])
+                            if elem.is_sized_no_ref()
+                                && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                                && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::SliceSplitAt { mutability, elem },
-                            [Ty::Ref {
-                                mutability: in_mut,
-                                pointee,
-                            }, mid_ty],
+                            [Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
                             && elem.is_sized_no_ref()
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
@@ -2566,21 +2739,12 @@ impl Body {
                             [l_ty, r_ty],
                         ) if *l_ty == Ty::Int(*ity)
                             && *r_ty == Ty::Int(*ity)
-                            && dst_ty
-                                == Ty::Option {
-                                    elem: Box::new(Ty::Int(*ity)),
-                                } => {}
+                            && dst_ty == Ty::Option { elem: Box::new(Ty::Int(*ity)) } => {}
                         (CoreCallOp::NumCheckedShl(ity), [l_ty, r_ty])
                             if *l_ty == Ty::Int(*ity)
                                 && *r_ty
-                                    == Ty::Int(IntTy {
-                                        width: IntWidth::I32,
-                                        signed: false,
-                                    })
-                                && dst_ty
-                                    == Ty::Option {
-                                        elem: Box::new(Ty::Int(*ity)),
-                                    } => {}
+                                    == Ty::Int(IntTy { width: IntWidth::I32, signed: false })
+                                && dst_ty == Ty::Option { elem: Box::new(Ty::Int(*ity)) } => {}
                         (
                             CoreCallOp::NumSaturatingAdd(ity)
                             | CoreCallOp::NumSaturatingSub(ity)
@@ -2596,11 +2760,7 @@ impl Body {
                             | CoreCallOp::NumRotateRight(ity),
                             [l_ty, r_ty],
                         ) if *l_ty == Ty::Int(*ity)
-                            && *r_ty
-                                == Ty::Int(IntTy {
-                                    width: IntWidth::I32,
-                                    signed: false,
-                                })
+                            && *r_ty == Ty::Int(IntTy { width: IntWidth::I32, signed: false })
                             && dst_ty == Ty::Int(*ity) => {}
                         (
                             CoreCallOp::NumLeadingZeros(ity)
@@ -2609,11 +2769,8 @@ impl Body {
                             | CoreCallOp::NumCountZeros(ity),
                             [l_ty],
                         ) if *l_ty == Ty::Int(*ity)
-                            && dst_ty
-                                == Ty::Int(IntTy {
-                                    width: IntWidth::I32,
-                                    signed: false,
-                                }) => {}
+                            && dst_ty == Ty::Int(IntTy { width: IntWidth::I32, signed: false }) => {
+                        }
                         (
                             CoreCallOp::NumSwapBytes(ity)
                             | CoreCallOp::NumReverseBits(ity)
@@ -2624,9 +2781,8 @@ impl Body {
                             [l_ty],
                         ) if *l_ty == Ty::Int(*ity) && dst_ty == Ty::Int(*ity) => {}
                         (CoreCallOp::NumNextPowerOfTwo(ity), [l_ty])
-                            if !ity.signed
-                                && *l_ty == Ty::Int(*ity)
-                                && dst_ty == Ty::Int(*ity) => {}
+                            if !ity.signed && *l_ty == Ty::Int(*ity) && dst_ty == Ty::Int(*ity) => {
+                        }
                         (CoreCallOp::NumIsPowerOfTwo(ity), [l_ty])
                             if !ity.signed && *l_ty == Ty::Int(*ity) && dst_ty == Ty::Bool => {}
                         (CoreCallOp::NonZeroGet(ity), [nz_ty])
@@ -2644,12 +2800,10 @@ impl Body {
                         ) if *l_ty == Ty::Int(*ity)
                             && *r_ty == Ty::Int(*ity)
                             && dst_ty == Ty::OverflowPair(*ity) => {}
-                        (
-                            CoreCallOp::CmpMin(ity) | CoreCallOp::CmpMax(ity),
-                            [l_ty, r_ty],
-                        ) if *l_ty == Ty::Int(*ity)
-                            && *r_ty == Ty::Int(*ity)
-                            && dst_ty == Ty::Int(*ity) => {}
+                        (CoreCallOp::CmpMin(ity) | CoreCallOp::CmpMax(ity), [l_ty, r_ty])
+                            if *l_ty == Ty::Int(*ity)
+                                && *r_ty == Ty::Int(*ity)
+                                && dst_ty == Ty::Int(*ity) => {}
                         (CoreCallOp::CmpClamp(ity), [v_ty, lo_ty, hi_ty])
                             if *v_ty == Ty::Int(*ity)
                                 && *lo_ty == Ty::Int(*ity)
@@ -2662,10 +2816,7 @@ impl Body {
                         // operands are checked below.
                         (
                             CoreCallOp::MemReplace { ty },
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }, src_ty],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, src_ty],
                         ) if (ty.is_sized_no_ref() || ty.is_owned_data())
                             && **pointee == *ty
                             && *src_ty == *ty
@@ -2704,10 +2855,7 @@ impl Body {
                         (
                             CoreCallOp::MemSizeOfVal { pointee }
                             | CoreCallOp::MemAlignOfVal { pointee },
-                            [Ty::Ref {
-                                mutability: Mutability::Shared,
-                                pointee: arg_pt,
-                            }],
+                            [Ty::Ref { mutability: Mutability::Shared, pointee: arg_pt }],
                         ) if **arg_pt == *pointee
                             && dst_ty == usize_ty
                             && (matches!(pointee, Ty::DynTrait { .. } | Ty::Str)
@@ -2723,10 +2871,7 @@ impl Body {
                                     && pointee.v2_layout().is_some())) => {}
                         (
                             CoreCallOp::StrAsBytes,
-                            [Ty::Ref {
-                                mutability: Mutability::Shared,
-                                pointee,
-                            }],
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if **pointee == Ty::Str
                             && dst_ty
                                 == Ty::Ref {
@@ -2762,20 +2907,94 @@ impl Body {
                                                 && sty.layout().align_log2() == 0
                                     )
                             }) => {}
+                        (CoreCallOp::SimdSplat { ty }, [arg_ty])
+                            if matches!(
+                                ty,
+                                Ty::Simd { elem, lanes, align_log2 }
+                                    if super::simd_admitted(*elem, *lanes, *align_log2)
+                                        && *arg_ty == elem.to_ty()
+                            ) && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::SimdFromArray { ty },
+                            [Ty::Array { elem: arg_elem, len: arg_len }],
+                        ) if matches!(
+                            ty,
+                            Ty::Simd { elem, lanes, align_log2 }
+                                if super::simd_admitted(*elem, *lanes, *align_log2)
+                                    && **arg_elem == elem.to_ty()
+                                    && *arg_len == *lanes
+                        ) && dst_ty == *ty => {}
+                        (CoreCallOp::SimdToArray { ty }, [arg_ty])
+                            if matches!(
+                                ty,
+                                Ty::Simd { elem, lanes, align_log2 }
+                                    if super::simd_admitted(*elem, *lanes, *align_log2)
+                                        && *arg_ty == *ty
+                                        && dst_ty
+                                            == Ty::Array {
+                                                elem: Box::new(elem.to_ty()),
+                                                len: *lanes,
+                                            }
+                            ) => {}
+                        // Lane-wise `core::intrinsics::simd` binary intrinsics
+                        // over admitted integer-lane vectors
+                        // (`Trusted.MirSemantics.execSimdLanewiseV2`): both
+                        // operands have the vector type `ty`; a comparison
+                        // returns an admitted integer mask vector with the
+                        // same lane width and count, and every other
+                        // intrinsic returns `ty`.
+                        (op, [lhs_ty, rhs_ty])
+                            if op.simd_lanewise().is_some_and(|(ty, is_cmp)| {
+                                let Ty::Simd {
+                                    elem: elem @ super::SimdElemTy::Int(ity),
+                                    lanes,
+                                    align_log2,
+                                } = ty
+                                else {
+                                    return false;
+                                };
+                                let dst_ok = if is_cmp {
+                                    matches!(
+                                        &dst_ty,
+                                        Ty::Simd {
+                                            elem: mask_elem @ super::SimdElemTy::Int(mask_ity),
+                                            lanes: mask_lanes,
+                                            align_log2: mask_align,
+                                        } if mask_ity.width == ity.width
+                                            && mask_lanes == lanes
+                                            && super::simd_admitted(
+                                                *mask_elem,
+                                                *mask_lanes,
+                                                *mask_align,
+                                            )
+                                    )
+                                } else {
+                                    dst_ty == *ty
+                                };
+                                super::simd_admitted(*elem, *lanes, *align_log2)
+                                    && *lhs_ty == *ty
+                                    && *rhs_ty == *ty
+                                    && dst_ok
+                            }) => {}
                         (
                             CoreCallOp::PtrCast { mutability },
-                            [Ty::RawPtr {
-                                mutability: arg_mut,
-                                pointee: arg_pt,
-                            }],
+                            [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
                         ) if arg_mut == mutability
-                            && (arg_pt.is_sized() || matches!(&**arg_pt, Ty::Slice { .. }))
                             && matches!(
                                 &dst_ty,
                                 Ty::RawPtr {
                                     mutability: dst_mut,
-                                    pointee,
-                                } if dst_mut == mutability && pointee.is_sized()
+                                    pointee: dst_pt,
+                                } if dst_mut == mutability
+                                    && match (&**arg_pt, &**dst_pt) {
+                                        (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) => {
+                                            e1.is_sized() && e1 == e2
+                                        }
+                                        (Ty::Str, Ty::Str) => true,
+                                        (Ty::Slice { elem }, d) => elem.is_sized() && d.is_sized(),
+                                        (Ty::Str, d) => d.is_sized(),
+                                        (s, d) => s.is_sized() && d.is_sized(),
+                                    }
                             ) => {}
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
@@ -2796,31 +3015,19 @@ impl Body {
                             && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::OptionTake { inner },
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
                         ) if inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
-                            && dst_ty
-                                == Ty::Option {
-                                    elem: Box::new(inner.clone()),
-                                } => {}
+                            && dst_ty == Ty::Option { elem: Box::new(inner.clone()) } => {}
                         (CoreCallOp::OptionUnwrap { inner }, [opt_ty])
-                            if (*opt_ty
-                                == Ty::Option {
-                                    elem: Box::new(inner.clone()),
-                                }
+                            if (*opt_ty == Ty::Option { elem: Box::new(inner.clone()) }
                                 || (matches!(inner, Ty::NonZero(_))
                                     && opt_ty.adt_option_payload() == Some(inner)))
                                 && dst_ty == *inner => {}
                         (
                             CoreCallOp::PanicAbort,
-                            [Ty::Ref {
-                                mutability: Mutability::Shared,
-                                pointee,
-                            }],
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if **pointee == Ty::Str && dst_ty == Ty::Never => {}
 
                         // `?` (`Trusted.MirSemantics.adtResultShapeV2`,
@@ -2852,14 +3059,8 @@ impl Body {
                         (
                             CoreCallOp::RefIntPartialEq { int_ty, .. },
                             [
-                                Ty::Ref {
-                                    mutability: Mutability::Shared,
-                                    pointee: pt1,
-                                },
-                                Ty::Ref {
-                                    mutability: Mutability::Shared,
-                                    pointee: pt2,
-                                },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: pt1 },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: pt2 },
                             ],
                         ) if matches!(
                             (&**pt1, &**pt2),
@@ -2877,24 +3078,15 @@ impl Body {
                         (
                             CoreCallOp::RefIntOrdCmp { int_ty },
                             [
-                                Ty::Ref {
-                                    mutability: Mutability::Shared,
-                                    pointee: pt1,
-                                },
-                                Ty::Ref {
-                                    mutability: Mutability::Shared,
-                                    pointee: pt2,
-                                },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: pt1 },
+                                Ty::Ref { mutability: Mutability::Shared, pointee: pt2 },
                             ],
                         ) if **pt1 == Ty::Int(*int_ty)
                             && **pt2 == Ty::Int(*int_ty)
                             && dst_ty == Ty::Ordering => {}
                         (
                             CoreCallOp::UnitPartialEq { .. },
-                            [
-                                Ty::Ref { pointee: pt1, .. },
-                                Ty::Ref { pointee: pt2, .. },
-                            ],
+                            [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
                         ) if **pt1 == Ty::Unit && **pt2 == Ty::Unit && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::ScalarClone { ty },
@@ -2903,14 +3095,25 @@ impl Body {
                             && **pointee == *ty
                             && dst_ty == *ty => {}
                         (CoreCallOp::UnsafeCellNew { inner }, [arg_ty])
-                            if mode == AliasingMode::TreeBorrowsV3
+                            if (mode == AliasingMode::TreeBorrowsV3
                                 && *arg_ty == *inner
-                                && is_transparent_1_wrapper(&dst_ty, inner) => {}
+                                && is_transparent_1_wrapper(&dst_ty, inner))
+                                || (mode == AliasingMode::ConcurrentV2
+                                    && *arg_ty == *inner
+                                    && dst_ty
+                                        == Ty::UnsafeCell {
+                                            inner: Box::new(inner.clone()),
+                                        }) => {}
                         (
                             CoreCallOp::UnsafeCellGet { inner },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && is_transparent_1_wrapper(pointee, inner)
+                        ) if ((mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner))
+                            || (mode == AliasingMode::ConcurrentV2
+                                && **pointee
+                                    == Ty::UnsafeCell {
+                                        inner: Box::new(inner.clone()),
+                                    }))
                             && dst_ty
                                 == Ty::RawPtr {
                                     mutability: Mutability::Mut,
@@ -2919,8 +3122,13 @@ impl Body {
                         (
                             CoreCallOp::UnsafeCellRawGet { inner },
                             [Ty::RawPtr { mutability: Mutability::Shared, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && is_transparent_1_wrapper(pointee, inner)
+                        ) if ((mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner))
+                            || (mode == AliasingMode::ConcurrentV2
+                                && **pointee
+                                    == Ty::UnsafeCell {
+                                        inner: Box::new(inner.clone()),
+                                    }))
                             && dst_ty
                                 == Ty::RawPtr {
                                     mutability: Mutability::Mut,
@@ -2929,17 +3137,132 @@ impl Body {
                         (
                             CoreCallOp::UnsafeCellGetMut { inner },
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && is_transparent_1_wrapper(pointee, inner)
+                        ) if ((mode == AliasingMode::TreeBorrowsV3
+                            && is_transparent_1_wrapper(pointee, inner))
+                            || (mode == AliasingMode::ConcurrentV2
+                                && **pointee
+                                    == Ty::UnsafeCell {
+                                        inner: Box::new(inner.clone()),
+                                    }))
                             && dst_ty
                                 == Ty::Ref {
                                     mutability: Mutability::Mut,
                                     pointee: Box::new(inner.clone()),
                                 } => {}
                         (CoreCallOp::UnsafeCellIntoInner { inner }, [arg_ty])
-                            if mode == AliasingMode::TreeBorrowsV3
-                                && is_transparent_1_wrapper(arg_ty, inner)
+                            if ((mode == AliasingMode::TreeBorrowsV3
+                                && is_transparent_1_wrapper(arg_ty, inner))
+                                || (mode == AliasingMode::ConcurrentV2
+                                    && *arg_ty
+                                        == Ty::UnsafeCell {
+                                            inner: Box::new(inner.clone()),
+                                        }))
                                 && dst_ty == *inner => {}
+                        (CoreCallOp::AtomicNew { inner }, [arg_ty])
+                            if mode == AliasingMode::ConcurrentV2
+                                && inner.is_atomic_elem_v2()
+                                && *arg_ty == *inner
+                                && dst_ty
+                                    == Ty::Atomic {
+                                        inner: Box::new(inner.clone()),
+                                    } => {}
+                        (
+                            CoreCallOp::AtomicLoad { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::AtomicStore { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *val_ty == *inner
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::AtomicSwap { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *val_ty == *inner
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::AtomicCompareExchange { inner }
+                            | CoreCallOp::AtomicCompareExchangeWeak { inner },
+                            [
+                                Ty::Ref { mutability: Mutability::Shared, pointee },
+                                cur_ty,
+                                new_ty,
+                                succ_ord,
+                                fail_ord,
+                            ],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *cur_ty == *inner
+                            && *new_ty == *inner
+                            && succ_ord.is_atomic_ordering_enum()
+                            && fail_ord.is_atomic_ordering_enum()
+                            && dst_ty.adt_result_payloads() == Some((inner, inner)) => {}
+                        (
+                            CoreCallOp::AtomicFetchAdd { inner }
+                            | CoreCallOp::AtomicFetchSub { inner }
+                            | CoreCallOp::AtomicFetchAnd { inner }
+                            | CoreCallOp::AtomicFetchOr { inner }
+                            | CoreCallOp::AtomicFetchXor { inner }
+                            | CoreCallOp::AtomicFetchMax { inner }
+                            | CoreCallOp::AtomicFetchMin { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }, val_ty, ord_ty],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && matches!(inner, Ty::Int(_))
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && *val_ty == *inner
+                            && ord_ty.is_atomic_ordering_enum()
+                            && dst_ty == *inner => {}
+                        (
+                            CoreCallOp::AtomicAsPtr { inner },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::AtomicGetMut { inner },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode == AliasingMode::ConcurrentV2
+                            && inner.is_atomic_elem_v2()
+                            && **pointee == Ty::Atomic { inner: Box::new(inner.clone()) }
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(inner.clone()),
+                                } => {}
+                        (CoreCallOp::AtomicIntoInner { inner }, [arg_ty])
+                            if mode == AliasingMode::ConcurrentV2
+                                && inner.is_atomic_elem_v2()
+                                && *arg_ty == Ty::Atomic { inner: Box::new(inner.clone()) }
+                                && dst_ty == *inner => {}
+                        (CoreCallOp::AtomicFence | CoreCallOp::AtomicCompilerFence, [ord_ty])
+                            if mode == AliasingMode::ConcurrentV2
+                                && ord_ty.is_atomic_ordering_enum()
+                                && dst_ty == Ty::Unit => {}
+                        (CoreCallOp::SpinLoop, []) if dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::ResultIsOk { ok_ty, err_ty }
+                            | CoreCallOp::ResultIsErr { ok_ty, err_ty },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if pointee.adt_result_payloads() == Some((ok_ty, err_ty))
+                            && dst_ty == Ty::Bool => {}
                         (CoreCallOp::CellNew { inner }, [arg_ty])
                             if mode == AliasingMode::TreeBorrowsV3
                                 && *arg_ty == *inner
@@ -3005,30 +3328,21 @@ impl Body {
                             if matches!(&**pointee, Ty::Vec { .. }) && dst_ty == usize_ty => {}
                         (
                             CoreCallOp::VecPush,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }, val_ty],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, val_ty],
                         ) if matches!(&**pointee, Ty::Vec { elem } if **elem == *val_ty)
                             && dst_ty == Ty::Unit => {}
                         (
                             CoreCallOp::VecResize,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }, len_ty, val_ty],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, len_ty, val_ty],
                         ) if matches!(&**pointee, Ty::Vec { elem } if **elem == *val_ty)
                             && *len_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
                         (
                             CoreCallOp::VecExtendFromSlice,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }, Ty::Ref {
-                                pointee: slice_pt,
-                                ..
-                            }],
+                            [
+                                Ty::Ref { mutability: Mutability::Mut, pointee },
+                                Ty::Ref { pointee: slice_pt, .. },
+                            ],
                         ) if matches!(
                             (&**pointee, &**slice_pt),
                             (Ty::Vec { elem: ve }, Ty::Slice { elem: se }) if ve == se
@@ -3047,10 +3361,7 @@ impl Body {
                                 ) => {}
                         (
                             CoreCallOp::VecIndexMut,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }, idx_ty],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, idx_ty],
                         ) if *idx_ty == usize_ty
                             && matches!(
                                 (&**pointee, &dst_ty),
@@ -3075,10 +3386,7 @@ impl Body {
                             ) => {}
                         (
                             CoreCallOp::VecDerefMut,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
                         ) if matches!(
                             (&**pointee, &dst_ty),
                             (
@@ -3091,10 +3399,7 @@ impl Body {
                         ) => {}
                         (
                             CoreCallOp::VecReserve,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }, add_ty],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, add_ty],
                         ) if matches!(&**pointee, Ty::Vec { .. })
                             && *add_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
@@ -3117,10 +3422,7 @@ impl Body {
                             ) => {}
                         (
                             CoreCallOp::BoxDerefMut,
-                            [Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            }],
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
                         ) if matches!(
                             (&**pointee, &dst_ty),
                             (
@@ -3136,10 +3438,7 @@ impl Body {
                         (CoreCallOp::BoxNew { pointee }, [val_ty])
                             if *val_ty == *pointee
                                 && pointee.is_owned_data()
-                                && dst_ty
-                                    == Ty::Box {
-                                        pointee: Box::new(pointee.clone()),
-                                    } => {}
+                                && dst_ty == Ty::Box { pointee: Box::new(pointee.clone()) } => {}
                         (
                             CoreCallOp::PartialEqNe { ty },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -3174,6 +3473,76 @@ impl Body {
                                     pointee: dst_pt,
                                 } if *dst_mut == *mutability && **dst_pt == *ty
                             ) => {}
+                        // `MaybeUninit::<T>::{uninit, zeroed}() ->
+                        // MaybeUninit<T>` and `new(val: T) ->
+                        // MaybeUninit<T>`, pointer-free `T` only
+                        // (`Trusted.MirSemantics.isMaybeUninitTyV2`).
+                        (
+                            CoreCallOp::MaybeUninitUninit { ty }
+                            | CoreCallOp::MaybeUninitZeroed { ty },
+                            [],
+                        ) if is_maybe_uninit_ty(&dst_ty, ty) => {}
+                        (CoreCallOp::MaybeUninitNew { ty }, [val_ty])
+                            if *val_ty == *ty && is_maybe_uninit_ty(&dst_ty, ty) => {}
+                        // `write(&mut self, val: T) -> &mut T`.
+                        (
+                            CoreCallOp::MaybeUninitWrite { ty },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, val_ty],
+                        ) if is_maybe_uninit_ty(pointee, ty)
+                            && *val_ty == *ty
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(ty.clone()),
+                                } => {}
+                        // `as_ptr(&self) -> *const T` and
+                        // `as_mut_ptr(&mut self) -> *mut T`.
+                        (
+                            CoreCallOp::MaybeUninitAsPtr { ty },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if is_maybe_uninit_ty(pointee, ty)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(ty.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::MaybeUninitAsMutPtr { ty },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if is_maybe_uninit_ty(pointee, ty)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(ty.clone()),
+                                } => {}
+                        // `assume_init(self) -> T` and
+                        // `assume_init_read(&self) -> T`.
+                        (CoreCallOp::MaybeUninitAssumeInit { ty }, [mu_ty])
+                            if is_maybe_uninit_ty(mu_ty, ty) && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::MaybeUninitAssumeInitRead { ty },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if is_maybe_uninit_ty(pointee, ty) && dst_ty == *ty => {}
+                        // `assume_init_ref(&self) -> &T` and
+                        // `assume_init_mut(&mut self) -> &mut T`.
+                        (
+                            CoreCallOp::MaybeUninitAssumeInitRef { ty },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if is_maybe_uninit_ty(pointee, ty)
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(ty.clone()),
+                                } => {}
+                        (
+                            CoreCallOp::MaybeUninitAssumeInitMut { ty },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if is_maybe_uninit_ty(pointee, ty)
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Mut,
+                                    pointee: Box::new(ty.clone()),
+                                } => {}
                         _ => {
                             return Err(format!(
                                 "invalid CoreCall {op:?} arguments {arg_tys:?} -> {dst_ty:?}"
@@ -3206,7 +3575,9 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::MemSwap { .. } | CoreCallOp::OptionTake { .. } => {
+                        CoreCallOp::MemSwap { .. }
+                        | CoreCallOp::OptionTake { .. }
+                        | CoreCallOp::MaybeUninitWrite { .. } => {
                             check_move_disjoint(args, dst.local)?
                         }
                         CoreCallOp::ManuallyDropNew { ty }
@@ -3245,7 +3616,12 @@ impl Body {
                         | CoreCallOp::SliceAsPtr { .. }
                         | CoreCallOp::SliceAsMutPtr { .. }
                         | CoreCallOp::SliceFromRawParts { .. }
-                        | CoreCallOp::SliceFromRawPartsMut { .. } => {
+                        | CoreCallOp::SliceFromRawPartsMut { .. }
+                        | CoreCallOp::MaybeUninitAsPtr { .. }
+                        | CoreCallOp::MaybeUninitAsMutPtr { .. }
+                        | CoreCallOp::MaybeUninitAssumeInitRead { .. }
+                        | CoreCallOp::MaybeUninitAssumeInitRef { .. }
+                        | CoreCallOp::MaybeUninitAssumeInitMut { .. } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
                         CoreCallOp::PtrOffset { .. }
@@ -3266,7 +3642,9 @@ impl Body {
                     let is_diverging_panic = matches!(op, CoreCallOp::PanicAbort);
                     match (is_diverging_panic, target) {
                         (true, None) => {}
-                        (false, Some(target_block)) => check_block(*target_block)?,
+                        (false, Some(target_block)) => {
+                            check_normal_edge(block.cleanup, *target_block)?;
+                        }
                         (true, Some(_)) => {
                             return Err(format!(
                                 "diverging panic CoreCall {op:?} must not have a return target"
@@ -3278,13 +3656,10 @@ impl Body {
                             ));
                         }
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::Call {
-                    args, dst, target, ..
-                }
-                | Terminator::CallNe {
-                    args, dst, target, ..
-                } => {
+                Terminator::Call { args, dst, target, unwind, .. }
+                | Terminator::CallNe { args, dst, target, unwind, .. } => {
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
@@ -3314,16 +3689,11 @@ impl Body {
                         }
                     }
                     if let Some(target_block) = target {
-                        check_block(*target_block)?;
+                        check_normal_edge(block.cleanup, *target_block)?;
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::VtableCall {
-                    trait_id,
-                    args,
-                    dst,
-                    target,
-                    ..
-                } => {
+                Terminator::VtableCall { trait_id, args, dst, target, unwind, .. } => {
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
@@ -3342,17 +3712,71 @@ impl Body {
                         ));
                     }
                     let Some(target_block) = target else {
-                        return Err("diverging VtableCall without return target is unsupported".into());
+                        return Err(
+                            "diverging VtableCall without return target is unsupported".into(),
+                        );
                     };
-                    check_block(*target_block)?;
+                    check_normal_edge(block.cleanup, *target_block)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::CallVia {
-                    via,
-                    args,
-                    dst,
-                    target,
-                    ..
-                } => {
+                Terminator::OsSync { eff, args, dst, target, unwind } => {
+                    if mode != AliasingMode::ConcurrentV2 {
+                        return Err(format!(
+                            "OsSync {eff:?} requires AliasingMode::ConcurrentV2, got {mode:?}"
+                        ));
+                    }
+                    if !dst.projection.is_empty() {
+                        return Err("OsSync destination must be an unprojected local".into());
+                    }
+                    let dst_ty = check_local(&local_tys, dst.local, "OS sync destination")?.clone();
+                    let arg_tys = args
+                        .iter()
+                        .map(|op| check_operand(&local_tys, op))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if arg_tys != eff.arg_tys() || dst_ty != Ty::Bool {
+                        return Err(format!(
+                            "invalid OsSync {eff:?} arguments {arg_tys:?} -> {dst_ty:?}"
+                        ));
+                    }
+                    check_move_definitely_disjoint(args, dst.local)?;
+                    let Some(target_block) = target else {
+                        return Err(format!(
+                            "diverging OsSync {eff:?} without return target is unsupported"
+                        ));
+                    };
+                    check_normal_edge(block.cleanup, *target_block)?;
+                    check_unwind(*unwind)?;
+                }
+                Terminator::CallIndirect { abi, func, args, dst, target, unwind } => {
+                    if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true })
+                    {
+                        return Err(format!(
+                            "CallIndirect with unwinding foreign ABI ({abi:?}) is unsupported"
+                        ));
+                    }
+                    let func_ty = check_operand(&local_tys, func)?;
+                    if !matches!(func_ty, Ty::FnPtr { .. }) {
+                        return Err(format!(
+                            "CallIndirect callee must have FnPtr type, got {func_ty:?}"
+                        ));
+                    }
+                    for op in args {
+                        check_operand(&local_tys, op)?;
+                    }
+                    check_local(&local_tys, *dst, "indirect call destination")?;
+                    let mut all_ops = Vec::with_capacity(1 + args.len());
+                    all_ops.push(func.clone());
+                    all_ops.extend(args.iter().cloned());
+                    check_move_disjoint(&all_ops, *dst)?;
+                    let Some(target_block) = target else {
+                        return Err(
+                            "diverging CallIndirect without return target is unsupported".into(),
+                        );
+                    };
+                    check_normal_edge(block.cleanup, *target_block)?;
+                    check_unwind(*unwind)?;
+                }
+                Terminator::CallVia { via, args, dst, target, unwind, .. } => {
                     let arg_tys = args
                         .iter()
                         .map(|op| check_operand(&local_tys, op))
@@ -3365,16 +3789,14 @@ impl Body {
                         // `bool`.
                         CallVia::RefPartialEq { .. } => {
                             let shared_ref_pointee = |t: &Ty| match t {
-                                Ty::Ref {
-                                    mutability: Mutability::Shared,
-                                    pointee,
-                                } => match &**pointee {
-                                    Ty::Ref {
-                                        mutability: Mutability::Shared,
-                                        pointee,
-                                    } => Some((**pointee).clone()),
-                                    _ => None,
-                                },
+                                Ty::Ref { mutability: Mutability::Shared, pointee } => {
+                                    match &**pointee {
+                                        Ty::Ref { mutability: Mutability::Shared, pointee } => {
+                                            Some((**pointee).clone())
+                                        }
+                                        _ => None,
+                                    }
+                                }
                                 _ => None,
                             };
                             let comparable = match arg_tys.as_slice() {
@@ -3405,14 +3827,8 @@ impl Body {
                         CallVia::PartialOrd { .. } => {
                             let comparable = match arg_tys.as_slice() {
                                 [
-                                    Ty::Ref {
-                                        mutability: Mutability::Shared,
-                                        pointee: l,
-                                    },
-                                    Ty::Ref {
-                                        mutability: Mutability::Shared,
-                                        pointee: r,
-                                    },
+                                    Ty::Ref { mutability: Mutability::Shared, pointee: l },
+                                    Ty::Ref { mutability: Mutability::Shared, pointee: r },
                                 ] => {
                                     l == r
                                         && matches!(
@@ -3433,9 +3849,7 @@ impl Body {
                         }
                         // `Box::clone` takes `&Box<T>` and returns `Box<T>`.
                         CallVia::BoxClone { pointee } => {
-                            let boxed = Ty::Box {
-                                pointee: Box::new(pointee.clone()),
-                            };
+                            let boxed = Ty::Box { pointee: Box::new(pointee.clone()) };
                             let self_ty = Ty::Ref {
                                 mutability: Mutability::Shared,
                                 pointee: Box::new(boxed.clone()),
@@ -3448,16 +3862,11 @@ impl Body {
                         }
                     }
                     if let Some(target_block) = target {
-                        check_block(*target_block)?;
+                        check_normal_edge(block.cleanup, *target_block)?;
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::SysrootCall {
-                    op,
-                    args,
-                    dst,
-                    target,
-                    ..
-                } => {
+                Terminator::SysrootCall { op, args, dst, target, unwind } => {
                     if args.len() != 2 {
                         return Err(format!(
                             "sysroot numeric call expects 2 arguments, got {}",
@@ -3483,10 +3892,11 @@ impl Body {
                     }
                     check_move_disjoint(args, *dst)?;
                     if let Some(target_block) = target {
-                        check_block(*target_block)?;
+                        check_normal_edge(block.cleanup, *target_block)?;
                     }
+                    check_unwind(*unwind)?;
                 }
-                Terminator::Drop { place, target, .. } => {
+                Terminator::Drop { place, target, unwind } => {
                     // `Trusted.MirSemantics.evalTerminatorV2` executes a
                     // `Drop` of an unprojected local; of `*r` or `*r` followed
                     // by field and (constant) index projections with
@@ -3502,11 +3912,12 @@ impl Body {
                     let base = check_local(&local_tys, place.local, "drop")?;
                     match place.projection.as_slice() {
                         [] => {}
-                        [PlaceElem::Deref] if matches!(
-                            base,
-                            Ty::Ref { mutability: Mutability::Mut, pointee }
-                                if matches!(**pointee, Ty::Vec { .. } | Ty::Box { .. })
-                        ) => {}
+                        [PlaceElem::Deref]
+                            if matches!(
+                                base,
+                                Ty::Ref { mutability: Mutability::Mut, pointee }
+                                    if matches!(**pointee, Ty::Vec { .. } | Ty::Box { .. })
+                            ) => {}
                         [PlaceElem::Deref, rest @ ..]
                             if rest.iter().all(|e| {
                                 matches!(
@@ -3588,9 +3999,22 @@ impl Body {
                                 .into());
                         }
                     }
-                    check_block(*target)?;
+                    check_normal_edge(block.cleanup, *target)?;
+                    check_unwind(*unwind)?;
                 }
-                Terminator::Ret | Terminator::Unreachable | Terminator::Unsupported => {}
+                Terminator::Ret => {
+                    if block.cleanup {
+                        return Err("Return terminator in cleanup block is unsupported".into());
+                    }
+                }
+                Terminator::UnwindResume => {
+                    if !block.cleanup {
+                        return Err(
+                            "UnwindResume terminator outside cleanup block is unsupported".into(),
+                        );
+                    }
+                }
+                Terminator::Unreachable | Terminator::Unsupported => {}
             }
         }
         Ok(Self {
@@ -3605,6 +4029,7 @@ impl Body {
             callees,
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
+            tb_struct_field_facts: Vec::new(),
         })
     }
 
@@ -3640,6 +4065,34 @@ impl Body {
 
     pub fn tb_local_facts(&self) -> &[(usize, TbLocalFacts)] {
         &self.tb_local_facts
+    }
+
+    pub fn with_tb_struct_field_facts(
+        mut self,
+        facts: Vec<((u32, usize), TbLocalFacts)>,
+    ) -> Result<Self, String> {
+        if facts.is_empty() {
+            self.tb_struct_field_facts = facts;
+            return Ok(self);
+        }
+        if self.aliasing_mode != AliasingMode::TreeBorrowsV3 {
+            return Err(
+                "TbProgramMeta struct field facts are only valid under AliasingMode::TreeBorrowsV3"
+                    .into(),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (key, _) in &facts {
+            if !seen.insert(*key) {
+                return Err(format!("duplicate TbLocalFacts entry for struct field {key:?}"));
+            }
+        }
+        self.tb_struct_field_facts = facts;
+        Ok(self)
+    }
+
+    pub fn tb_struct_field_facts(&self) -> &[((u32, usize), TbLocalFacts)] {
+        &self.tb_struct_field_facts
     }
 
     pub fn arg_count(&self) -> usize {
@@ -3700,6 +4153,9 @@ impl Body {
             return Some(format!("local _{idx} has Profile v2 type {ty:?}"));
         }
         for (bb, block) in self.blocks.iter().enumerate() {
+            if block.cleanup {
+                return Some(format!("bb{bb}: cleanup block"));
+            }
             for (idx, stmt) in block.statements.iter().enumerate() {
                 match stmt {
                     Statement::AssignPlace { .. } => {
@@ -3715,6 +4171,9 @@ impl Body {
                     }
                     Statement::IntrinsicCopyNonoverlapping { .. } => {
                         return Some(format!("bb{bb}[{idx}]: `Intrinsic::CopyNonOverlapping`"));
+                    }
+                    Statement::SetDiscriminant { .. } => {
+                        return Some(format!("bb{bb}[{idx}]: `SetDiscriminant`"));
                     }
                     Statement::Assign { value, .. } => match value {
                         Rvalue::Use { operand, .. } => {
@@ -3737,11 +4196,7 @@ impl Body {
                                 ));
                             }
                         }
-                        Rvalue::Cast {
-                            cast_kind,
-                            operand,
-                            ty,
-                        } => {
+                        Rvalue::Cast { cast_kind, operand, ty } => {
                             if *cast_kind != CastKind::IntToInt
                                 || operand.is_profile_v2()
                                 || ty.is_profile_v2()
@@ -3765,6 +4220,9 @@ impl Body {
                         | Rvalue::AggregateTuple { .. }
                         | Rvalue::AggregateArray { .. }
                         | Rvalue::AggregateStruct { .. }
+                        | Rvalue::AggregateUnion { .. }
+                        | Rvalue::AggregateRawPtr { .. }
+                        | Rvalue::ReifyFnPtr { .. }
                         | Rvalue::Repeat { .. }
                         | Rvalue::AggregateRangeTo { .. }
                         | Rvalue::AggregateRangeFrom { .. }
@@ -3792,29 +4250,31 @@ impl Body {
                 // (`CanaryD17AssertPanicAbortClaim`); route to Profile v2 only
                 // when `cond` requires Profile v2 or `msg` is an optional
                 // arithmetic overflow assert outside Profile v1's domain.
-                Terminator::Assert { cond, msg, .. }
-                => {
-                    if cond.is_profile_v2()
+                Terminator::Assert { cond, msg, unwind, .. } => {
+                    if matches!(unwind, UnwindAction::Cleanup { .. })
+                        || cond.is_profile_v2()
                         || !matches!(
                             msg,
                             AssertKind::DivByZero
                                 | AssertKind::RemByZero
-                                | AssertKind::Overflow {
-                                    op: BinOp::Div | BinOp::Rem
-                                }
+                                | AssertKind::Overflow { op: BinOp::Div | BinOp::Rem }
                                 | AssertKind::BoundsCheck
                                 | AssertKind::MisalignedPtrDeref
                                 | AssertKind::NullPtrDeref
                         )
                     {
-                        return Some(format!("bb{bb} terminator: `Assert` ({msg:?}) on {cond:?}"));
+                        return Some(format!(
+                            "bb{bb} terminator: `Assert` ({msg:?}, {unwind:?}) on {cond:?}"
+                        ));
                     }
                 }
                 Terminator::CoreCall { op, .. } => {
                     return Some(format!("bb{bb} terminator: core call {op:?}"));
                 }
                 Terminator::CallNe { eq_callee, .. } => {
-                    return Some(format!("bb{bb} terminator: `PartialEq::ne` via body {eq_callee}"));
+                    return Some(format!(
+                        "bb{bb} terminator: `PartialEq::ne` via body {eq_callee}"
+                    ));
                 }
                 Terminator::CallVia { via, callee, .. } => {
                     return Some(format!("bb{bb} terminator: `{via:?}` via body {callee}"));
@@ -3824,18 +4284,32 @@ impl Body {
                         "bb{bb} terminator: virtual call on trait {trait_id} slot {slot_idx}"
                     ));
                 }
+                Terminator::CallIndirect { .. } => {
+                    return Some(format!("bb{bb} terminator: indirect fn-pointer call"));
+                }
+                Terminator::OsSync { eff, .. } => {
+                    return Some(format!("bb{bb} terminator: OS sync {eff:?}"));
+                }
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
+                Terminator::UnwindResume => {
+                    return Some(format!("bb{bb} terminator: `UnwindResume`"));
+                }
                 // Intra-crate calls and `core::num` sysroot calls are admitted
-                // in both profiles. A `Call` whose callee is an `unsafe fn`
-                // selects Profile v2 in
+                // in both profiles unless they carry a cleanup unwind edge. A
+                // `Call` whose callee is an `unsafe fn` selects Profile v2 in
                 // `Program::try_new_with_options_mode_and_vtables`, where the
                 // callee body executes and call-site safety preconditions are
                 // discharged.
-                Terminator::Call { .. }
-                | Terminator::SysrootCall { .. }
-                | Terminator::Goto { .. }
+                Terminator::Call { unwind, .. } | Terminator::SysrootCall { unwind, .. } => {
+                    if matches!(unwind, UnwindAction::Cleanup { .. }) {
+                        return Some(format!(
+                            "bb{bb} terminator: call with `UnwindAction::Cleanup`"
+                        ));
+                    }
+                }
+                Terminator::Goto { .. }
                 | Terminator::Ret
                 | Terminator::Unreachable
                 | Terminator::Unsupported => {}
@@ -3891,6 +4365,10 @@ impl Body {
         self.for_each_ty(&mut |ty| ty.collect_synthetic_structs(out));
     }
 
+    pub fn collect_synthetic_unions(&self, out: &mut Vec<super::UnionTy>) {
+        self.for_each_ty(&mut |ty| ty.collect_synthetic_unions(out));
+    }
+
     /// Collect every non-nominal keyed enum in this body
     /// ([`Ty::collect_keyed_enums`]).
     pub fn collect_keyed_enums(&self, out: &mut Vec<KeyedEnum>) {
@@ -3923,7 +4401,8 @@ impl Body {
                 let (place_opt, value_opt) = match stmt {
                     Statement::Assign { value, .. } => (None, Some(value)),
                     Statement::AssignPlace { place, value } => (Some(place), Some(value)),
-                    Statement::PlaceMentionPlace { place } => (Some(place), None),
+                    Statement::PlaceMentionPlace { place }
+                    | Statement::SetDiscriminant { place, .. } => (Some(place), None),
                     Statement::IntrinsicAssume { cond } => {
                         cond.for_each_ty(f);
                         (None, None)
@@ -3978,17 +4457,22 @@ impl Body {
                                 op.for_each_ty(f);
                             }
                         }
-                        Rvalue::Repeat {
-                            operand, elem_ty, ..
+                        Rvalue::AggregateUnion { union_ty, val, .. } => {
+                            f(union_ty);
+                            val.for_each_ty(f);
                         }
-                        | Rvalue::AggregateRangeTo {
-                            elem_ty,
-                            end: operand,
+                        Rvalue::AggregateRawPtr { pointee_ty, data_ptr, meta, .. } => {
+                            f(pointee_ty);
+                            data_ptr.for_each_ty(f);
+                            meta.for_each_ty(f);
                         }
-                        | Rvalue::AggregateRangeFrom {
-                            elem_ty,
-                            start: operand,
-                        } => {
+                        Rvalue::ReifyFnPtr { operand, ty, .. } => {
+                            f(ty);
+                            operand.for_each_ty(f);
+                        }
+                        Rvalue::Repeat { operand, elem_ty, .. }
+                        | Rvalue::AggregateRangeTo { elem_ty, end: operand }
+                        | Rvalue::AggregateRangeFrom { elem_ty, start: operand } => {
                             f(elem_ty);
                             operand.for_each_ty(f);
                         }
@@ -3997,9 +4481,7 @@ impl Body {
                             start.for_each_ty(f);
                             end.for_each_ty(f);
                         }
-                        Rvalue::AggregateOption {
-                            inner_ty, payload, ..
-                        } => {
+                        Rvalue::AggregateOption { inner_ty, payload, .. } => {
                             f(inner_ty);
                             if let Some(op) = payload {
                                 op.for_each_ty(f);
@@ -4045,9 +4527,38 @@ impl Body {
                         | CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty }
                         | CoreCallOp::ManuallyDropDeref { ty, .. }
+                        | CoreCallOp::MaybeUninitUninit { ty }
+                        | CoreCallOp::MaybeUninitNew { ty }
+                        | CoreCallOp::MaybeUninitZeroed { ty }
+                        | CoreCallOp::MaybeUninitWrite { ty }
+                        | CoreCallOp::MaybeUninitAsPtr { ty }
+                        | CoreCallOp::MaybeUninitAsMutPtr { ty }
+                        | CoreCallOp::MaybeUninitAssumeInit { ty }
+                        | CoreCallOp::MaybeUninitAssumeInitRead { ty }
+                        | CoreCallOp::MaybeUninitAssumeInitRef { ty }
+                        | CoreCallOp::MaybeUninitAssumeInitMut { ty }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }
                         | CoreCallOp::MemZeroed { ty }
+                        | CoreCallOp::SimdSplat { ty }
+                        | CoreCallOp::SimdFromArray { ty }
+                        | CoreCallOp::SimdToArray { ty }
+                        | CoreCallOp::SimdAdd { ty }
+                        | CoreCallOp::SimdSub { ty }
+                        | CoreCallOp::SimdMul { ty }
+                        | CoreCallOp::SimdDiv { ty }
+                        | CoreCallOp::SimdRem { ty }
+                        | CoreCallOp::SimdShl { ty }
+                        | CoreCallOp::SimdShr { ty }
+                        | CoreCallOp::SimdAnd { ty }
+                        | CoreCallOp::SimdOr { ty }
+                        | CoreCallOp::SimdXor { ty }
+                        | CoreCallOp::SimdEq { ty }
+                        | CoreCallOp::SimdNe { ty }
+                        | CoreCallOp::SimdLt { ty }
+                        | CoreCallOp::SimdLe { ty }
+                        | CoreCallOp::SimdGt { ty }
+                        | CoreCallOp::SimdGe { ty }
                         | CoreCallOp::MemSizeOfVal { pointee: ty }
                         | CoreCallOp::MemAlignOfVal { pointee: ty }
                         | CoreCallOp::BoxNew { pointee: ty }
@@ -4075,6 +4586,22 @@ impl Body {
                         | CoreCallOp::UnsafeCellRawGet { inner: ty }
                         | CoreCallOp::UnsafeCellGetMut { inner: ty }
                         | CoreCallOp::UnsafeCellIntoInner { inner: ty }
+                        | CoreCallOp::AtomicNew { inner: ty }
+                        | CoreCallOp::AtomicLoad { inner: ty }
+                        | CoreCallOp::AtomicStore { inner: ty }
+                        | CoreCallOp::AtomicSwap { inner: ty }
+                        | CoreCallOp::AtomicCompareExchange { inner: ty }
+                        | CoreCallOp::AtomicCompareExchangeWeak { inner: ty }
+                        | CoreCallOp::AtomicFetchAdd { inner: ty }
+                        | CoreCallOp::AtomicFetchSub { inner: ty }
+                        | CoreCallOp::AtomicFetchAnd { inner: ty }
+                        | CoreCallOp::AtomicFetchOr { inner: ty }
+                        | CoreCallOp::AtomicFetchXor { inner: ty }
+                        | CoreCallOp::AtomicFetchMax { inner: ty }
+                        | CoreCallOp::AtomicFetchMin { inner: ty }
+                        | CoreCallOp::AtomicAsPtr { inner: ty }
+                        | CoreCallOp::AtomicGetMut { inner: ty }
+                        | CoreCallOp::AtomicIntoInner { inner: ty }
                         | CoreCallOp::CellNew { inner: ty }
                         | CoreCallOp::CellAsPtr { inner: ty }
                         | CoreCallOp::CellGet { inner: ty }
@@ -4083,7 +4610,9 @@ impl Body {
                         | CoreCallOp::CellGetMut { inner: ty }
                         | CoreCallOp::CellIntoInner { inner: ty } => f(ty),
                         CoreCallOp::TryBranchResult { ok, err }
-                        | CoreCallOp::FromResidualResult { ok, err } => {
+                        | CoreCallOp::FromResidualResult { ok, err }
+                        | CoreCallOp::ResultIsOk { ok_ty: ok, err_ty: err }
+                        | CoreCallOp::ResultIsErr { ok_ty: ok, err_ty: err } => {
                             f(ok);
                             f(err);
                         }
@@ -4153,8 +4682,17 @@ impl Body {
                         | CoreCallOp::PanicAbort
                         | CoreCallOp::RefIntPartialEq { .. }
                         | CoreCallOp::RefIntOrdCmp { .. }
-                        | CoreCallOp::UnitPartialEq { .. } => {}
+                        | CoreCallOp::UnitPartialEq { .. }
+                        | CoreCallOp::AtomicFence
+                        | CoreCallOp::AtomicCompilerFence
+                        | CoreCallOp::SpinLoop => {}
                     }
+                    for a in args {
+                        a.for_each_ty(f);
+                    }
+                    dst.for_each_ty(f);
+                }
+                Terminator::OsSync { args, dst, .. } => {
                     for a in args {
                         a.for_each_ty(f);
                     }
@@ -4164,6 +4702,12 @@ impl Body {
                 | Terminator::CallNe { args, .. }
                 | Terminator::SysrootCall { args, .. }
                 | Terminator::VtableCall { args, .. } => {
+                    for a in args {
+                        a.for_each_ty(f);
+                    }
+                }
+                Terminator::CallIndirect { func, args, .. } => {
+                    func.for_each_ty(f);
                     for a in args {
                         a.for_each_ty(f);
                     }
@@ -4181,6 +4725,7 @@ impl Body {
                 Terminator::Goto { .. }
                 | Terminator::Ret
                 | Terminator::Unreachable
+                | Terminator::UnwindResume
                 | Terminator::Unsupported => {}
             }
         }

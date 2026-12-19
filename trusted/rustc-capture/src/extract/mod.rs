@@ -39,8 +39,8 @@ pub(crate) use crate::mir_shared::{
     CoreRange, canonical_def_path, canonical_def_path_with_args, check_nested_mut_ref_copies,
     codegen_attrs, codegen_attrs_for_def, codegen_attrs_for_def_with_options, core_def_path,
     core_range, find_shadowed_impl_header_component, find_shadowed_local_def_in_args,
-    instance_path, is_core_range, is_uninstantiated_callable, item_identity,
-    local_def_shadowed_external_crate, sysroot_core_crate,
+    instance_path, is_core_maybe_uninit_adt, is_core_range, is_uninstantiated_callable,
+    item_identity, local_def_shadowed_external_crate, sysroot_core_crate,
 };
 pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
@@ -52,14 +52,14 @@ pub(crate) use generics::{
     untrimmed_visible_def_path,
 };
 pub(crate) use calls::compute_panic_format_erasure;
-pub(crate) use drops::validate_dead_cleanup_blocks;
-pub(crate) use types::ty_nested;
+pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
+pub(crate) use types::{ty_nested, with_aliasing_mode};
 pub use types::ty;
 
 use calls::{collect_block_callees, terminator};
 use generics::instance_identity;
 use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
-use rvalues::{eval_required_consts, statement};
+use rvalues::{eval_required_consts, statement_with_fn_ptrs};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -71,6 +71,19 @@ pub type Result<T> = std::result::Result<T, String>;
 pub(crate) enum CalleeRef {
     Local(LocalDefId),
     Instance(usize),
+}
+
+pub(super) struct FnPtrCollector<'a, 'tcx> {
+    pub(super) instances: &'a mut Vec<ty::Instance<'tcx>>,
+    pub(super) fn_ptr_refs: &'a mut Vec<CalleeRef>,
+}
+
+impl<'a, 'tcx> FnPtrCollector<'a, 'tcx> {
+    pub(super) fn push_callee(&mut self, callee: CalleeRef) -> usize {
+        let slot = self.fn_ptr_refs.len();
+        self.fn_ptr_refs.push(callee);
+        slot
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -120,7 +133,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
     local_tys: Vec<ir::Ty>,
-    blocks: Vec<(Vec<ir::Statement>, RawTerminator)>,
+    blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
     identity: String,
     is_external: bool,
     abi: ir::AbiKind,
@@ -128,10 +141,15 @@ pub(crate) struct ExtractedBody<'tcx> {
     /// The distinct generic-function instances this body calls, indexed by
     /// [`RawTerminator::InstanceCall::slot`] and [`CalleeRef::Instance`].
     instances: Vec<ty::Instance<'tcx>>,
+    /// Function-pointer callees referenced by `Rvalue::ReifyFnPtr` or
+    /// `ConstLit::FnPtr`, indexed by their placeholder `callee` slot before
+    /// resolution in [`Self::resolve_with_vtables`].
+    fn_ptr_refs: Vec<CalleeRef>,
     callees: BTreeSet<String>,
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
     aliasing_mode: ir::AliasingMode,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
+    tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -171,7 +189,7 @@ impl<'tcx> ExtractedBody<'tcx> {
             if !self.blocks.is_empty() {
                 return Err("external stub body must not contain basic blocks".into());
             }
-            return ir::Body::try_new_external_stub_with_abi_mode_and_vtables(
+            let body = ir::Body::try_new_external_stub_with_abi_mode_and_vtables(
                 self.arg_count,
                 self.is_unsafe,
                 self.local_tys,
@@ -179,14 +197,29 @@ impl<'tcx> ExtractedBody<'tcx> {
                 self.abi,
                 self.aliasing_mode,
                 vtables,
-            )
-            .map(|body| (body, None));
+            )?
+            .with_tb_local_facts(self.tb_local_facts)?
+            .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+            return Ok((body, None));
         }
+        let fn_ptr_body_indices = self
+            .fn_ptr_refs
+            .iter()
+            .map(|&callee_ref| resolve_callee_ref(callee_ref, body_indices, instance_indices))
+            .collect::<Result<Vec<_>>>()?;
         let blocks = self
             .blocks
             .into_iter()
-            .map(|(statements, terminator)| {
-                let terminator = match terminator {
+            .map(|(mut statements, terminator, cleanup)| {
+                for stmt in &mut statements {
+                    stmt.try_visit_fn_ptr_callees_mut(&mut |slot| {
+                        *slot = *fn_ptr_body_indices.get(*slot).ok_or_else(|| {
+                            format!("resolved body index missing for fn-ptr slot {}", *slot)
+                        })?;
+                        Ok::<(), String>(())
+                    })?;
+                }
+                let mut terminator = match terminator {
                     RawTerminator::Resolved(term) => term,
                     RawTerminator::LocalCall {
                         callee,
@@ -268,9 +301,16 @@ impl<'tcx> ExtractedBody<'tcx> {
                         }
                     }
                 };
+                terminator.try_visit_fn_ptr_callees_mut(&mut |slot| {
+                    *slot = *fn_ptr_body_indices.get(*slot).ok_or_else(|| {
+                        format!("resolved body index missing for fn-ptr slot {}", *slot)
+                    })?;
+                    Ok::<(), String>(())
+                })?;
                 Ok(ir::Block {
                     statements,
                     terminator,
+                    cleanup,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -285,7 +325,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             self.aliasing_mode,
             vtables,
         )?
-        .with_tb_local_facts(self.tb_local_facts)?;
+        .with_tb_local_facts(self.tb_local_facts)?
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
         Ok((body, self.ffi_export))
     }
 }
@@ -310,7 +351,7 @@ fn resolve_callee_ref(
     }
 }
 
-fn admitted_abi_kind<'tcx>(
+pub(crate) fn admitted_abi_kind<'tcx>(
     tcx: TyCtxt<'tcx>,
     signature: ty::FnSig<'tcx>,
     allow_foreign: bool,
@@ -334,6 +375,35 @@ fn admitted_abi_kind<'tcx>(
             "ABI {other:?} is unsupported: only non-variadic Rust and \
              non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
              functions are admitted"
+        )),
+    }
+}
+
+/// Validate a function-pointer calling convention (`ExternAbi`) for
+/// reification, `UnsafeFnPointer` widening, pure `const` function pointers, and
+/// `Terminator::CallIndirect`. Admits non-variadic `extern "Rust"`,
+/// non-unwinding `extern "C"`, and Linux non-unwinding `extern "system"`;
+/// refuses `c_variadic`, unwinding foreign ABIs (`C-unwind`, `system-unwind`),
+/// and all exotic ABIs fail-closed.
+pub(crate) fn admitted_fn_ptr_abi<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    abi: ExternAbi,
+    c_variadic: bool,
+) -> Result<ir::AbiKind> {
+    if c_variadic {
+        return Err("C-variadic function pointers are unsupported".into());
+    }
+    match abi {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        other => Err(format!(
+            "fn-pointer ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) ABIs are admitted"
         )),
     }
 }
@@ -425,6 +495,14 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         Ok::<_, String>((ret_ty, local_tys))
     })?;
     let _ = ret_ty;
+    let (tb_local_facts, tb_struct_field_facts) = tb_meta::extract_stub_tb_local_facts(
+        tcx,
+        TypingEnv::fully_monomorphized(),
+        signature.output(),
+        signature.inputs(),
+        &local_tys,
+        aliasing_mode,
+    )?;
     let arg_count = signature.inputs().len();
     let identity = item_identity(tcx, def.to_def_id());
     let extracted = ExtractedBody {
@@ -437,10 +515,12 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         abi,
         local_callees: Vec::new(),
         instances: Vec::new(),
+        fn_ptr_refs: Vec::new(),
         callees: BTreeSet::new(),
         ffi_export: None,
         aliasing_mode,
-        tb_local_facts: Vec::new(),
+        tb_local_facts,
+        tb_struct_field_facts,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -704,7 +784,9 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
     closures::check_closure_escapes(tcx, def, instance, body)?;
-    atomic::check_body(tcx, body)?;
+    if aliasing_mode != ir::AliasingMode::ConcurrentV2 {
+        atomic::check_body(tcx, body)?;
+    }
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.
     // Foreign-ABI export definitions additionally admit `#[no_mangle]` and
@@ -713,41 +795,44 @@ fn body_inner_in_mode<'tcx>(
     // do not supply) and keeping every other codegen attribute refused.
     codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
-    // branch to other unwind blocks." Under `-Cpanic=unwind` or on non-Rust
-    // ABIs (`!abi.is_rust()`), refuse every cleanup block before translating
-    // locals (preserving diagnostic precedence when a droppable local also has
-    // an unsupported type). Under `-Cpanic=abort` for Rust-ABI bodies
+    // branch to other unwind blocks." On non-Rust ABIs (`!abi.is_rust()`),
+    // refuse every cleanup block before translating locals (preserving
+    // diagnostic precedence when a droppable local also has an unsupported
+    // type). Under `-Cpanic=abort` for Rust-ABI bodies
     // (`PanicStrategy::Abort`), non-foreign Rust/sysroot calls, `Assert`s, and
-    // `Drop`s cannot unwind (`fn_can_unwind` returns `false`), so after
-    // verifying that no normal edge enters any cleanup block
-    // ([`drops::validate_dead_cleanup_blocks`]), cleanup blocks are erased to
-    // empty `Terminator::Unsupported` blocks while preserving all basic-block
-    // indices, and `UnwindAction::Cleanup(_)` edges targeting them lower to
-    // `ir::UnwindAction::Unreachable`.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1337-L1341
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/mod.rs#L821-L825
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/layout.rs#L1236-L1297
+    // `Drop`s cannot unwind, so after verifying that no normal edge enters any
+    // cleanup block ([`drops::validate_dead_cleanup_blocks`]), cleanup blocks
+    // are erased to empty `Terminator::Unsupported` (`cleanup: false`) blocks
+    // while preserving all basic-block indices, and `UnwindAction::Cleanup(_)`
+    // edges targeting them lower to `ir::UnwindAction::Unreachable`. Under
+    // `-Cpanic=unwind` for Rust-ABI bodies (`PanicStrategy::Unwind`), validate
+    // cleanup-boundary invariants ([`drops::validate_unwind_cleanup_blocks`])
+    // and capture cleanup blocks, `UnwindAction::Cleanup`, `UnwindResume`, and
+    // `UnwindTerminate` live into Profile v2.
     let elide_dead_cleanup_blocks =
         abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;
-    let erased_cleanup_blocks = if elide_dead_cleanup_blocks {
+    let cleanup_blocks_owned = if elide_dead_cleanup_blocks {
         Some(drops::validate_dead_cleanup_blocks(&body.basic_blocks)?)
+    } else if abi.is_rust() && tcx.sess.panic_strategy().unwinds() {
+        Some(drops::validate_unwind_cleanup_blocks(&body.basic_blocks)?)
     } else {
         if let Some((id, _)) = body
             .basic_blocks
             .iter_enumerated()
             .find(|(_, block)| block.is_cleanup)
         {
-            if !abi.is_rust() {
-                return Err(format!(
-                    "cleanup block {id:?} is unsupported: export has a local with drop glue; \
-                     `Drop::drop` may unwind, so rustc emits cleanup blocks"
-                ));
-            }
-            return Err(format!("cleanup block {id:?} is unsupported"));
+            return Err(format!(
+                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
+            ));
         }
         None
     };
-    let erased_cleanup_slice = erased_cleanup_blocks.as_deref();
+    let unwind_mode = match (elide_dead_cleanup_blocks, cleanup_blocks_owned.as_deref()) {
+        (true, Some(blocks)) => drops::UnwindMode::EraseDeadCleanup(blocks),
+        (false, Some(blocks)) => drops::UnwindMode::LiveCleanup(blocks),
+        _ => drops::UnwindMode::RefuseCleanup,
+    };
     // Preserve all compiler local indices and block indices, including unused
     // locals and unreachable blocks. The compiler places arguments "Starting
     // at local 1" and block references index its basic-block vector. Filtering
@@ -766,7 +851,7 @@ fn body_inner_in_mode<'tcx>(
     // leading to an admitted literal-message panic instead become empty
     // `PanicAbort` blocks, and the `!` locals they write keep type `!`.
     let panic_erasure =
-        compute_panic_format_erasure(tcx, typing_env, body, erased_cleanup_slice)?;
+        compute_panic_format_erasure(tcx, typing_env, body, unwind_mode)?;
     check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
     let mentioned = mentioned_locals(body, &panic_erasure);
     let mut local_tys = body
@@ -821,7 +906,9 @@ fn body_inner_in_mode<'tcx>(
         })
         .collect();
     match aliasing_mode {
-        ir::AliasingMode::NoAliasingV2 => ir::validate_local_ty_fragment(&promotable_view)?,
+        ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::ConcurrentV2 => {
+            ir::validate_local_ty_fragment(&promotable_view)?
+        }
         ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment(&promotable_view)?,
     }
     let mut local_callees = Vec::new();
@@ -830,6 +917,7 @@ fn body_inner_in_mode<'tcx>(
     // RUSTC-WORKAROUND(#4367): `Box` deref temporaries are promoted after
     // lowering, so only the unpromotable locals are checked here.
     let mut instances = Vec::new();
+    let mut fn_ptr_refs = Vec::new();
     let unpromotable_tys: Vec<ir::Ty> = local_tys
         .iter()
         .enumerate()
@@ -842,16 +930,22 @@ fn body_inner_in_mode<'tcx>(
         })
         .collect();
     ir::validate_local_tys_for_mode(&unpromotable_tys, &fake_meta_locals, aliasing_mode)?;
-    let mut closure_temps = closures::ClosureTemps::new(local_tys.len());
+    let mut closure_temps = closures::ClosureTemps::new(local_tys.len(), body.basic_blocks.len());
     let mut blocks = body
         .basic_blocks
         .iter_enumerated()
         .map(|(id, block)| {
+            let block_cleanup = if elide_dead_cleanup_blocks {
+                false
+            } else {
+                block.is_cleanup
+            };
             if panic_erasure.erased_blocks[id.as_usize()] {
                 let abort = panic_erasure.abort_terminators[id.as_usize()].clone();
                 return Ok((
                     Vec::new(),
                     RawTerminator::Resolved(abort.unwrap_or(ir::Terminator::Unsupported)),
+                    block_cleanup,
                 ));
             }
             collect_block_callees(tcx, typing_env, body, block, &mut callees);
@@ -863,8 +957,18 @@ fn body_inner_in_mode<'tcx>(
                     if panic_erasure.is_erased_storage_stmt(&stmt.kind) {
                         return Ok(ir::Statement::Nop);
                     }
-                    statement(tcx, typing_env, &body.local_decls, &stmt.kind)
-                        .map_err(|error| format!("{id:?} statement {index}: {error}"))
+                    let mut fn_ptrs = FnPtrCollector {
+                        instances: &mut instances,
+                        fn_ptr_refs: &mut fn_ptr_refs,
+                    };
+                    statement_with_fn_ptrs(
+                        tcx,
+                        typing_env,
+                        &body.local_decls,
+                        &stmt.kind,
+                        Some(&mut fn_ptrs),
+                    )
+                    .map_err(|error| format!("{id:?} statement {index}: {error}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
             // The terminator "should generally ONLY be `None` during
@@ -875,48 +979,55 @@ fn body_inner_in_mode<'tcx>(
                 tcx,
                 typing_env,
                 body,
+                id,
+                block_cleanup,
                 &term.kind,
                 &mut instances,
-                erased_cleanup_slice,
+                &mut fn_ptr_refs,
+                unwind_mode,
                 &mut closure_temps,
             )
             .map_err(|error| format!("{id:?} terminator: {error}"))?;
-            // Untupled closure arguments are moved into their appended locals
-            // just before the call ([`closures::ClosureTemps`]).
+            // Untupled closure arguments and elaborated drop preludes are
+            // emitted before the lowered terminator (`ClosureTemps`).
             statements.extend(closure_temps.take_prelude());
-            if let RawTerminator::LocalCall { callee, .. }
-            | RawTerminator::LocalCallNe {
-                eq_callee: CalleeRef::Local(callee),
-                ..
-            }
-            | RawTerminator::LocalCallVia {
-                callee: CalleeRef::Local(callee),
-                ..
-            } = &terminator
-                && seen_callees.insert(callee.local_def_index.as_u32())
-            {
-                local_callees.push(*callee);
-                // A `CallNe` or `CallVia` callee is reached through a sysroot
-                // method that `collect_block_callees` does not see through,
-                // so record its identity here too: sharding orders bodies
-                // and computes callee shards from `callees`. An
-                // uninstantiated callee's identity is `item_identity`, as
-                // for a `Body`; monomorphic `CalleeRef::Instance` targets
-                // are recorded from `instances` below.
-                callees.insert(item_identity(tcx, callee.to_def_id()));
-            }
-            Ok((statements, terminator))
+            Ok((statements, terminator, block_cleanup))
         })
         .collect::<Result<Vec<_>>>()?;
-    local_tys.extend(closure_temps.into_tys());
+    let (extra_tys, extra_raw_tys, extra_blocks) = closure_temps.into_parts();
+    blocks.extend(extra_blocks);
+    for (_, term, _) in &blocks {
+        if let RawTerminator::LocalCall { callee, .. }
+        | RawTerminator::LocalCallNe {
+            eq_callee: CalleeRef::Local(callee),
+            ..
+        }
+        | RawTerminator::LocalCallVia {
+            callee: CalleeRef::Local(callee),
+            ..
+        } = term
+            && seen_callees.insert(callee.local_def_index.as_u32())
+        {
+            local_callees.push(*callee);
+            // A `CallNe`, `CallVia`, or synthesized user `Drop::drop` callee is
+            // reached through a path that `collect_block_callees` does not see,
+            // so record its identity here too: sharding orders bodies and
+            // computes callee shards from `callees`. An uninstantiated callee's
+            // identity is `item_identity`, as for a `Body`; monomorphic
+            // `CalleeRef::Instance` targets come from `instances` below.
+            callees.insert(item_identity(tcx, callee.to_def_id()));
+        }
+    }
+    local_tys.extend(extra_tys);
     promote_box_as_ref(body.arg_count, &mut local_tys, &mut blocks);
-    let tb_local_facts = tb_meta::extract_body_tb_local_facts(
+    let (tb_local_facts, tb_struct_field_facts) = tb_meta::extract_body_tb_local_facts(
         tcx,
         typing_env,
         body,
         &panic_erasure.erased_locals,
         &panic_erasure.never_locals,
         &local_tys,
+        &extra_raw_tys,
         aliasing_mode,
     )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
@@ -947,6 +1058,14 @@ fn body_inner_in_mode<'tcx>(
     } else {
         None
     };
+    for &callee_ref in &fn_ptr_refs {
+        if let CalleeRef::Local(callee) = callee_ref
+            && seen_callees.insert(callee.local_def_index.as_u32())
+        {
+            local_callees.push(callee);
+            callees.insert(item_identity(tcx, callee.to_def_id()));
+        }
+    }
     // A generic callee is recorded under its instance identity
     // (`collect_local_callee_identities`), the identity its captured body
     // gets, so sharding sees the edge.
@@ -963,10 +1082,12 @@ fn body_inner_in_mode<'tcx>(
         abi,
         local_callees,
         instances,
+        fn_ptr_refs,
         callees,
         ffi_export,
         aliasing_mode,
         tb_local_facts,
+        tb_struct_field_facts,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

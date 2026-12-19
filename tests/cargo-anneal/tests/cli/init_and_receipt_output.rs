@@ -51,6 +51,9 @@ fn init_scaffolds_cargo_and_standalone_without_overwriting() {
         .unwrap();
         let ok = command(route, project.path()).arg("init").output().unwrap();
         assert_result(&ok, 0, "Initialized Anneal proof files:", "");
+        let ok_stdout = String::from_utf8_lossy(&ok.stdout);
+        assert!(ok_stdout.contains("exact ?_"), "{ok_stdout}");
+        assert!(ok_stdout.contains("cargo anneal verify --manifest-path"), "{ok_stdout}");
         assert!(project.path().join("proof/Spec.lean").is_file());
         assert!(project.path().join("proof/Proof.lean").is_file());
         let spec_text = fs::read_to_string(project.path().join("proof/Spec.lean")).unwrap();
@@ -94,6 +97,12 @@ fn init_profile_v2_scaffolds_specs_v2_and_conflicts_with_standalone() {
         .unwrap();
         let ok = command(route, project.path()).args(["init", "--profile", "v2"]).output().unwrap();
         assert_result(&ok, 0, "mir_profile_version = 2", "");
+        let ok_v2_stdout = String::from_utf8_lossy(&ok.stdout);
+        assert!(ok_v2_stdout.contains("exact ?_"), "{ok_v2_stdout}");
+        assert!(
+            ok_v2_stdout.contains("cargo anneal skill --example --profile v2"),
+            "{ok_v2_stdout}"
+        );
         let spec_text = fs::read_to_string(project.path().join("proof/Spec.lean")).unwrap();
         let proof_text = fs::read_to_string(project.path().join("proof/Proof.lean")).unwrap();
         assert!(spec_text.contains("def specs : SpecsV2 where"), "{spec_text}");
@@ -197,6 +206,7 @@ fn cli_dispatch_skill_global_flags_and_colored_stderr_errors() {
             (&["skill", "spec-authoring"], 0, "name: spec-authoring"),
             (&["skill", "proof-scaling"], 0, "name: proof-scaling"),
             (&["skill", "boundary-audit"], 0, "name: boundary-audit"),
+            (&["skill", "report-upstream"], 0, "name: report-upstream"),
             (&["skill", "--example"], 0, "pub fn zero()"),
             (&["--version"], 0, "cargo-anneal "),
             (&["bogus"], 2, ""),
