@@ -100,7 +100,7 @@ fn target_feature_bodies_record_required_features_in_profile_v2() {
     // A `#[target_feature]` definition is captured with the features (and the
     // features they imply) recorded in `Body.requiredTargetFeatures`, sorted
     // and deduplicated. Recording any such body places the program in Profile
-    // v2, whose entry and call admission refuse it; bodies without target
+    // v2, which checks the features at each call; bodies without target
     // features record nothing.
     let source = br#"#![no_std]
 #[target_feature(enable = "avx2")]
@@ -129,14 +129,17 @@ pub fn portable(x: u64) -> u64 { x }
         serde_json::json!(["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"]),
         "{avx2}"
     );
-    // A safe `#[target_feature]` function's signature is `unsafe` to rustc.
-    assert_eq!(avx2["is_unsafe"], true, "{avx2}");
+    // rustc gives a safe `#[target_feature]` function an `unsafe` signature
+    // (RFC 2396), but the semantics enforces the feature obligation itself, so
+    // the body keeps its declared safety.
+    assert_eq!(avx2["is_unsafe"], false, "{avx2}");
     let pclmulqdq = body("::unsafe_pclmulqdq");
     assert_eq!(
         pclmulqdq["required_target_features"],
         serde_json::json!(["pclmulqdq", "sse", "sse2"]),
         "{pclmulqdq}"
     );
+    assert_eq!(pclmulqdq["is_unsafe"], true, "{pclmulqdq}");
     let portable = body("::portable");
     assert!(portable.get("required_target_features").is_none(), "{portable}");
     let lean_src = fixture.lean_source();

@@ -693,6 +693,8 @@ theorem WlpV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
               cases bodyCallAdmittedWithProgramV2 p calleeBody with
               | false => exact True.intro
               | true =>
+                cases callTargetFeaturesSupported p (frame :: callers) calleeBody
+                · exact True.intro
                 cases Trusted.MirSemantics.getElem? calleeBody.locals 0 with
                 | none => exact True.intro
                 | some retTy =>

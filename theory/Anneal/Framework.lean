@@ -789,10 +789,86 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
         rw [hU] at hB
         exact ⟨hB.1.2.2, hB.2⟩
 
+/-- `profileV2ProgramGaps` without its `entry_cpu_features` disclosure. -/
+noncomputable def profileV2ProgramBaseGaps (p : Program) : List DisclosedGap :=
+  let base : List DisclosedGap :=
+    if p.bodies.any bodyHasRawPtrLocalV2 then
+      [.unbridgedSemantics "mir_profile_v2",
+       .callerMemoryThreadIsolation "mir_profile_v2",
+       .callerRawPtrAliasing "mir_profile_v2"]
+    else
+      [.unbridgedSemantics "mir_profile_v2",
+       .callerMemoryThreadIsolation "mir_profile_v2"]
+  if p.bodies.any bodyHasDynV2 then
+    .unverifiedDownstream "closed_world_dyn_vtables" :: base
+  else
+    base
+
+/-- `mirProfileV2RequiredGaps` without `entryCpuFeaturesGaps`. -/
+noncomputable def mirProfileV2BaseRequiredGaps (body : Body) :
+    List DisclosedGap :=
+  let base : List DisclosedGap :=
+    if bodyHasRawPtrLocalV2 body then
+      if body.isExternal then
+        [.unverifiedDownstream "uninspected_stub_body",
+         .callerMemoryThreadIsolation "mir_profile_v2",
+         .callerRawPtrAliasing "mir_profile_v2"]
+      else
+        [.callerMemoryThreadIsolation "mir_profile_v2",
+         .callerRawPtrAliasing "mir_profile_v2"]
+    else if body.isExternal then
+      [.unverifiedDownstream "uninspected_stub_body",
+       .callerMemoryThreadIsolation "mir_profile_v2"]
+    else
+      [.callerMemoryThreadIsolation "mir_profile_v2"]
+  if bodyHasDynV2 body then
+    .unverifiedDownstream "closed_world_dyn_vtables" :: base
+  else
+    base
+
+private theorem profileV2ProgramGaps_eq (p : Program) :
+    profileV2ProgramGaps p =
+      profileV2ProgramBaseGaps p ++
+        (if p.bodies.all (fun b => b.requiredTargetFeatures.isEmpty) then []
+         else [.targetProfileScope "entry_cpu_features"]) := by
+  unfold profileV2ProgramGaps profileV2ProgramBaseGaps
+  rfl
+
+private theorem mirProfileV2RequiredGaps_eq (body : Body) :
+    mirProfileV2RequiredGaps body =
+      mirProfileV2BaseRequiredGaps body ++ entryCpuFeaturesGaps body := by
+  unfold mirProfileV2RequiredGaps mirProfileV2BaseRequiredGaps
+  rfl
+
+private theorem mem_append_split {α : Type} {x : α} :
+    ∀ {l₁ l₂ : List α}, x ∈ l₁ ++ l₂ → x ∈ l₁ ∨ x ∈ l₂
+  | [], _, h => Or.inr h
+  | _ :: _, _, .head _ => Or.inl (List.Mem.head _)
+  | _ :: _, _, .tail _ h =>
+    match mem_append_split h with
+    | Or.inl h' => Or.inl (List.Mem.tail _ h')
+    | Or.inr h' => Or.inr h'
+
+private theorem all_eq_false_of_mem {α : Type} (q : α → Bool) :
+    ∀ {xs : List α} {x : α}, x ∈ xs → q x = false → xs.all q = false
+  | [], _, hMem, _ => False.elim (false_of_mem_nil hMem)
+  | y :: ys, x, hMem, hq => by
+    cases hMem with
+    | head =>
+      change (q y && ys.all q) = false
+      rw [hq]
+      rfl
+    | tail _ hTail =>
+      change (q y && ys.all q) = false
+      rw [all_eq_false_of_mem q hTail hq]
+      cases q y <;> rfl
+
 theorem profileV2_unbridged_mem (p : Program) :
     DisclosedGap.unbridgedSemantics "mir_profile_v2" ∈
       profileV2ProgramGaps p := by
-  unfold profileV2ProgramGaps
+  rw [profileV2ProgramGaps_eq]
+  apply mem_append_left
+  unfold profileV2ProgramBaseGaps
   cases p.bodies.any bodyHasDynV2 <;>
     cases p.bodies.any bodyHasRawPtrLocalV2
   · exact List.Mem.head _
@@ -800,12 +876,12 @@ theorem profileV2_unbridged_mem (p : Program) :
   · exact List.Mem.tail _ (List.Mem.head _)
   · exact List.Mem.tail _ (List.Mem.head _)
 
-theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
+private theorem profileV2_baseBodyGaps_mem (p : Program) (defId : Nat) (body : Body)
     (hGet : Trusted.MirSemantics.getElem? p.bodies defId = some body)
     (hNotExt : body.isExternal = false) :
-    ∀ g, g ∈ mirProfileV2RequiredGaps body → g ∈ profileV2ProgramGaps p := by
+    ∀ g, g ∈ mirProfileV2BaseRequiredGaps body → g ∈ profileV2ProgramBaseGaps p := by
   intro g hg
-  unfold mirProfileV2RequiredGaps at hg
+  unfold mirProfileV2BaseRequiredGaps at hg
   cases hDyn : bodyHasDynV2 body with
   | false =>
     cases hRaw : bodyHasRawPtrLocalV2 body with
@@ -813,7 +889,7 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
       rw [hDyn, hRaw, hNotExt] at hg
       have hEq := eq_of_mem_singleton hg
       subst hEq
-      unfold profileV2ProgramGaps
+      unfold profileV2ProgramBaseGaps
       cases p.bodies.any bodyHasDynV2 <;>
         cases p.bodies.any bodyHasRawPtrLocalV2
       · exact List.Mem.tail _ (List.Mem.head _)
@@ -824,7 +900,7 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
       rw [hDyn, hRaw, hNotExt] at hg
       cases hg with
       | head =>
-        unfold profileV2ProgramGaps
+        unfold profileV2ProgramBaseGaps
         cases p.bodies.any bodyHasDynV2 <;>
           cases p.bodies.any bodyHasRawPtrLocalV2
         · exact List.Mem.tail _ (List.Mem.head _)
@@ -836,7 +912,7 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
         subst hEq
         have hAny : p.bodies.any bodyHasRawPtrLocalV2 = true :=
           any_eq_true_of_mem bodyHasRawPtrLocalV2 (getElem?_mem hGet) hRaw
-        unfold profileV2ProgramGaps
+        unfold profileV2ProgramBaseGaps
         rw [hAny]
         cases p.bodies.any bodyHasDynV2
         · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
@@ -849,13 +925,13 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
       rw [hDyn, hRaw, hNotExt] at hg
       cases hg with
       | head =>
-        unfold profileV2ProgramGaps
+        unfold profileV2ProgramBaseGaps
         rw [hAnyDyn]
         exact List.Mem.head _
       | tail _ hTail =>
         have hEq := eq_of_mem_singleton hTail
         subst hEq
-        unfold profileV2ProgramGaps
+        unfold profileV2ProgramBaseGaps
         rw [hAnyDyn]
         cases p.bodies.any bodyHasRawPtrLocalV2 <;>
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
@@ -863,13 +939,13 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
       rw [hDyn, hRaw, hNotExt] at hg
       cases hg with
       | head =>
-        unfold profileV2ProgramGaps
+        unfold profileV2ProgramBaseGaps
         rw [hAnyDyn]
         exact List.Mem.head _
       | tail _ hTail1 =>
         cases hTail1 with
         | head =>
-          unfold profileV2ProgramGaps
+          unfold profileV2ProgramBaseGaps
           rw [hAnyDyn]
           cases p.bodies.any bodyHasRawPtrLocalV2 <;>
             exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
@@ -878,9 +954,34 @@ theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
           subst hEq
           have hAny : p.bodies.any bodyHasRawPtrLocalV2 = true :=
             any_eq_true_of_mem bodyHasRawPtrLocalV2 (getElem?_mem hGet) hRaw
-          unfold profileV2ProgramGaps
+          unfold profileV2ProgramBaseGaps
           rw [hAnyDyn, hAny]
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
+
+theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
+    (hGet : Trusted.MirSemantics.getElem? p.bodies defId = some body)
+    (hNotExt : body.isExternal = false) :
+    ∀ g, g ∈ mirProfileV2RequiredGaps body → g ∈ profileV2ProgramGaps p := by
+  intro g hg
+  rw [mirProfileV2RequiredGaps_eq] at hg
+  rw [profileV2ProgramGaps_eq]
+  cases mem_append_split hg with
+  | inl hBase =>
+    exact mem_append_left _ _ (profileV2_baseBodyGaps_mem p defId body hGet hNotExt g hBase)
+  | inr hTf =>
+    apply mem_append_right
+    unfold entryCpuFeaturesGaps at hTf
+    cases hEmpty : body.requiredTargetFeatures.isEmpty with
+    | true =>
+      rw [hEmpty] at hTf
+      exact False.elim (false_of_mem_nil hTf)
+    | false =>
+      rw [hEmpty] at hTf
+      have hAll : p.bodies.all (fun b => b.requiredTargetFeatures.isEmpty) = false :=
+        all_eq_false_of_mem (fun b => b.requiredTargetFeatures.isEmpty)
+          (getElem?_mem hGet) hEmpty
+      rw [hAll]
+      exact hTf
 
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
 `CrateTheoremV2`. -/

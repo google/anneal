@@ -1764,7 +1764,8 @@ private theorem pb_evalCallV2_ok {p : Program} {body calleeBody : Body} {frame :
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
       vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
     (hNoDyn : tyListHasDynV2
-      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false := by rfl) :
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallV2 p body frame callers mem cm callee args dst (some t) u =
       .step {
         frames := { defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1781,7 +1782,8 @@ private theorem pb_evalCallV2_ok {p : Program} {body calleeBody : Body} {frame :
       ite_bool_false hDstMem]
     rw [hDst, hCallee]
     dsimp only
-    rw [ite_bool_false (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
+    rw [ite_bool_false (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ite_bool_false (by rw [hTf]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hBeq]; rfl), hEval]
     dsimp only

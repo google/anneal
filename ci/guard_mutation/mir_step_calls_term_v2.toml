@@ -1533,6 +1533,9 @@ description = "evalCallIndirectV2 enforces fnPtrAbiCheckV2 between call-site ABI
 anchor = """
                       if !bodyCallAdmittedWithProgramV2 p calleeBody then
                         .fault .unsupported
+                      else if !callTargetFeaturesSupported p (frame :: callers)
+                          calleeBody then
+                        .fault .undefined
                       else
                         match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
                         | .error k => .fault k
@@ -1540,6 +1543,9 @@ anchor = """
 replacement = """
                       if !bodyCallAdmittedWithProgramV2 p calleeBody then
                         .fault .unsupported
+                      else if !callTargetFeaturesSupported p (frame :: callers)
+                          calleeBody then
+                        .fault .undefined
                       else
                         match (.ok () : Except FaultKind Unit) with
                         | .error k => .fault k
@@ -1606,14 +1612,12 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "bodyCallAdmittedV2 rejects callees with unwinding foreign ABIs (C-unwind / system-unwind)"
 anchor = """
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&
-    !callee.isExternal &&
+  !callee.isExternal &&
     abiAdmittedV2 callee.abi &&
     !callee.basicBlocks.isEmpty &&"""
 replacement = """
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&
-    !callee.isExternal &&
+  !callee.isExternal &&
     !callee.basicBlocks.isEmpty &&"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_indirect_guards"
@@ -1715,16 +1719,38 @@ theorem_name = "refute_step_v2_tb_unwind_resume_releases_protector"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_body_call_admitted_rejects_required_target_features"
+guard_id = "step_v2_call_target_features_supported"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses calls to callees that record required target features"
+description = "callTargetFeaturesSupported supports a callee's target features only when some body on the call stack requires each of them"
 anchor = """
-noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&"""
+    (frames : List FrameState) (callee : Body) : Bool :=
+  callee.requiredTargetFeatures.all fun feat =>"""
 replacement = """
-noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  true &&"""
+    (frames : List FrameState) (callee : Body) : Bool :=
+  true || callee.requiredTargetFeatures.all fun feat =>"""
 fixture_module = "BoundaryRefutations"
-theorem_name = "refute_step_v2_body_call_admitted_rejects_required_target_features"
+theorem_name = "refute_step_v2_call_target_features_supported"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_call_faults_on_unsupported_target_features"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "evalCallV2 faults .undefined on a call to a callee requiring a target feature no body on the call stack requires"
+anchor = """
+        if !bodyCallAdmittedWithProgramV2 p calleeBody then
+          .fault .unsupported
+        else if !callTargetFeaturesSupported p (frame :: callers)
+            calleeBody then
+          .fault .undefined
+        else
+          let paramTys :="""
+replacement = """
+        if !bodyCallAdmittedWithProgramV2 p calleeBody then
+          .fault .unsupported
+        else
+          let paramTys :="""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_step_v2_call_faults_on_unsupported_target_features"
 needs_wf_helper = false

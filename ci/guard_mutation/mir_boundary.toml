@@ -433,13 +433,11 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "BodyStaticAdmittedTb requires mirProfileVersion = 3"
 anchor = """
 noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
-  body.requiredTargetFeatures.isEmpty &&
-    Nat.beq p.pointerWidthBits 64 &&
+  Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 3 &&"""
 replacement = """
 noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
-  body.requiredTargetFeatures.isEmpty &&
-    Nat.beq p.pointerWidthBits 64 &&
+  Nat.beq p.pointerWidthBits 64 &&
     true &&"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_tb_requires_profile_v3"
@@ -659,34 +657,4 @@ anchor = "  | .callIndirect _ _ _ _ _ _ => p.bodies.any (fun b => b.isUnsafe)"
 replacement = "  | .callIndirect _ _ _ _ _ _ => false"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_terminator_calls_unsafe_indirect"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "boundary_v2_rejects_required_target_features"
-target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
-target_module = "Trusted/MirSemantics/Boundary"
-description = "BodyStaticAdmittedV2 rejects entry bodies that record required target features"
-anchor = """
-noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
-  body.requiredTargetFeatures.isEmpty &&"""
-replacement = """
-noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
-  true &&"""
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_v2_rejects_required_target_features"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "boundary_tb_rejects_required_target_features"
-target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
-target_module = "Trusted/MirSemantics/Boundary"
-description = "BodyStaticAdmittedTb rejects entry bodies that record required target features"
-anchor = """
-noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
-  body.requiredTargetFeatures.isEmpty &&"""
-replacement = """
-noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
-  true &&"""
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_tb_rejects_required_target_features"
 needs_wf_helper = false

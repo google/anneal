@@ -817,7 +817,7 @@ noncomputable def programVTablesAdmittedV2 (p : Program) (body : Body) : Bool :=
     bodyDynTraitIdsAdmittedV2 p.vtables body
 
 /-- Combined self-recursive-type and vtable-descriptor static admission (keeps
-`BodyStaticAdmittedV2`'s 15-conjunct boolean shape unchanged). -/
+`BodyStaticAdmittedV2`'s 14-conjunct boolean shape unchanged). -/
 noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) :
     Bool :=
   programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body
@@ -830,13 +830,18 @@ raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`), misuse
 references in function signatures (`bodyHasNestedRefSignatureV2`), belong to
 a program whose self-recursive struct types are ill-formed or incoherent
 (`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
-(`programVTablesAdmittedV2`). It also rejects bodies that record required
-target features (`Body.requiredTargetFeatures`): calling such a body is
-undefined behavior unless the caller's CPU supports the features, and the
-semantics does not yet model the CPU feature set. -/
+(`programVTablesAdmittedV2`).
+
+A body that records required target features (`Body.requiredTargetFeatures`)
+is admitted as an entry point: verifying it assumes that the caller's CPU
+supports those features (calling it on any other CPU is the caller's undefined
+behavior), so `Trusted.Framework.mirProfileV2RequiredGaps` discloses
+`DisclosedGap.targetProfileScope "entry_cpu_features"` for it, and calls from it
+are defined only to callees whose features are recorded by some body on the
+call stack, which from the entry are exactly the entry's features
+(`callTargetFeaturesSupported`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
-  body.requiredTargetFeatures.isEmpty &&
-    Nat.beq p.pointerWidthBits 64 &&
+  Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
     !(body.isExternal || body.basicBlocks.isEmpty) &&
@@ -1148,11 +1153,11 @@ well-formedness checks and fail-closed boundaries intact. -/
 return validity (`entryRefsValidTb`) follows references stored behind
 references (`tbEntryNestedRefsValid`), so `&mut &mut T` and
 `&mut StructWithRef` signatures keep complete pointee validity checks. Like
-`BodyStaticAdmittedV2`, it rejects bodies that record required target features
-(`Body.requiredTargetFeatures`). -/
+`BodyStaticAdmittedV2`, it admits entries that record required target features
+under the disclosed assumption that the caller's CPU supports them
+(`Trusted.Framework.mirProfileV3RequiredGaps`). -/
 noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
-  body.requiredTargetFeatures.isEmpty &&
-    Nat.beq p.pointerWidthBits 64 &&
+  Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 3 &&
     !stringIsEmpty body.identity &&
     !(body.isExternal || body.basicBlocks.isEmpty) &&

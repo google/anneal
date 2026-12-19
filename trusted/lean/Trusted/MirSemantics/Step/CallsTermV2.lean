@@ -821,6 +821,45 @@ noncomputable def abiAdmittedV2 : AbiKind → Bool
   | .c true => false
   | .system true => false
 
+/-- Whether every target feature `callee` requires
+(`Body.requiredTargetFeatures`) is recorded by the body of some frame on the
+calling thread's stack `frames` (the active frame first, then its callers). A
+call for which this fails
+faults `.undefined`, matching Miri's check before pushing the callee frame
+(`Miri.Interpreter.ExecutionCallLeaves.checkTargetFeatures` in
+`vendor/lean-miri`):
+
+> "calling a function that requires unavailable target features: "
+
+A verification quantifies over every CPU that supports the entry's required
+features, because calling the entry on any other CPU is undefined behavior
+that its caller must rule out (the obligation `#[target_feature]` places on
+callers). Every body on the stack runs on a CPU that supports its own
+features: the entry by that assumption, and every other frame because its
+call passed this check. So the CPU supports the union of the stack's
+features, and a callee whose features are all in that union is defined on
+every admissible CPU. Nothing else in the semantics observes the CPU (runtime
+feature detection is not modeled), so a callee needing any feature outside
+the union is undefined on some admissible CPU.
+
+On a thread started from the entry the entry frame is at the bottom of the
+stack, and every frame above it passed this check, so the union is exactly
+the entry's recorded features. Reading the stack rather than
+`p.entryDefId` keeps a step independent of which body is the entry. For a
+spawned thread the union is that of its root and callees, a subset of what
+the CPU supports, so the check is only stricter there (it fails closed).
+
+Capture records the features a `#[target_feature]` attribute implies along
+with the ones it names, as does Miri's check, so the recorded lists are
+already closed under the implications rustc applies. -/
+noncomputable def callTargetFeaturesSupported (p : Program)
+    (frames : List FrameState) (callee : Body) : Bool :=
+  callee.requiredTargetFeatures.all fun feat =>
+    frames.any fun fr =>
+      match activeFrameBody p fr with
+      | some b => b.requiredTargetFeatures.any fun g => stringBeq g feat
+      | none => false
+
 /-- Static admission of a callee body for a Profile v2 intra-crate call:
 the per-body checks of `initStateV2` (non-empty blocks, in-bounds argument
 count and storage annotations, well-typed `Discriminant` and `Cast`
@@ -841,13 +880,11 @@ frame push to an `unsafe fn` callee so the caller must discharge the callee's
 declared `SpecsV2.safety` (or structured `VerifiedEntry.contract.safetyPre`)
 precondition on the evaluated call-site arguments and memory.
 
-A callee that records required target features (`Body.requiredTargetFeatures`)
-is refused, so the call faults `.unsupported`: calling it is undefined behavior
-unless the caller's CPU supports the features, and the semantics does not yet
-model the CPU feature set. -/
+A callee may record required target features (`Body.requiredTargetFeatures`):
+every call path checks `callTargetFeaturesSupported` after this predicate and
+faults `.undefined` when the CPU may lack one of them. -/
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&
-    !callee.isExternal &&
+  !callee.isExternal &&
     abiAdmittedV2 callee.abi &&
     !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
@@ -942,6 +979,9 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
       | some dstTy, some calleeBody =>
         if !bodyCallAdmittedWithProgramV2 p calleeBody then
           .fault .unsupported
+        else if !callTargetFeaturesSupported p (frame :: callers)
+            calleeBody then
+          .fault .undefined
         else
           let paramTys :=
             (calleeBody.locals.drop 1).take calleeBody.argumentCount
@@ -1124,6 +1164,9 @@ noncomputable def evalCallIndirectV2 (p : Program) (body : Body)
                     | some calleeBody =>
                       if !bodyCallAdmittedWithProgramV2 p calleeBody then
                         .fault .unsupported
+                      else if !callTargetFeaturesSupported p (frame :: callers)
+                          calleeBody then
+                        .fault .undefined
                       else
                         match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
                         | .error k => .fault k
@@ -1258,6 +1301,9 @@ noncomputable def evalVtableCallV2 (p : Program) (body : Body) (frame : FrameSta
                             | some calleeBody =>
                               if !bodyCallAdmittedWithProgramV2 p calleeBody then
                                 .fault .unsupported
+                              else if !callTargetFeaturesSupported p (frame :: callers)
+                                  calleeBody then
+                                .fault .undefined
                               else
                                 match getElem? calleeBody.locals 0 with
                                 | none => .fault .unsupported
@@ -1446,6 +1492,9 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
       | some dstTy, some calleeBody =>
         if !bodyCallAdmittedWithProgramV2 p calleeBody then
           .fault .unsupported
+        else if !callTargetFeaturesSupported p (frame :: callers)
+            calleeBody then
+          .fault .undefined
         else
           match getElem? calleeBody.locals 0 with
           | none => .fault .unsupported
@@ -2145,11 +2194,10 @@ across the call, and `Trusted.Framework.MirProfileV3Tb` enforces
 precondition at every reachable call site. Unlike `bodyCallAdmittedV2`,
 callees may take or return references behind references (`&mut &mut T`,
 `&mut StructWithRef`); their arguments get a shallow `FnEntry` retag of the
-outer reference, as in Miri. Like `bodyCallAdmittedV2`, it refuses callees that
-record required target features (`Body.requiredTargetFeatures`). -/
+outer reference, as in Miri. As under `bodyCallAdmittedV2`, every call path
+then faults `.undefined` unless `callTargetFeaturesSupported` holds. -/
 noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&
-    !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&
+  !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
     storageAnnotationsInBounds callee && discriminantTypesValidV2 callee &&
     castTypesValid callee && assertConditionTypesValid callee &&
@@ -2193,6 +2241,9 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                 | Option.some b => bodyHasRawPtrLocalTb b
                 | Option.none => true)) then
           .fault .unsupported
+        else if !callTargetFeaturesSupported p
+            ((f :: rest).map FrameTb.frame) calleeBody then
+          .fault .undefined
         else
           let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
           match getElem? calleeBody.locals 0 with
@@ -2314,6 +2365,9 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                       | Option.some b => bodyHasRawPtrLocalTb b
                                       | Option.none => true)) then
                                 .fault .unsupported
+                              else if !callTargetFeaturesSupported p
+                                  ((f :: rest).map FrameTb.frame) calleeBody then
+                                .fault .undefined
                               else match getElem? calleeBody.locals 0 with
                                 | Option.none => .fault .unsupported
                                 | Option.some retTy =>
@@ -2433,6 +2487,9 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                               | Option.some b => bodyHasRawPtrLocalTb b
                               | Option.none => true)) then
                         .fault .unsupported
+                      else if !callTargetFeaturesSupported p
+                          ((f :: rest).map FrameTb.frame) calleeBody then
+                        .fault .undefined
                       else
                         match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
                         | .error k => .fault k

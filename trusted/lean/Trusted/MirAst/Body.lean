@@ -224,13 +224,15 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
   rustc's `CodegenFnAttrs::target_features` for the definition, which holds the
   features named by `#[target_feature(enable = "...")]` together with the
   features they imply. Miri reports undefined behavior when a function is
-  called while any of these features is not enabled. The semantics does not
-  yet model the CPU feature set, so every Profile v2 and v3 consumer fails
-  closed on a non-empty list: entry admission (`BodyStaticAdmittedV2`,
-  `BodyStaticAdmittedTb`, and `concEntryBodyAdmittedV2`) rejects such a body
-  as a verification entry point, and call admission (`bodyCallAdmittedV2`,
-  `bodyCallAdmittedTb`, and `bodyCallConcurrentAdmittedV2`) faults
-  `.unsupported` on any call to it. Profile v1 rejects every such body in
+  called while any of these features is not enabled. Profile v2 and v3
+  verify such a body as an entry only for CPUs that support its features
+  (disclosed as `DisclosedGap.targetProfileScope "entry_cpu_features"`), and
+  every sequential call path faults `.undefined` on a call to a body that
+  requires a feature no body on the call stack records, which from the entry
+  means a feature the entry does not require
+  (`callTargetFeaturesSupported`). The concurrent semantics still refuses
+  such bodies as callees and thread entries (`bodyCallConcurrentAdmittedV2`,
+  `concEntryBodyAdmittedV2`). Profile v1 rejects every such body in
   `singleBodyStaticAdmitted`, which covers both the entry body and, through
   `allCallBodiesStaticAdmitted`, every body of a program that makes calls;
   `anneal-rustc-capture` additionally places every program containing such a

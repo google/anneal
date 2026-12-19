@@ -1697,36 +1697,84 @@ noncomputable def bodyUnreachableAvx2V2 : Body :=
     requiredTargetFeatures :=
       ["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"] }
 
-/-- Guard `boundary_v2_rejects_required_target_features`: `BodyStaticAdmittedV2`
-admits `bodyUnreachableV2` but rejects the same body once it records required
-target features, since the semantics does not model the CPU feature set. -/
-theorem refute_boundary_v2_rejects_required_target_features :
-    BodyStaticAdmittedV2 progUnreachableV2 bodyUnreachableV2 = true ∧
-    BodyStaticAdmittedV2 progUnreachableV2 bodyUnreachableAvx2V2 = false :=
-  ⟨rfl, rfl⟩
+/-- Profile v2 program whose entry body 0 (requiring `entryFeatures`) calls
+body 1, which records the `#[target_feature(enable = "avx2")]` features. -/
+noncomputable def progCallAvx2V2 (entryFeatures : List String) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 0
+    locals := [.int .i8 false, .int .i8 false]
+    basicBlocks := [
+      { statements := []
+        terminator := .call 1 [] { localId := 1, projection := [] } (some 1)
+          .continue_ },
+      { statements := []
+        terminator := .return_ }]
+    identity := "guard_mutation::call_avx2_main"
+    requiredTargetFeatures := entryFeatures
+  }, {
+    argumentCount := 0
+    locals := [.int .i8 false]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_avx2_callee"
+    requiredTargetFeatures := bodyUnreachableAvx2V2.requiredTargetFeatures
+  }]
+}
 
-/-- Guard `boundary_tb_rejects_required_target_features`: the same refusal under
-Profile v3 Tree Borrows (`BodyStaticAdmittedTb`). -/
-theorem refute_boundary_tb_rejects_required_target_features :
-    BodyStaticAdmittedTb { progUnreachableV2 with mirProfileVersion := 3 }
-        bodyUnreachableV2 = true ∧
-    BodyStaticAdmittedTb { progUnreachableV2 with mirProfileVersion := 3 }
-        bodyUnreachableAvx2V2 = false :=
-  ⟨rfl, rfl⟩
+/-- A frame of body `defId` of `progCallAvx2V2` at block 0, statement 0. -/
+noncomputable def frameCallAvx2V2 (defId : DefId) : FrameState :=
+  { defId := defId
+    blockIdx := 0
+    stmtIdx := 0
+    locals := [.immediate none, .immediate none] }
 
-/-- Guard `step_v2_body_call_admitted_rejects_required_target_features`:
-`bodyCallAdmittedV2` admits a call to `bodyUnreachableV2` but refuses a call to
-the same body once it records required target features. -/
-theorem refute_step_v2_body_call_admitted_rejects_required_target_features :
-    bodyCallAdmittedV2 bodyUnreachableV2 = true ∧
-    bodyCallAdmittedV2 bodyUnreachableAvx2V2 = false :=
-  ⟨rfl, rfl⟩
+/-- Guard `step_v2_call_target_features_supported`: a callee's features are
+supported only when some body on the call stack requires each of them. From
+the entry alone that means the entry requires them; a frame of the `avx2`
+body itself on the stack also supplies them. -/
+theorem refute_step_v2_call_target_features_supported :
+    callTargetFeaturesSupported (progCallAvx2V2 []) [frameCallAvx2V2 0]
+        bodyUnreachableAvx2V2 = false ∧
+    callTargetFeaturesSupported
+        (progCallAvx2V2 bodyUnreachableAvx2V2.requiredTargetFeatures)
+        [frameCallAvx2V2 0] bodyUnreachableAvx2V2 = true ∧
+    callTargetFeaturesSupported (progCallAvx2V2 ["avx2"]) [frameCallAvx2V2 0]
+        bodyUnreachableAvx2V2 = false ∧
+    callTargetFeaturesSupported (progCallAvx2V2 [])
+        [frameCallAvx2V2 1, frameCallAvx2V2 0] bodyUnreachableAvx2V2 = true ∧
+    callTargetFeaturesSupported (progCallAvx2V2 []) [] bodyUnreachableAvx2V2 =
+      false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guard `tb_body_call_admitted_rejects_required_target_features`: the same
-call refusal under Profile v3 Tree Borrows (`bodyCallAdmittedTb`). -/
-theorem refute_tb_body_call_admitted_rejects_required_target_features :
-    bodyCallAdmittedTb bodyUnreachableV2 = true ∧
-    bodyCallAdmittedTb bodyUnreachableAvx2V2 = false :=
-  ⟨rfl, rfl⟩
+/-- Guard `step_v2_call_faults_on_unsupported_target_features`: calling the
+`avx2` body from an entry that does not require its features faults
+`.undefined` (some CPU the verification covers lacks them), while the same call
+from an entry requiring them pushes the callee frame. -/
+theorem refute_step_v2_call_faults_on_unsupported_target_features :
+    (match evalStepV2 (progCallAvx2V2 []) {
+        frames := [{
+          defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate none, .immediate none]
+        }]
+        mem := emptyMemory
+      } with
+     | .fault .undefined => True
+     | _ => False) ∧
+    (match evalStepV2 (progCallAvx2V2 bodyUnreachableAvx2V2.requiredTargetFeatures) {
+        frames := [{
+          defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate none, .immediate none]
+        }]
+        mem := emptyMemory
+      } with
+     | .step _ => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
 
 end GuardMutation

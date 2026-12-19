@@ -543,6 +543,9 @@ anchor = """
                               | Option.some b => bodyHasRawPtrLocalTb b
                               | Option.none => true)) then
                         .fault .unsupported
+                      else if !callTargetFeaturesSupported p
+                          ((f :: rest).map FrameTb.frame) calleeBody then
+                        .fault .undefined
                       else
                         match fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
                         | .error k => .fault k
@@ -554,6 +557,9 @@ replacement = """
                               | Option.some b => bodyHasRawPtrLocalTb b
                               | Option.none => true)) then
                         .fault .unsupported
+                      else if !callTargetFeaturesSupported p
+                          ((f :: rest).map FrameTb.frame) calleeBody then
+                        .fault .undefined
                       else
                         match (.ok () : Except FaultKind Unit) with
                         | .error k => .fault k
@@ -588,12 +594,10 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "bodyCallAdmittedTb rejects callees with unwinding foreign ABIs (C-unwind / system-unwind)"
 anchor = """
 noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&
-    !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&"""
+  !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&"""
 replacement = """
 noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&
-    !callee.isExternal && !callee.basicBlocks.isEmpty &&"""
+  !callee.isExternal && !callee.basicBlocks.isEmpty &&"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_call_indirect_guards"
 needs_wf_helper = false
@@ -622,19 +626,4 @@ replacement = """
     | .ref _ (.ref _ _) | .ref _ (.rawPtr _ _) => true"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_struct_field_refuses_ref_to_pointer"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_body_call_admitted_rejects_required_target_features"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedTb refuses calls to callees that record required target features"
-anchor = """
-noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  callee.requiredTargetFeatures.isEmpty &&"""
-replacement = """
-noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  true &&"""
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_tb_body_call_admitted_rejects_required_target_features"
 needs_wf_helper = false

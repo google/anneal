@@ -261,6 +261,17 @@ vtable disclosure
 noncomputable def bodyHasDynV2 (body : Body) : Bool :=
   !body.vtables.isEmpty || tyListHasDynV2 body.locals
 
+/-- Gap disclosed by a verification entry that records required target
+features (`Body.requiredTargetFeatures`): the verification covers only CPUs
+that support those features, because calling the entry on any other CPU is
+undefined behavior that its caller must rule out. Within that assumption, a
+call to a body that requires a feature no body on the call stack records (from
+the entry, a feature the entry does not require) faults `.undefined`
+(`Trusted.MirSemantics.callTargetFeaturesSupported`). -/
+noncomputable def entryCpuFeaturesGaps (body : Body) : List DisclosedGap :=
+  if body.requiredTargetFeatures.isEmpty then []
+  else [.targetProfileScope "entry_cpu_features"]
+
 /-- Per-body semantic gaps required by Profile v2 (`mir_profile_v2`): every
 Profile v2 verification assumes every memory location the body touches,
 including caller memory, is isolated from other threads for the call's duration
@@ -279,7 +290,9 @@ load-time `.init_array` constructors or linker-level `.globl` symbol
 definitions). Bodies with trait-object types or vtable tables (`bodyHasDynV2`)
 quantify `&dyn Trait` / `&mut dyn Trait` only over the closed finite local
 `body.vtables` table, so they additionally require
-`DisclosedGap.unverifiedDownstream "closed_world_dyn_vtables"`. -/
+`DisclosedGap.unverifiedDownstream "closed_world_dyn_vtables"`. Entries that
+record required target features additionally require `entryCpuFeaturesGaps`.
+-/
 noncomputable def mirProfileV2RequiredGaps (body : Body) :
     List DisclosedGap :=
   let base : List DisclosedGap :=
@@ -296,10 +309,10 @@ noncomputable def mirProfileV2RequiredGaps (body : Body) :
        .callerMemoryThreadIsolation "mir_profile_v2"]
     else
       [.callerMemoryThreadIsolation "mir_profile_v2"]
-  if bodyHasDynV2 body then
+  (if bodyHasDynV2 body then
     .unverifiedDownstream "closed_world_dyn_vtables" :: base
   else
-    base
+    base) ++ entryCpuFeaturesGaps body
 
 /-- Model-wide gaps required by Profile v2 (`mir_profile_v2`): records both
 the unmodeled panic-hook / abort-runtime abstraction
@@ -476,7 +489,8 @@ nested references is assumed, not checked: bodies whose return or argument
 locals hold a reference behind another pointer (`bodyHasNestedRefEntryTb`)
 additionally retain `DisclosedGap.callerNestedRefAliasing "mir_profile_v3_tb"`,
 ordered after `callerRawPtrAliasing`. External stub bodies retain
-`DisclosedGap.unverifiedDownstream "uninspected_stub_body"`. -/
+`DisclosedGap.unverifiedDownstream "uninspected_stub_body"`, and entries that
+record required target features require `entryCpuFeaturesGaps`. -/
 noncomputable def mirProfileV3RequiredGaps (body : Body) : List DisclosedGap :=
   let base : List DisclosedGap :=
     if bodyHasRawPtrLocalTb body then
@@ -497,10 +511,10 @@ noncomputable def mirProfileV3RequiredGaps (body : Body) : List DisclosedGap :=
       base ++ [.callerNestedRefAliasing "mir_profile_v3_tb"]
     else
       base
-  if bodyHasDynV2 body then
+  (if bodyHasDynV2 body then
     .unverifiedDownstream "closed_world_dyn_vtables" :: withNested
   else
-    withNested
+    withNested) ++ entryCpuFeaturesGaps body
 
 /-- Model-wide gaps required by Profile v3 Tree Borrows (`mir_profile_v3_tb`),
 matching `mirProfileV2ModelGaps` for `--panic abort` runtime abstraction. -/
