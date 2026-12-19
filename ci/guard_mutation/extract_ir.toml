@@ -730,6 +730,20 @@ replacement = ""
 unit_test_name = "ir::tests::core_calls::non_null_and_ptr_as_ref_core_calls_require_tree_borrows"
 
 [[guards]]
+guard_id = "extract_ir_ptr_as_ref_dst_option_shape"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new requires a PtrAsRef destination to be the Option<&T> payload enum (adt_option_payload) with the requested mutability and pointee"
+anchor = """
+                            && dst_ty.adt_option_payload()
+                                == Some(&Ty::Ref {
+                                    mutability: *ref_mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                })"""
+replacement = ""
+unit_test_name = "ir::tests::core_calls::non_null_and_ptr_as_ref_core_calls_require_tree_borrows"
+
+[[guards]]
 guard_id = "extract_ir_non_null_eq_operand_types"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"

@@ -3544,7 +3544,33 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
     let non_null = |pointee: Ty| Ty::NonNull { pointee: Box::new(pointee) };
     let rf = |m: Mutability, pointee: Ty| Ty::Ref { mutability: m, pointee: Box::new(pointee) };
     let raw = |m: Mutability, pointee: Ty| Ty::RawPtr { mutability: m, pointee: Box::new(pointee) };
-    let opt = |elem: Ty| Ty::Option { elem: Box::new(elem) };
+    // `Option<&T>` / `Option<&mut T>` as Tree Borrows capture lowers it: a
+    // payload enum with `rustc`'s null-pointer niche
+    // (`Ty::adt_option_payload`).
+    let opt_ref = |m: Mutability, pointee: Ty| {
+        let size = if pointee.is_sized() { 8 } else { 16 };
+        Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                9951,
+                false,
+                size,
+                3,
+                IntTy { width: IntWidth::Isize, signed: true },
+                vec![0, 1],
+                0,
+                IntTy { width: IntWidth::Isize, signed: false },
+                (0, u128::from(u64::MAX)),
+                AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 0 },
+                vec![
+                    Ty::Struct(StructTy::try_new(9952, size, 3, vec![], vec![]).unwrap()),
+                    Ty::Struct(
+                        StructTy::try_new_tb(9953, size, 3, vec![0], vec![rf(m, pointee)]).unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
+        ))
+    };
     let call = |mode: AliasingMode, dst_ty: Ty, arg_tys: Vec<Ty>, op: CoreCallOp| {
         let arg_count = arg_tys.len();
         let args = (0..arg_count).map(|i| Operand::Copy { local: (i + 1) as u32 }).collect();
@@ -3599,7 +3625,7 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
         ),
         // `<*const T>::as_ref`, `<*mut T>::as_ref`, `<*mut T>::as_mut`.
         (
-            opt(rf(shared, u32_ty())),
+            opt_ref(shared, u32_ty()),
             vec![raw(shared, u32_ty())],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: shared,
@@ -3608,7 +3634,7 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
             },
         ),
         (
-            opt(rf(shared, u32_ty())),
+            opt_ref(shared, u32_ty()),
             vec![raw(mutable, u32_ty())],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: mutable,
@@ -3617,7 +3643,7 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
             },
         ),
         (
-            opt(rf(mutable, u32_ty())),
+            opt_ref(mutable, u32_ty()),
             vec![raw(mutable, u32_ty())],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: mutable,
@@ -3690,7 +3716,7 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
         ),
         (
             "ptr_as_ref_const_to_mut",
-            opt(rf(mutable, u32_ty())),
+            opt_ref(mutable, u32_ty()),
             vec![raw(shared, u32_ty())],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: shared,
@@ -3700,7 +3726,7 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
         ),
         (
             "ptr_as_ref_arg_mutability",
-            opt(rf(shared, u32_ty())),
+            opt_ref(shared, u32_ty()),
             vec![raw(shared, u32_ty())],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: mutable,
@@ -3720,7 +3746,7 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
         ),
         (
             "ptr_as_ref_non_null_arg",
-            opt(rf(shared, u32_ty())),
+            opt_ref(shared, u32_ty()),
             vec![non_null(u32_ty())],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: mutable,
@@ -3729,8 +3755,38 @@ fn non_null_and_ptr_as_ref_core_calls_require_tree_borrows() {
             },
         ),
         (
+            "ptr_as_ref_option_dst",
+            Ty::Option { elem: Box::new(rf(shared, u32_ty())) },
+            vec![raw(shared, u32_ty())],
+            CoreCallOp::PtrAsRef {
+                ptr_mutability: shared,
+                ref_mutability: shared,
+                pointee: u32_ty(),
+            },
+        ),
+        (
+            "ptr_as_ref_dst_payload_pointee",
+            opt_ref(shared, u8_ty()),
+            vec![raw(shared, u32_ty())],
+            CoreCallOp::PtrAsRef {
+                ptr_mutability: shared,
+                ref_mutability: shared,
+                pointee: u32_ty(),
+            },
+        ),
+        (
+            "ptr_as_ref_dst_payload_mutability",
+            opt_ref(shared, u32_ty()),
+            vec![raw(mutable, u32_ty())],
+            CoreCallOp::PtrAsRef {
+                ptr_mutability: mutable,
+                ref_mutability: mutable,
+                pointee: u32_ty(),
+            },
+        ),
+        (
             "ptr_as_ref_unsized",
-            opt(rf(shared, Ty::Str)),
+            opt_ref(shared, Ty::Str),
             vec![raw(shared, Ty::Str)],
             CoreCallOp::PtrAsRef {
                 ptr_mutability: shared,

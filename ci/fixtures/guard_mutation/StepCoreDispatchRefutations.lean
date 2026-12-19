@@ -414,11 +414,14 @@ theorem refute_non_null_null_value_guards :
       .ok (some (.optionVal none)) :=
   ⟨rfl, rfl, rfl⟩
 
-/-- Guards `step_v2_core_call_non_null_new_null_is_none` and
-`step_v2_core_call_ptr_as_ref_requires_valid_ref`: `NonNull::new` maps a null
-pointer to `None`, and `<*mut T>::as_mut` on a non-null but misaligned
-pointer faults `.undefined` (it is not a valid `&mut T`) instead of returning
-`Some`. -/
+/-- Guards `step_v2_core_call_non_null_new_null_is_none`,
+`step_v2_core_call_ptr_as_ref_requires_valid_ref`, and
+`step_v2_core_call_ptr_as_ref_dst_option_shape`: `NonNull::new` maps a null
+pointer to `None`; `<*mut T>::as_mut` on a non-null but misaligned pointer
+faults `.undefined` (it is not a valid `&mut T`) instead of returning `Some`;
+and `<*const T>::as_ref` refuses a destination other than the payload enum
+`Option<&T>` lowers to under Tree Borrows, both an `Option<&U>` payload enum
+with the wrong pointee and a `MirTy.option`. -/
 theorem refute_non_null_new_and_ptr_as_ref_guards :
     let u8Ty : MirTy := .int .i8 false
     let u32Ty : MirTy := .int .i32 false
@@ -427,13 +430,23 @@ theorem refute_non_null_new_and_ptr_as_ref_guards :
           [ { allocId := 1, alignLog2 := 3, mutability := .mut,
               bytes := List.replicate 8 (.init 0 none), live := true } ],
         nextAllocId := 2 }
+    let optRef : Mutability → MirTy → MirTy := fun m pt =>
+      .adtEnum ⟨951, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+          18446744073709551615, .niche 1 0 0 0⟩
+        [.struct_ ⟨952, 8, 3, []⟩ [], .struct_ ⟨953, 8, 3, [0]⟩ [.ref m pt]]
     execCoreCallOp mem (.nonNullNew u8Ty)
       [(.rawPtr .mut u8Ty, .ptr ⟨none, 0, .isize⟩)] (.option (.nonNull u8Ty)) =
       .ok (.optionVal none) ∧
     execCoreCallOp mem (.ptrAsRef .mut .mut u32Ty)
       [(.rawPtr .mut u32Ty, .ptr ⟨some 1, 1, .isize⟩)]
-      (.option (.ref .mut u32Ty)) = .error .undefined :=
-  ⟨rfl, rfl⟩
+      (optRef .mut u32Ty) = .error .undefined ∧
+    execCoreCallOp mem (.ptrAsRef .shared .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨none, 0, .isize⟩)]
+      (optRef .shared u8Ty) = .error .unsupported ∧
+    execCoreCallOp mem (.ptrAsRef .shared .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨none, 0, .isize⟩)]
+      (.option (.ref .shared u32Ty)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_core_mem_align_of_val_pointee_eq`:
 `execCoreCallOp .memAlignOfVal` rejects a mismatched argument pointee type even

@@ -1491,9 +1491,24 @@ description = "<*const T>::as_ref / <*mut T>::{as_ref,as_mut} require a non-null
 anchor = """
         match refValidInMem m refMut pointee (.ptr p) with
         | .error k => .error k
-        | .ok () => .ok (.optionVal (some (.ptr p)))"""
+        | .ok () => .ok (.adtVal 1 (.tuple [.ptr p]))"""
 replacement = """
-        .ok (.optionVal (some (.ptr p)))"""
+        .ok (.adtVal 1 (.tuple [.ptr p]))"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_non_null_new_and_ptr_as_ref_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_as_ref_dst_option_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "<*const T>::as_ref / <*mut T>::{as_ref,as_mut} accept only the Option<&T> payload enum (adtOptionShapeV2) with the requested mutability and pointee as destination"
+anchor = """
+        !dstIsOptionRef ||
+"""
+replacement = """
+"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_non_null_new_and_ptr_as_ref_guards"
 sanity_module = "StepCoreDispatchSanity"

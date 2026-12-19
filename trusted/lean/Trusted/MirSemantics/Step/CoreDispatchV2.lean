@@ -785,10 +785,14 @@ signature, and any mismatch is `.unsupported`.
   > "if self.is_null() { None } else { unsafe { Some(&*self) } }"
   > "if self.is_null() { None } else { unsafe { Some(&mut *self) } }"
 
-  A null pointer (`nonNullPtrNullInMem`) yields `None`; any other pointer
-  must be a valid `&T` or `&mut T` (`refValidInMem`) and yields `Some` of
-  it. Under Tree Borrows (`execCoreCallTb`), the reference is a reborrow of
-  the raw pointer's tag.
+  The destination is the payload enum that Profile v3 Tree Borrows capture
+  lowers `Option<&T>` / `Option<&mut T>` to (`adtOptionShapeV2`, variant 0
+  `None`, variant 1 `Some(&T)`), an admitted Tree Borrows local
+  (`isSupportedTbLocalTy`); any other destination is `.unsupported`. A null
+  pointer (`nonNullPtrNullInMem`) yields `None`; any other pointer must be a
+  valid `&T` or `&mut T` (`refValidInMem`) and yields `Some` of it. Under Tree
+  Borrows (`execCoreCallTb`), the reference is a reborrow of the raw
+  pointer's tag.
 A failed `core` precondition faults with `.undefined` instead of panicking,
 so no call unwinds (see `UnwindAction`). -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
@@ -1429,20 +1433,24 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         | .ok b => .ok (.bool b)
       | .ok _, .ok _ => .error .unsupported
   | .ptrAsRef ptrMut refMut pointee, [(.rawPtr argMut argPt, .ptr p)] =>
+    let dstIsOptionRef : Bool :=
+      match dstTy with
+      | .adtEnum _ vs => adtOptionShapeV2 (.ref refMut pointee) vs
+      | _ => false
     if !Mutability.beq ptrMut argMut || !MirTy.beq pointee argPt ||
         (Mutability.beq ptrMut .shared && Mutability.beq refMut .mut) ||
-        !MirTy.beq dstTy (.option (.ref refMut pointee)) ||
+        !dstIsOptionRef ||
         isUnsizedTy pointee ||
-        !isSupportedV2LocalTy (.option (.ref refMut pointee)) then
+        !isSupportedTbLocalTy dstTy then
       .error .unsupported
     else
       match nonNullPtrNullInMem m p with
       | .error k => .error k
-      | .ok true => .ok (.optionVal none)
+      | .ok true => .ok (.adtVal 0 (.tuple []))
       | .ok false =>
         match refValidInMem m refMut pointee (.ptr p) with
         | .error k => .error k
-        | .ok () => .ok (.optionVal (some (.ptr p)))
+        | .ok () => .ok (.adtVal 1 (.tuple [.ptr p]))
   -- `core::mem::ManuallyDrop::<T>::new(value: T) -> ManuallyDrop<T>`
   -- (`library/core/src/mem/manually_drop.rs:182-184`, `rust-lang/rust`
   -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -2570,11 +2578,13 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           | .error k => (.fault k, .none, st2)
           | .ok resV => (.ok resV st2.mem, .none, st2)
   -- `<*const T>::as_ref`, `<*mut T>::as_ref`, `<*mut T>::as_mut`: a non-null
-  -- pointer is reborrowed from the raw pointer's tag under `Some`.
+  -- pointer is reborrowed from the raw pointer's tag as the single field of
+  -- the payload-enum `Some` (tag shape `.some (.seq [tv])`, as in
+  -- `tbUnwrapAdtOptionTag`).
   | .ptrAsRef _ _ _, [(.rawPtr _ _, .ptr _)], t0 :: _ =>
     match execCoreCallOp st.mem op args dstTy with
     | .error k => (.fault k, .none, st)
-    | .ok resV => reborrowRes st resV st.mem (.some t0)
+    | .ok resV => reborrowRes st resV st.mem (.some (.seq [t0]))
   | .ptrAdd _ _, _, t0 :: _
   | .ptrOffset _ _, _, t0 :: _
   | .ptrSub _ _, _, t0 :: _

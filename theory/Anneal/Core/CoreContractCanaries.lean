@@ -1681,7 +1681,8 @@ decoding null bytes at `NonNull<u32>` is `.undefined`. `NonNull::new`,
 `NonNull::new_unchecked`, `NonNull::add`, `NonNull::as_ptr`,
 `NonNull::cast`, `NonNull::as_ref`, `<NonNull<T> as PartialEq>::eq`,
 `<*const T>::as_ref`, and `<*mut T>::as_mut` follow their pinned `core`
-bodies, and ill-typed calls fail closed with `.unsupported`. -/
+bodies (the last two returning the payload enum Tree Borrows capture lowers
+`Option<&T>` to), and ill-typed calls fail closed with `.unsupported`. -/
 theorem canary_non_null_first_class :
     let nnU32 : MirTy := .nonNull canaryU32Ty
     let dataAlloc : Allocation :=
@@ -1704,6 +1705,12 @@ theorem canary_non_null_first_class :
     let pSlot : PtrVal := ⟨some 3, 0, .isize⟩
     let pNull : PtrVal := ⟨none, 0, .isize⟩
     let zeros : List AllocByte := List.replicate 8 (.init 0 none)
+    -- `Option<&u32>` / `Option<&mut u32>` as Profile v3 Tree Borrows capture
+    -- lowers it: a payload enum with the null-pointer niche.
+    let optRef : Mutability → MirTy := fun m =>
+      .adtEnum ⟨951, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+          18446744073709551615, .niche 1 0 0 0⟩
+        [.struct_ ⟨952, 8, 3, []⟩ [], .struct_ ⟨953, 8, 3, [0]⟩ [.ref m canaryU32Ty]]
     checkValV2 (.ptr pNull) nnU32 = false ∧
     checkValV2 (.ptr pA) nnU32 = true ∧
     layoutOfTyV2 (.option nnU32) = some ⟨8, 3⟩ ∧
@@ -1741,16 +1748,18 @@ theorem canary_non_null_first_class :
       .bool = .ok (.bool true, mem) ∧
     execCoreCallWithMem mem (.ptrAsRef .shared .shared canaryU32Ty)
       [(.rawPtr .shared canaryU32Ty, .ptr pNull)]
-      (.option (.ref .shared canaryU32Ty)) = .ok (.optionVal none, mem) ∧
+      (optRef .shared) = .ok (.adtVal 0 (.tuple []), mem) ∧
     execCoreCallWithMem mem (.ptrAsRef .mut .mut canaryU32Ty)
       [(.rawPtr .mut canaryU32Ty, .ptr pA)]
-      (.option (.ref .mut canaryU32Ty)) =
-      .ok (.optionVal (some (.ptr pA)), mem) ∧
+      (optRef .mut) = .ok (.adtVal 1 (.tuple [.ptr pA]), mem) ∧
     execCoreCallWithMem mem (.ptrAsRef .shared .mut canaryU32Ty)
       [(.rawPtr .shared canaryU32Ty, .ptr pA)]
+      (optRef .mut) = .error .unsupported ∧
+    execCoreCallWithMem mem (.ptrAsRef .mut .mut canaryU32Ty)
+      [(.rawPtr .mut canaryU32Ty, .ptr pA)]
       (.option (.ref .mut canaryU32Ty)) = .error .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A null pointer is never a valid `NonNull<T>` value, for any pointee: the
 validity check behind `Option<NonNull<T>>`'s null niche. -/

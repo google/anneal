@@ -2696,7 +2696,11 @@ impl Body {
                         // `<*const T>::as_ref`, `<*mut T>::as_ref`, and
                         // `<*mut T>::as_mut` for a sized `T`. The body holds
                         // both a raw pointer and a reference, which only
-                        // Profile v3 Tree Borrows admits.
+                        // Profile v3 Tree Borrows admits. Tree Borrows capture
+                        // lowers the `Option<&T>` / `Option<&mut T>` result to
+                        // a payload enum
+                        // (`Trusted.MirSemantics.adtOptionShapeV2`), the only
+                        // destination `execCoreCallOp .ptrAsRef` accepts.
                         (
                             CoreCallOp::PtrAsRef { ptr_mutability, ref_mutability, pointee },
                             [Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }],
@@ -2706,14 +2710,12 @@ impl Body {
                             && pointee.is_sized()
                             && !(*ptr_mutability == Mutability::Shared
                                 && *ref_mutability == Mutability::Mut)
-                            && dst_ty
-                                == Ty::Option {
-                                    elem: Box::new(Ty::Ref {
-                                        mutability: *ref_mutability,
-                                        pointee: Box::new(pointee.clone()),
-                                    }),
-                                }
-                            && dst_ty.is_supported_v2_local() => {}
+                            && dst_ty.adt_option_payload()
+                                == Some(&Ty::Ref {
+                                    mutability: *ref_mutability,
+                                    pointee: Box::new(pointee.clone()),
+                                })
+                            && dst_ty.is_supported_tb_local() => {}
                         (CoreCallOp::UsizeUncheckedSub, [l_ty, r_ty])
                             if *l_ty == usize_ty && *r_ty == usize_ty && dst_ty == usize_ty => {}
                         (
