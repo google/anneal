@@ -390,8 +390,9 @@ Every other external `Call` remains `.unsupported`.
   `<*const T>::cast_mut(self) -> *mut T` and `<*mut T>::cast_const(self) ->
   *const T` (`library/core/src/ptr/const_ptr.rs:145`, `mut_ptr.rs:134`, same
   pin; see `execCoreCallOp`).
-- `.nonNullDangling pointee` models `core::ptr::NonNull::<T>::dangling()` on
-  the `*mut T` model of `NonNull<T>` and `core::ptr::dangling_mut::<T>()`
+- `.nonNullDangling pointee` models `core::ptr::NonNull::<T>::dangling()`
+  (returning `MirTy.nonNull T`) and `core::ptr::dangling_mut::<T>()`
+  (returning `*mut T`)
   (`library/core/src/ptr/non_null.rs:126`, `mod.rs:963`, same pin; see
   `execCoreCallOp`).
 - `.rawPtrEq pointee` models

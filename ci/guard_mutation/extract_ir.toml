@@ -769,3 +769,29 @@ description = "Body::try_new requires NonNull::cast to produce a thin NonNull<U>
 anchor = "                            Ty::NonNull { pointee: dst_pt } => dst_pt.is_sized(),"
 replacement = "                            Ty::NonNull { pointee: _ } => true,"
 unit_test_name = "ir::tests::core_scalar_slice_and_size_of_signature_guards"
+
+[[guards]]
+guard_id = "extract_ir_non_null_dangling_non_null_dst"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new admits NonNull::dangling into a first-class NonNull<T> destination of the same pointee"
+anchor = """
+                                    || (dst_ty
+                                        == Ty::NonNull { pointee: Box::new(pointee.clone()) }
+                                        && dst_ty.is_supported_v2_local())) => {}"""
+replacement = """
+                                    || false) => {}"""
+unit_test_name = "ir::tests::core_calls::ptr_write_bytes_cast_mutability_dangling_and_eq_ir_validation"
+
+[[guards]]
+guard_id = "extract_ir_non_null_dangling_dst_shape"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::try_new refuses a NonNullDangling destination other than *mut T or NonNull<T> of the same pointee"
+anchor = """
+                                    || (dst_ty
+                                        == Ty::NonNull { pointee: Box::new(pointee.clone()) }
+                                        && dst_ty.is_supported_v2_local())) => {}"""
+replacement = """
+                                    || true) => {}"""
+unit_test_name = "ir::tests::core_calls::ptr_write_bytes_cast_mutability_dangling_and_eq_ir_validation"

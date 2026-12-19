@@ -4110,19 +4110,26 @@ fn ptr_write_bytes_cast_mutability_dangling_and_eq_ir_validation() {
         assert!(mk_body(vec![dst, arg], op, copies(1)).is_err(), "{label} must be rejected");
     }
 
-    // `NonNull::dangling()` / `ptr::dangling_mut()` on the `*mut T` model.
-    assert!(
-        mk_body(
-            vec![raw_mut(u32_ty.clone())],
-            CoreCallOp::NonNullDangling { pointee: u32_ty.clone() },
-            Vec::new(),
-        )
-        .is_ok()
-    );
+    // `ptr::dangling_mut()` returns `*mut T`; `NonNull::dangling()` returns
+    // the first-class `NonNull<T>`.
+    let non_null = |pointee: Ty| Ty::NonNull { pointee: Box::new(pointee) };
+    let ref_mut = |pointee: Ty| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+    for dst in [raw_mut(u32_ty.clone()), non_null(u32_ty.clone())] {
+        let op = CoreCallOp::NonNullDangling { pointee: u32_ty.clone() };
+        assert!(mk_body(vec![dst], op, Vec::new()).is_ok());
+    }
     for (label, dst, pointee) in [
         ("dangling_const_dst", raw_const(u32_ty.clone()), u32_ty.clone()),
         ("dangling_pointee_mismatch", raw_mut(u8_ty.clone()), u32_ty.clone()),
         ("dangling_unsized", raw_mut(u8_slice.clone()), u8_slice.clone()),
+        ("dangling_non_null_pointee_mismatch", non_null(u8_ty.clone()), u32_ty.clone()),
+        ("dangling_non_null_unsized", non_null(u8_slice.clone()), u8_slice.clone()),
+        (
+            "dangling_option_non_null_dst",
+            Ty::Option { elem: Box::new(non_null(u32_ty.clone())) },
+            u32_ty.clone(),
+        ),
+        ("dangling_ref_dst", ref_mut(u32_ty.clone()), u32_ty.clone()),
     ] {
         assert!(
             mk_body(vec![dst], CoreCallOp::NonNullDangling { pointee }, Vec::new()).is_err(),

@@ -966,9 +966,9 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn cast_const(self) -> *const T {
   >     self as _
   > }"
-- `.nonNullDangling`: `NonNull::<T>::dangling()` (on the `*mut T` model of
-  `NonNull<T>`) and `ptr::dangling_mut::<T>()` return the provenance-free
-  address `align_of::<T>()`, which is non-null
+- `.nonNullDangling`: `NonNull::<T>::dangling()` (destination
+  `MirTy.nonNull T`) and `ptr::dangling_mut::<T>()` (destination `*mut T`)
+  return the provenance-free address `align_of::<T>()`, which is non-null
   (`library/core/src/ptr/non_null.rs:126-129`, `mod.rs:963-965`, same pin):
 
   > "let align = crate::mem::Alignment::of::<T>();
@@ -1702,8 +1702,9 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         .ok argV
       | _, _, _ => .error .unsupported
   | .nonNullDangling pointee, [] =>
-    if !MirTy.beq dstTy (.rawPtr .mut pointee) || isUnsizedTy pointee ||
-        !isSupportedV2PointeeTy pointee then
+    if !(MirTy.beq dstTy (.rawPtr .mut pointee) ||
+          (MirTy.beq dstTy (.nonNull pointee) && isSupportedV2LocalTy (.nonNull pointee))) ||
+        isUnsizedTy pointee || !isSupportedV2PointeeTy pointee then
       .error .unsupported
     else
       match layoutOfTyV2 pointee with

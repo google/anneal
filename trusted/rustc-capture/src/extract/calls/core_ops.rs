@@ -1670,8 +1670,8 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             }
         }
         // `NonNull::<T>::dangling()`
-        // (`library/core/src/ptr/non_null.rs:126-129`) on the `*mut T` model
-        // of `NonNull<T>`, and
+        // (`library/core/src/ptr/non_null.rs:126-129`), returning the
+        // first-class `NonNull<T>`, and
         // `pub const fn dangling_mut<T>() -> *mut T`
         // (`library/core/src/ptr/mod.rs:963`): both return the
         // provenance-free address `align_of::<T>()`.

@@ -2835,16 +2835,20 @@ impl Body {
                                     mutability: Mutability::Shared,
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
-                        // `NonNull::<T>::dangling()` on the `*mut T` model
-                        // of `NonNull<T>`, and `ptr::dangling_mut::<T>()`.
+                        // `ptr::dangling_mut::<T>()` (destination `*mut T`)
+                        // and `NonNull::<T>::dangling()` (destination
+                        // `NonNull<T>`).
                         (CoreCallOp::NonNullDangling { pointee }, [])
                             if pointee.is_sized()
                                 && pointee.is_supported_v2_pointee()
-                                && dst_ty
+                                && (dst_ty
                                     == Ty::RawPtr {
                                         mutability: Mutability::Mut,
                                         pointee: Box::new(pointee.clone()),
-                                    } => {}
+                                    }
+                                    || (dst_ty
+                                        == Ty::NonNull { pointee: Box::new(pointee.clone()) }
+                                        && dst_ty.is_supported_v2_local())) => {}
                         // `ptr::eq(a: *const T, b: *const T) -> bool`.
                         (
                             CoreCallOp::RawPtrEq { pointee },

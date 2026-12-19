@@ -1619,6 +1619,34 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_core_call_non_null_dangling_non_null_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "nonNullDangling admits a first-class NonNull<T> destination (NonNull::dangling)"
+anchor = """
+          (MirTy.beq dstTy (.nonNull pointee) && isSupportedV2LocalTy (.nonNull pointee))) ||"""
+replacement = """
+          false) ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_eq_and_dangling_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_non_null_dangling_dst_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "nonNullDangling refuses every destination other than *mut T and NonNull<T>"
+anchor = """
+          (MirTy.beq dstTy (.nonNull pointee) && isSupportedV2LocalTy (.nonNull pointee))) ||"""
+replacement = """
+          true) ||"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_eq_and_dangling_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_core_call_int_from_widen_lossless"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

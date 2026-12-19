@@ -956,15 +956,18 @@ theorem refute_tb_ptr_copy_moves_whole_ptr_tags :
 
 /-- Guards `step_v2_core_call_ptr_eq_distinct_in_bounds`,
 `step_v2_core_call_ptr_eq_free_nonnull`,
-`step_v2_core_call_ptr_eq_slice_len`, and
-`step_v2_core_call_non_null_dangling_align`:
+`step_v2_core_call_ptr_eq_slice_len`,
+`step_v2_core_call_non_null_dangling_align`,
+`step_v2_core_call_non_null_dangling_non_null_dst`, and
+`step_v2_core_call_non_null_dangling_dst_shape`:
 `rawPtrEq` decides pointers strictly inside two distinct live allocations as
 unequal but fails closed on a one-past-the-end pointer (which may share the
 next allocation's address), fails closed on a provenance-free non-null address
 such as `NonNull::dangling()` against an allocation, decides a null pointer as
 unequal to an in-bounds one, and treats slice pointers of different lengths as
 unequal. `nonNullDangling` returns the provenance-free address
-`align_of::<T>()`. -/
+`align_of::<T>()` into a `*mut T` or `NonNull<T>` destination and fails closed
+on any other destination (`*const T`, a mismatched pointee, `Option`). -/
 theorem refute_step_v2_ptr_eq_and_dangling_guards :
     let u8Ty : MirTy := .int .i8 false
     let u32Ty : MirTy := .int .i32 false
@@ -988,8 +991,16 @@ theorem refute_step_v2_ptr_eq_and_dangling_guards :
        (.rawPtr .shared (.slice u8Ty), .slicePtr ⟨some 1, 0, .isize⟩ 2)] .bool =
       .ok (.bool false) ∧
     execCoreCallOp mem (.nonNullDangling u32Ty) [] (.rawPtr .mut u32Ty) =
-      .ok (.ptr ⟨none, 4, .isize⟩) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      .ok (.ptr ⟨none, 4, .isize⟩) ∧
+    execCoreCallOp mem (.nonNullDangling u32Ty) [] (.nonNull u32Ty) =
+      .ok (.ptr ⟨none, 4, .isize⟩) ∧
+    execCoreCallOp mem (.nonNullDangling u32Ty) [] (.rawPtr .shared u32Ty) =
+      .error .unsupported ∧
+    execCoreCallOp mem (.nonNullDangling u32Ty) [] (.nonNull u8Ty) =
+      .error .unsupported ∧
+    execCoreCallOp mem (.nonNullDangling u32Ty) [] (.option (.nonNull u32Ty)) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_core_call_int_from_widen_lossless`: `.intFromWiden` admits
 only lossless widenings, so `i8 -> usize` fails closed with

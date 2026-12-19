@@ -569,8 +569,8 @@ pub enum CoreCallOp {
     PtrCastConst {
         pointee: Ty,
     },
-    /// `core::ptr::NonNull::<T>::dangling() -> NonNull<T>` (on the `*mut T`
-    /// model of `NonNull<T>`) and `core::ptr::dangling_mut<T>() -> *mut T`.
+    /// `core::ptr::NonNull::<T>::dangling() -> NonNull<T>` (destination
+    /// [`Ty::NonNull`]) and `core::ptr::dangling_mut<T>() -> *mut T`.
     NonNullDangling {
         pointee: Ty,
     },
