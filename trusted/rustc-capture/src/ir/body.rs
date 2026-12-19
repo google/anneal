@@ -4142,8 +4142,13 @@ impl Body {
         if self.is_external {
             return Some("external stub declaration".into());
         }
-        // Profile v1 admission does not read `Body.requiredTargetFeatures`;
-        // Profile v2 and v3 entry and call admission refuse a non-empty list.
+        // Every profile's Lean admission refuses a non-empty
+        // `Body.requiredTargetFeatures` (Profile v1 in
+        // `singleBodyStaticAdmitted`, Profile v2/v3 in entry and call
+        // admission). Selecting Profile v2 keeps the other bodies
+        // verifiable: Profile v2 refuses only entry at, and calls to, this
+        // body, whereas Profile v1 would reject every body of a program that
+        // makes any call.
         if !self.required_target_features.is_empty() {
             return Some(format!(
                 "body requires target features {:?}",

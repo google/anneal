@@ -1070,6 +1070,26 @@ theorem refute_single_body_v1_rejects_external_stub :
     singleBodyStaticAdmitted extProgV1 extBodyV1 = false :=
   rfl
 
+/-- The non-external variant of `extBodyV1`, which Profile v1 admits. -/
+noncomputable def plainBodyV1 : Body := { extBodyV1 with isExternal := false }
+
+/-- `plainBodyV1` recording the `#[target_feature(enable = "avx2")]` features
+that rustc lists for it (with the features `avx2` implies). -/
+noncomputable def avx2BodyV1 : Body :=
+  { plainBodyV1 with
+    requiredTargetFeatures :=
+      ["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"] }
+
+/-- Guard `single_body_v1_rejects_required_target_features`:
+`singleBodyStaticAdmitted` admits `plainBodyV1` but rejects the same body once
+it records required target features, so a Profile v1 program cannot admit such
+a body as an entry point or (through `allCallBodiesStaticAdmitted`) as a body
+of a calling program. -/
+theorem refute_single_body_v1_rejects_required_target_features :
+    singleBodyStaticAdmitted extProgV1 plainBodyV1 = true ∧
+    singleBodyStaticAdmitted extProgV1 avx2BodyV1 = false :=
+  ⟨rfl, rfl⟩
+
 /-- A Profile v2 body marked `isExternal := true` with non-empty blocks must
 fail both `BodyStaticAdmittedV2` and `StubBodyStaticAdmittedV2`. -/
 noncomputable def extNonEmptyBodyV2 : Body := {

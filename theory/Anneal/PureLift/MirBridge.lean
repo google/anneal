@@ -2342,7 +2342,8 @@ supported; see `mirCastTypesValid_eq`). -/
 /-- Computable single-body static admission check matching
 `Trusted.MirSemantics.singleBodyStaticAdmitted`. -/
 @[expose] def mirSingleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&
+  body.requiredTargetFeatures.isEmpty &&
+    Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !body.identity.toByteArray.data.toList.isEmpty &&
     !body.isExternal &&

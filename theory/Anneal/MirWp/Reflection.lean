@@ -1038,7 +1038,8 @@ theorem initState_eq_ok {p : Program} {body : Body} {args : List Val}
   let ⟨h1toExt, h3⟩ := hAnd h1to3
   let ⟨h1toId, hExt1⟩ := hAnd h1toExt
   let ⟨h1to2, hid⟩ := hAnd h1toId
-  let ⟨h1, h2⟩ := hAnd h1to2
+  let ⟨h0to1, h2⟩ := hAnd h1to2
+  let ⟨_hRtf, h1⟩ := hAnd h0to1
   cases hExte : body.isExternal
   · cases h3e : body.basicBlocks.isEmpty
     · rw [h1, h2, h4, h5, h5d, h5c, h5a, h6, h7, h8]

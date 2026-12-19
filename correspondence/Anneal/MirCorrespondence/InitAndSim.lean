@@ -859,12 +859,13 @@ private theorem refSingleBodyStaticAdmitted_eq {rp : RefProg} {p : Program}
   let ⟨_, h_width, h_prof, _, _⟩ := decodeProg_inv h_dec
   let ⟨h_arg, h_loc, h_bbs, _, h_id⟩ := decodeBody_inv h_bdec
   have h_ext := decodeBody_isExternal h_bdec
+  have h_rtf := decodeBody_requiredTargetFeatures h_bdec
   have h_str : stringIsEmpty body.identity = rbody.identity.toByteArray.data.toList.isEmpty := by
     rw [← h_id]; rfl
   unfold refSingleBodyStaticAdmitted singleBodyStaticAdmitted
   rw [h_loc]
   dsimp only
-  rw [h_width, h_prof, h_str, h_ext, h_arg, mapOption_isEmpty h_bbs,
+  rw [h_rtf, h_width, h_prof, h_str, h_ext, h_arg, mapOption_isEmpty h_bbs,
     refStorageAnnotationsInBounds_eq h_bdec,
     refDiscriminantTypesValid_eq h_bdec, refCastTypesValid_eq h_bdec,
     refAssertConditionTypesValid_eq h_bdec,

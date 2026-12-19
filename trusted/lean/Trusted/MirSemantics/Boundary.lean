@@ -212,7 +212,8 @@ crate-scale captures stay $O(N \log N)$ and shallow within Lean's default
 noncomputable def bodiesHaveUniqueIdentities (bodies : List Body) : Bool :=
   bodiesHaveUniqueIdentitiesAux bodies .empty
 
-/-- Unconditional static admission predicate for `(p, body)`: checks 64-bit
+/-- Unconditional static admission predicate for `(p, body)`: checks that
+`body` requires no target features (`body.requiredTargetFeatures = []`), 64-bit
 target layout, MIR semantic profile version 1, non-empty `body.identity`,
 non-external body (`!body.isExternal`), non-empty basic blocks,
 `argumentCount < locals.length`, in-bounds storage annotations, well-typed

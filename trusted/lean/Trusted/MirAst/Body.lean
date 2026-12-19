@@ -230,9 +230,11 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
   `BodyStaticAdmittedTb`, and `concEntryBodyAdmittedV2`) rejects such a body
   as a verification entry point, and call admission (`bodyCallAdmittedV2`,
   `bodyCallAdmittedTb`, and `bodyCallConcurrentAdmittedV2`) faults
-  `.unsupported` on any call to it. Profile v1 does not read the field: as
-  with external stubs, `anneal-rustc-capture` places every program containing
-  such a body in Profile v2 or later. Single-body fixtures default
+  `.unsupported` on any call to it. Profile v1 rejects every such body in
+  `singleBodyStaticAdmitted`, which covers both the entry body and, through
+  `allCallBodiesStaticAdmitted`, every body of a program that makes calls;
+  `anneal-rustc-capture` additionally places every program containing such a
+  body in Profile v2 or later. Single-body fixtures default
   `requiredTargetFeatures := []`; MIR producers (`anneal-rustc-capture`) MUST
   emit the field on every captured non-stub body whose definition carries
   target features.

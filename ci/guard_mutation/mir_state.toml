@@ -640,12 +640,29 @@ target_module = "Trusted/MirSemantics/State"
 description = "singleBodyStaticAdmitted enforces 64-bit pointerWidthBits"
 anchor = '''
 noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&'''
+  body.requiredTargetFeatures.isEmpty &&
+    Nat.beq p.pointerWidthBits 64 &&'''
+replacement = '''
+noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+  body.requiredTargetFeatures.isEmpty &&
+    true &&'''
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_pointer_width"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "single_body_v1_rejects_required_target_features"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted rejects bodies that record required target features"
+anchor = '''
+noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+  body.requiredTargetFeatures.isEmpty &&'''
 replacement = '''
 noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
   true &&'''
 fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_static_admitted_pointer_width"
+theorem_name = "refute_single_body_v1_rejects_required_target_features"
 needs_wf_helper = false
 
 [[guards]]

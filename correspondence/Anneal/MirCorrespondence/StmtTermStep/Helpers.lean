@@ -115,6 +115,24 @@ theorem decodeBody_inv {ts : List MirTy} {rbody : RefBody} {body : Body}
         rw [← h_eq]
         exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+theorem decodeBody_requiredTargetFeatures {ts : List MirTy} {rbody : RefBody}
+    {body : Body} (h : decodeBody ts rbody = some body) :
+    rbody.requiredTargetFeatures = body.requiredTargetFeatures := by
+  dsimp only [decodeBody, optMap2] at h
+  cases h₁ : decodeLocalTys ts rbody.locals with
+  | none => rw [h₁] at h; cases h
+  | some locals =>
+    cases h₂ : mapOption (decodeBasicBlock ts) rbody.basicBlocks with
+    | none => rw [h₁, h₂] at h; cases h
+    | some bbs =>
+      rw [h₁, h₂] at h
+      cases h₃ : mapOption (decodeVTableDesc ts) rbody.vtables with
+      | none => rw [h₃] at h; cases h
+      | some _ =>
+        rw [h₃] at h
+        injection h with h_eq
+        rw [← h_eq]
+
 theorem decodeBody_isExternal {ts : List MirTy} {rbody : RefBody} {body : Body}
     (h : decodeBody ts rbody = some body) :
     rbody.isExternal = body.isExternal := by
