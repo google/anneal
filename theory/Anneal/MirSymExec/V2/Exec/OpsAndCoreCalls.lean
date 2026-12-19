@@ -431,6 +431,7 @@ matching `projectValFieldV2`. -/
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
+  | .nonNullNew _ | .nonNullAsRef _ _ | .nonNullEq _ | .ptrAsRef _ _ _
   | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
@@ -468,6 +469,7 @@ matching `projectValFieldV2`. -/
   | .tuple _ => none
   | .ref _ _ => none
   | .rawPtr _ _ => none
+  | .nonNull _ => none
   | .slice _ => none
   | .str => none
   | .array _ _ => none
@@ -673,6 +675,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
+  | .nonNullNew _ | .nonNullAsRef _ _ | .nonNullEq _ | .ptrAsRef _ _ _
   | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
@@ -723,7 +726,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
       | .ok v => some v
       | .error _ => none
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
-    | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
+    | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .nonNull _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
     | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnPtr _ | .unsafeCell _ | .atomic _ =>
       match evalConstLit c.ty .zeroSized with

@@ -173,6 +173,10 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .ptrCopyFrom _ => false
   | .ptrSwap _ => false
   | .nonNullNewUnchecked _ => false
+  | .nonNullNew _ => false
+  | .nonNullAsRef _ _ => false
+  | .nonNullEq _ => false
+  | .ptrAsRef _ _ _ => false
   | .sliceAsPtr _ => false
   | .sliceAsMutPtr _ => false
   | .sliceFromRawParts _ => false
@@ -324,7 +328,7 @@ private theorem symEvalIntToBytesArg?_sound (args : List Val)
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hArg
+      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ => cases hArg
 
 private theorem symEvalIntFromBytesArg?_sound (args : List Val)
     (base : MemoryState) {endian : TargetEndian} {w : IntWidth} {s : Bool}
@@ -408,7 +412,7 @@ private theorem symEvalIntFromBytesArg?_sound (args : List Val)
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hArg
+      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ => cases hArg
 
 theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
     {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
@@ -537,11 +541,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
           | bool | int _ _ | unit | never | char | str | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hCore
+          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ => cases hCore
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hCore
+        | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ => cases hCore
   | ptrAdd reqMut pointee =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -639,12 +643,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
               | bool | unit | never | char | ordering | enum _ | tuple _
               | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
               | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-              | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+              | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _
               | unsupported => cases hCore
           | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
           | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-          | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hCore
+          | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ => cases hCore
   | memSizeOf ty =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -736,6 +740,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _
   | nonNullNewUnchecked _
+  | nonNullNew _ | nonNullAsRef _ _ | nonNullEq _ | ptrAsRef _ _ _
   | ptrRead _ _
   | ptrWrite _
   | ptrCopy _ _
@@ -885,6 +890,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .ptrCopyFrom _ => false
   | .ptrSwap _ => false
   | .nonNullNewUnchecked _ => false
+  | .nonNullNew _ => false
+  | .nonNullAsRef _ _ => false
+  | .nonNullEq _ => false
+  | .ptrAsRef _ _ _ => false
   | .sliceAsPtr _ => false
   | .sliceAsMutPtr _ => false
   | .sliceFromRawParts _ => false
@@ -1098,14 +1107,14 @@ private theorem adtOptionShapeV2_inv {inner : MirTy} {vs : List MirTy}
             | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _
             | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter
             | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
-            | unsupported => cases hShape
+            | nonNull _ | unsupported => cases hShape
     | bool | int _ _ | unit | never | char | str | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _
       | box _ | rangeTo _ | rangeFrom _ | range _ | option _
       | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _
       | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter
       | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
-      | unsupported => cases hShape
+      | nonNull _ | unsupported => cases hShape
 
 private theorem adtOptionShapeV2_refAccessSpans_none {inner : MirTy}
     {l : AdtEnumLayout} {vs : List MirTy}
@@ -1575,14 +1584,14 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
           | box _ | rangeTo _ | rangeFrom _ | range _ | option _
           | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _
           | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _
-          | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+          | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
             cases hCore
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _
         | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _
-        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
           cases hCore
   | optionIsNone inner =>
     dsimp only [symEvalAdtOptionCoreCallV2] at hCore
@@ -1641,14 +1650,14 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
           | box _ | rangeTo _ | rangeFrom _ | range _ | option _
           | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _
           | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _
-          | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+          | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
             cases hCore
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _
         | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _
-        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
           cases hCore
   | optionTake inner =>
     dsimp only [symEvalAdtOptionCoreCallV2] at hCore
@@ -1734,14 +1743,14 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
             | box _ | rangeTo _ | rangeFrom _ | range _ | option _
             | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _
             | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _
-            | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+            | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
               cases hCore
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _
         | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _
-        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
           cases hCore
   | optionUnwrap inner =>
     dsimp only [symEvalAdtOptionCoreCallV2] at hCore
@@ -1844,7 +1853,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
         | box _ | rangeTo _ | rangeFrom _ | range _ | option _
         | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _
         | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _
-        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | unsupported =>
+        | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ | nonNull _ | unsupported =>
           cases hCore
   | sliceLen | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
@@ -1878,6 +1887,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _
   | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
   | ptrCopyFromNonoverlapping _ | nonNullNewUnchecked _
+  | nonNullNew _ | nonNullAsRef _ _ | nonNullEq _ | ptrAsRef _ _ _
   | ptrRead _ _ | ptrWrite _ | ptrCopy _ _ | ptrCopyFrom _ | ptrSwap _
   | sliceAsPtr _ | sliceAsMutPtr _ | sliceFromRawParts _
   | sliceFromRawPartsMut _ | usizeUncheckedSub | arrayEq _ _

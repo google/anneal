@@ -371,15 +371,15 @@ noncomputable def ValidMirReturnValTb (body : Body) (ret : Val)
 mutual
   /-- Return `true` when a value of type `ty` can reach a reference (`.ref`, or
   a `.box`/`.vec` handle, which the aliasing models treat like a unique
-  reference) anywhere inside it, including behind raw pointers, slices,
-  `VTableDesc` concrete receivers of trait objects (`vtables`), and every
-  `adtEnum` variant. Over-approximates `tyHasRefV2` so the
-  `DisclosedGap.callerNestedRefAliasing` disclosure never misses a reference
-  stored in caller memory. Kept exhaustive over `MirTy` so adding new
+  reference) anywhere inside it, including behind raw pointers, `NonNull`
+  pointers, slices, `VTableDesc` concrete receivers of trait objects
+  (`vtables`), and every `adtEnum` variant. Over-approximates `tyHasRefV2` so
+  the `DisclosedGap.callerNestedRefAliasing` disclosure never misses a
+  reference stored in caller memory. Kept exhaustive over `MirTy` so adding new
   constructors forces updating this check. -/
   noncomputable def tyReachesRefTb (vtables : List VTableDesc) : MirTy → Bool
     | .ref _ _ | .box _ | .vec _ => true
-    | .rawPtr _ pt => tyReachesRefTb vtables pt
+    | .rawPtr _ pt | .nonNull pt => tyReachesRefTb vtables pt
     | .slice e | .array e _ => tyReachesRefTb vtables e
     | .option e | .rangeTo e | .rangeFrom e | .range e => tyReachesRefTb vtables e
     | .unsafeCell e | .atomic e => tyReachesRefTb vtables e
@@ -416,11 +416,13 @@ end
 mutual
   /-- Return `true` when a value of type `ty` holds, at some position reachable
   through tuples, structs, unions, arrays, options, ranges, cells, or any
-  `adtEnum` variant, a pointer (`.ref`, `.rawPtr`, `.box`, or `.vec`) whose
-  pointee can itself reach a reference (`tyReachesRefTb`), e.g. `&&T`,
-  `&StructWithRef`, `&[&T]`, or `&Box<T>`. Kept exhaustive over `MirTy`. -/
+  `adtEnum` variant, a pointer (`.ref`, `.rawPtr`, `.nonNull`, `.box`, or
+  `.vec`) whose pointee can itself reach a reference (`tyReachesRefTb`), e.g.
+  `&&T`, `&StructWithRef`, `&[&T]`, or `&Box<T>`. Kept exhaustive over
+  `MirTy`. -/
   noncomputable def tyHasNestedRefTb (vtables : List VTableDesc) : MirTy → Bool
-    | .ref _ pt | .rawPtr _ pt | .box pt | .vec pt => tyReachesRefTb vtables pt
+    | .ref _ pt | .rawPtr _ pt | .nonNull pt | .box pt | .vec pt =>
+      tyReachesRefTb vtables pt
     | .array e _ => tyHasNestedRefTb vtables e
     | .option e | .rangeTo e | .rangeFrom e | .range e => tyHasNestedRefTb vtables e
     | .unsafeCell e | .atomic e => tyHasNestedRefTb vtables e
