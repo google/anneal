@@ -37,6 +37,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("Body", "abi"): ".rust",
     ("Body", "vtables"): "[]",
     ("Body", "tbMeta"): "{ localFacts := [] }",
+    ("Body", "requiredTargetFeatures"): "[]",
     ("MiriTypeFacts", "isFreeze"): "true",
     ("MiriTypeFacts", "isUnpin"): "true",
     ("MiriTypeFacts", "isUnsafeUnpin"): "true",

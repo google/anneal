@@ -2376,7 +2376,7 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
   have r2 := bool_and_left r3
   have r1 := bool_and_left r2
   have hPV := bool_and_right r1
-  have hPW := bool_and_left r1
+  have hPW := bool_and_right (bool_and_left r1)
   cases hDyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount) with
   | false =>
     exact initStateV2_ok_of hPW hPV hCM hEntry hEmpty hArgLt hSto

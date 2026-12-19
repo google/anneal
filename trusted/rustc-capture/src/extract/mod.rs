@@ -38,6 +38,7 @@ use crate::ir;
 pub(crate) use crate::mir_shared::{
     CoreRange, canonical_def_path, canonical_def_path_with_args, check_nested_mut_ref_copies,
     codegen_attrs, codegen_attrs_for_def, codegen_attrs_for_def_with_options, core_def_path,
+    captured_body_codegen_attrs,
     core_range, find_shadowed_impl_header_component, find_shadowed_local_def_in_args,
     instance_path, is_core_maybe_uninit_adt, is_core_range, is_uninstantiated_callable,
     item_identity, local_def_shadowed_external_crate, sysroot_core_crate,
@@ -150,6 +151,10 @@ pub(crate) struct ExtractedBody<'tcx> {
     aliasing_mode: ir::AliasingMode,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
     tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
+    /// `Body.requiredTargetFeatures`: the definition's `#[target_feature]`
+    /// features (with implied ones), sorted and deduplicated. Always empty
+    /// for external stubs.
+    required_target_features: Vec<String>,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -326,7 +331,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             vtables,
         )?
         .with_tb_local_facts(self.tb_local_facts)?
-        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?
+        .with_required_target_features(self.required_target_features)?;
         Ok((body, self.ffi_export))
     }
 }
@@ -521,6 +527,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
+        required_target_features: Vec::new(),
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -793,7 +800,14 @@ fn body_inner_in_mode<'tcx>(
     // `#[export_name = ...]` (recorded in `ffi_exports.json`), while refusing
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
-    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
+    // `#[target_feature]` features are recorded in
+    // `Body.requiredTargetFeatures`, which entry and call admission refuse.
+    let required_target_features = captured_body_codegen_attrs(
+        tcx,
+        def.to_def_id(),
+        abi.is_rust(),
+        !abi.is_rust(),
+    )?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
     // branch to other unwind blocks." On non-Rust ABIs (`!abi.is_rust()`),
     // refuse every cleanup block before translating locals (preserving
@@ -1043,8 +1057,9 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4610-L4621
     //
     // The model uses this bit to decide whether reviewed caller requirements
-    // apply. `codegen_attrs_for_def_with_options` above excludes
-    // `#[target_feature]` and section attributes on all definitions, and
+    // apply. `captured_body_codegen_attrs` above records `#[target_feature]`
+    // in `Body.requiredTargetFeatures` (whose non-empty value entry and call
+    // admission refuse), excludes section attributes on all definitions, and
     // excludes unsafe symbol attributes on Rust-ABI definitions; for opt-in
     // foreign-ABI definitions (`--allow-foreign-exports`), non-reserved
     // `#[no_mangle]`/`#[export_name]` bindings are recorded in
@@ -1088,6 +1103,7 @@ fn body_inner_in_mode<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
+        required_target_features,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

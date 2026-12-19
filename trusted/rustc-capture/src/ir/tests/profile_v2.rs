@@ -3074,3 +3074,34 @@ fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
     assert!(shard.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"), "{shard}");
     assert!(shard.contains("structFieldFacts := [((7, 1), { isFreeze := false,"), "{shard}");
 }
+
+#[test]
+fn required_target_features_are_canonical_non_stub_and_force_profile_v2() {
+    let unit_body = || {
+        Body::try_new(
+            0,
+            true,
+            vec![Ty::Unit],
+            vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
+            "rust-path-v1::tf".into(),
+        )
+        .unwrap()
+    };
+    let body = unit_body()
+        .with_required_target_features(vec!["avx".into(), "avx2".into()])
+        .unwrap();
+    assert_eq!(body.required_target_features(), ["avx", "avx2"]);
+    assert!(body.profile_v2_trigger().unwrap().contains("target features"));
+    assert!(unit_body().with_required_target_features(Vec::new()).unwrap().profile_v2_trigger().is_none());
+
+    // Unsorted, duplicated, and empty names are producer bugs.
+    for bad in [vec!["avx2", "avx"], vec!["avx", "avx"], vec![""]] {
+        let bad: Vec<String> = bad.into_iter().map(String::from).collect();
+        assert!(unit_body().with_required_target_features(bad.clone()).is_err(), "{bad:?}");
+    }
+
+    // External stubs never record required target features.
+    let stub = Body::try_new_external_stub(0, true, vec![Ty::Unit], "rust-path-v1::stub".into())
+        .unwrap();
+    assert!(stub.with_required_target_features(vec!["avx2".into()]).is_err());
+}

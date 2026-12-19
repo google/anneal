@@ -259,7 +259,7 @@ metadata that `canonicalUnitMarkerBody` carries. -/
   isSingleton isUnitTy body.locals &&
   isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
   (!body.isExternal) && AbiKind.beq body.abi .rust && body.vtables.isEmpty &&
-  isDefaultTbTypeMeta body.tbMeta
+  isDefaultTbTypeMeta body.tbMeta && body.requiredTargetFeatures.isEmpty
 
 private theorem bool_and_split {a b : Bool} (h : (a && b) = true) :
     a = true ∧ b = true :=
@@ -359,7 +359,8 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
     body = canonicalUnitMarkerBody identity expectedUnsafe ∧
     (!stringIsEmpty identity) = true := by
   unfold isCanonicalUnitMarkerBody at h
-  have ⟨hW, hTb⟩ := bool_and_split h
+  have ⟨hX, hTf⟩ := bool_and_split h
+  have ⟨hW, hTb⟩ := bool_and_split hX
   have ⟨hV, hVt⟩ := bool_and_split hW
   have ⟨h_, hAbi⟩ := bool_and_split hV
   have ⟨h0, hNotExt⟩ := bool_and_split h_
@@ -369,8 +370,8 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
   have ⟨h4, hNonEmpty⟩ := bool_and_split h3
   have ⟨hArgc, hUns⟩ := bool_and_split h4
   cases body with
-  | mk argCount locals bbs isUns idStr isExt abi vtables tbMeta =>
-    dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt hAbi hVt hTb
+  | mk argCount locals bbs isUns idStr isExt abi vtables tbMeta tfs =>
+    dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt hAbi hVt hTb hTf
     have hAbiEq : abi = .rust := by
       cases abi with
       | rust => rfl
@@ -380,11 +381,15 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
       cases vtables with
       | nil => rfl
       | cons _ _ => nomatch hVt
+    have hTfEq : tfs = [] := by
+      cases tfs with
+      | nil => rfl
+      | cons _ _ => nomatch hTf
     rw [Nat.eq_of_beq_eq_true hArgc, eq_of_beq hUns, eq_of_stringBeq hIdBeq,
       eq_singleton_of_isSingleton (fun _ => eq_unit_of_isUnitTy) hLoc,
       eq_singleton_of_isSingleton (fun _ => eq_canonicalUnitMarkerBlock) hBB,
       Anneal.InitLemmas.bool_not_true_eq_false hNotExt, hAbiEq, hVtEq,
-      eq_default_of_isDefaultTbTypeMeta hTb]
+      eq_default_of_isDefaultTbTypeMeta hTb, hTfEq]
     exact ⟨rfl, hNonEmpty⟩
 
 theorem canonical_body_verified_and_at {p : Program} {defId : DefId} {body : Body}
@@ -655,7 +660,8 @@ evaluating `stringBeq` or `stringIsEmpty`. -/
   isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
   (!body.isExternal) &&
   (match body.abi with | .rust => true | .c _ => false | .system _ => false) &&
-  body.vtables.isEmpty && isDefaultTbTypeMeta body.tbMeta
+  body.vtables.isEmpty && isDefaultTbTypeMeta body.tbMeta &&
+  body.requiredTargetFeatures.isEmpty
 
 /-- Reconstruct `isCanonicalUnitMarkerBody` from a string-free shape check,
 a structural non-emptiness proof, and an identity equality. -/
@@ -667,7 +673,8 @@ theorem isCanonicalUnitMarkerBody_of_shape_eq {body : Body} {identity : String}
     isCanonicalUnitMarkerBody body identity expectedUnsafe = true := by
   unfold isCanonicalUnitMarkerShape at hShape
   unfold isCanonicalUnitMarkerBody
-  have ⟨hW, hTb⟩ := bool_and_split hShape
+  have ⟨hX, hTf⟩ := bool_and_split hShape
+  have ⟨hW, hTb⟩ := bool_and_split hX
   have ⟨hV, hVt⟩ := bool_and_split hW
   have ⟨h_, hAbi⟩ := bool_and_split hV
   have hAbiBeq : AbiKind.beq body.abi .rust = true := by
@@ -680,7 +687,7 @@ theorem isCanonicalUnitMarkerBody_of_shape_eq {body : Body} {identity : String}
   have ⟨h2, hLoc⟩ := bool_and_split h1
   have ⟨hArgc, hUns⟩ := bool_and_split h2
   rw [hArgc, hUns, hNonEmpty, hId, stringBeq_refl identity, hLoc, hBB, hNotExt, hAbiBeq, hVt,
-    hTb]
+    hTb, hTf]
   rfl
 
 /-- Check that every body in `bodies` has the canonical safe unit-marker

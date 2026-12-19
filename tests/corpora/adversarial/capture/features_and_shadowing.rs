@@ -7,7 +7,8 @@
 // those terms.
 
 // `O1a-Dual` closed positive `#![feature(...)]` allowlist, primitive-name
-// shadowing, and unmodeled codegen-attribute capture refusal fixtures.
+// shadowing, unmodeled codegen-attribute capture refusal, and target-feature
+// obligation fixtures.
 
 // === case: disallowed_lang_feature_ergonomic_clones ===
 //@ fail(capture): "#![feature(ergonomic_clones)] is unsupported during capture"
@@ -110,8 +111,12 @@ pub fn placed(x: usize) -> usize {
     x
 }
 
-// === case: unmodeled_attr_target_feature ===
-//@ fail(capture): "target-feature entry obligations are unsupported"
+// === case: target_feature_obligation_recorded ===
+//@ fail(proof, crate): "Trusted.MirSemantics.SpecsV2"
+
+// Capture records the caller's CPU-feature obligation on the body instead of
+// refusing it, and places the program in Profile v2, so the Profile v1 dummy
+// specification no longer type-checks against it.
 
 #[target_feature(enable = "avx2")]
 pub fn simd(x: usize) -> usize {

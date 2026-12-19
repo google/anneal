@@ -227,6 +227,9 @@ pub fn portable(x: u32) -> u32 {
     let attr_lean = attr_fix.lean_source();
     assert_eq!(attr_lean.matches("isExternal := true").count(), 3, "{attr_lean}");
     assert_eq!(attr_lean.matches("isExternal := false").count(), 1, "{attr_lean}");
+    // Stubbed `#[target_feature]` items are never executed, so their
+    // signature-only bodies do not record required target features.
+    assert!(!attr_lean.contains("requiredTargetFeatures"), "{attr_lean}");
     compile_captured_lean_if_trusted_sources_present(&attr_fix.output.join("Captured.lean"));
 
     // 3. Negative fail-closed cases.
@@ -243,16 +246,6 @@ pub fn portable(x: u32) -> u32 { x }
 "#,
             &["--scope=crate"],
             &["InlineAsm", "unsupported terminator"],
-        ),
-        (
-            "unstubbed_target_feature",
-            br#"#![no_std]
-#[target_feature(enable = "sse2")]
-pub unsafe fn sse2_leaf(x: u32) -> u32 { x }
-pub fn portable(x: u32) -> u32 { x }
-"#,
-            &["--scope=crate"],
-            &["target-feature"],
         ),
         (
             "unstubbed_foreign_mod",

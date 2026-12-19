@@ -839,9 +839,15 @@ catches every modeled UB the callee reaches on the caller's arguments, while
 additionally enforce `Trusted.MirSemantics.CallSiteSafetyV2` at every reachable
 frame push to an `unsafe fn` callee so the caller must discharge the callee's
 declared `SpecsV2.safety` (or structured `VerifiedEntry.contract.safetyPre`)
-precondition on the evaluated call-site arguments and memory. -/
+precondition on the evaluated call-site arguments and memory.
+
+A callee that records required target features (`Body.requiredTargetFeatures`)
+is refused, so the call faults `.unsupported`: calling it is undefined behavior
+unless the caller's CPU supports the features, and the semantics does not yet
+model the CPU feature set. -/
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  !callee.isExternal &&
+  callee.requiredTargetFeatures.isEmpty &&
+    !callee.isExternal &&
     abiAdmittedV2 callee.abi &&
     !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
@@ -2139,9 +2145,11 @@ across the call, and `Trusted.Framework.MirProfileV3Tb` enforces
 precondition at every reachable call site. Unlike `bodyCallAdmittedV2`,
 callees may take or return references behind references (`&mut &mut T`,
 `&mut StructWithRef`); their arguments get a shallow `FnEntry` retag of the
-outer reference, as in Miri. -/
+outer reference, as in Miri. Like `bodyCallAdmittedV2`, it refuses callees that
+record required target features (`Body.requiredTargetFeatures`). -/
 noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
-  !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&
+  callee.requiredTargetFeatures.isEmpty &&
+    !callee.isExternal && abiAdmittedV2 callee.abi && !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
     storageAnnotationsInBounds callee && discriminantTypesValidV2 callee &&
     castTypesValid callee && assertConditionTypesValid callee &&

@@ -649,3 +649,42 @@ replacement = """
                                 let _ = dst_ty;
                             }"""
 unit_test_name = "ir::tests::body_places::set_discriminant_validates_enum_types_and_variant_bounds"
+
+[[guards]]
+guard_id = "extract_ir_required_target_features_canonical"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::with_required_target_features refuses unsorted or duplicated feature lists"
+anchor = "        if !features.windows(2).all(|pair| pair[0] < pair[1]) {"
+replacement = "        if false {"
+unit_test_name = "ir::tests::profile_v2::required_target_features_are_canonical_non_stub_and_force_profile_v2"
+
+[[guards]]
+guard_id = "extract_ir_required_target_features_not_on_stubs"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body::with_required_target_features refuses external stub bodies"
+anchor = """
+        if self.is_external {
+            return Err("external stub bodies do not record required target features".into());
+        }"""
+replacement = ""
+unit_test_name = "ir::tests::profile_v2::required_target_features_are_canonical_non_stub_and_force_profile_v2"
+
+[[guards]]
+guard_id = "extract_ir_required_target_features_force_profile_v2"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "a body that records required target features forces Profile v2, since Profile v1 admission does not read the field"
+anchor = "        if !self.required_target_features.is_empty() {"
+replacement = "        if false {"
+unit_test_name = "ir::tests::profile_v2::required_target_features_are_canonical_non_stub_and_force_profile_v2"
+
+[[guards]]
+guard_id = "extract_lean_renders_required_target_features"
+target_file = "trusted/rustc-capture/src/lean.rs"
+mode = "unit"
+description = "the Lean renderer emits Body.requiredTargetFeatures for bodies that record target features"
+anchor = "    let required_target_features_field = if body.required_target_features().is_empty() {"
+replacement = "    let required_target_features_field = if true {"
+unit_test_name = "extract::tests::target_feature_codegen_attrs_record_on_bodies_refuse_elsewhere_and_skip_stubs"

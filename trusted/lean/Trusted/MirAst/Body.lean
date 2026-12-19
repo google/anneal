@@ -219,6 +219,23 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
   MIR producers under Profile v3 (`anneal-rustc-capture`) MUST emit `tbMeta`
   explicitly whenever a body carries non-default `!Freeze` / `UnsafeCell` local
   or struct-field facts.
+- `requiredTargetFeatures` records the target features a caller's CPU must
+  support for a call to this body to be defined: the names of every feature in
+  rustc's `CodegenFnAttrs::target_features` for the definition, which holds the
+  features named by `#[target_feature(enable = "...")]` together with the
+  features they imply. Miri reports undefined behavior when a function is
+  called while any of these features is not enabled. The semantics does not
+  yet model the CPU feature set, so every Profile v2 and v3 consumer fails
+  closed on a non-empty list: entry admission (`BodyStaticAdmittedV2`,
+  `BodyStaticAdmittedTb`, and `concEntryBodyAdmittedV2`) rejects such a body
+  as a verification entry point, and call admission (`bodyCallAdmittedV2`,
+  `bodyCallAdmittedTb`, and `bodyCallConcurrentAdmittedV2`) faults
+  `.unsupported` on any call to it. Profile v1 does not read the field: as
+  with external stubs, `anneal-rustc-capture` places every program containing
+  such a body in Profile v2 or later. Single-body fixtures default
+  `requiredTargetFeatures := []`; MIR producers (`anneal-rustc-capture`) MUST
+  emit the field on every captured non-stub body whose definition carries
+  target features.
 -/
 structure Body where
   argumentCount : Nat
@@ -230,6 +247,7 @@ structure Body where
   abi : AbiKind := .rust
   vtables : List VTableDesc := []
   tbMeta : TbTypeMeta := { localFacts := [] }
+  requiredTargetFeatures : List String := []
 
 namespace Utf8CompatV435
 /-- `List.utf8Encode` byte-list equality for Lean versions where
@@ -441,6 +459,10 @@ mutation through shared references and `UnsafeCell`/`Cell` core ops unless
 explicit unfrozen facts are supplied),
 `Program.entryDefId := 0` selects body `0` as the entry point, and
 `Program.overflowChecks := false` matches the default capture configuration.
+`Body.requiredTargetFeatures := []` is the one default that is not
+conservative: it states that a body needs no target features, so a producer
+that omits the field for a `#[target_feature]` definition would let that body
+pass the entry and call admission checks that reject non-empty lists.
 The remaining defaults fail closed: `Body.isUnsafe := false` withholds
 caller safety preconditions, `Body.identity := ""` is rejected by
 `BodyStaticAdmitted`, `Body.isExternal := false` prevents accidental stub
@@ -455,7 +477,8 @@ fields—`pointerWidthBits` (from the compiled target's data layout),
 `overflowChecks` (from the compiler session), `panicStrategy`,
 `hasLocalPanicHandler`, `Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
 `Body.abi`, `Body.tbMeta` (under Profile v3 when any local or struct field is
-`!Freeze`), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
+`!Freeze`), `Body.requiredTargetFeatures` (when the definition carries target
+features), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
 completeness of `bodies` (ensuring every executable body and reachable callee
 in the crate is included, apart from the `--exclude-trait` impls described on

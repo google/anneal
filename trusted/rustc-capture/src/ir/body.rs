@@ -590,6 +590,13 @@ pub struct Body {
     /// `core::cell::BorrowRef`). Omitted from `capture.json` when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tb_struct_field_facts: Vec<((u32, usize), TbLocalFacts)>,
+    /// Target features a caller's CPU must support for a call to this body to
+    /// be defined (`Trusted.MirAst.Body.requiredTargetFeatures`): the names in
+    /// rustc's `CodegenFnAttrs::target_features`, implied features included,
+    /// sorted and deduplicated. Omitted from `capture.json` when empty so
+    /// captures without `#[target_feature]` keep their exact serialized bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) required_target_features: Vec<String>,
 }
 
 impl Body {
@@ -750,6 +757,7 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
+            required_target_features: Vec::new(),
         })
     }
     #[cfg(test)]
@@ -3990,6 +3998,7 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
+            required_target_features: Vec::new(),
         })
     }
 
@@ -4055,6 +4064,34 @@ impl Body {
         &self.tb_struct_field_facts
     }
 
+    /// Attach `Body.requiredTargetFeatures` to an executable (non-stub) body.
+    ///
+    /// Refuses external stubs, empty names, and lists that are not strictly
+    /// increasing, so the recorded list is canonical: capture output does not
+    /// depend on the order in which rustc lists features, and a duplicate
+    /// cannot hide a producer bug.
+    pub fn with_required_target_features(mut self, features: Vec<String>) -> Result<Self, String> {
+        if features.is_empty() {
+            self.required_target_features = features;
+            return Ok(self);
+        }
+        if self.is_external {
+            return Err("external stub bodies do not record required target features".into());
+        }
+        if features.iter().any(String::is_empty) {
+            return Err("required target feature names must not be empty".into());
+        }
+        if !features.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err("required target features must be sorted and deduplicated".into());
+        }
+        self.required_target_features = features;
+        Ok(self)
+    }
+
+    pub fn required_target_features(&self) -> &[String] {
+        &self.required_target_features
+    }
+
     pub fn arg_count(&self) -> usize {
         self.arg_count
     }
@@ -4104,6 +4141,14 @@ impl Body {
     pub fn profile_v2_trigger(&self) -> Option<String> {
         if self.is_external {
             return Some("external stub declaration".into());
+        }
+        // Profile v1 admission does not read `Body.requiredTargetFeatures`;
+        // Profile v2 and v3 entry and call admission refuse a non-empty list.
+        if !self.required_target_features.is_empty() {
+            return Some(format!(
+                "body requires target features {:?}",
+                self.required_target_features
+            ));
         }
         if !self.vtables.is_empty() {
             return Some("body carries trait-object vtable descriptors".into());
