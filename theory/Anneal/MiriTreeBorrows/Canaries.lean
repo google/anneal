@@ -65,6 +65,11 @@ Concrete, zero-axiom (`[]`) Miri-faithful verification canaries exercising
 8. `canary_frame_protector_and_multi_root_fail_closed`: duplicate frame IDs
    fail closed, failed protected reborrows keep the registered protector, and
    accesses on multi-root trees fail closed with `.multipleRoots`.
+9. `canary_box_weak_protector_permits_dealloc`: a `Box` argument's weak
+   protector lets the function deallocate through the argument's tag, a
+   `&mut` argument's strong protector makes the same deallocation UB, a
+   foreign-tag deallocation is UB under either kind, and ending the call skips
+   the dead `Box` allocation.
 
 All authored definitions are computable (`0` `noncomputable`, `0`
 `._unsafe_rec`, `0` `omega`, `0` `decide`) and compile with zero axioms (`[]`).
@@ -197,6 +202,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .childAccessForbidden et ep => Nat.beq et t && permEq ep p
     | .protectedDisabled _ _ => false
     | .impossibleProtectedReservedIM _ => false
@@ -218,6 +224,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .protectedDisabled et ep => Nat.beq et t && permEq ep p
     | .childAccessForbidden _ _ => false
     | .impossibleProtectedReservedIM _ => false
@@ -239,6 +246,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .uncoveredRange a => Nat.beq a aid
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -260,6 +268,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .missingTag et => Nat.beq et t
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -281,6 +290,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .writeToReadOnly a => Nat.beq a aid
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -302,6 +312,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .impossibleProtectedReservedIM et => Nat.beq et t
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -323,6 +334,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .duplicateTag et => Nat.beq et t
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -344,6 +356,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .missingFrame ef => Nat.beq ef fid
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -365,6 +378,7 @@ open Trusted.MirAst Trusted.MirSemantics
     match e with
     | .duplicateFrame _ => false
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .deadOrMissingAlloc ea => Nat.beq ea aid
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -849,6 +863,7 @@ theorem canary_miriTreeBorrows_negative_fail_closed_tests :
     match e with
     | .duplicateFrame ef => Nat.beq ef fid
     | .multipleRoots _ => false
+    | .protectedDealloc _ => false
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
     | .impossibleProtectedReservedIM _ => false
@@ -869,6 +884,7 @@ theorem canary_miriTreeBorrows_negative_fail_closed_tests :
   | .err _ e =>
     match e with
     | .multipleRoots et => Nat.beq et t
+    | .protectedDealloc _ => false
     | .duplicateFrame _ => false
     | .childAccessForbidden _ _ => false
     | .protectedDisabled _ _ => false
@@ -916,6 +932,72 @@ theorem canary_frame_protector_and_multi_root_fail_closed :
     isMultipleRootsErr 0
       (miriPerformRangedAccess twoRootState 1 0 0 8 .write
         .visitChildrenOfAccessed) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Checks whether `r` succeeded. -/
+@[expose] def isTbOk {α : Type} (r : MiriTbResult α) : Bool :=
+  match r with
+  | .ok _ => true
+  | .err _ _ => false
+
+/-- Checks whether `r` failed with `.protectedDealloc t`. -/
+@[expose] def isProtectedDeallocErr {α : Type} (t : Nat) (r : MiriTbResult α) :
+    Bool :=
+  match r with
+  | .ok _ => false
+  | .err _ e =>
+    match e with
+    | .protectedDealloc et => Nat.beq et t
+    | .multipleRoots _ => false
+    | .duplicateFrame _ => false
+    | .childAccessForbidden _ _ => false
+    | .protectedDisabled _ _ => false
+    | .impossibleProtectedReservedIM _ => false
+    | .invalidLazyState _ => false
+    | .nonInitialPerm _ _ => false
+    | .duplicateTag _ => false
+    | .missingFrame _ => false
+    | .deadOrMissingAlloc _ => false
+    | .writeToReadOnly _ => false
+    | .missingTag _ => false
+    | .uncoveredRange _ => false
+
+/-- Function-entry retag of an argument pointing at all of `allocId = 1`
+(`[0, 16)`, frame `1`, new tag `1` under root `0`) through the Ring-0
+`miriReborrowTagRanged` path that `tbReborrowOnePtr` uses: a `Box<T>` argument
+when `isBox`, a `&mut T` argument otherwise. -/
+@[expose] def miriFnEntryArg16 (isBox : Bool) : MiriTbState :=
+  match miriReborrowTagRanged miriMem16Live miriTbFrame1 (some 1) 1 1 0 .mutable
+      isBox .fnEntry false { isFreeze := true } 0 16 with
+  | .ok pair => pair.1
+  | .err pair _ => pair.1
+
+/-- Canary 9 (`[]`), weak `Box` protectors vs. strong reference protectors
+(Miri `RetagPolicy.lean:83-86`, `TreeState.lean:1644-1717`):
+1. A `Box` argument's function-entry retag registers a weak protector, and a
+   `&mut` argument's registers a strong one. Both start as accessed
+   `ReservedFrz`.
+2. Deallocating through the `Box` argument's own tag succeeds
+   (`box_dealloc_while_weak_protected`), while deallocating through the
+   `&mut` argument's tag is UB with `.protectedDealloc 1`.
+3. The weak protector still protects: deallocating through the parent tag `0`
+   is a foreign write that disables the protected, accessed tag `1`
+   (`.protectedDisabled`).
+4. After the `Box` allocation is deallocated, ending the call skips the
+   protector on the dead allocation, as `ProtectorEnd` does in Miri. -/
+theorem canary_box_weak_protector_permits_dealloc :
+    (miriFnEntryArg16 true).frames =
+      [{ frameId := 1, protectedTags := [(1, 1)], weakTags := [(1, 1)] }] ∧
+    (miriFnEntryArg16 false).frames =
+      [{ frameId := 1, protectedTags := [(1, 1)], weakTags := [] }] ∧
+    lookupPermInSeg? (miriFnEntryArg16 true) 1 0 1 = some (.reservedFrz false, true) ∧
+    lookupPermInSeg? (miriFnEntryArg16 false) 1 0 1 = some (.reservedFrz false, true) ∧
+    isTbOk (miriDeallocate (miriFnEntryArg16 true) 1 1 0 16) = true ∧
+    isProtectedDeallocErr 1 (miriDeallocate (miriFnEntryArg16 false) 1 1 0 16) = true ∧
+    isProtectedDisabledErr 1 (.reservedFrz false)
+      (miriDeallocate (miriFnEntryArg16 true) 1 0 0 16) = true ∧
+    isTbOk (miriExitCallFrame miriMem16Dead
+      (unwrapTb (miriDeallocate (miriFnEntryArg16 true) 1 1 0 16)) 1) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.MiriTreeBorrows
