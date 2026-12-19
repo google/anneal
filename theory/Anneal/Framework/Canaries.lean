@@ -2618,6 +2618,32 @@ theorem canary_t205_envelope_v3_refutes_violated_callee_safety
                 dsimp only at hCheck
                 cases hCheck
 
+/-- Sensitivity canary for `entryCpuFeaturesGaps`: a Profile v2 or v3 entry that
+records required target features (here those of
+`#[target_feature(enable = "pclmulqdq")]`) discloses
+`DisclosedGap.targetProfileScope "entry_cpu_features"`, so a claim about it
+states that it covers only CPUs supporting those features, while the same
+entry without them discloses nothing extra. -/
+theorem canary_entry_cpu_features_gap :
+    let plain : Body := {
+      argumentCount := 1
+      locals := [u32Ty, u32Ty]
+      basicBlocks := [{ statements := [], terminator := .return_ }]
+      isUnsafe := false
+      identity := "canary::clmul"
+    }
+    let clmul : Body :=
+      { plain with requiredTargetFeatures := ["pclmulqdq", "sse", "sse2"] }
+    mirProfileV2RequiredGaps plain =
+      [.callerMemoryThreadIsolation "mir_profile_v2"] ∧
+    mirProfileV2RequiredGaps clmul =
+      [.callerMemoryThreadIsolation "mir_profile_v2",
+       .targetProfileScope "entry_cpu_features"] ∧
+    mirProfileV3RequiredGaps clmul =
+      [.callerMemoryThreadIsolation "mir_profile_v3_tb",
+       .targetProfileScope "entry_cpu_features"] :=
+  ⟨rfl, rfl, rfl⟩
+
 end Anneal.Framework.Canaries
 
 end

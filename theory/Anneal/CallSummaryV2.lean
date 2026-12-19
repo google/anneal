@@ -103,7 +103,8 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
       (paramTysV2 calleeBody) (argValues typedArgs)) = true)
     (hNoDyn : tyListHasDynV2 (paramTysV2 calleeBody) = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (caller :: rest) calleeBody = true := by rfl) :
     evalStepV2 p (mkStateV2 (caller :: rest) cm mem) =
       .step (mkStateV2 (calleeFrameV2 callee
           (initLocalsLoop calleeBody (argValues typedArgs) 0 calleeBody.locals)
@@ -132,7 +133,9 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
       hDstTy, hCallee]
     dsimp only
     rw [ite_bool_false (b := !bodyCallAdmittedWithProgramV2 p calleeBody)
-      (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRetTy]
+      (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ite_bool_false (b := !callTargetFeaturesSupported p (caller :: rest) calleeBody)
+        (by rw [hTf]; rfl), hRetTy]
     dsimp only
     rw [ite_bool_false (b := !MirTy.beq retTy dstTy) (by rw [hRetEq]; rfl),
       hArgs]

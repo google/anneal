@@ -890,9 +890,11 @@ enum TargetFeatureUse {
     /// `.unsupported`), so the features are admitted without being recorded.
     Stub,
     /// The definition is captured as an executable `Body`, which records the
-    /// features in `Body.requiredTargetFeatures`. Entry and call admission in
-    /// `Trusted.MirSemantics` refuse such a body until the semantics models
-    /// the CPU feature set.
+    /// features in `Body.requiredTargetFeatures`. `Trusted.MirSemantics`
+    /// verifies such a body as an entry only for CPUs that support the
+    /// features (a disclosed assumption), and a call to it is undefined
+    /// behavior unless each of its features is required by some body on the
+    /// call stack (from the entry, exactly the entry's features).
     Record,
 }
 
@@ -933,9 +935,11 @@ fn codegen_attrs_checked(
     // `isUnsafe := true`. Calling such a function on a CPU that lacks one of
     // the features is undefined behavior, an entry obligation that neither the
     // signature nor `isUnsafe` states. A captured body records the features in
-    // `Body.requiredTargetFeatures`, which entry and call admission refuse
-    // until the semantics models the CPU feature set; every other use that
-    // would drop the obligation is refused here.
+    // `Body.requiredTargetFeatures`, which the semantics checks at every call
+    // (and an entry assumes, with a disclosed gap); every other use that
+    // would drop the obligation is refused here. Because the semantics
+    // enforces the obligation, `body` reports a safe `#[target_feature]`
+    // function as safe (`isUnsafe := false`), as declared.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4668-L4673
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4708-L4713

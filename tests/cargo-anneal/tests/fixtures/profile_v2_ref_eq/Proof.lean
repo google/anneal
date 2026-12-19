@@ -1782,7 +1782,8 @@ private theorem pb_evalCallViaV2_ok {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.refPartialEq neg) callee args dst
         (some t) u =
       .step {
@@ -1800,7 +1801,8 @@ private theorem pb_evalCallViaV2_ok {p : Program} {body calleeBody : Body}
     rw [ite_bool_false hInPlace, ite_bool_false hIndDst]
     rw [hDst, hCallee]
     dsimp only
-    rw [ite_bool_false (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
+    rw [ite_bool_false (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ite_bool_false (by rw [hTf]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hArity]; rfl), hEval]
     dsimp only

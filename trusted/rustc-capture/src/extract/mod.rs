@@ -801,7 +801,7 @@ fn body_inner_in_mode<'tcx>(
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
     // `#[target_feature]` features are recorded in
-    // `Body.requiredTargetFeatures`, which entry and call admission refuse.
+    // `Body.requiredTargetFeatures`, which the semantics checks at every call.
     let required_target_features = captured_body_codegen_attrs(
         tcx,
         def.to_def_id(),
@@ -1058,8 +1058,8 @@ fn body_inner_in_mode<'tcx>(
     //
     // The model uses this bit to decide whether reviewed caller requirements
     // apply. `captured_body_codegen_attrs` above records `#[target_feature]`
-    // in `Body.requiredTargetFeatures` (whose non-empty value entry and call
-    // admission refuse), excludes section attributes on all definitions, and
+    // in `Body.requiredTargetFeatures` (checked at every call), excludes
+    // section attributes on all definitions, and
     // excludes unsafe symbol attributes on Rust-ABI definitions; for opt-in
     // foreign-ABI definitions (`--allow-foreign-exports`), non-reserved
     // `#[no_mangle]`/`#[export_name]` bindings are recorded in
@@ -1087,9 +1087,19 @@ fn body_inner_in_mode<'tcx>(
     for &instance in &instances {
         callees.insert(instance_identity(tcx, instance));
     }
+    // A safe function with target features has an `unsafe` signature only
+    // because a caller must ensure that the CPU supports the features (RFC
+    // 2396); `safe_target_features` records "Whether the function was
+    // declared safe, but has target features". The semantics makes a call
+    // undefined behavior unless the features are supported, so the recorded
+    // `Body.requiredTargetFeatures` carries that obligation and the body keeps
+    // its declared safety. Declared `unsafe fn`s keep `isUnsafe := true`.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
+    let declared_safe_target_feature_fn = !required_target_features.is_empty()
+        && tcx.codegen_fn_attrs(def.to_def_id()).safe_target_features;
     let extracted = ExtractedBody {
         arg_count: body.arg_count,
-        is_unsafe: signature.safety().is_unsafe(),
+        is_unsafe: signature.safety().is_unsafe() && !declared_safe_target_feature_fn,
         local_tys,
         blocks,
         identity,

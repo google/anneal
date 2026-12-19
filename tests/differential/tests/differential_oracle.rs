@@ -566,6 +566,8 @@ mod static_closure_probes;
 mod stmt_intrinsic_probes;
 #[path = "differential_oracle/subslice_probes.rs"]
 mod subslice_probes;
+#[path = "differential_oracle/target_feature_call_probes.rs"]
+mod target_feature_call_probes;
 #[path = "differential_oracle/track_caller_probes.rs"]
 mod track_caller_probes;
 #[path = "differential_oracle/transmute_probes.rs"]

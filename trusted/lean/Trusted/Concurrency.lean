@@ -2176,9 +2176,10 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
 replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
 and admits `.osSync` terminators only when well typed
-(`osSyncTerminatorsWellTypedV2`). Like `bodyCallAdmittedV2`, it refuses callees
-(and, through `concEntryBodyAdmittedV2`, thread entries) that record required
-target features (`Body.requiredTargetFeatures`). -/
+(`osSyncTerminatorsWellTypedV2`). Unlike the sequential call paths, which
+check `callTargetFeaturesSupported`, it refuses callees (and, through
+`concEntryBodyAdmittedV2`, thread entries) that record required target
+features (`Body.requiredTargetFeatures`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   callee.requiredTargetFeatures.isEmpty &&
     !callee.basicBlocks.isEmpty &&

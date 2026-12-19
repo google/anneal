@@ -824,25 +824,21 @@ theorem argCount_lt_locals_of_bodyCallAdmittedV2 {calleeBody : Body}
     (hAdm : bodyCallAdmittedV2 calleeBody = true) :
     calleeBody.argumentCount < calleeBody.locals.length := by
   unfold bodyCallAdmittedV2 at hAdm
-  cases h0 : calleeBody.requiredTargetFeatures.isEmpty with
-  | false => rw [h0] at hAdm; cases hAdm
+  cases h1 : !calleeBody.isExternal with
+  | false => rw [h1] at hAdm; cases hAdm
   | true =>
-    rw [h0, Bool.true_and] at hAdm
-    cases h1 : !calleeBody.isExternal with
-    | false => rw [h1] at hAdm; cases hAdm
+    rw [h1] at hAdm
+    cases h2 : abiAdmittedV2 calleeBody.abi with
+    | false => rw [h2] at hAdm; cases hAdm
     | true =>
-      rw [h1] at hAdm
-      cases h2 : abiAdmittedV2 calleeBody.abi with
-      | false => rw [h2] at hAdm; cases hAdm
+      rw [h2] at hAdm
+      cases h3 : !calleeBody.basicBlocks.isEmpty with
+      | false => rw [h3] at hAdm; cases hAdm
       | true =>
-        rw [h2] at hAdm
-        cases h3 : !calleeBody.basicBlocks.isEmpty with
-        | false => rw [h3] at hAdm; cases hAdm
-        | true =>
-          rw [h3] at hAdm
-          cases h4 : Nat.blt calleeBody.argumentCount calleeBody.locals.length with
-          | false => rw [h4] at hAdm; cases hAdm
-          | true => exact nat_lt_of_blt_true h4
+        rw [h3] at hAdm
+        cases h4 : Nat.blt calleeBody.argumentCount calleeBody.locals.length with
+        | false => rw [h4] at hAdm; cases hAdm
+        | true => exact nat_lt_of_blt_true h4
 
 /-- Append an ambient caller stack `extra` below the frames of `s`. -/
 @[expose] def appendFramesV2 (extra : List FrameState) (s : State) : State :=
@@ -919,7 +915,8 @@ theorem evalStepV2_call_push {p : Program} {caller : FrameState}
     (hNoDyn : tyListHasDynV2
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (caller :: rest) calleeBody = true := by rfl) :
     evalStepV2 p (stackStateV2 (caller :: rest) cm mem) =
       .step (stackStateV2
         (callFrameV2 callee 0 0
@@ -946,7 +943,9 @@ theorem evalStepV2_call_push {p : Program} {caller : FrameState}
     hDstTy, hCallee]
   dsimp only
   rw [ite_bool_false (b := !bodyCallAdmittedWithProgramV2 p calleeBody)
-    (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRetTy]
+    (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+    ite_bool_false (b := !callTargetFeaturesSupported p (caller :: rest) calleeBody)
+      (by rw [hTf]; rfl), hRetTy]
   dsimp only
   rw [ite_bool_false (b := !MirTy.beq retTy dstTy) (by rw [hRetEq]; rfl), hArgs]
   dsimp only
@@ -1015,6 +1014,114 @@ private theorem attachCallers_append_step (cs₁ cs₂ : List FrameState)
       rw [list_append_assoc]
       rfl
 
+/-- `List.any` stays true when more elements are appended. -/
+private theorem frameListAny_append {q : FrameState → Bool} :
+    ∀ (l extra : List FrameState), l.any q = true → (l ++ extra).any q = true
+  | [], _, h => by cases h
+  | x :: xs, extra, h => by
+    revert h
+    change (q x || xs.any q) = true → (q x || (xs ++ extra).any q) = true
+    cases q x with
+    | true => intro _; rfl
+    | false => intro h; exact frameListAny_append xs extra h
+
+/-- `List.all` over strings is monotone in its predicate. -/
+private theorem stringListAll_mono {A B : String → Bool}
+    (hAB : ∀ x, A x = true → B x = true) :
+    ∀ (l : List String), l.all A = true → l.all B = true
+  | [], _ => rfl
+  | x :: xs, h => by
+    revert h
+    change (A x && xs.all A) = true → (B x && xs.all B) = true
+    cases hA : A x with
+    | false => intro h; cases h
+    | true =>
+      intro h
+      rw [hAB x hA]
+      exact stringListAll_mono hAB xs h
+
+/-- Pushing more caller frames under a stack keeps every target feature the
+stack's bodies record, so a call check that passed still passes. -/
+private theorem callTargetFeaturesSupported_cons_append {p : Program}
+    {frame : FrameState} {cs extra : List FrameState} {callee : Body}
+    (h : callTargetFeaturesSupported p (frame :: cs) callee = true) :
+    callTargetFeaturesSupported p (frame :: (cs ++ extra)) callee = true := by
+  unfold callTargetFeaturesSupported at h
+  unfold callTargetFeaturesSupported
+  exact stringListAll_mono
+    (fun _ hf => frameListAny_append (frame :: cs) extra hf) _ h
+
+/-- An element of `l` satisfying `q` makes `l.any q` true. -/
+private theorem listAny_of_mem {α : Type} {q : α → Bool} {x : α} :
+    ∀ (l : List α), x ∈ l → q x = true → l.any q = true
+  | [], hm, _ => by cases hm
+  | y :: ys, hm, hq => by
+    change (q y || ys.any q) = true
+    cases hm with
+    | head => rw [hq]; rfl
+    | tail _ hm' =>
+      cases q y with
+      | true => rfl
+      | false => exact listAny_of_mem ys hm' hq
+
+/-- `l.any q` is true only through an element of `l` satisfying `q`. -/
+private theorem exists_mem_of_listAny {α : Type} {q : α → Bool} :
+    ∀ (l : List α), l.any q = true → ∃ x, x ∈ l ∧ q x = true
+  | [], h => by cases h
+  | y :: ys, h => by
+    revert h
+    change (q y || ys.any q) = true → ∃ x, x ∈ y :: ys ∧ q x = true
+    cases hq : q y with
+    | true => intro _; exact ⟨y, List.Mem.head _, hq⟩
+    | false =>
+      intro h
+      cases exists_mem_of_listAny ys h with
+      | intro x hx => exact ⟨x, List.Mem.tail _ hx.1, hx.2⟩
+
+/-- The call check on a stack that contains a frame of the entry body `entry`,
+and whose frames all run bodies recording only target features `entry` also
+records, is exactly the check that `entry` records every feature the callee
+requires.
+
+The initial state of a verification satisfies these hypotheses, since its
+stack is the single entry frame, and each step that pushes a frame pushes a
+callee that passed `callTargetFeaturesSupported`, whose features are therefore
+among those already on the stack. That every reachable state satisfies them
+is this argument by induction over `evalStepV2`, which is not yet proved here.
+Given it, the step semantics checks a call against the entry's recorded
+features, which is the assumption the verification discloses
+(`DisclosedGap.targetProfileScope "entry_cpu_features"`). -/
+theorem callTargetFeaturesSupported_iff_entry {p : Program}
+    {frames : List FrameState} {entryFrame : FrameState} {entry callee : Body}
+    (hMem : entryFrame ∈ frames)
+    (hEntry : activeFrameBody p entryFrame = some entry)
+    (hSub : ∀ fr b, fr ∈ frames → activeFrameBody p fr = some b →
+      ∀ g, g ∈ b.requiredTargetFeatures → g ∈ entry.requiredTargetFeatures) :
+    callTargetFeaturesSupported p frames callee = true ↔
+      (callee.requiredTargetFeatures.all fun feat =>
+        entry.requiredTargetFeatures.any fun g => stringBeq g feat) = true := by
+  unfold callTargetFeaturesSupported
+  constructor
+  · apply stringListAll_mono
+    intro feat hf
+    cases exists_mem_of_listAny frames hf with
+    | intro fr hfr =>
+      revert hfr
+      cases hB : activeFrameBody p fr with
+      | none =>
+        intro hfr
+        have h2 := hfr.2
+        cases h2
+      | some b =>
+        intro hfr
+        cases exists_mem_of_listAny b.requiredTargetFeatures hfr.2 with
+        | intro g hg =>
+          exact listAny_of_mem entry.requiredTargetFeatures
+            (hSub fr b hfr.1 hB g hg.1) hg.2
+  · apply stringListAll_mono
+    intro feat hf
+    exact listAny_of_mem frames hMem (by rw [hEntry]; exact hf)
+
 private theorem evalCallV2_append_callers {p : Program} {body : Body}
     {frame : FrameState} {cs extra : List FrameState} {mem : MemoryState}
     {cm : CallerMemory} {callee : DefId} {args : List Operand} {dst : Place}
@@ -1056,6 +1163,9 @@ private theorem evalCallV2_append_callers {p : Program} {body : Body}
                 | true => intro h; cases h
                 | false =>
                   dsimp only [ite_false_eq_true', ite_true_eq_true']
+                  cases hTf : callTargetFeaturesSupported p (frame :: cs) calleeBody
+                  · intro h; cases h
+                  rw [callTargetFeaturesSupported_cons_append hTf]
                   cases Trusted.MirSemantics.getElem? calleeBody.locals 0 with
                   | none => intro h; cases h
                   | some retTy =>
@@ -1184,6 +1294,9 @@ private theorem evalCallViaV2_append_callers {p : Program} {body : Body}
                 | true => intro h; cases h
                 | false =>
                   dsimp only [ite_false_eq_true', ite_true_eq_true']
+                  cases hTf : callTargetFeaturesSupported p (frame :: cs) calleeBody
+                  · intro h; cases h
+                  rw [callTargetFeaturesSupported_cons_append hTf]
                   cases Trusted.MirSemantics.getElem? calleeBody.locals 0 with
                   | none => intro h; cases h
                   | some retTy =>
@@ -1442,6 +1555,9 @@ private theorem evalVtableCallV2_append_callers {p : Program} {body : Body}
                                             | true => intro h; cases h
                                             | false =>
                                               dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                              cases hTf : callTargetFeaturesSupported p (frame :: cs) calleeBody
+                                              · intro h; cases h
+                                              rw [callTargetFeaturesSupported_cons_append hTf]
                                               cases Trusted.MirSemantics.getElem? calleeBody.locals 0 with
                                               | none => intro h; cases h
                                               | some retTy =>
@@ -1557,6 +1673,9 @@ private theorem evalCallIndirectV2_append_callers {p : Program} {body : Body}
                                       | true => intro h; cases h
                                       | false =>
                                         dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                        cases hTf : callTargetFeaturesSupported p (frame :: cs) calleeBody
+                                        · intro h; cases h
+                                        rw [callTargetFeaturesSupported_cons_append hTf]
                                         cases fnPtrAbiCheckV2 abi.toAbiKind calleeBody.abi with
                                         | error _ => intro h; cases h
                                         | ok _ =>

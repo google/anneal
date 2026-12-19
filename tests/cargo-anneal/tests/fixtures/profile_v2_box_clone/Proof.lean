@@ -1663,7 +1663,8 @@ private theorem evalCallVia_boxClone_ok {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
       dst (some t) u =
       .step {
@@ -1682,7 +1683,8 @@ private theorem evalCallVia_boxClone_ok {p : Program} {body calleeBody : Body}
     rw [ib_false _ (by rw [hMv]; rfl)]
     rw [ib_false _ hInPlace, ib_false _ hIndDst]
     rw [hDst, hCallee]; try dsimp only
-    rw [ib_false _ (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]; try dsimp only
+    rw [ib_false _ (by unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ib_false _ (by rw [hTf]; rfl), hRet]; try dsimp only
     rw [ib_false _ hTys]
     rw [hLay, hEval]; try dsimp only
     rw [hLive]; try dsimp only

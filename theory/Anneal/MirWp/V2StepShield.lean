@@ -831,7 +831,8 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false :=
         by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallV2 p body frame callers mem cm callee args dst (some t) u =
       .step {
         frames := { defId := callee, blockIdx := 0, stmtIdx := 0,
@@ -850,7 +851,8 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
     rw [hDst, hCallee]
     dsimp only
     rw [ite_bool_false (by
-      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
+      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ite_bool_false (by rw [hTf]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hBeq]; rfl), hEval]
     dsimp only
@@ -1472,7 +1474,8 @@ theorem evalStepV2_call_ok_imm {p : Program} {body calleeBody : Body}
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false :=
         by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1481,7 +1484,7 @@ theorem evalStepV2_call_ok_imm {p : Program} {body calleeBody : Body}
   evalStepV2_call_callers hBody hBB hStmt hLen (.inl hT)
     (evalCallV2_ok_imm hDst hCallee hAdm hRet hBeq hEval hVals hTyped hChk
       hRefs hDisj hLocs (by cases u with | cleanup _ => cases hU | _ => rfl)
-      hMv hInPlace hDstMem hLive hNoDyn hVt)
+      hMv hInPlace hDstMem hLive hNoDyn hVt hTf)
 
 /-- Execute a single-step `.callNe` into an immediate destination local above
 arbitrary callers. -/
@@ -1527,7 +1530,8 @@ theorem evalStepV2_callNe_ok_imm {p : Program} {body calleeBody : Body}
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = false :=
         by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1536,7 +1540,7 @@ theorem evalStepV2_callNe_ok_imm {p : Program} {body calleeBody : Body}
   evalStepV2_callNe_callers hBody hBB hStmt hLen hT
     (evalCallV2_ok_imm hDst hCallee hAdm hRet hBeq hEval hVals hTyped hChk
       hRefs hDisj hLocs (by cases u with | cleanup _ => cases hU | _ => rfl)
-      hMv hInPlace hDstMem hLive hNoDyn hVt)
+      hMv hInPlace hDstMem hLive hNoDyn hVt hTf)
 
 /-- A `.callVia` terminator in the active frame delegates to `evalCallViaV2`. -/
 theorem evalStepV2_callVia_callers {p : Program} {f : FrameState}
@@ -1597,7 +1601,8 @@ theorem evalCallViaV2_refPartialEq_ok {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.refPartialEq neg) callee args dst
         (some t) u =
       .step (stackStateV2 ({
@@ -1614,7 +1619,8 @@ theorem evalCallViaV2_refPartialEq_ok {p : Program} {body calleeBody : Body}
     rw [hDst, hCallee]
     dsimp only
     rw [ite_bool_false (by
-      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
+      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ite_bool_false (by rw [hTf]; rfl), hRet]
     dsimp only
     rw [ite_bool_false (by rw [hArity]; rfl), hEval]
     dsimp only
@@ -1675,7 +1681,8 @@ theorem evalStepV2_callVia_refPartialEq_ok {p : Program} {body calleeBody : Body
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1684,7 +1691,7 @@ theorem evalStepV2_callVia_refPartialEq_ok {p : Program} {body calleeBody : Body
   evalStepV2_callVia_callers hBody hBB hStmt hLen hT
     (evalCallViaV2_refPartialEq_ok hDst hCallee hAdm hRet hArity hEval hLive
       hORefs hODisj hDeref hTyped hChk hRefs hDisj hLocs hU hMv hInPlace hIndDst
-      hVt)
+      hVt hTf)
 
 private theorem evalCallViaV2_boxClone_core {p : Program}
     {body calleeBody : Body} {frame : FrameState} {callers : List FrameState}
@@ -1734,7 +1741,8 @@ private theorem evalCallViaV2_boxClone_core {p : Program}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
         dst (some t) u =
       .step (stackStateV2 ({
@@ -1751,7 +1759,8 @@ private theorem evalCallViaV2_boxClone_core {p : Program}
     rw [hDst, hCallee]
     dsimp only
     rw [ite_bool_false (by
-      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl), hRet]
+      unfold bodyCallAdmittedWithProgramV2; rw [hAdm, hVt]; rfl),
+      ite_bool_false (by rw [hTf]; rfl), hRet]
     dsimp only
     rw [ite_bool_false hTys, hLay, hEval]
     dsimp only
@@ -1840,7 +1849,8 @@ theorem evalCallViaV2_boxClone_ok {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
         dst (some t) u =
       .step (stackStateV2 ({
@@ -1849,7 +1859,7 @@ theorem evalCallViaV2_boxClone_ok {p : Program} {body calleeBody : Body}
       } :: { frame with locals := locals2 } :: callers) cm mem3) :=
   evalCallViaV2_boxClone_core hU hMv hDst hCallee hAdm hRet hTys hLay hEval hLive
     hNeDead hRefs hDisj hBeqP hRead hLen (by rw [ite_bool_false hSz]; exact hAlloc)
-    hWp hTyped hChk hRefs2 hDisj2 hLocs hInPlace hIndDst hVt
+    hWp hTyped hChk hRefs2 hDisj2 hLocs hInPlace hIndDst hVt hTf
 
 /-- Execute `evalCallViaV2` for a zero-sized `.boxClone pointee` call. -/
 theorem evalCallViaV2_boxClone_zst_ok {p : Program} {body calleeBody : Body}
@@ -1899,7 +1909,8 @@ theorem evalCallViaV2_boxClone_zst_ok {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalCallViaV2 p body frame callers mem cm (.boxClone pointee) callee args
         dst (some t) u =
       .step (stackStateV2 ({
@@ -1908,7 +1919,7 @@ theorem evalCallViaV2_boxClone_zst_ok {p : Program} {body calleeBody : Body}
       } :: { frame with locals := locals2 } :: callers) cm mem3) :=
   evalCallViaV2_boxClone_core hU hMv hDst hCallee hAdm hRet hTys hLay hEval hLive
     hNeDead hRefs hDisj hBeqP hRead hLen (by rw [ite_bool_true hSz]) hWp hTyped
-    hChk hRefs2 hDisj2 hLocs hInPlace hIndDst hVt
+    hChk hRefs2 hDisj2 hLocs hInPlace hIndDst hVt hTf
 
 /-- One sized non-ZST `.callVia (.boxClone pointee)` step in the active frame
 above arbitrary callers. -/
@@ -1966,7 +1977,8 @@ theorem evalStepV2_callVia_boxClone_ok {p : Program} {body calleeBody : Body}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -1975,7 +1987,7 @@ theorem evalStepV2_callVia_boxClone_ok {p : Program} {body calleeBody : Body}
   evalStepV2_callVia_callers hBody hBB hStmt hLenStmt hT
     (evalCallViaV2_boxClone_ok hU hMv hDst hCallee hAdm hRet hTys hLay hEval
       hLive hNeDead hRefs hDisj hBeqP hRead hLen hSz hAlloc hWp hTyped hChk
-      hRefs2 hDisj2 hLocs hInPlace hIndDst hVt)
+      hRefs2 hDisj2 hLocs hInPlace hIndDst hVt hTf)
 
 /-- One zero-sized `.callVia (.boxClone pointee)` step in the active frame
 above arbitrary callers. -/
@@ -2032,7 +2044,8 @@ theorem evalStepV2_callVia_boxClone_zst_ok {p : Program}
     (hInPlace : callInPlaceArgsV2 frame.locals args = false := by rfl)
     (hIndDst : localIsIndirectV2 frame.locals dst.localId = false := by rfl)
     (hVt : ((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
-      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl) :
+      vtableDescListBeq calleeBody.vtables p.vtables) = true := by rfl)
+    (hTf : callTargetFeaturesSupported p (frame :: callers) calleeBody = true := by rfl) :
     evalStepV2 p (stackStateV2 (frame :: callers) cm mem) =
       .step (stackStateV2 ({
         defId := callee, blockIdx := 0, stmtIdx := 0, locals := calleeLocals,
@@ -2041,7 +2054,7 @@ theorem evalStepV2_callVia_boxClone_zst_ok {p : Program}
   evalStepV2_callVia_callers hBody hBB hStmt hLenStmt hT
     (evalCallViaV2_boxClone_zst_ok hU hMv hDst hCallee hAdm hRet hTys hLay hEval
       hLive hNeDead hRefs hDisj hBeqP hRead hLen hSz hWp hTyped hChk hRefs2 hDisj2
-      hLocs hInPlace hIndDst hVt)
+      hLocs hInPlace hIndDst hVt hTf)
 
 private theorem evalReturnToCallerV2_write_base {p : Program}
     {body callerBody : Body} {bb callerBb : BasicBlock}

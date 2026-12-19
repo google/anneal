@@ -110,7 +110,9 @@ closed-world `dyn Trait` vtable gap disclosures for Profile v2
 (`unbridgedSemantics` and `callerMemoryThreadIsolation` unconditionally,
 `callerRawPtrAliasing` whenever any body contains a non-fake raw-pointer local,
 and `unverifiedDownstream "closed_world_dyn_vtables"` whenever any body carries
-vtable descriptors or `dynTrait` locals). -/
+vtable descriptors or `dynTrait` locals), plus `entryCpuFeaturesGaps`'
+`targetProfileScope "entry_cpu_features"` whenever any body records required
+target features. -/
 @[reducible] noncomputable def profileV2ProgramGaps (p : Program) :
     List DisclosedGap :=
   let base : List DisclosedGap :=
@@ -121,10 +123,12 @@ vtable descriptors or `dynTrait` locals). -/
     else
       [.unbridgedSemantics "mir_profile_v2",
        .callerMemoryThreadIsolation "mir_profile_v2"]
-  if p.bodies.any bodyHasDynV2 then
+  (if p.bodies.any bodyHasDynV2 then
     .unverifiedDownstream "closed_world_dyn_vtables" :: base
   else
-    base
+    base) ++
+    (if p.bodies.all (fun b => b.requiredTargetFeatures.isEmpty) then []
+     else [.targetProfileScope "entry_cpu_features"])
 
 /-- Default disclosed gaps for a legacy Profile v2 whole-crate `CrateV2`
 verification. -/

@@ -1697,6 +1697,8 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
                 cases bodyCallAdmittedWithProgramV2 p cb with
                 | false => exact True.intro
                 | true =>
+                  cases callTargetFeaturesSupported p (f :: callers) cb
+                  · exact True.intro
                   cases Trusted.MirSemantics.getElem? cb.locals 0 with
                   | none => exact True.intro
                   | some retTy =>
