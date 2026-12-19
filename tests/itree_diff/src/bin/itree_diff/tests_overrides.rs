@@ -265,3 +265,186 @@ fn write_outputs_applies_repo_branch_env_overrides_jsonl_and_write_errors() {
     rep.counts.total = 0;
     assert_eq!(write_outputs_and_exit_code(&base(), &rep, None, None, None), ExitCode::from(2));
 }
+
+#[test]
+fn hole_ledger_and_v2_alloc_adt_cli_flags_and_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = resolve_anneal_root(None).unwrap();
+    let missing = CliArgs {
+        anneal_root: Some(root.clone()),
+        fuzz_v2: Some(1),
+        v2_alloc_adt: true,
+        hole_ledger: Some(tmp.path().join("missing_ledger.json")),
+        no_miri: true,
+        no_lean: true,
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(run_with_discover_cfg(missing, |_| unreachable!(), false), ExitCode::from(2));
+
+    let ledger_path = tmp.path().join("ledger.json");
+    fs::write(
+        &ledger_path,
+        r#"{
+          "schema": "anneal-correspondence-ledger/v1",
+          "schema_version": 1,
+          "zone": "public",
+          "profiles": [{
+            "profile_version": "v2",
+            "constructs": [{
+              "construct_key": "MirTy::adtEnum",
+              "category": "MirTy",
+              "facet": "soundness",
+              "state": "UNAUDITED_DEBT",
+              "scope_kind": "DOMAIN_CANARY_ONLY",
+              "hole_priority": {"score": 90.0, "tier": "P0", "quiescent": true, "soundness_risk": "high"}
+            }]
+          }]
+        }"#,
+    )
+    .unwrap();
+
+    let rep_path = tmp.path().join("v2_rep.json");
+    let detail_path = tmp.path().join("v2_detail.jsonl");
+    let parsed = CliArgs::parse_from([
+        "itree-diff",
+        "--fuzz-v2",
+        "2",
+        "--v2-alloc-adt",
+        "--profile-v2",
+        "--batch-size",
+        "16",
+        "--guided",
+        "--hole-ledger",
+        ledger_path.to_str().unwrap(),
+        "--no-miri",
+        "--no-lean",
+    ]);
+    let v2_args = CliArgs {
+        anneal_root: Some(root.clone()),
+        json_report: Some(rep_path.clone()),
+        semantics_detail_out: Some(detail_path.clone()),
+        ..parsed
+    };
+    assert_eq!(
+        run_with_discover_cfg(v2_args, TelemetryContext::discover, false),
+        ExitCode::SUCCESS
+    );
+    let rep: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&rep_path).unwrap()).unwrap();
+    assert_eq!(rep["counts"]["total"].as_u64(), Some(2));
+    let detail: serde_json::Value =
+        serde_json::from_str(fs::read_to_string(&detail_path).unwrap().trim()).unwrap();
+    assert_eq!(detail["mir_dialect"].as_str(), Some("mir_v2_tree_borrows"));
+
+    // `--profile-v2`/`--v2-alloc-adt` without `--fuzz-v2` (e.g. `--corpus` or
+    // `--fuzz`) must fail closed.
+    let bad_v1_relabel = CliArgs {
+        anneal_root: Some(root.clone()),
+        corpus: true,
+        v2_alloc_adt: true,
+        no_miri: true,
+        no_lean: true,
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(run_with_discover_cfg(bad_v1_relabel, |_| unreachable!(), false), ExitCode::from(2));
+
+    // `--shrink`/`--witness-dir` must not silently no-op on v2-only runs.
+    let shrink_v2_only = CliArgs {
+        anneal_root: Some(root.clone()),
+        fuzz_v2: Some(1),
+        shrink: true,
+        no_miri: true,
+        no_lean: true,
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(run_with_discover_cfg(shrink_v2_only, |_| unreachable!(), false), ExitCode::from(2));
+
+    let conflicting_focus = CliArgs {
+        anneal_root: Some(root.clone()),
+        fuzz_v2: Some(1),
+        v2_arrays: true,
+        v2_alloc_adt: true,
+        no_miri: true,
+        no_lean: true,
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(
+        run_with_discover_cfg(conflicting_focus, |_| unreachable!(), false),
+        ExitCode::from(2)
+    );
+
+    // A report path that aliases the ledger must fail before clobbering it.
+    // The `sub` directory exists so the alias resolves and, without the
+    // guard, the report write would succeed and overwrite the ledger.
+    fs::create_dir_all(tmp.path().join("sub")).unwrap();
+    let ledger_before = fs::read_to_string(&ledger_path).unwrap();
+    let ledger_collision = CliArgs {
+        anneal_root: Some(root.clone()),
+        fuzz_v2: Some(1),
+        hole_ledger: Some(ledger_path.clone()),
+        json_report: Some(tmp.path().join("sub").join("..").join("ledger.json")),
+        no_miri: true,
+        no_lean: true,
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(
+        run_with_discover_cfg(ledger_collision, |_| unreachable!(), false),
+        ExitCode::from(2)
+    );
+    assert_eq!(fs::read_to_string(&ledger_path).unwrap(), ledger_before);
+
+    // An empty `--corpus-dir` contributes no v1 cases, so a `--fuzz-v2` run is
+    // still labeled as exclusively Profile v2.
+    let empty_seeds = tmp.path().join("empty_seeds");
+    fs::create_dir_all(&empty_seeds).unwrap();
+    let empty_detail = tmp.path().join("empty_seed_detail.jsonl");
+    let empty_corpus_v2 = CliArgs {
+        anneal_root: Some(root.clone()),
+        fuzz_v2: Some(1),
+        corpus_dir: Some(empty_seeds),
+        no_miri: true,
+        no_lean: true,
+        semantics_detail_out: Some(empty_detail.clone()),
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(
+        run_with_discover_cfg(empty_corpus_v2, TelemetryContext::discover, false),
+        ExitCode::SUCCESS
+    );
+    let edet: serde_json::Value =
+        serde_json::from_str(fs::read_to_string(&empty_detail).unwrap().trim()).unwrap();
+    assert_eq!(edet["mir_dialect"].as_str(), Some("mir_v2_tree_borrows"));
+
+    let zero_v2 = CliArgs {
+        anneal_root: Some(root.clone()),
+        fuzz_v2: Some(0),
+        no_miri: true,
+        no_lean: true,
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(run_with_discover_cfg(zero_v2, |_| unreachable!(), false), ExitCode::from(2));
+
+    // Passing both `--fuzz` and `--fuzz-v2` runs both batches without dropping
+    // v1 and keeps mixed-batch `mir_dialect` on `mir_v1_itree` rather than
+    // mislabeling v1.
+    let mixed_rep = tmp.path().join("mixed_rep.json");
+    let mixed_detail = tmp.path().join("mixed_detail.jsonl");
+    let mixed = CliArgs {
+        anneal_root: Some(root),
+        fuzz: Some(1),
+        fuzz_v2: Some(1),
+        v2_alloc_adt: true,
+        no_miri: true,
+        no_lean: true,
+        json_report: Some(mixed_rep.clone()),
+        semantics_detail_out: Some(mixed_detail.clone()),
+        ..CliArgs::parse_from(["itree-diff"])
+    };
+    assert_eq!(run_with_discover_cfg(mixed, TelemetryContext::discover, false), ExitCode::SUCCESS);
+    let mrep: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&mixed_rep).unwrap()).unwrap();
+    assert_eq!(mrep["counts"]["total"].as_u64(), Some(2));
+    let mdet: serde_json::Value =
+        serde_json::from_str(fs::read_to_string(&mixed_detail).unwrap().trim()).unwrap();
+    assert_eq!(mdet["mir_dialect"].as_str(), Some("mir_v1_itree"));
+}

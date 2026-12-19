@@ -56,11 +56,29 @@ where
     });
     let run_corpus = should_run_curated_corpus(&args);
 
+    // Validate Profile v2 flags first so their errors name the right flag
+    // (the shared run-plan validator below only knows about `--fuzz`).
+    let effective_fuzz_v2 = args.fuzz_v2;
+    if effective_fuzz_v2 == Some(0) {
+        eprintln!("error: --fuzz-v2 count must be >= 1 (got 0)");
+        return ExitCode::from(2);
+    }
+    if (args.profile_v2 || args.v2_arrays || args.v2_alloc_adt) && effective_fuzz_v2.is_none() {
+        eprintln!(
+            "error: --profile-v2, --v2-arrays, and --v2-alloc-adt require `--fuzz-v2 <N>` (refusing to overload `--fuzz` or relabel `--corpus`)"
+        );
+        return ExitCode::from(2);
+    }
+    if args.v2_arrays && args.v2_alloc_adt {
+        eprintln!("error: --v2-arrays and --v2-alloc-adt are mutually exclusive");
+        return ExitCode::from(2);
+    }
+
     if let Err(e) = validate_cli_run_plan_with_corpus_dir(
         run_corpus,
         corpus_dir.is_some(),
         args.filter.as_deref(),
-        args.fuzz,
+        args.fuzz.or(args.fuzz_v2),
         args.shrink,
         args.witness_dir.is_some(),
     ) {
@@ -113,12 +131,52 @@ where
         }
     };
 
+    let effective_v1_fuzz = args.fuzz;
+
+    let hole_ledger_path = args.hole_ledger.clone().or_else(|| {
+        std::env::var_os("ANNEAL_HOLE_LEDGER").filter(|v| !v.is_empty()).map(PathBuf::from)
+    });
+    if let Some(path) = hole_ledger_path.as_deref() {
+        let outputs: Vec<(&str, &std::path::Path)> = [
+            ("--json-report", args.json_report.as_deref()),
+            ("--semantics-detail-out", args.semantics_detail_out.as_deref()),
+            ("--known-bugs-out", args.known_bugs_out.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, p)| p.map(|p| (flag, p)))
+        .collect();
+        if let Err(e) =
+            validate_distinct_output_paths_with_dirs(&outputs, &[("--hole-ledger", path)])
+        {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    let loaded_hole_ledger = match hole_ledger_path.as_deref() {
+        Some(path) => {
+            match anneal_itree_diff::hole_ledger::LoadedHoleLedger::load_from_path(path) {
+                Ok(loaded) => Some(loaded),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        None => None,
+    };
+    let _ = args.batch_size;
+    let _ = args.guided;
+
     let seed_programs = match corpus_dir {
         Some(ref dir) => match load_fuzz_programs_from_dir(dir) {
             Ok(seeds) => {
-                if seeds.is_empty() && selected_corpus.is_none() && args.fuzz.is_none() {
+                if seeds.is_empty()
+                    && selected_corpus.is_none()
+                    && effective_v1_fuzz.is_none()
+                    && effective_fuzz_v2.is_none()
+                {
                     eprintln!(
-                        "error: explicit --corpus-dir {} contained no supported seed programs and neither --corpus nor --fuzz was passed",
+                        "error: explicit --corpus-dir {} contained no supported seed programs and neither --corpus nor --fuzz/--fuzz-v2 was passed",
                         dir.display()
                     );
                     return ExitCode::from(2);
@@ -133,11 +191,34 @@ where
         None => Vec::new(),
     };
 
+    // Profile v2 cases are not yet shrinkable, so `--shrink` and
+    // `--witness-dir` need Profile v1 programs (from `--fuzz` or a non-empty
+    // `--corpus-dir`) to act on rather than silently doing nothing.
+    if (args.shrink || args.witness_dir.is_some())
+        && effective_fuzz_v2.is_some()
+        && effective_v1_fuzz.is_none()
+        && seed_programs.is_empty()
+    {
+        eprintln!(
+            "error: --shrink and --witness-dir do not apply to --fuzz-v2 cases; pass --fuzz <N> or a non-empty --corpus-dir as well, or omit them"
+        );
+        return ExitCode::from(2);
+    }
+
     // Capture build provenance and checkout cleanliness before preparing caches
     // or writing `--shrink --witness-dir` / `--json-report` artifacts.
-    let pre_run_telemetry_ctx = (args.semantics_detail_out.is_some()
-        || args.known_bugs_out.is_some())
-    .then(|| discover_ctx(&anneal_root));
+    let is_exclusive_profile_v2_run = effective_fuzz_v2.is_some()
+        && effective_v1_fuzz.is_none()
+        && selected_corpus.is_none()
+        && seed_programs.is_empty();
+    let pre_run_telemetry_ctx =
+        (args.semantics_detail_out.is_some() || args.known_bugs_out.is_some()).then(|| {
+            let mut ctx = discover_ctx(&anneal_root);
+            if is_exclusive_profile_v2_run {
+                ctx.profile_v2 = true;
+            }
+            ctx
+        });
 
     let mut cfg = DifferentialConfig::for_workspace_with_cache(anneal_root, args.cache_dir.clone());
     cfg.enable_miri = !args.no_miri;
@@ -181,8 +262,13 @@ where
         }));
     }
 
-    if let Some(fuzz_n) = args.fuzz {
-        let generated = anneal_itree_diff::fuzzer::generate_fuzz_batch(args.seed, fuzz_n);
+    if let Some(fuzz_n) = effective_v1_fuzz {
+        let generated = match loaded_hole_ledger.as_ref() {
+            Some(ledger) => {
+                anneal_itree_diff::v2_fuzz::select_hole_directed_v1_batch(args.seed, fuzz_n, ledger)
+            }
+            None => anneal_itree_diff::fuzzer::generate_fuzz_batch(args.seed, fuzz_n),
+        };
         let rep = engine.run_fuzz_programs_with_seen(&generated, &mut seen_witness_stems);
         let base_idx = all_cases.len();
         all_cases.extend(rep.cases);
@@ -190,6 +276,18 @@ where
             w.report_index = w.report_index.map(|idx| base_idx + idx);
             w
         }));
+    }
+
+    if let Some(v2_n) = effective_fuzz_v2 {
+        let v2_mode = if args.v2_alloc_adt {
+            anneal_itree_diff::v2_fuzz::V2FuzzMode::AllocAndAdt
+        } else if args.v2_arrays {
+            anneal_itree_diff::v2_fuzz::V2FuzzMode::ArraysOnly
+        } else {
+            anneal_itree_diff::v2_fuzz::V2FuzzMode::Standard
+        };
+        let rep = engine.run_v2_fuzz_cases(args.seed, v2_n, v2_mode, loaded_hole_ledger.as_ref());
+        all_cases.extend(rep.cases);
     }
 
     let combined = DifferentialReport::from_cases(

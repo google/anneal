@@ -24,6 +24,7 @@ pub mod corpus;
 mod corpus_loading;
 pub mod dedup;
 pub mod fuzzer;
+pub mod hole_ledger;
 pub mod lean_trace_runner;
 pub mod mir_eval_adapter;
 pub mod miri_runner;
@@ -33,6 +34,7 @@ pub mod shrink;
 pub mod spec;
 pub mod telemetry;
 pub mod trace_observer;
+pub mod v2_fuzz;
 mod workspace_root;
 
 use std::{
@@ -870,6 +872,20 @@ impl DifferentialEngine {
     pub fn run_fuzz_campaign(&self, seed: u64, count: usize) -> DifferentialReport {
         let programs: Vec<FuzzProgram> = generate_fuzz_batch(seed, count);
         self.run_fuzz_programs(&programs)
+    }
+
+    /// Execute a deterministic Profile v2 (`v2_alloc_adt`) fuzzing batch,
+    /// optionally weighted by a frozen `anneal-correspondence-ledger/v1`.
+    pub fn run_v2_fuzz_cases(
+        &self,
+        seed: u64,
+        count: usize,
+        mode: v2_fuzz::V2FuzzMode,
+        hole_ledger: Option<&hole_ledger::LoadedHoleLedger>,
+    ) -> DifferentialReport {
+        let progs = v2_fuzz::generate_v2_fuzz_programs(seed, count, mode, hole_ledger);
+        let cases: Vec<TraceTestCase> = progs.into_iter().map(|p| p.trace_case).collect();
+        self.run_cases(&cases)
     }
 
     /// Execute a caller-supplied batch of [`FuzzProgram`]s (from `--fuzz` or
