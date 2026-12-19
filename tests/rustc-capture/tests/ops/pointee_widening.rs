@@ -108,9 +108,14 @@ fn profile_v2_captures_opaque_c_void_raw_pointer_pointees() {
     }
     let manifest = fixture.manifest();
     let c_void_id = key_id("anneal:adt:v1:core::ffi::c_void");
-    for (body, local) in [("::add_cast", 1), ("::non_null", 1), ("::non_null_new", 0)] {
+    for (body, local, ptr_kind) in [
+        ("::add_cast", 1, "raw_ptr"),
+        ("::non_null", 1, "non_null"),
+        ("::non_null_new", 0, "non_null"),
+        ("::dangling", 0, "non_null"),
+    ] {
         let ptr = &local_tys(&manifest, body)[local];
-        assert_eq!(ptr["kind"], "raw_ptr", "{body}: {ptr}");
+        assert_eq!(ptr["kind"], ptr_kind, "{body}: {ptr}");
         let pointee = &ptr["pointee"];
         assert_eq!(pointee["kind"], "enum", "{body}: {pointee}");
         assert_eq!(pointee["id"], c_void_id, "{body}: {pointee}");
