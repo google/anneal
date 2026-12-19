@@ -1250,6 +1250,20 @@ noncomputable def tbAccessMem (st : StateTb) (aid? : Option AllocId)
       | .ok tb' => .ok { st with tbState := tb' }
       | .err _ _ => .error .undefined
 
+/-- Tree Borrows part of deallocating `[0, size)` of allocation `aid` through
+`tagOpt` (`miriDeallocate`, Miri's `Tree::dealloc`): a `.write` access over the
+whole range followed by the strong-protector scan. Deallocating memory that a
+live strong protector covers is UB. A weak protector (a `Box` function
+argument) does not block deallocation through its own tag. -/
+noncomputable def tbDeallocMem (st : StateTb) (aid : AllocId)
+    (tagOpt : Option Nat) (size : Nat) : Except FaultKind StateTb :=
+  match tagOpt with
+  | Option.none => .error .undefined
+  | Option.some tag =>
+    match miriDeallocate st.tbState aid tag 0 size with
+    | .ok tb' => .ok { st with tbState := tb' }
+    | .err _ _ => .error .undefined
+
 /-- Byte size covered by a pointee type and optional dynamic length or
 `pointeeSizes` metadata. -/
 noncomputable def tbPointeeSize (pt : MirTy) (lenOpt ptSizeOpt : Option Nat) : Option Nat :=

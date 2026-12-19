@@ -621,3 +621,75 @@ replacement = """
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_struct_field_refuses_ref_to_pointer"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_dealloc_strong_protector_scan"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriCheckProtectedDealloc reports an accessed, strongly protected, non-Cell tag as a protected deallocation"
+anchor = """
+                if e.loc.accessed && miriNatListMem e.tag strong then some e.tag else none)"""
+replacement = """
+                if false && miriNatListMem e.tag strong then some e.tag else none)"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_dealloc_strong_protector_scan"
+sanity_module = "TreeBorrowsDeallocSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_dealloc_strong_tags_exclude_only_weak"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriStrongProtectedTagsOnAlloc drops a protected tag from the strong set only when its frame registered it as weak"
+anchor = """
+      if Nat.beq p.1 allocId &&
+          !f.weakTags.foldl (fun accW w => accW || (Nat.beq w.1 p.1 && Nat.beq w.2 p.2)) false then"""
+replacement = """
+      if Nat.beq p.1 allocId &&
+          !f.weakTags.foldl (fun accW w => accW || (Nat.beq w.1 p.1 && Nat.beq w.2 p.2)) true then"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_dealloc_strong_tags_exclude_only_weak"
+sanity_module = "TreeBorrowsDeallocSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_fn_entry_ref_strong_protector"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriProtectorKindOfBox gives function-entry retags of references a strong protector (only Box gets a weak one)"
+anchor = """
+  if isBox then .weak else .strong"""
+replacement = """
+  if isBox then .weak else .weak"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_fn_entry_ref_strong_protector"
+sanity_module = "TreeBorrowsDeallocSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_register_strong_protector_not_weak"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriRegisterProtectorOpt records a tag in weakTags only for a weak protector"
+anchor = """
+              | .strong => f.weakTags }"""
+replacement = """
+              | .strong => f.weakTags ++ [(allocId, newTag)] }"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_register_strong_protector_not_weak"
+sanity_module = "TreeBorrowsDeallocSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_dealloc_runs_protector_scan"
+target_file = "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean"
+target_module = "Trusted/MirSemantics/TreeBorrows"
+description = "miriDeallocate runs the strong-protector scan after its write access succeeds"
+anchor = """
+  | .ok st1 => miriCheckProtectedDealloc st1 allocId off size"""
+replacement = """
+  | .ok st1 => .ok st1"""
+fixture_module = "TreeBorrowsRefutations"
+theorem_name = "refute_tb_dealloc_runs_protector_scan"
+sanity_module = "TreeBorrowsDeallocSanity"
+needs_wf_helper = false
