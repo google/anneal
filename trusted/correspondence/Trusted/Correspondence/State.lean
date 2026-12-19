@@ -1689,13 +1689,16 @@ noncomputable def refBodyHasAnyCall (rbody : RefBody) : Bool :=
     | .call _ _ _ _ _ | .sysrootCall _ _ _ _ _ => true
     | _ => false)
 
-/-- Independent $M_{\text{ref}}$ single-body static admission predicate. -/
+/-- Independent $M_{\text{ref}}$ single-body static admission predicate
+(rejecting bodies with required target features, like
+`singleBodyStaticAdmitted`). -/
 noncomputable def refSingleBodyStaticAdmitted (rp : RefProg) (rbody : RefBody) :
     Bool :=
   match decodeLocalTys rp.types rbody.locals with
   | none => false
   | some localTys =>
-    Nat.beq rp.pointerWidthBits 64 &&
+    rbody.requiredTargetFeatures.isEmpty &&
+      Nat.beq rp.pointerWidthBits 64 &&
       Nat.beq rp.mirProfileVersion 1 &&
       !rbody.identity.toByteArray.data.toList.isEmpty &&
       !rbody.isExternal &&

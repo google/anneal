@@ -546,9 +546,13 @@ noncomputable def bodyHasAnyCall (body : Body) : Bool :=
     | .call _ _ _ _ _ | .sysrootCall _ _ _ _ _ => true
     | _ => false)
 
-/-- Single-body static admission predicate for `(p, body)`. -/
+/-- Single-body static admission predicate for `(p, body)`. The first conjunct
+rejects bodies with required target features: Profile v1 does not model the CPU
+feature set, and calling such a body on a CPU without those features is
+undefined behavior. -/
 noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&
+  body.requiredTargetFeatures.isEmpty &&
+    Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !stringIsEmpty body.identity &&
     !body.isExternal &&

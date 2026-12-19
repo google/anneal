@@ -1070,6 +1070,26 @@ theorem refute_single_body_v1_rejects_external_stub :
     singleBodyStaticAdmitted extProgV1 extBodyV1 = false :=
   rfl
 
+/-- The non-external variant of `extBodyV1`, which Profile v1 admits. -/
+noncomputable def plainBodyV1 : Body := { extBodyV1 with isExternal := false }
+
+/-- `plainBodyV1` recording the `#[target_feature(enable = "avx2")]` features
+that rustc lists for it (with the features `avx2` implies). -/
+noncomputable def avx2BodyV1 : Body :=
+  { plainBodyV1 with
+    requiredTargetFeatures :=
+      ["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"] }
+
+/-- Guard `single_body_v1_rejects_required_target_features`:
+`singleBodyStaticAdmitted` admits `plainBodyV1` but rejects the same body once
+it records required target features, so a Profile v1 program cannot admit such
+a body as an entry point or (through `allCallBodiesStaticAdmitted`) as a body
+of a calling program. -/
+theorem refute_single_body_v1_rejects_required_target_features :
+    singleBodyStaticAdmitted extProgV1 plainBodyV1 = true ∧
+    singleBodyStaticAdmitted extProgV1 avx2BodyV1 = false :=
+  ⟨rfl, rfl⟩
+
 /-- A Profile v2 body marked `isExternal := true` with non-empty blocks must
 fail both `BodyStaticAdmittedV2` and `StubBodyStaticAdmittedV2`. -/
 noncomputable def extNonEmptyBodyV2 : Body := {
@@ -1668,6 +1688,45 @@ theorem refute_boundary_v2_terminator_calls_unsafe_indirect :
     let progSafe : Program := { progUnsafe with bodies := [safeBody] }
     terminatorCallsUnsafeV2 progUnsafe term = true ∧
     terminatorCallsUnsafeV2 progSafe term = false :=
+  ⟨rfl, rfl⟩
+
+/-- `bodyUnreachableV2` recording the `#[target_feature(enable = "avx2")]`
+features that rustc lists for it (with the features `avx2` implies). -/
+noncomputable def bodyUnreachableAvx2V2 : Body :=
+  { bodyUnreachableV2 with
+    requiredTargetFeatures :=
+      ["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"] }
+
+/-- Guard `boundary_v2_rejects_required_target_features`: `BodyStaticAdmittedV2`
+admits `bodyUnreachableV2` but rejects the same body once it records required
+target features, since the semantics does not model the CPU feature set. -/
+theorem refute_boundary_v2_rejects_required_target_features :
+    BodyStaticAdmittedV2 progUnreachableV2 bodyUnreachableV2 = true ∧
+    BodyStaticAdmittedV2 progUnreachableV2 bodyUnreachableAvx2V2 = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `boundary_tb_rejects_required_target_features`: the same refusal under
+Profile v3 Tree Borrows (`BodyStaticAdmittedTb`). -/
+theorem refute_boundary_tb_rejects_required_target_features :
+    BodyStaticAdmittedTb { progUnreachableV2 with mirProfileVersion := 3 }
+        bodyUnreachableV2 = true ∧
+    BodyStaticAdmittedTb { progUnreachableV2 with mirProfileVersion := 3 }
+        bodyUnreachableAvx2V2 = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_body_call_admitted_rejects_required_target_features`:
+`bodyCallAdmittedV2` admits a call to `bodyUnreachableV2` but refuses a call to
+the same body once it records required target features. -/
+theorem refute_step_v2_body_call_admitted_rejects_required_target_features :
+    bodyCallAdmittedV2 bodyUnreachableV2 = true ∧
+    bodyCallAdmittedV2 bodyUnreachableAvx2V2 = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `tb_body_call_admitted_rejects_required_target_features`: the same
+call refusal under Profile v3 Tree Borrows (`bodyCallAdmittedTb`). -/
+theorem refute_tb_body_call_admitted_rejects_required_target_features :
+    bodyCallAdmittedTb bodyUnreachableV2 = true ∧
+    bodyCallAdmittedTb bodyUnreachableAvx2V2 = false :=
   ⟨rfl, rfl⟩
 
 end GuardMutation

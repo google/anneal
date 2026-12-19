@@ -32,7 +32,9 @@ use rustc_hir::{
     intravisit,
 };
 use rustc_middle::{
-    middle::codegen_fn_attrs::{CodegenFnAttrFlags, CodegenFnAttrs, SanitizerFnAttrs},
+    middle::codegen_fn_attrs::{
+        CodegenFnAttrFlags, CodegenFnAttrs, SanitizerFnAttrs, TargetFeature, TargetFeatureKind,
+    },
     mir,
     mir::interpret::{AllocRange, Allocation, GlobalAlloc, Provenance},
     ty::{self, TyCtxt, TypeFoldable, TypeSuperFoldable, TypingEnv},
@@ -841,6 +843,67 @@ pub(crate) fn codegen_attrs_for_def_with_options(
     is_stub: bool,
     allow_foreign_export_symbol: bool,
 ) -> Result<()> {
+    let target_feature_use =
+        if is_stub { TargetFeatureUse::Stub } else { TargetFeatureUse::Refuse };
+    codegen_attrs_checked(
+        tcx,
+        def,
+        allow_track_caller,
+        target_feature_use,
+        allow_foreign_export_symbol,
+    )
+    .map(|_| ())
+}
+
+/// Check the codegen attributes of a definition that capture translates into
+/// its own executable `Body`, returning the features to record in
+/// `Body.requiredTargetFeatures` (sorted and deduplicated; empty when the
+/// definition has no `#[target_feature]`).
+///
+/// Every other attribute is checked exactly as in
+/// [`codegen_attrs_for_def_with_options`] with `is_stub = false`.
+pub(crate) fn captured_body_codegen_attrs(
+    tcx: TyCtxt<'_>,
+    def: DefId,
+    allow_track_caller: bool,
+    allow_foreign_export_symbol: bool,
+) -> Result<Vec<String>> {
+    codegen_attrs_checked(
+        tcx,
+        def,
+        allow_track_caller,
+        TargetFeatureUse::Record,
+        allow_foreign_export_symbol,
+    )
+}
+
+/// How [`codegen_attrs_checked`] treats `#[target_feature]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetFeatureUse {
+    /// The definition is used without a captured `Body` of its own (for
+    /// example a sysroot method lowered to a model operation, or a trait
+    /// method declaration), so nothing would carry the obligation that the
+    /// caller's CPU supports the features: refuse.
+    Refuse,
+    /// The definition is an explicitly stubbed external declaration. Its
+    /// signature-only body is never executed (calls to it fault
+    /// `.unsupported`), so the features are admitted without being recorded.
+    Stub,
+    /// The definition is captured as an executable `Body`, which records the
+    /// features in `Body.requiredTargetFeatures`. Entry and call admission in
+    /// `Trusted.MirSemantics` refuse such a body until the semantics models
+    /// the CPU feature set.
+    Record,
+}
+
+fn codegen_attrs_checked(
+    tcx: TyCtxt<'_>,
+    def: DefId,
+    allow_track_caller: bool,
+    target_feature_use: TargetFeatureUse,
+    allow_foreign_export_symbol: bool,
+) -> Result<Vec<String>> {
+    let is_stub = target_feature_use == TargetFeatureUse::Stub;
     let CodegenFnAttrs {
         flags,
         inline,
@@ -860,22 +923,35 @@ pub(crate) fn codegen_attrs_for_def_with_options(
         objc_class,
         objc_selector,
     } = tcx.codegen_fn_attrs(def);
-    // Refuse `#[target_feature]` functions unless the caller is explicitly
-    // extracting an external stub (`is_stub = true`).
     // `target_features` records "The `#[target_feature(enable = "...")]`
     // attribute and the enabled features", and `safe_target_features` records
     // "Whether the function was declared safe, but has target features". A safe
     // function with target features has `HeaderSafety::SafeTargetFeatures`; the
     // type system "treats this function as an unsafe function", and
     // `FnHeader::safety` maps it to `Safety::Unsafe`. The signature safety read
-    // in `body` would therefore report `Unsafe`, capture would emit
-    // `isUnsafe := true`, and verification would assume `specs.safety` without
-    // modeling the hardware-feature entry obligation.
+    // in `body` therefore reports `Unsafe`, and capture emits
+    // `isUnsafe := true`. Calling such a function on a CPU that lacks one of
+    // the features is undefined behavior, an entry obligation that neither the
+    // signature nor `isUnsafe` states. A captured body records the features in
+    // `Body.requiredTargetFeatures`, which entry and call admission refuse
+    // until the semantics models the CPU feature set; every other use that
+    // would drop the obligation is refused here.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4668-L4673
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4708-L4713
-    if !is_stub && (!target_features.is_empty() || *safe_target_features) {
-        return Err("target-feature entry obligations are unsupported".into());
+    let has_target_features = !target_features.is_empty() || *safe_target_features;
+    let required_target_features = match target_feature_use {
+        TargetFeatureUse::Stub => Vec::new(),
+        TargetFeatureUse::Record => required_target_features(target_features)?,
+        TargetFeatureUse::Refuse => {
+            if has_target_features {
+                return Err("target-feature entry obligations are unsupported".into());
+            }
+            Vec::new()
+        }
+    };
+    if *safe_target_features && required_target_features.is_empty() && !is_stub {
+        return Err("safe target-feature function without target features is unsupported".into());
     }
     // `linkage` holds "The `#[linkage = "..."]` attribute on Rust-defined
     // items", whose values are LLVM linkage types. The LLVM that the pinned
@@ -1014,7 +1090,44 @@ pub(crate) fn codegen_attrs_for_def_with_options(
     if link_ordinal.is_some() || objc_class.is_some() || objc_selector.is_some() {
         return Err("link ordinals and Objective-C names are unsupported".into());
     }
-    Ok(())
+    Ok(required_target_features)
+}
+
+/// The sorted, deduplicated names of `target_features`, for
+/// `Body.requiredTargetFeatures`.
+///
+/// rustc's `from_target_feature_attr` pushes each feature named by
+/// `#[target_feature(enable = "...")]` together with every feature it implies
+/// (`TargetFeatureKind::Implied`), and closures inherit their parent's
+/// features. Miri reports undefined behavior when a function is called while
+/// any feature in this list is not enabled for the session, so recording every
+/// name, implied ones included, matches Miri's check without restating the
+/// implication table.
+///
+/// `TargetFeatureKind::Forced` comes from the unstable
+/// `#[force_target_feature]`, which asserts that the feature is available
+/// instead of making the caller responsible for it; that contract is
+/// unmodeled, so it is refused.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L114-L131
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L75-L111
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L339-L346
+fn required_target_features(
+    target_features: &[TargetFeature],
+) -> Result<Vec<String>> {
+    let mut names = BTreeSet::new();
+    for feature in target_features {
+        match feature.kind {
+            TargetFeatureKind::Enabled | TargetFeatureKind::Implied => {}
+            TargetFeatureKind::Forced => {
+                return Err(format!(
+                    "forced target feature `{}` is unsupported",
+                    feature.name
+                ));
+            }
+        }
+        names.insert(feature.name.as_str().to_owned());
+    }
+    Ok(names.into_iter().collect())
 }
 
 /// Refuse every use of a `&mut T` copied out from behind a shared reference

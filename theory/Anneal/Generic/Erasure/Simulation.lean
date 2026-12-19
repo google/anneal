@@ -478,7 +478,7 @@ private theorem init_sim (prog : OpenProgram) (env' : OpenExecEnv)
   have hIdNE := bool_and_right h6
   have h7 := bool_and_left h6
   have hVer := bool_and_right h7
-  have hPtr := bool_and_left h7
+  have hPtr := bool_and_right (bool_and_left h7)
   have hErasedP : Trusted.MirSemantics.getElem?
       (entryProgForBody (eraseOpenProgram σ prog) defId).bodies defId =
       some erasedOb := hGetErased

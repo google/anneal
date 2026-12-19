@@ -824,21 +824,25 @@ theorem argCount_lt_locals_of_bodyCallAdmittedV2 {calleeBody : Body}
     (hAdm : bodyCallAdmittedV2 calleeBody = true) :
     calleeBody.argumentCount < calleeBody.locals.length := by
   unfold bodyCallAdmittedV2 at hAdm
-  cases h1 : !calleeBody.isExternal with
-  | false => rw [h1] at hAdm; cases hAdm
+  cases h0 : calleeBody.requiredTargetFeatures.isEmpty with
+  | false => rw [h0] at hAdm; cases hAdm
   | true =>
-    rw [h1] at hAdm
-    cases h2 : abiAdmittedV2 calleeBody.abi with
-    | false => rw [h2] at hAdm; cases hAdm
+    rw [h0, Bool.true_and] at hAdm
+    cases h1 : !calleeBody.isExternal with
+    | false => rw [h1] at hAdm; cases hAdm
     | true =>
-      rw [h2] at hAdm
-      cases h3 : !calleeBody.basicBlocks.isEmpty with
-      | false => rw [h3] at hAdm; cases hAdm
+      rw [h1] at hAdm
+      cases h2 : abiAdmittedV2 calleeBody.abi with
+      | false => rw [h2] at hAdm; cases hAdm
       | true =>
-        rw [h3] at hAdm
-        cases h4 : Nat.blt calleeBody.argumentCount calleeBody.locals.length with
-        | false => rw [h4] at hAdm; cases hAdm
-        | true => exact nat_lt_of_blt_true h4
+        rw [h2] at hAdm
+        cases h3 : !calleeBody.basicBlocks.isEmpty with
+        | false => rw [h3] at hAdm; cases hAdm
+        | true =>
+          rw [h3] at hAdm
+          cases h4 : Nat.blt calleeBody.argumentCount calleeBody.locals.length with
+          | false => rw [h4] at hAdm; cases hAdm
+          | true => exact nat_lt_of_blt_true h4
 
 /-- Append an ambient caller stack `extra` below the frames of `s`. -/
 @[expose] def appendFramesV2 (extra : List FrameState) (s : State) : State :=

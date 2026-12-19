@@ -1606,12 +1606,14 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "bodyCallAdmittedV2 rejects callees with unwinding foreign ABIs (C-unwind / system-unwind)"
 anchor = """
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  !callee.isExternal &&
+  callee.requiredTargetFeatures.isEmpty &&
+    !callee.isExternal &&
     abiAdmittedV2 callee.abi &&
     !callee.basicBlocks.isEmpty &&"""
 replacement = """
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  !callee.isExternal &&
+  callee.requiredTargetFeatures.isEmpty &&
+    !callee.isExternal &&
     !callee.basicBlocks.isEmpty &&"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_indirect_guards"
@@ -1710,4 +1712,19 @@ noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
       match (Except.ok st : Except FaultKind StateTb) with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_tb_unwind_resume_releases_protector"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_body_call_admitted_rejects_required_target_features"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "bodyCallAdmittedV2 refuses calls to callees that record required target features"
+anchor = """
+noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
+  callee.requiredTargetFeatures.isEmpty &&"""
+replacement = """
+noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
+  true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_step_v2_body_call_admitted_rejects_required_target_features"
 needs_wf_helper = false

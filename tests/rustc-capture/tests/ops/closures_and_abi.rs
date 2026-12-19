@@ -80,12 +80,6 @@ fn entry_conditions_outside_the_scalar_model_are_refused() {
               pub unsafe extern \"C\" fn selected(value: i32, mut args: ...) -> i32 { value }\n",
             "#![feature(c_variadic)] is unsupported during capture",
         ),
-        (
-            "target_feature",
-            b"#[target_feature(enable = \"avx2\")]\n\
-              pub fn selected(value: u64) -> u64 { value }\n",
-            "target-feature entry obligations are unsupported",
-        ),
     ];
     for (name, source, expected) in refused_cases {
         let fixture = Capture::new(source);
@@ -99,6 +93,76 @@ fn entry_conditions_outside_the_scalar_model_are_refused() {
         );
         fixture.assert_no_capture_artifacts();
     }
+}
+
+#[test]
+fn target_feature_bodies_record_required_features_in_profile_v2() {
+    // A `#[target_feature]` definition is captured with the features (and the
+    // features they imply) recorded in `Body.requiredTargetFeatures`, sorted
+    // and deduplicated. Recording any such body places the program in Profile
+    // v2, whose entry and call admission refuse it; bodies without target
+    // features record nothing.
+    let source = br#"#![no_std]
+#[target_feature(enable = "avx2")]
+pub fn safe_avx2(x: u64) -> u64 { x.wrapping_add(1) }
+
+#[target_feature(enable = "pclmulqdq")]
+pub unsafe fn unsafe_pclmulqdq(x: u64) -> u64 { x ^ 1 }
+
+pub fn portable(x: u64) -> u64 { x }
+"#;
+    let fixture = Capture::new(source);
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let manifest = fixture.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let body = |name: &str| {
+        bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing body {name}: {manifest}"))
+    };
+    let avx2 = body("::safe_avx2");
+    assert_eq!(
+        avx2["required_target_features"],
+        serde_json::json!(["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"]),
+        "{avx2}"
+    );
+    // A safe `#[target_feature]` function's signature is `unsafe` to rustc.
+    assert_eq!(avx2["is_unsafe"], true, "{avx2}");
+    let pclmulqdq = body("::unsafe_pclmulqdq");
+    assert_eq!(
+        pclmulqdq["required_target_features"],
+        serde_json::json!(["pclmulqdq", "sse", "sse2"]),
+        "{pclmulqdq}"
+    );
+    let portable = body("::portable");
+    assert!(portable.get("required_target_features").is_none(), "{portable}");
+    let lean_src = fixture.lean_source();
+    assert_eq!(lean_src.matches("requiredTargetFeatures := [").count(), 2, "{lean_src}");
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+
+    // A generic `#[target_feature]` function records the same features on
+    // each explicitly instantiated body.
+    let generic = Capture::new(
+        b"#[target_feature(enable = \"avx2\")]\n\
+          pub fn generic_tf<T>(x: u64) -> u64 { x }\n",
+    );
+    let output = generic
+        .command()
+        .arg("--instantiate")
+        .arg(r#"{"path":"generic_tf","args":["usize"]}"#)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let manifest = generic.manifest();
+    let body = &manifest["program"]["bodies"][0];
+    assert_eq!(
+        body["required_target_features"],
+        serde_json::json!(["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"]),
+        "{manifest}"
+    );
 }
 
 #[test]

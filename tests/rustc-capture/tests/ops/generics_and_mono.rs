@@ -145,9 +145,7 @@ fn explicit_concrete_monomorphization_refuses_unsatisfied_bounds_and_invalid_req
     let source = b"pub trait Tag { fn tag() -> u8; }\n\
         impl Tag for u8 { fn tag() -> u8 { 1 } }\n\
         pub fn id<T>(x: T) -> T { x }\n\
-        pub extern \"C\" fn bad_abi<T>(x: u64) -> u64 { x }\n\
-        #[target_feature(enable = \"avx2\")]\n\
-        pub fn bad_tf<T>(x: u64) -> u64 { x }\n";
+        pub extern \"C\" fn bad_abi<T>(x: u64) -> u64 { x }\n";
 
     let cases: &[(&str, &str, &str)] = &[
         (
@@ -162,11 +160,6 @@ fn explicit_concrete_monomorphization_refuses_unsatisfied_bounds_and_invalid_req
             "bad_abi_generic",
             r#"{"path":"bad_abi","args":["usize"]}"#,
             "only non-variadic Rust ABI functions are admitted",
-        ),
-        (
-            "bad_target_feature_generic",
-            r#"{"path":"bad_tf","args":["usize"]}"#,
-            "target-feature entry obligations are unsupported",
         ),
     ];
 

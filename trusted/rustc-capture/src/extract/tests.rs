@@ -3178,3 +3178,118 @@ pub fn uc_stub(c: &UnsafeCell<u32>) -> u32 {
         },
     );
 }
+
+#[test]
+fn target_feature_codegen_attrs_record_on_bodies_refuse_elsewhere_and_skip_stubs() {
+    let src = r#"
+#![feature(effective_target_features)]
+
+#[target_feature(enable = "avx2")]
+pub fn safe_avx2(x: u64) -> u64 {
+    let add = |y: u64| y.wrapping_add(x);
+    add(1)
+}
+
+#[target_feature(enable = "pclmulqdq")]
+pub unsafe fn unsafe_pclmulqdq(x: u64) -> u64 { x ^ 1 }
+
+#[unsafe(force_target_feature(enable = "avx2"))]
+pub fn forced_avx2(x: u64) -> u64 { x }
+
+pub fn portable(x: u64) -> u64 { x }
+"#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "target_feature_codegen_attrs",
+        src,
+        |opts| {
+            // `#[force_target_feature]` is gated on
+            // `effective_target_features`.
+            opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let find_def = |name: &str| {
+                tcx.hir_crate_items(())
+                    .definitions()
+                    .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                    .unwrap_or_else(|| panic!("missing fn {name}"))
+            };
+            let avx2 = ["avx", "avx2", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "ssse3"];
+            let allowed_features = ["effective_target_features".to_owned()];
+
+            // Captured bodies record every enabled and implied feature,
+            // sorted and deduplicated; closures inherit their parent's.
+            let record = |def: rustc_span::def_id::LocalDefId| {
+                crate::mir_shared::captured_body_codegen_attrs(tcx, def.to_def_id(), true, false)
+            };
+            assert_eq!(record(find_def("safe_avx2")).unwrap(), avx2);
+            let closure = tcx
+                .hir_body_owners()
+                .find(|d| tcx.is_closure_like(d.to_def_id()))
+                .expect("closure in safe_avx2");
+            assert_eq!(record(closure).unwrap(), avx2);
+            assert_eq!(
+                record(find_def("unsafe_pclmulqdq")).unwrap(),
+                ["pclmulqdq", "sse", "sse2"]
+            );
+            assert!(record(find_def("portable")).unwrap().is_empty());
+
+            // `#[force_target_feature]` asserts availability instead of
+            // obliging the caller, which the model does not state: refused.
+            let forced = record(find_def("forced_avx2")).unwrap_err();
+            assert!(forced.contains("forced target feature `avx2`"), "{forced}");
+
+            // Uses without a captured body of their own keep refusing.
+            let refused =
+                super::codegen_attrs_for_def(tcx, find_def("safe_avx2").to_def_id(), false)
+                    .unwrap_err();
+            assert!(refused.contains("target-feature entry obligations"), "{refused}");
+            assert!(
+                super::codegen_attrs_for_def(tcx, find_def("portable").to_def_id(), false)
+                    .is_ok()
+            );
+
+            // External stubs admit the attribute without recording it.
+            let (stub, _) = super::extract_stub_body_with_aliasing(
+                tcx,
+                find_def("unsafe_pclmulqdq"),
+                crate::capture::FeaturePolicy::Normal(&allowed_features),
+                crate::ir::AliasingMode::NoAliasingV2,
+            )
+            .expect("unsafe_pclmulqdq stub extract");
+            let (stub, _) = stub.resolve(&std::collections::BTreeMap::new(), &[]).unwrap();
+            assert!(stub.required_target_features().is_empty());
+
+            // The full extraction path carries the features to the Lean
+            // renderer and forces Profile v2.
+            let def = find_def("unsafe_pclmulqdq");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+            let (extracted, _) = super::extract_body_with_aliasing(
+                tcx,
+                def,
+                &mir_body,
+                crate::capture::FeaturePolicy::Normal(&allowed_features),
+                false,
+                crate::ir::AliasingMode::NoAliasingV2,
+            )
+            .unwrap_or_else(|err| panic!("unsafe_pclmulqdq extract failed: {err}"));
+            let (body, _) = extracted.resolve(&std::collections::BTreeMap::new(), &[]).unwrap();
+            assert_eq!(body.required_target_features(), ["pclmulqdq", "sse", "sse2"]);
+            let roots = BTreeSet::from([body.identity().to_owned()]);
+            let prog = crate::ir::Program::try_new_with_aliasing_mode(
+                crate::ir::Scope::SelectedUnit { roots, instantiations: BTreeSet::new() },
+                false,
+                crate::ir::PanicStrategy::Abort,
+                false,
+                crate::ir::AliasingMode::NoAliasingV2,
+                vec![body],
+            )
+            .unwrap();
+            assert_eq!(prog.mir_profile_version(), 2);
+            let lean = crate::lean::render(&prog);
+            assert!(lean.contains("requiredTargetFeatures := [(_root_.String.ofList ["), "{lean}");
+        },
+    );
+}

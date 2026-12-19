@@ -2748,7 +2748,8 @@ theorem wpOutcomeState_of_evalMirFuelBy {tyEq : MirTy → MirTy → Bool}
 parameterized by `tyEq`. -/
 @[expose] def singleBodyStaticAdmittedBy (tyEq : MirTy → MirTy → Bool) (p : Program)
     (body : Body) : Bool :=
-  Nat.beq p.pointerWidthBits 64 &&
+  body.requiredTargetFeatures.isEmpty &&
+    Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !body.identity.toByteArray.data.toList.isEmpty &&
     !body.isExternal &&

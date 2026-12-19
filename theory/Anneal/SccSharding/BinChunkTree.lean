@@ -1433,7 +1433,8 @@ theorem bodiesHaveUniqueIdentities_of_decisionTree
     Trusted.MirSemantics.assertConditionTypesValid body &&
     body.locals.all Trusted.MirSemantics.isSupportedScalarOrUnitTy &&
     (!Trusted.MirSemantics.bodyHasAnyCall body) &&
-    (!body.isExternal)
+    (!body.isExternal) &&
+    body.requiredTargetFeatures.isEmpty
 
 /-- Fast `BodyStaticIntrinsic` introduction for
 `body.identity = _root_.String.ofList cs`, bypassing `List.toByteArray.loop`
@@ -1450,7 +1451,8 @@ theorem bodyStaticIntrinsic_of_ofList {body : Body} {cs : List Char}
       Trusted.MirSemantics.assertConditionTypesValid body &&
       body.locals.all Trusted.MirSemantics.isSupportedScalarOrUnitTy &&
       (!Trusted.MirSemantics.bodyHasAnyCall body) &&
-      (!body.isExternal)) = true) :
+      (!body.isExternal) &&
+      body.requiredTargetFeatures.isEmpty) = true) :
     BodyStaticIntrinsic body = true := by
   unfold BodyStaticIntrinsic Trusted.MirSemantics.stringIsEmpty
   rw [hEq, string_ofList_bytes_eq]
@@ -1733,11 +1735,17 @@ theorem bodyStaticAdmitted_and_noCall_of_intrinsic {p : Program}
   | false =>
     rw [hNoCall] at hIntr
     refine ⟨?_, rfl⟩
+    cases hRtf : body.requiredTargetFeatures.isEmpty with
+    | false =>
+      rw [hRtf, Bool.and_false] at hIntr
+      nomatch hIntr
+    | true =>
+    rw [hRtf, Bool.and_true] at hIntr
     unfold BodyStaticAdmitted Trusted.MirSemantics.singleBodyStaticAdmitted
       Trusted.MirSemantics.allCallBodiesStaticAdmitted
-    rw [hPtr, hProf, hNoCall, callsAdmitted_of_noCall p body hNoCall]
+    rw [hRtf, hPtr, hProf, hNoCall, callsAdmitted_of_noCall p body hNoCall]
     rw [Bool.not_false] at hIntr
-    rw [Bool.true_and, Bool.true_and]
+    rw [Bool.true_and, Bool.true_and, Bool.true_and]
     cases hExt : body.isExternal with
     | true =>
       rw [hExt] at hIntr

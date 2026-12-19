@@ -1672,6 +1672,16 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
         } else {
             format!(",\n{field_pad}tbMeta := {}", render_tb_type_meta(body))
         };
+    // Each name is built from numeric `Char` constructors (`identity_at`), so a
+    // feature name cannot introduce Lean syntax.
+    let required_target_features_field = if body.required_target_features().is_empty() {
+        String::new()
+    } else {
+        format!(
+            ",\n{field_pad}requiredTargetFeatures := {}",
+            list(body.required_target_features(), |name| identity_at(name, field_col))
+        )
+    };
     format!(
         "{{\n\
          {field_pad}argumentCount := {},\n\
@@ -1680,7 +1690,7 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
          {field_pad}basicBlocks := {basic_blocks},\n\
          {field_pad}identity := {},\n\
          {field_pad}isExternal := {},\n\
-         {field_pad}abi := {}{vtables_field}{tb_meta_field}\n\
+         {field_pad}abi := {}{vtables_field}{tb_meta_field}{required_target_features_field}\n\
          {close_pad}}}",
         body.arg_count(),
         body.is_unsafe(),
