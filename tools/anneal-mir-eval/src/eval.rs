@@ -33,7 +33,7 @@ use self::{
     core_ops_pure::{INVALID_CORE_CALL_SIG, try_exec_pure_core_call},
     drop::eval_drop_terminator_v2,
     proj_v2::{
-        PlaceCtx, project_memory_layout_v2, project_val_field_v2, resolve_index_projs_v2,
+        PlaceCtx, eval_projected_discriminant_v2, project_memory_layout_v2, resolve_index_projs_v2,
         slice_elem_addr_v2, slice_subslice_ptr_v2, subslice_range,
     },
 };
@@ -1232,7 +1232,7 @@ impl MachineState {
             }
             match slot_val {
                 ReadSlotVal::Init(v) => arg_vals.push(v),
-                ReadSlotVal::Uninit(class) => {
+                ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _) => {
                     return StepOutcome::Fault(FaultDetail::undefined_classified(
                         class,
                         "passing uninitialized argument to call",
@@ -2181,6 +2181,7 @@ struct MoveTracker<'a> {
 enum ReadSlotVal {
     Init(Val),
     Uninit(UbClass),
+    UninitMsg(UbClass, &'static str),
 }
 
 fn mark_move_deinit_span(move_deinit_bytes: &mut BTreeSet<(u64, u64)>, place: MemPlace, size: u64) {
@@ -2983,7 +2984,7 @@ fn eval_primitive_operand_v1(
     }
     match slot_val {
         ReadSlotVal::Init(v) => Ok(v),
-        ReadSlotVal::Uninit(class) => {
+        ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _) => {
             Err(FaultDetail::undefined_classified(class, "reading uninitialized primitive operand"))
         }
     }
@@ -3024,6 +3025,9 @@ fn eval_rvalue_v1(
                 ReadSlotVal::Uninit(class) => {
                     Err(FaultDetail::undefined_classified(class, "Use reading uninitialized value"))
                 }
+                ReadSlotVal::UninitMsg(class, msg) => {
+                    Err(FaultDetail::undefined_classified(class, msg))
+                }
             }
         }
         Rvalue::Binary { op, left, right } => {
@@ -3052,7 +3056,10 @@ fn eval_rvalue_v1(
                 return Err(FaultDetail::unsupported("cast source is not integer-like"));
             }
             let ReadSlotVal::Init(v) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "Cast reading uninitialized operand",
@@ -4671,17 +4678,20 @@ fn read_place_v2(
                     "Move through Deref is unsupported in Profile v2",
                 ));
             }
-            let (is_ref, pointee) = match base_ty {
-                Ty::Ref { pointee, .. } => (true, pointee.as_ref()),
-                Ty::RawPtr { pointee, .. } => (false, pointee.as_ref()),
-                _ => {
-                    return Err(FaultDetail::unsupported(
-                        "deref requires reference or raw pointer local",
-                    ));
+            let pctx =
+                PlaceCtx { tys: body_locals, locals, moved: Some(moved.as_view()), mem, endian };
+            let rest_r = pctx.resolve_index_projs(rest)?;
+            match base_ty {
+                Ty::Ref { pointee, .. } => {
+                    pctx.read_deref_projected(true, local, base_ty, pointee, &slot, &rest_r)
                 }
-            };
-            PlaceCtx { tys: body_locals, locals, moved: Some(moved.as_view()), mem, endian }
-                .read_deref_projected(is_ref, local, base_ty, pointee, &slot, rest)
+                Ty::RawPtr { pointee, .. } => {
+                    pctx.read_deref_projected(false, local, base_ty, pointee, &slot, &rest_r)
+                }
+                _ => Err(FaultDetail::unsupported(
+                    "chained projection after Deref unsupported in Profile v2",
+                )),
+            }
         }
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
             if is_move {
@@ -4728,87 +4738,93 @@ fn read_place_v2(
                 }
                 Ok((elem_ty.clone(), ReadSlotVal::Init(elem_val)))
             } else {
-                match slot {
-                    LocalSlot::Dead => unreachable!("checked above"),
-                    LocalSlot::Immediate { val: None } => Err(FaultDetail::undefined_classified(
-                        moved.as_view().uninit_local(local),
+                let pctx = PlaceCtx {
+                    tys: body_locals,
+                    locals,
+                    moved: Some(moved.as_view()),
+                    mem,
+                    endian,
+                };
+                let projs = pctx.resolve_index_projs(projection)?;
+                if let LocalSlot::PartialTuple { fields } = slot {
+                    if !rest.is_empty() {
+                        return Err(FaultDetail::unsupported(
+                            "nested field copy from partially moved tuple is unsupported",
+                        ));
+                    }
+                    let Some(ts) = tuple_field_tys(base_ty) else {
+                        return Err(FaultDetail::unsupported(
+                            "partial tuple slot requires tuple local type",
+                        ));
+                    };
+                    let fidx = *field_idx as usize;
+                    let (Some(elem_ty), Some(field_opt)) = (ts.get(fidx), fields.get(fidx)) else {
+                        return Err(FaultDetail::unsupported("tuple field index out of bounds"));
+                    };
+                    let Some(elem_val) = field_opt.clone() else {
+                        return Err(FaultDetail::undefined_classified(
+                            UbClass::MoveDeinitLocalRead,
+                            "copying already-moved tuple field",
+                        ));
+                    };
+                    if !elem_ty.structural_eq(f_ty) {
+                        return Err(FaultDetail::unsupported("tuple field copy type mismatch"));
+                    }
+                    Ok((elem_ty.clone(), ReadSlotVal::Init(elem_val)))
+                } else {
+                    pctx.read_projected_local(
+                        local,
+                        base_ty,
+                        &slot,
+                        &projs,
                         "field copy from uninitialized local",
-                    )),
-                    LocalSlot::Immediate { val: Some(v) } => {
-                        let (fty, fv) = project_val_field_v2(base_ty, &v, projection)?;
-                        Ok((fty, ReadSlotVal::Init(fv)))
-                    }
-                    LocalSlot::Indirect { place } => {
-                        let Some(v) = load_indirect(mem, endian, base_ty, place, true)? else {
-                            return Err(FaultDetail::undefined_classified(
-                                moved.as_view().uninit_indirect_local(local, place, base_ty, true),
-                                "field copy from uninitialized indirect local",
-                            ));
-                        };
-                        let (fty, fv) = project_val_field_v2(base_ty, &v, projection)?;
-                        Ok((fty, ReadSlotVal::Init(fv)))
-                    }
-                    LocalSlot::PartialTuple { fields } => {
-                        if !rest.is_empty() {
-                            return Err(FaultDetail::unsupported(
-                                "nested field copy from partially moved tuple is unsupported",
-                            ));
-                        }
-                        let Some(ts) = tuple_field_tys(base_ty) else {
-                            return Err(FaultDetail::unsupported(
-                                "partial tuple slot requires tuple local type",
-                            ));
-                        };
-                        let fidx = *field_idx as usize;
-                        let (Some(elem_ty), Some(field_opt)) = (ts.get(fidx), fields.get(fidx))
-                        else {
-                            return Err(FaultDetail::unsupported(
-                                "tuple field index out of bounds",
-                            ));
-                        };
-                        let Some(elem_val) = field_opt.clone() else {
-                            return Err(FaultDetail::undefined_classified(
-                                UbClass::MoveDeinitLocalRead,
-                                "copying already-moved tuple field",
-                            ));
-                        };
-                        if !elem_ty.structural_eq(f_ty) {
-                            return Err(FaultDetail::unsupported("tuple field copy type mismatch"));
-                        }
-                        Ok((elem_ty.clone(), ReadSlotVal::Init(elem_val)))
-                    }
+                    )
                 }
             }
         }
-        // `readPlaceV2`'s `.downcast _ :: _` arm: copies only, through an
-        // immediate value (`Option` locals never enter memory here because
-        // this evaluator assigns them no layout).
         [ProjectionElem::Downcast { .. }, ..] => {
             if is_move {
                 return Err(FaultDetail::unsupported("Move through Downcast projection"));
             }
-            match slot {
-                LocalSlot::Dead => unreachable!("checked above"),
-                LocalSlot::Immediate { val: None } => Err(FaultDetail::undefined_classified(
-                    moved.as_view().uninit_local(local),
-                    "Downcast copy from uninitialized local",
-                )),
-                LocalSlot::Immediate { val: Some(v) } => {
-                    let (fty, fv) = project_val_field_v2(base_ty, &v, projection)?;
-                    Ok((fty, ReadSlotVal::Init(fv)))
-                }
-                LocalSlot::PartialTuple { .. } | LocalSlot::Indirect { .. } => {
-                    Err(FaultDetail::unsupported("Downcast projection requires an immediate local"))
-                }
+            if matches!(slot, LocalSlot::PartialTuple { .. }) {
+                return Err(FaultDetail::unsupported(
+                    "Downcast projection requires an immediate local",
+                ));
             }
+            let pctx =
+                PlaceCtx { tys: body_locals, locals, moved: Some(moved.as_view()), mem, endian };
+            let projs = pctx.resolve_index_projs(projection)?;
+            pctx.read_projected_local(
+                local,
+                base_ty,
+                &slot,
+                &projs,
+                "Downcast copy from uninitialized local",
+            )
         }
-        [
-            ProjectionElem::ConstantIndex { .. }
-            | ProjectionElem::Subslice { .. }
-            | ProjectionElem::Index { .. }
-            | ProjectionElem::Unsupported,
-            ..,
-        ] => Err(FaultDetail::unsupported("unsupported place projection element")),
+        [ProjectionElem::ConstantIndex { .. } | ProjectionElem::Index { .. }, ..] => {
+            if is_move {
+                return Err(FaultDetail::unsupported(
+                    "Move through index projection is unsupported in Profile v2",
+                ));
+            }
+            if matches!(slot, LocalSlot::PartialTuple { .. }) {
+                return Err(FaultDetail::unsupported("unsupported place projection element"));
+            }
+            let pctx =
+                PlaceCtx { tys: body_locals, locals, moved: Some(moved.as_view()), mem, endian };
+            let projs = pctx.resolve_index_projs(projection)?;
+            pctx.read_projected_local(
+                local,
+                base_ty,
+                &slot,
+                &projs,
+                "index projection from uninitialized local",
+            )
+        }
+        [ProjectionElem::Subslice { .. } | ProjectionElem::Unsupported, ..] => {
+            Err(FaultDetail::unsupported("unsupported place projection element"))
+        }
     }
 }
 
@@ -4912,7 +4928,7 @@ fn eval_primitive_operand_v2(
     }
     match slot_val {
         ReadSlotVal::Init(v) => Ok(v),
-        ReadSlotVal::Uninit(class) => {
+        ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _) => {
             Err(FaultDetail::undefined_classified(class, "reading uninitialized primitive operand"))
         }
     }
@@ -4931,7 +4947,9 @@ fn eval_arg_operands_v2(
         let (ty, slot_val) =
             eval_operand_to_slot_v2(body_locals, locals, moved, mem, opnd, endian)?;
         let ReadSlotVal::Init(v) = slot_val else {
-            let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+            let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val else {
+                unreachable!()
+            };
             return Err(FaultDetail::undefined_classified(
                 class,
                 "reading uninitialized argument operand",
@@ -5526,6 +5544,9 @@ fn eval_rvalue_v2(
                 ReadSlotVal::Uninit(class) => {
                     Err(FaultDetail::undefined_classified(class, "Use reading uninitialized value"))
                 }
+                ReadSlotVal::UninitMsg(class, msg) => {
+                    Err(FaultDetail::undefined_classified(class, msg))
+                }
             }
         }
         Rvalue::UseRetag { operand } => {
@@ -5537,7 +5558,10 @@ fn eval_rvalue_v2(
                 ));
             }
             let ReadSlotVal::Init(v) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "UseRetag reading uninitialized value",
@@ -5550,7 +5574,10 @@ fn eval_rvalue_v2(
             let (lhs_ty, lhs_slot) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, left, endian)?;
             let ReadSlotVal::Init(lhs_val) = lhs_slot else {
-                let ReadSlotVal::Uninit(class) = lhs_slot else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = lhs_slot
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "Offset reading uninitialized pointer",
@@ -5573,7 +5600,10 @@ fn eval_rvalue_v2(
             let (rhs_ty, rhs_slot) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, right, endian)?;
             let ReadSlotVal::Init(rhs_val) = rhs_slot else {
-                let ReadSlotVal::Uninit(class) = rhs_slot else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = rhs_slot
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "Offset reading uninitialized count",
@@ -5595,7 +5625,10 @@ fn eval_rvalue_v2(
             let (src_ty, slot_val) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)?;
             let ReadSlotVal::Init(val) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "PtrMetadata reading uninitialized pointer",
@@ -5669,7 +5702,10 @@ fn eval_rvalue_v2(
                 return Err(FaultDetail::unsupported("invalid IntToInt cast types"));
             }
             let ReadSlotVal::Init(v) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "IntToInt reading uninitialized operand",
@@ -5684,7 +5720,10 @@ fn eval_rvalue_v2(
             let (src_ty, slot_val) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)?;
             let ReadSlotVal::Init(v) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "PtrToPtr reading uninitialized pointer",
@@ -5718,7 +5757,7 @@ fn eval_rvalue_v2(
                     };
                     usv.truncated_bits() as u64
                 }
-                (_, ReadSlotVal::Uninit(class)) => {
+                (_, ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) => {
                     return Err(FaultDetail::undefined_classified(
                         class,
                         "IntToPtr reading uninitialized address",
@@ -5757,7 +5796,10 @@ fn eval_rvalue_v2(
             let (src_ty, slot_val) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)?;
             let ReadSlotVal::Init(src_val) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "PtrToInt reading uninitialized pointer",
@@ -5799,7 +5841,10 @@ fn eval_rvalue_v2(
             let (src_ty, slot_val) =
                 eval_operand_to_slot_v2(body_locals, locals, moved, mem, operand, endian)?;
             let ReadSlotVal::Init(v) = slot_val else {
-                let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) = slot_val
+                else {
+                    unreachable!()
+                };
                 return Err(FaultDetail::undefined_classified(
                     class,
                     "BoxAsRef reading uninitialized Box operand",
@@ -5882,10 +5927,12 @@ fn eval_rvalue_v2(
                 (ty_src, ReadSlotVal::Init(Val::Scalar(sv))) if ty_src.is_usize() => {
                     Ok(Val::RangeTo(sv.truncated_bits() as u64))
                 }
-                (_, ReadSlotVal::Uninit(class)) => Err(FaultDetail::undefined_classified(
-                    class,
-                    "AggregateRangeTo reading uninitialized end",
-                )),
+                (_, ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) => {
+                    Err(FaultDetail::undefined_classified(
+                        class,
+                        "AggregateRangeTo reading uninitialized end",
+                    ))
+                }
                 _ => Err(FaultDetail::unsupported("AggregateRangeTo end must be usize")),
             }
         }
@@ -5904,10 +5951,12 @@ fn eval_rvalue_v2(
                 (ty_src, ReadSlotVal::Init(Val::Scalar(sv))) if ty_src.is_usize() => {
                     Ok(Val::RangeFrom(sv.truncated_bits() as u64))
                 }
-                (_, ReadSlotVal::Uninit(class)) => Err(FaultDetail::undefined_classified(
-                    class,
-                    "AggregateRangeFrom reading uninitialized start",
-                )),
+                (_, ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) => {
+                    Err(FaultDetail::undefined_classified(
+                        class,
+                        "AggregateRangeFrom reading uninitialized start",
+                    ))
+                }
                 _ => Err(FaultDetail::unsupported("AggregateRangeFrom start must be usize")),
             }
         }
@@ -5924,7 +5973,11 @@ fn eval_rvalue_v2(
                     let (p_ty, slot_val) =
                         eval_operand_to_slot_v2(body_locals, locals, moved, mem, op, endian)?;
                     let ReadSlotVal::Init(p_val) = slot_val else {
-                        let ReadSlotVal::Uninit(class) = slot_val else { unreachable!() };
+                        let (ReadSlotVal::Uninit(class) | ReadSlotVal::UninitMsg(class, _)) =
+                            slot_val
+                        else {
+                            unreachable!()
+                        };
                         return Err(FaultDetail::undefined_classified(
                             class,
                             "AggregateOption reading uninitialized payload",
@@ -6653,7 +6706,9 @@ fn eval_discriminant_rvalue(
     enable_profile_v2: bool,
 ) -> Result<Val, FaultDetail> {
     if enable_profile_v2 && !projection.is_empty() {
-        return Err(FaultDetail::unsupported("projected Discriminant rvalue is unsupported"));
+        let pctx = PlaceCtx { tys: body_locals, locals, moved: Some(moved), mem, endian };
+        let place = Place { local, projection: projection.to_vec() };
+        return eval_projected_discriminant_v2(pctx, &place, _dst_ty);
     }
     let idx = local as usize;
     let (Some(src_ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
@@ -6696,11 +6751,30 @@ fn eval_discriminant_rvalue(
             )
         }
     };
+    eval_discriminant_value_v2_inner(src_ty, opt_val.as_ref(), _dst_ty, class, enable_profile_v2)
+}
+
+fn eval_discriminant_value_v2(
+    src_ty: &Ty,
+    opt_val: Option<&Val>,
+    dst_ty: &Ty,
+    class: UbClass,
+) -> Result<Val, FaultDetail> {
+    eval_discriminant_value_v2_inner(src_ty, opt_val, dst_ty, class, true)
+}
+
+fn eval_discriminant_value_v2_inner(
+    src_ty: &Ty,
+    opt_val: Option<&Val>,
+    dst_ty: &Ty,
+    class: UbClass,
+    enable_profile_v2: bool,
+) -> Result<Val, FaultDetail> {
     match src_ty {
-        Ty::Enum(ety) => eval_discriminant_of_val(ety, opt_val.as_ref(), class),
-        Ty::Ordering => eval_ordering_discriminant_of_val(opt_val.as_ref(), class),
+        Ty::Enum(ety) => eval_discriminant_of_val(ety, opt_val, class),
+        Ty::Ordering => eval_ordering_discriminant_of_val(opt_val, class),
         Ty::Option { .. } if enable_profile_v2 => {
-            if !_dst_ty.structural_eq(&Ty::Int(IntTy { width: IntWidth::Isize, signed: true })) {
+            if !dst_ty.structural_eq(&Ty::Int(IntTy { width: IntWidth::Isize, signed: true })) {
                 return Err(FaultDetail::unsupported("Option discriminant must be isize"));
             }
             match opt_val {
@@ -6717,9 +6791,37 @@ fn eval_discriminant_rvalue(
                 Some(_) => Err(FaultDetail::unsupported("mismatched Option value in Discriminant")),
             }
         }
+        Ty::AdtEnum(a) if enable_profile_v2 => {
+            eval_adt_discriminant(&a.layout, dst_ty, opt_val, class)
+        }
+        Ty::RecAdt { defn, .. } if enable_profile_v2 => match defn.as_ref() {
+            Ty::AdtEnum(a) => eval_adt_discriminant(&a.layout, dst_ty, opt_val, class),
+            _ => Err(FaultDetail::unsupported("Discriminant on non-enum RecAdt")),
+        },
         _ => Err(FaultDetail::unsupported(
             "Discriminant rvalue requires fieldless enum or Ordering local",
         )),
+    }
+}
+
+fn eval_adt_discriminant(
+    l: &crate::ir::AdtEnumLayout,
+    dst_ty: &Ty,
+    opt_val: Option<&Val>,
+    class: UbClass,
+) -> Result<Val, FaultDetail> {
+    if !dst_ty.structural_eq(&Ty::Int(l.discr)) {
+        return Err(FaultDetail::unsupported("AdtEnum discriminant destination mismatch"));
+    }
+    match opt_val {
+        None => Err(FaultDetail::undefined_classified(class, "Discriminant on uninit AdtEnum")),
+        Some(Val::AdtVal { variant, .. }) => {
+            let Some(&disc) = l.discriminants.get(*variant) else {
+                return Err(FaultDetail::unsupported("AdtEnum variant discriminant oob"));
+            };
+            Ok(Val::Scalar(ScalarVal::new(l.discr.width, l.discr.signed, disc)))
+        }
+        Some(_) => Err(FaultDetail::unsupported("mismatched AdtEnum value in Discriminant")),
     }
 }
 
