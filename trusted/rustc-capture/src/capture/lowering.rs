@@ -1924,7 +1924,9 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
     if !state.unsupported.is_empty() {
         return Err(Failure::unsupported_items(state.unsupported));
     }
-    for (def, _, _) in &state.raw_bodies {
+    // Sysroot `core` bodies (`def` is `None`) own no crate-local promoted
+    // fragments, and `ctfe::record_selected_body` roots only those.
+    for def in state.raw_bodies.iter().filter_map(|(def, _, _)| *def) {
         ctfe::record_selected_body(def.to_def_id());
     }
     ctfe::audit_after_analysis(tcx, stdlib_crate);
