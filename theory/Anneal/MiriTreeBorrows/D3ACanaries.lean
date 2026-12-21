@@ -1374,41 +1374,110 @@ theorem canary_d3a_discriminant_preserves_sibling_borrow :
 -- 5. `Body.tbMeta` Live-Wiring Canaries Under `MirProfileV3Tb`
 -- ============================================================================
 
-private theorem runStepsLoopTb_done_execOutcome (p : Program)
+/-- Fuel-bounded runner over the deterministic evaluator `evalStepTbDet`.
+`runStepsLoopTb` follows `evalStepTbWith p progMeta 0`, which can also take a
+demonic function-pointer comparison step where `evalStepTbDet` fails closed;
+a run of that choice alone says nothing about the other admissible choice, so
+well-formedness (universal over choices) is derived from this runner
+instead. -/
+@[expose] noncomputable def runStepsLoopTbDet (p : Program)
+    (progMeta : TbProgramMeta) :
+    Nat → StateTb → StepResult StateTb TerminalOut
+  | 0, _ => .fault .unsupported
+  | n + 1, s =>
+    match evalStepTbDet p progMeta s with
+    | .step s' => runStepsLoopTbDet p progMeta n s'
+    | .done out => .done out
+    | .fault k => .fault k
+
+/-- Fuel-bounded entry execution over `runStepsLoopTbDet`. -/
+@[expose] noncomputable def runProgramTbDet (p : Program)
+    (progMeta : TbProgramMeta) (q : Query) (fuel : Nat) :
+    StepResult StateTb TerminalOut :=
+  match initStateTbWith p progMeta q with
+  | .error k => .fault k
+  | .ok s₀ => runStepsLoopTbDet p progMeta fuel s₀
+
+/-- `runProgramTbDet` from an explicit initial state `s0` (as
+`runProgramTbWith_of_init`). -/
+private theorem runProgramTbDet_of_init (p : Program)
+    (progMeta : TbProgramMeta) (q : Query) (fuel : Nat) (s0 : StateTb)
+    (r : StepResult StateTb TerminalOut)
+    (hInit : initStateTbWith p progMeta q = .ok s0)
+    (hRun : runStepsLoopTbDet p progMeta fuel s0 = r) :
+    runProgramTbDet p progMeta q fuel = r := by
+  unfold runProgramTbDet
+  rw [hInit]
+  exact hRun
+
+private theorem runStepsLoopTbDet_done_execOutcome (p : Program)
     (progMeta : TbProgramMeta) :
     ∀ (fuel : Nat) (s : StateTb) (out : TerminalOut),
-      runStepsLoopTb p progMeta fuel s = .done out →
+      runStepsLoopTbDet p progMeta fuel s = .done out →
       execOutcomeStateTb p progMeta (fun _ => True) (fun _ => False) fuel s
   | 0, _, _, h => by cases h
   | fuel + 1, s, out, h => by
-    unfold runStepsLoopTb at h
+    unfold runStepsLoopTbDet at h
     unfold execOutcomeStateTb
-    cases hStep : evalStepTbWith p progMeta 0 s with
+    cases hStep : evalStepTbDet p progMeta s with
     | fault _ => rw [hStep] at h; cases h
     | done _ => exact True.intro
     | step sNext =>
       rw [hStep] at h
-      exact runStepsLoopTb_done_execOutcome p progMeta fuel sNext out h
+      exact runStepsLoopTbDet_done_execOutcome p progMeta fuel sNext out h
+
+/-- A terminating deterministic run is also a terminating choice-`0` run:
+every step it takes is not `.fault .unsupported`, so `evalStepTbWith` agrees
+with `evalStepTbDet` there (`evalStepTbWith_eq_of_det_ne_unsupported`). -/
+private theorem runStepsLoopTbDet_done_runStepsLoopTb (p : Program)
+    (progMeta : TbProgramMeta) :
+    ∀ (fuel : Nat) (s : StateTb) (out : TerminalOut),
+      runStepsLoopTbDet p progMeta fuel s = .done out →
+      runStepsLoopTb p progMeta fuel s = .done out
+  | 0, _, _, h => by cases h
+  | fuel + 1, s, out, h => by
+    unfold runStepsLoopTbDet at h
+    unfold runStepsLoopTb
+    cases hStep : evalStepTbDet p progMeta s with
+    | fault _ => rw [hStep] at h; cases h
+    | done o =>
+      rw [hStep] at h
+      have hNe : evalStepTbDet p progMeta s ≠ .fault .unsupported := by
+        rw [hStep]
+        intro hc
+        cases hc
+      rw [evalStepTbWith_eq_of_det_ne_unsupported 0 hNe, hStep]
+      exact h
+    | step sNext =>
+      rw [hStep] at h
+      have hNe : evalStepTbDet p progMeta s ≠ .fault .unsupported := by
+        rw [hStep]
+        intro hc
+        cases hc
+      rw [evalStepTbWith_eq_of_det_ne_unsupported 0 hNe, hStep]
+      exact runStepsLoopTbDet_done_runStepsLoopTb p progMeta fuel sNext out h
 
 /-- `MirProfileV3Tb` well-formedness and behavior from a terminating
-fuel-bounded run. -/
+fuel-bounded deterministic run. -/
 private theorem mirProfileV3Tb_of_run_done (p : Program) (q : Query)
     (fuel : Nat) (out : TerminalOut) (res : TerminalOutcome Val CallerMemory)
-    (hRun : runProgramTbWith p { bodyMeta := [] } q fuel = .done out)
+    (hRun : runProgramTbDet p { bodyMeta := [] } q fuel = .done out)
     (hRes : mapMirTerminalOut out = res) :
     MirProfileV3Tb.wellFormed p q ∧ MirProfileV3Tb.produces p q res := by
-  unfold runProgramTbWith at hRun
+  unfold runProgramTbDet at hRun
   cases hInit : initStateTbWith p { bodyMeta := [] } q with
   | error _ => rw [hInit] at hRun; cases hRun
   | ok s0 =>
     rw [hInit] at hRun
     exact ⟨(wellFormed_and_post_of_execOutcomeStateTb p { bodyMeta := [] } q
         fuel (fun _ => True) s0 hInit
-        (runStepsLoopTb_done_execOutcome p { bodyMeta := [] } fuel s0 out
+        (runStepsLoopTbDet_done_execOutcome p { bodyMeta := [] } fuel s0 out
           hRun)).1,
       out,
       runProgramTbWith_done_implies_behavior p { bodyMeta := [] } q fuel out
-        s0 hInit hRun,
+        s0 hInit
+        (runStepsLoopTbDet_done_runStepsLoopTb p { bodyMeta := [] } fuel s0
+          out hRun),
       hRes⟩
 
 /-- `MirProfileV3Tb` UB and ill-formedness from a fuel-bounded run that
@@ -1467,7 +1536,7 @@ private theorem mirProfileV3Tb_not_wellFormed_of_unsupported_step
           unfold ReachesResultTbWith
           rw [hInit]
           exact ⟨sn, runNStepsTb_reaches p { bodyMeta := [] } n s0 sn hN, 0,
-            rfl, hStep⟩
+            validChoiceTb_zero p sn, hStep⟩
         exact hWf'.2 k hReach
 
 @[expose] noncomputable def ucCellStructTy : MirTy :=
@@ -1654,7 +1723,7 @@ theorem canary_d3a_body_tbmeta_callee_live_under_mir_profile_v3_tb :
   have hPos := mirProfileV3Tb_of_run_done (ucCallerCalleeProg true) ucGetQuery 6
     (.returned ⟨u32Val 77, ucGetUpdatedMem⟩)
     (.returned (u32Val 77) ucGetUpdatedMem)
-    (runProgramTbWith_of_init (ucCallerCalleeProg true) { bodyMeta := [] }
+    (runProgramTbDet_of_init (ucCallerCalleeProg true) { bodyMeta := [] }
       ucGetQuery 6 calleeS0 _ rfl rfl)
     rfl
   have hNeg := mirProfileV3Tb_not_wellFormed_of_unsupported_step
