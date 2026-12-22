@@ -42,6 +42,20 @@ namespace Anneal.MirSymExec.V2
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp Anneal.SccSharding
 
+/-- Read the elements of an initialized local with an explicit array value. -/
+@[expose] noncomputable def symArrayLocal? (locals : BinTree SymSlotV2)
+    (lid : LocalId) : Option (List SymValV2) :=
+  match binTreeGet? locals lid with
+  | some (.val sv) =>
+    match sv with
+    | .array xs => some xs
+    | .arg _ | .conc _ | .boolNot _ | .unOp _ _ | .binOp _ _ _ | .intCast _ _
+    | .projField _ _ | .projIndex _ _ _ | .intToBytes _ _ _ _
+    | .intFromBytes _ _ _ _ | .tuple _ | .structVal _ _ | .ptrAdd _ _ _ _
+    | .load _ _ _ | .ptrToPtr _ _ _ | .sliceLen _ | .discriminant _ _ _
+    | .sliceConstElemPtr _ _ _ _ _ _ | .sliceDynElemPtr _ _ _ _ => none
+  | none | some .dead | some (.uninit _) | some (.partialTuple _) => none
+
 /-- Step a single Profile v2 statement symbolically using pre-built `BinTree`
 body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
 @[expose] noncomputable def symStepStmtWithTreesV2 (localsT : BinTree MirTy)
@@ -98,7 +112,7 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
                   | none => .error (.invalidLocal lid)
                 else .error (.invalidLocal lid)
               | none => .error (.invalidLocal lid)
-    | hd :: _ =>
+    | hd :: rest =>
       match hd with
       | .deref =>
         match binTreeGet? localsT dst.localId with
@@ -158,7 +172,50 @@ body types (`0` `._unsafe_rec`, `0` `_sparseCasesOn`). -/
           | none | some .dead | some (.uninit _) | some (.partialTuple _) =>
             .error (.unsupportedStmt stmt)
       | .field _ _ => .error (.unsupportedStmt stmt)
-      | .constantIndex _ _ _ => .error (.unsupportedStmt stmt)
+      | .constantIndex off minLen fromEnd =>
+        let lid := dst.localId
+        match rest, rv with
+        | [], .use op =>
+          match (binTreeGet? localsT lid).bind asArrayTy? with
+          | none => .error (.unsupportedStmt stmt)
+          | some (elem, len) =>
+            if isMemoryCopyReprTyV2 elem then .error (.unsupportedStmt stmt)
+            else
+              match symArrayLocal? f.locals lid,
+                  constantIndexOffset len off minLen fromEnd with
+              | some _, .ok i =>
+                match symEvalRvalueWithTreesV2 localsT f.locals f.mem
+                    elem (.use op) with
+                | none => .error (.unsupportedStmt stmt)
+                | some (sv, locals1, rvObs) =>
+                  -- A move can change the slot while evaluating the RHS.
+                  match symArrayLocal? locals1 lid with
+                  | some xs =>
+                    if Nat.beq xs.length len then
+                      match symSetElem? xs i sv with
+                      | some xs' =>
+                        match binTreeSet? locals1 lid (.val (.array xs')) with
+                        | some locals2 =>
+                          .ok ({ f with
+                                stmtIdx := f.stmtIdx + 1,
+                                locals := locals2 },
+                            appendObs rvObs [.checkVal sv elem])
+                        | none => .error (.unsupportedStmt stmt)
+                      | none => .error (.unsupportedStmt stmt)
+                    else .error (.unsupportedStmt stmt)
+                  | none => .error (.unsupportedStmt stmt)
+              | none, _ | some _, .error _ => .error (.unsupportedStmt stmt)
+        | _ :: _, _ => .error (.unsupportedStmt stmt)
+        | [], .binaryOp _ _ _ | [], .unaryOp _ _ | [], .cast _ _ _
+        | [], .discriminant _ | [], .useRetag _ | [], .ref _ _
+        | [], .addressOf _ _ | [], .fakeAddressOf _ | [], .aggregateTuple _
+        | [], .aggregateArray _ _ | [], .repeat_ _ _ _
+        | [], .aggregateRangeTo _ _ | [], .aggregateRangeFrom _ _
+        | [], .aggregateRange _ _ _ | [], .aggregateOption _ _ _
+        | [], .aggregateStruct _ _ | [], .aggregateUnion _ _ _
+        | [], .aggregateRawPtr _ _ _ _ | [], .aggregateAdtEnum _ _ _
+        | [], .aggregateOrdering _ | [], .reifyFnPtr _ _ _ | [], .unsupported =>
+          .error (.unsupportedStmt stmt)
       | .subslice _ _ _ => .error (.unsupportedStmt stmt)
       | .downcast _ => .error (.unsupportedStmt stmt)
       | .index _ => .error (.unsupportedStmt stmt)

@@ -35,9 +35,8 @@ public section
 
 Pass-1 (`0` `._unsafe_rec`, `0` `_sparseCasesOn`, `0` `AST_REC`,
 `{propext}`-only) soundness theorems bridging `symStepStmtWithTreesV2` (local,
-dereference, slice-element, and struct assignments plus hazard checks and
-`BinTree` frame
-preservation) to `Trusted.MirSemantics.evalStepV2`.
+array-element, dereference, slice-element, and struct assignments plus hazard
+checks and `BinTree` frame preservation) to `Trusted.MirSemantics.evalStepV2`.
 -/
 
 namespace Anneal.MirSymExec.V2
@@ -1063,6 +1062,233 @@ theorem writePlaceDestV2_immOrPartial_ok {locals locals' : List LocalSlot}
     dsimp only
     rw [hSet]
 
+private theorem evalSymValsV2From_cons (args : List Val) (base : MemoryState)
+    (x : SymValV2) (xs : List SymValV2) :
+    evalSymValsV2From args base (x :: xs) =
+      (match x.evalFrom args base with
+      | none => none
+      | some v =>
+        match evalSymValsV2From args base xs with
+        | none => none
+        | some vs => some (v :: vs)) := rfl
+
+/-- Concretize an element replacement and recover the original cell. -/
+private theorem evalSymValsV2From_setElem? {args : List Val}
+    {base : MemoryState} {sv : SymValV2} {v : Val}
+    (hEv : sv.evalFrom args base = some v) :
+    ∀ {xs xs' : List SymValV2} {vs : List Val} {i : Nat},
+      evalSymValsV2From args base xs = some vs →
+      symSetElem? xs i sv = some xs' →
+      ∃ old vs', Trusted.MirSemantics.getElem? vs i = some old ∧
+        Trusted.MirSemantics.setElem? vs i v = some vs' ∧
+        evalSymValsV2From args base xs' = some vs'
+  | [], _, _, _, _, hSet => by cases hSet
+  | x :: xs, xs', vs, i, hConc, hSet => by
+    rw [evalSymValsV2From_cons] at hConc
+    cases hX : x.evalFrom args base with
+    | none => rw [hX] at hConc; cases hConc
+    | some w =>
+      cases hXs : evalSymValsV2From args base xs with
+      | none => rw [hX, hXs] at hConc; cases hConc
+      | some ws =>
+        rw [hX, hXs] at hConc; cases hConc
+        cases i with
+        | zero =>
+          cases hSet
+          exact ⟨w, v :: ws, rfl, rfl, by
+            rw [evalSymValsV2From_cons, hEv, hXs]⟩
+        | succ j =>
+          dsimp only [symSetElem?] at hSet
+          cases hTail : symSetElem? xs j sv with
+          | none => rw [hTail] at hSet; cases hSet
+          | some ys =>
+            rw [hTail] at hSet; cases hSet
+            let ⟨old, ws', hGet, hSet', hYs⟩ :=
+              evalSymValsV2From_setElem? hEv hXs hTail
+            refine ⟨old, w :: ws', hGet, ?_, ?_⟩
+            · dsimp only [Trusted.MirSemantics.setElem?]; rw [hSet']
+            · rw [evalSymValsV2From_cons, hX, hYs]
+
+private theorem symArrayLocal?_concretize {args : List Val}
+    {base : MemoryState} {slots : BinTree SymSlotV2} {ls : List LocalSlot}
+    {lid : LocalId} {xs : List SymValV2}
+    (hWf : BinChunkTree.wf slots = true)
+    (hConc : concretizeLocalsV2From args base slots = some ls)
+    (hArray : symArrayLocal? slots lid = some xs) :
+    ∃ vs, evalSymValsV2From args base xs = some vs ∧
+      Trusted.MirSemantics.getElem? ls lid =
+        some (.immediate (some (.array vs))) := by
+  have hGet : binTreeGet? slots lid = some (.val (.array xs)) := by
+    unfold symArrayLocal? at hArray
+    cases hSlot : binTreeGet? slots lid with
+    | none => rw [hSlot] at hArray; cases hArray
+    | some sl =>
+      rw [hSlot] at hArray
+      cases sl with
+      | dead | uninit _ | partialTuple _ => cases hArray
+      | val sv =>
+        cases sv with
+        | array ys =>
+          change some ys = some xs at hArray
+          cases hArray
+          rfl
+        | arg _ | conc _ | boolNot _ | unOp _ _ | binOp _ _ _ | intCast _ _
+        | projField _ _ | projIndex _ _ _ | intToBytes _ _ _ _
+        | intFromBytes _ _ _ _ | tuple _ | structVal _ _ | ptrAdd _ _ _ _
+        | load _ _ _ | ptrToPtr _ _ _ | sliceLen _ | discriminant _ _ _
+        | sliceConstElemPtr _ _ _ _ _ _ | sliceDynElemPtr _ _ _ _ =>
+          cases hArray
+  let ⟨sl, hSl, hSlot⟩ := binTreeToListMapOpt_get? hWf hConc hGet
+  dsimp only [SymSlotV2.concretizeFrom] at hSl
+  rw [SymValV2.evalFrom_array] at hSl
+  cases hEv : evalSymValsV2From args base xs with
+  | none => rw [hEv] at hSl; cases hSl
+  | some vs => rw [hEv] at hSl; cases hSl; exact ⟨vs, rfl, hSlot⟩
+
+/-- Relate the symbolic replacement to a concrete projected assignment. -/
+private theorem symStepStmt_arrayIndex_sound {p : Program} {body : Body}
+    {bb : BasicBlock} {args : List Val} {cm : CallerMemory} {base : MemoryState}
+    {memState : MemoryState} {f f' : SymFrameV2} {ls : List LocalSlot}
+    {lid : LocalId} {off minLen : Nat} {fromEnd : Bool} {op : Operand}
+    {obs : List SymObligationV2}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies f.defId = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx =
+      some (.assign ⟨lid, [.constantIndex off minLen fromEnd]⟩ (.use op)))
+    (hMem : f.mem.evalFrom args base = some memState)
+    (hWf : BinChunkTree.wf f.locals = true)
+    (hConc : concretizeLocalsV2From args base f.locals = some ls)
+    (hStep : symStepStmtWithTreesV2 (binTreeOfList body.locals) f
+      (.assign ⟨lid, [.constantIndex off minLen fromEnd]⟩ (.use op)) =
+        .ok (f', obs))
+    (hObs : symObligationsHoldV2From args base obs) :
+    ∃ (memNext : MemoryState) (ls' : List LocalSlot),
+      f'.mem.evalFrom args base = some memNext ∧
+      BinChunkTree.wf f'.locals = true ∧
+      concretizeLocalsV2From args base f'.locals = some ls' ∧
+      f'.defId = f.defId ∧ f'.blockIdx = f.blockIdx ∧
+      f'.stmtIdx = f.stmtIdx + 1 ∧
+      evalStepV2 p (stateV2 (frameV2 f.defId f.blockIdx f.stmtIdx ls) cm
+          memState) =
+        .step (stateV2 (frameV2 f'.defId f'.blockIdx f'.stmtIdx ls') cm
+          memNext) := by
+  dsimp only [symStepStmtWithTreesV2] at hStep
+  rw [binTreeGet?_ofList] at hStep
+  cases hTy : Trusted.MirSemantics.getElem? body.locals lid with
+  | none => rw [hTy] at hStep; cases hStep
+  | some ty =>
+    rw [hTy] at hStep
+    cases ty with
+    | array elem len =>
+      dsimp only [Option.bind, asArrayTy?] at hStep
+      have hCopy : isMemoryCopyReprTyV2 elem = false := by
+        cases hCopy : isMemoryCopyReprTyV2 elem with
+        | false => rfl
+        | true => rw [hCopy, ite_bool_true rfl] at hStep; cases hStep
+      rw [hCopy, ite_bool_false rfl] at hStep
+      cases hArr0 : symArrayLocal? f.locals lid with
+      | none => rw [hArr0] at hStep; cases hStep
+      | some xs0 =>
+        rw [hArr0] at hStep
+        cases hOff : constantIndexOffset len off minLen fromEnd with
+        | error _ => rw [hOff] at hStep; cases hStep
+        | ok i =>
+          rw [hOff] at hStep
+          cases hRv : symEvalRvalueWithTreesV2 (binTreeOfList body.locals)
+              f.locals f.mem elem (.use op) with
+          | none => rw [hRv] at hStep; cases hStep
+          | some r =>
+            let (sv, locals1, rvObs) := r
+            rw [hRv] at hStep; dsimp only at hStep
+            cases hArr1 : symArrayLocal? locals1 lid with
+            | none => rw [hArr1] at hStep; cases hStep
+            | some xs =>
+              rw [hArr1] at hStep
+              change (if Nat.beq xs.length len = true then _ else _) =
+                (Except.ok (f', obs) : Except SymErrV2 _) at hStep
+              have hLen : Nat.beq xs.length len = true := by
+                cases hLen : Nat.beq xs.length len with
+                | false => rw [hLen, ite_bool_false rfl] at hStep; cases hStep
+                | true => rfl
+              rw [hLen, ite_bool_true rfl] at hStep
+              cases hSetElem : symSetElem? xs i sv with
+              | none => rw [hSetElem] at hStep; cases hStep
+              | some xs' =>
+                rw [hSetElem] at hStep; dsimp only at hStep
+                cases hSetSlot : binTreeSet? locals1 lid
+                    (.val (.array xs')) with
+                | none => rw [hSetSlot] at hStep; cases hStep
+                | some locals2 =>
+                  rw [hSetSlot] at hStep
+                  change Except.ok ({ f with
+                      stmtIdx := f.stmtIdx + 1
+                      locals := locals2 },
+                      appendObs rvObs [.checkVal sv elem]) =
+                    (Except.ok (f', obs) : Except SymErrV2 _) at hStep
+                  cases hStep
+                  let ⟨hRvObs, hChkObs⟩ :=
+                    symObligationsHoldV2_appendObs.mp hObs
+                  let ⟨v, hEv, hCheck⟩ := hChkObs.1
+                  let ⟨ls1, hWf1, hConc1, hEvalRv⟩ :=
+                    symEvalRvalueWithTreesV2_sound (vtables := body.vtables)
+                      hMem hWf hConc hRv hRvObs hEv
+                  let ⟨_, _, hSlot0⟩ :=
+                    symArrayLocal?_concretize hWf hConc hArr0
+                  let ⟨vs, hEvs, hSlot1⟩ :=
+                    symArrayLocal?_concretize hWf1 hConc1 hArr1
+                  let ⟨_, vs', hGet, hSet, hEvs'⟩ :=
+                    evalSymValsV2From_setElem? hEv hEvs hSetElem
+                  have hNew :
+                      (SymSlotV2.val (.array xs')).concretizeFrom args base =
+                        some (.immediate (some (.array vs'))) := by
+                    dsimp only [SymSlotV2.concretizeFrom]
+                    rw [SymValV2.evalFrom_array, hEvs']
+                  let ⟨ls2, hSetLs, hConc2, hWf2⟩ :=
+                    binTreeToListMapOpt_set? hWf1 hConc1 hSetSlot hNew
+                  let proj := [ProjectionElem.constantIndex off minLen fromEnd]
+                  let dest := PlaceDestV2.localProj lid (.array elem len) proj
+                  have hStatic :
+                      placeStaticTyV2 body.locals ⟨lid, proj⟩ = some elem := by
+                    dsimp only [proj, placeStaticTyV2, placeProjectedTyV2]
+                    rw [hTy] <;> rfl
+                  have hValid : validatePlaceProjV2 (.array elem len)
+                      [.constantIndex off minLen fromEnd] = .ok elem := by
+                    simp only [validatePlaceProjV2, hOff]
+                  have hDest :
+                      resolvePlaceDestV2 body.locals ls memState ⟨lid, proj⟩
+                        elem = .ok dest := by
+                    dsimp only [proj, dest, resolvePlaceDestV2,
+                      resolveIndexProjsV2, consResolvedProjV2]
+                    rw [hTy, hSlot0]
+                    dsimp only
+                    rw [hValid]; dsimp only
+                    rw [mirTy_beq_refl elem] <;> rfl
+                  have hVsLen := (evalSymValsV2From_length hEvs).trans
+                    (Nat.eq_of_beq_eq_true hLen)
+                  have hWrite : writePlaceDestV2 ls1 memState dest elem v =
+                      .ok (ls2, memState) :=
+                    writePlaceDestV2_immediate_array_index_ok hCheck hSlot1
+                      hVsLen hOff hGet hSet hSetLs
+                  have hHaz : checkAssignCopyHazardV2 body.locals ls memState
+                      dest elem (.use op) = .ok () := by
+                    cases op with
+                    | constant _ => rfl
+                    | copy _ | move _ =>
+                      dsimp only [checkAssignCopyHazardV2]
+                      rw [hCopy] <;> rfl
+                  dsimp only [proj, dest] at hStatic hDest hWrite hHaz
+                  refine ⟨memState, ls2, hMem, hWf2, hConc2, rfl, rfl, rfl, ?_⟩
+                  rw [evalStepV2_stmt hBody hBB hStmt]
+                  dsimp only [evalStatementV2, frameV2]
+                  rw [hStatic]; dsimp only
+                  rw [hDest]; dsimp only
+                  rw [hEvalRv]; dsimp only
+                  rw [hWrite]; dsimp only
+                  rw [hHaz] <;> rfl
+    | _ =>
+      dsimp only [Option.bind, asArrayTy?] at hStep
+      cases hStep
+
 theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
     {bb : BasicBlock} {args : List Val} {cm : CallerMemory} {base : MemoryState}
     {memState : MemoryState} {f f' : SymFrameV2} {ls : List LocalSlot}
@@ -1476,7 +1702,24 @@ theorem symStepStmtWithTreesV2_sound {p : Program} {body : Body}
                                   hHaz hRv hObs
                               exact ⟨memNext, ls', hMN, hWf', hConc', rfl, rfl,
                                 rfl, hEvStep⟩
-        | field _ _ | constantIndex _ _ _ | subslice _ _ _ | downcast _
+        | constantIndex off minLen fromEnd =>
+          cases rest with
+          | cons _ _ => cases hStep
+          | nil =>
+            cases rv with
+            | use op =>
+              exact symStepStmt_arrayIndex_sound hBody hBB hStmt hMem
+                hWf hConc hStep hObs
+            | binaryOp _ _ _ | unaryOp _ _ | cast _ _ _ | discriminant _
+            | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
+            | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
+            | aggregateRangeTo _ _ | aggregateRangeFrom _ _
+            | aggregateRange _ _ _ | aggregateOption _ _ _
+            | aggregateStruct _ _ | aggregateUnion _ _ _
+            | aggregateRawPtr _ _ _ _ | aggregateAdtEnum _ _ _
+            | aggregateOrdering _ | reifyFnPtr _ _ _ | unsupported =>
+              cases hStep
+        | field _ _ | subslice _ _ _ | downcast _
         | index _ | unsupported =>
           cases hStep
   | placeMention _ | intrinsicAssume _ | intrinsicCopyNonoverlapping _ _ _ _
