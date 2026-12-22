@@ -270,3 +270,6 @@ fn output_broken_pipe_json_and_stdout_write_failure() {
         assert!(es.contains("\x1b[1;31merror:\x1b[0m stdout write failed:"));
     }
 }
+
+#[path = "output_formats/cards_and_session_edges.rs"]
+mod cards_and_session_edges;
