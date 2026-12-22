@@ -374,3 +374,6 @@ fn quiet_color_and_preflight_failures_preserve_taint_signals() {
     pf("--receipt-out", &c.request, "receipt-out", None);
     assert_eq!(std::fs::read(&c.request).unwrap(), b"not JSON\n");
 }
+
+#[path = "taint/stage_and_target_role_edges.rs"]
+mod stage_and_target_role_edges;
