@@ -260,3 +260,6 @@ fn guards_rejects_capture_shards_disk_and_digest_mismatches() {
         cap_err(d, &a, (sb, lbytes), (2, "tool_failed", "capture"), pat);
     }
 }
+
+#[path = "guards_and_capture/verify_cargo_and_cache_edges.rs"]
+mod verify_cargo_and_cache_edges;
