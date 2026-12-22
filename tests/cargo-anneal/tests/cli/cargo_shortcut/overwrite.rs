@@ -245,3 +245,6 @@ fn cargo_shortcut_hardening_requires_artifacts_and_rerun_guard() {
     let r3: serde_json::Value = serde_json::from_slice(&o3.stdout).unwrap();
     assert_eq!(r3["phase"], "capture-tool", "{r3}");
 }
+
+#[path = "overwrite/verify_overwrite_and_cache_edges.rs"]
+mod verify_overwrite_and_cache_edges;
