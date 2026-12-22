@@ -261,3 +261,6 @@ fn preflight_preserves_taints_and_bypasses_request_and_shards() {
     assert!(!d.join("missing-tmp").exists() && !sp.exists());
     assert_eq!(fs::read(ed.join("keep")).unwrap(), b"ev");
 }
+
+#[path = "preflight_rejections/sys_util_safe_fs_and_sanitizer_edges.rs"]
+mod sys_util_safe_fs_and_sanitizer_edges;
