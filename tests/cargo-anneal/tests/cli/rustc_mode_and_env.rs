@@ -413,3 +413,6 @@ fn verify_passes_env_flags_and_rejects_mismatched_capture_env() {
         );
     }
 }
+
+#[path = "rustc_mode_and_env/staging_and_arg_edges.rs"]
+mod staging_and_arg_edges;
