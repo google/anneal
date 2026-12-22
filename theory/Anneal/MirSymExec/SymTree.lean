@@ -1214,8 +1214,8 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
             · cases hIn with
               | head _ => exact hNoF'
               | tail _ ht => cases ht
-            · unfold stackOnto retagBottom List.foldr
-              dsimp only
+            · unfold stackOnto retagBottom
+              dsimp only [List.foldr_cons, List.foldr_nil]
               rw [hDef', hSys']
               rfl
           | none =>
@@ -1299,8 +1299,8 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
                   subst hs₂
                   dsimp only [FrameMeta.applyRes, List.map]
                   rw [attachCallers_single]
-                  unfold stackOnto retagBottom List.foldr
-                  dsimp only
+                  unfold stackOnto retagBottom
+                  dsimp only [List.foldr_cons, List.foldr_nil]
                   rw [hDef', hSys']
                   rfl
                 refine ⟨?_, ?_⟩
@@ -2179,8 +2179,7 @@ theorem symCallCutStep_exec {p : Program} {callerBody : Body} {bb : BasicBlock}
                                 s₀ := by
                             subst hs₀
                             unfold SymProg.toState stackOnto retagBottom
-                              List.foldr
-                            dsimp only [List.map, SymFrame.toFrame,
+                            dsimp only [List.foldr_cons, List.foldr_nil, List.map, SymFrame.toFrame,
                               FrameMeta.apply, SymState.toFrame,
                               List.cons_append, List.nil_append]
                             rw [symEntry_locals cb argVals env]
@@ -2781,7 +2780,7 @@ private theorem buildScalarSwitchTree_sound {p : Program}
     | none => rw [hOth] at hBuild; cases hBuild
     | some othTree =>
       rw [hOth] at hBuild
-      dsimp only [List.foldr] at hBuild
+      dsimp only [List.foldr_cons] at hBuild
       have hSubEq :
           buildScalarSwitchTree ih sc f callers conds ls otherwise rest =
           List.foldr
