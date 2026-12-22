@@ -129,6 +129,32 @@ theorem refute_state_v2_init_aliased_entry_refs :
      | _ => False) :=
   trivial
 
+/-- Minimal unsafe Profile v2 program taking one `&u8` argument and returning
+`()`. -/
+noncomputable def progOneRefUnsafeV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, .ref .shared u8Ty]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    isUnsafe := true
+    identity := "guard_mutation::one_ref_unsafe_v2"
+  }]
+}
+
+/-- Guard `state_v2_init_unsafe_checks_entry_refs`: `initStateV2` enforces
+`refsValidInMemList` on `&u8` entry arguments even when `body.isUnsafe = true`.
+-/
+theorem refute_state_v2_init_unsafe_invalid_entry_ref :
+    (match initStateV2 progOneRefUnsafeV2
+        { args := [.ptr ⟨some 1, 0, .isize⟩],
+          callerMem := ⟨[v2MutUninit1Alloc]⟩ } with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
 -- ---------------------------------------------------------------------------
 -- Trusted/MirSemantics/Bytes.lean Profile v2 array-element layout guard
 -- ---------------------------------------------------------------------------

@@ -863,3 +863,65 @@ replacement = '''
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_transmute_to_fn_ptr_is_prov_source"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_init_valid_and_disjoint_conjunction"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateV2 rejects either invalid entry references OR aliased spans (|| not &&)"
+anchor = """
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) ||
+              !spansPairwiseDisjoint
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) &&
+              !spansPairwiseDisjoint
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
+fixture_module = "ProfileV2Refutations"
+theorem_name = "refute_state_v2_init_invalid_entry_ref"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_init_unsafe_checks_entry_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateV2 enforces entry reference validity on unsafe bodies as well as safe bodies"
+anchor = """
+          if !(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) ||
+              !spansPairwiseDisjoint
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          if (!(if !tyListHasDynV2 paramTys then
+                refsValidInMemList entryMem paramTys q.args
+               else
+                refsValidInMemListWithVTables body.vtables entryMem paramTys q.args) && !body.isUnsafe) ||
+              !spansPairwiseDisjoint
+                (if !tyListHasDynV2 paramTys then
+                  valueAccessSpansList entryMem paramTys q.args
+                 else
+                  valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) then
+            .error .undefined"""
+fixture_module = "ProfileV2Refutations"
+theorem_name = "refute_state_v2_init_unsafe_invalid_entry_ref"
+needs_wf_helper = false
