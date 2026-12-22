@@ -329,6 +329,17 @@ python3 -I -B ci/check_pr_hygiene.py --base origin/main
 python3 -B -m unittest discover -s ci -p 'test_*.py'
 ```
 
+To check standalone downstream packaging locally (omitting the incubator
+directory, verifying `trusted/root-manifest.sha256` and workspace paths, and
+running an offline `--no-default-features` `cargo check` for `cargo-anneal`
+and `anneal-audit` after checking for ambient Cargo or toolchain overrides;
+pass `--prebuilt-dir <path>` to validate a split `.olean` bundle layout),
+run:
+
+```bash
+python3 -I -B ci/check_downstream_projection.py --verify-no-default-features
+```
+
 `ci/check_pr_hygiene.py` fails fast on mechanical defects that reviewers
 otherwise report: commit-message layout and `Agent-authored-by:` trailers,
 `git diff --check`, Markdown and comment lines that exceed 80 columns, missing
