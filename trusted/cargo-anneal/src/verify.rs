@@ -3039,8 +3039,10 @@ fn resolve_cargo_package_cfg(
                     return Err(error(
                         "unsupported",
                         "cargo",
-                        "Cargo shortcut requires a dependency-free crate; \
-                         use an explicit compilation request",
+                        format!(
+                            "Cargo shortcut requires a dependency-free crate \
+                             (required normal dependency {dep_key:?})"
+                        ),
                     ));
                 }
                 optional_deps.insert(dep_key.to_owned());
@@ -3050,8 +3052,10 @@ fn resolve_cargo_package_cfg(
                     return Err(error(
                         "unsupported",
                         "cargo",
-                        "Cargo shortcut requires a dependency-free crate; \
-                         use an explicit compilation request",
+                        format!(
+                            "Cargo shortcut requires a dependency-free crate \
+                             (required build dependency {dep_key:?})"
+                        ),
                     ));
                 }
                 optional_deps.insert(dep_key.to_owned());
@@ -3084,8 +3088,7 @@ fn resolve_cargo_package_cfg(
                     "cargo",
                     format!(
                         "Cargo shortcut requires a dependency-free crate \
-                         (cannot activate dependency feature `{tok}`); \
-                         use an explicit compilation request"
+                         (cannot activate dependency feature `{tok}`)"
                     ),
                 ));
             }
@@ -3136,8 +3139,7 @@ fn resolve_cargo_package_cfg(
                     "cargo",
                     format!(
                         "Cargo shortcut requires a dependency-free crate \
-                         (feature `{feat}` activates dependency `{dep_key}`); \
-                         use an explicit compilation request"
+                         (feature `{feat}` activates dependency `{dep_key}`)"
                     ),
                 ));
             } else if let Some((dep_key, sub_feat)) = item.split_once("?/") {
@@ -3156,8 +3158,7 @@ fn resolve_cargo_package_cfg(
                     "cargo",
                     format!(
                         "Cargo shortcut requires a dependency-free crate \
-                         (feature `{feat}` activates dependency `{dep_key}`); \
-                         use an explicit compilation request"
+                         (feature `{feat}` activates dependency `{dep_key}`)"
                     ),
                 ));
             } else {
@@ -13869,7 +13870,7 @@ mod tests {
 
         // Required normal or build dependencies fail closed even under
         // `--no-default-features`.
-        for kind in [Value::Null, json!("build")] {
+        for (kind, label) in [(Value::Null, "normal"), (json!("build"), "build")] {
             let dep_pkg = json!({
                 "name": "with_dep",
                 "features": {},
@@ -13880,7 +13881,11 @@ mod tests {
             let err = resolve_cargo_package_cfg(&dep_pkg, &[], false, true).unwrap_err();
             assert_eq!(err.status, "unsupported");
             assert_eq!(err.phase, "cargo");
-            assert!(err.detail.contains("dependency-free crate"), "{}", err.detail);
+            assert!(
+                err.detail.contains(&format!("required {label} dependency \"dep\"")),
+                "{}",
+                err.detail
+            );
         }
 
         // Unsafe characters in manifest feature keys fail closed.
