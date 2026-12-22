@@ -263,3 +263,6 @@ fn overwrite_artifacts_cli_guards_proof_shard_plan_and_cargo_errors() {
     assert!(ev.join("authored/Spec.lean").is_file() && ev.join("result.json").is_file());
     assert!(ev.join("expected-shard-plan.json").is_file());
 }
+
+#[path = "failure_and_shard_plan/init_and_theory_bundle_edges.rs"]
+mod init_and_theory_bundle_edges;
