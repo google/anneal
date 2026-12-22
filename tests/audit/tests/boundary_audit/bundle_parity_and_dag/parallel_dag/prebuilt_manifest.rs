@@ -163,3 +163,105 @@ exit 1
         )
         .unwrap();
 }
+
+#[test]
+fn prebuilt_v2_manifest_keys_unknown_fields_and_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = fs::canonicalize(dir.path()).unwrap();
+    let [r, pfx, pb, lean, flag, mf] =
+        ["b", "sys", "pb", "lean", "fail", "pb/manifest.json"].map(|x| b.join(x));
+    for p in [pfx.join("lib/lean/Init"), pb.join("lib"), r.join("trusted/audit")] {
+        fs::create_dir_all(p).unwrap();
+    }
+    fs::write(r.join("trusted/audit/TrustedBoundary.lean"), "-- s\n").unwrap();
+    fs::write(&lean, format!(
+        "#!/bin/sh\ncase $1 in --v*) echo Lean 4.34.1;; --p*) echo {};; *) [ -f {} ] && exit 99; while [ $# -gt 1 ]; do [ $1 = -o ] && printf 'olean\\0024.34.1\\000s' > $2 && exit 0; shift; done; exit 1;; esac\n",
+        pfx.display(), flag.display()
+    )).unwrap();
+    fs::set_permissions(&lean, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (d, m, src) = ("Trusted.Dep".to_owned(), "Trusted.MirAst".to_owned(), b.join("S.lean"));
+    fs::write(&src, "prelude\n").unwrap();
+    let ed = ImportEdge { module: d.clone(), is_exported: true, import_all: false, is_meta: false };
+    let s = BTreeMap::from([(d.clone(), src.clone()), (m.clone(), src)]);
+    let i = BTreeMap::from([(d.clone(), vec![]), (m.clone(), vec![ed])]);
+    let f = BTreeMap::new();
+    let run = |pbd: Option<&Path>, rq: bool, nr: bool| -> Result<(), anneal_audit::Failure> {
+        let env = [("HOME".into(), b.to_string_lossy().into())];
+        let mut c = cargo_anneal::Checker::new_with_env(&r, Some(&lean), env).unwrap();
+        c.set_allow_unpinned_lean(true);
+        c.set_sandbox_mode(cargo_anneal::SandboxMode::Unsandboxed);
+        c.set_prebuilt_olean_dir(pbd.map(Path::to_path_buf));
+        c.set_require_prebuilt_olean_dir(rq);
+        c.set_no_rebuild_bundled(nr);
+        c.tool_admission().unwrap();
+        c.compile_lean_modules_parallel(&[d.clone(), m.clone()], &s, &i, &f, "lib", false, false, 1)
+    };
+    run(None, false, false).unwrap();
+    let cr = b.join(if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" });
+    let (mut dep, mut mir) = (json!(0), json!(0));
+    let v2 = fs::read_dir(cr.join("anneal/olean-cache/v2")).unwrap();
+    for ep in v2.map(|e| e.unwrap().path()).filter(|p| p.is_dir()) {
+        let raw = fs::read(ep.join("module.olean")).unwrap();
+        let mb = fs::read(ep.join("metadata.json")).unwrap();
+        let mut x = serde_json::from_slice::<serde_json::Value>(&mb).unwrap()["input"].take();
+        let rel = if x["module"] == d { "lib/D.olean" } else { "lib/M.olean" };
+        fs::write(pb.join(rel), &raw).unwrap();
+        x["parts"] = json!([{"suffix": "olean", "path": rel, "sha256": sha256_bytes(&raw)}]);
+        *if rel == "lib/D.olean" { &mut dep } else { &mut mir } = x;
+    }
+    let (sha, rel) = (mir["parts"][0]["sha256"].as_str().unwrap(), "lib/M.olean");
+    fs::remove_dir_all(&cr).unwrap();
+    fs::write(&flag, b"1").unwrap();
+    let wm = |v: &serde_json::Value| fs::write(&mf, serde_json::to_vec(v).unwrap()).unwrap();
+    let chk = |pbd: Option<&Path>, rq: bool, ndl: &str| {
+        let e = run(pbd, rq, ndl == "--no-rebuild-bundled").unwrap_err();
+        assert!(e.code == 2 && e.phase == "olean-cache" && e.message.contains(ndl), "{ndl}: {e}");
+    };
+    wm(&json!({"schema_version": 2, "entries": [&dep, &mir]}));
+    run(Some(&pb), true, true).unwrap();
+    let (ld, ok) = (b.join("pb-link"), b.join("ok.json"));
+    symlink(&pb, &ld).unwrap();
+    chk(None, true, "none is configured");
+    chk(Some(&b.join("no")), true, "does not exist");
+    chk(Some(&ld), true, "regular non-symlink directory");
+    fs::rename(&mf, &ok).unwrap();
+    chk(Some(&pb), true, "does not exist");
+    symlink(&ok, &mf).unwrap();
+    chk(Some(&pb), true, "regular non-symlink file");
+    fs::remove_file(&mf).unwrap();
+    for v in [0, 3] {
+        wm(&json!({"schema_version": v, "entries": [&dep]}));
+        chk(Some(&pb), true, "schema_version 2");
+    }
+    let mut_e = |p: &str, v: serde_json::Value, rq: bool, ndl: &str| {
+        let mut x = mir.clone();
+        let s = x.pointer_mut(p).unwrap();
+        *if v.is_null() { &mut s["x"] } else { s } = v.clone();
+        wm(&json!({"schema_version": 2, "entries": [&dep, &x]}));
+        chk(Some(&pb), rq, ndl);
+    };
+    for p in ["", "/imports/0", "/parts/0"] {
+        mut_e(p, json!(null), true, "unknown field");
+    }
+    let z = "0".repeat(64);
+    mut_e("/lean_sha256", json!(z), true, "different inputs");
+    mut_e("/sysroot_manifest_sha256", json!(z), true, "different inputs");
+    mut_e("/source_sha256", json!(z), true, "different inputs");
+    mut_e("/imports/0/transitive_sha256", json!(z), true, "different inputs");
+    mut_e("/is_module", json!(true), true, "different inputs");
+    mut_e("/flags", json!(["-j1"]), true, "different inputs");
+    mut_e("/kind", json!("inspector"), true, "--no-rebuild-bundled");
+    mut_e("/imports", json!([]), true, "different inputs");
+    symlink(pb.join(rel), pb.join("lib/Link.olean")).unwrap();
+    let mk = |path: &str, h: &str| json!([{"suffix": "olean", "path": path, "sha256": h}]);
+    let bs = json!([{"suffix": "olean", "path": rel, "sha256": sha}, {"suffix": "ilean", "path": rel, "sha256": sha}]);
+    mut_e("/parts", json!([]), false, "missing primary olean");
+    mut_e("/parts", bs, false, "unsupported cached olean suffix");
+    mut_e("/parts", mk(rel, &"z".repeat(64)), false, "invalid cached SHA-256");
+    mut_e("/parts", mk("../e.olean", sha), false, "invalid relative cache part path");
+    mut_e("/parts", mk("lib/Miss.olean", sha), false, "missing cached file");
+    mut_e("/parts", mk("lib/Link.olean", sha), false, "refusing symlink");
+    mut_e("/parts", mk(rel, &"f".repeat(64)), false, "SHA-256 mismatch");
+    fs::write(pb.join(rel), b"bad").unwrap();
+    mut_e("/parts", mk(rel, &sha256_bytes(b"bad")), false, "malformed .olean artifact");
+}
