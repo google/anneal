@@ -172,3 +172,88 @@ pub fn use_arr() -> [u8; 2 + 2] {
     }
     tripped.assert_no_capture_artifacts();
 }
+
+const CORE_LANG: &str = "#![no_core]\n#[lang=\"pointee_sized\"] pub trait P {}\n#[lang=\"meta_sized\"] pub trait M: P {}\n#[lang=\"sized\"] pub trait S: M {}\n#[lang=\"copy\"] pub trait C {}\nimpl C for u8 {}\n";
+
+fn assert_refused(krate: &str, src: &[u8], args: &[&str], in_items: bool, want: &str) {
+    let f = CaptureFixture::new(src);
+    let out = f.command_for_crate(krate).args(args).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{want}: {out:?}");
+    let v = parse_status(&out);
+    assert_eq!(v["status"], "unsupported", "{want}: {v}");
+    let hit = if in_items {
+        v["unsupported"].as_array().is_some_and(|xs| {
+            xs.iter().any(|u| u["reason"].as_str().is_some_and(|r| r.contains(want)))
+        })
+    } else {
+        v["diagnostics"][0].as_str().is_some_and(|d| d.contains(want))
+    };
+    assert!(hit, "missing {want:?} in {v}");
+    f.assert_no_capture_artifacts();
+}
+
+// Stdlib capability invariants, Ordering shape checks, feature policy gates,
+// overflow/Assert prohibitions, and PanicImpl rules on normal vs core crates.
+#[test]
+fn stdlib_capability_ordering_feature_and_lang_item_gates() {
+    let mk = |f: &str, e: &str| {
+        format!("#![feature(no_core,lang_items{f})]\n{CORE_LANG}{e}pub fn s(x:u8)->u8{{x}}\n")
+    };
+    let ord = |r: &str, g: &str| {
+        format!(
+            "#[lang=\"Ordering\"]#[repr({r})]pub enum O{{Less=0xff_u8 as i8,Equal=0,Greater{g}}}\n"
+        )
+    };
+    let sel: &[&str] = &["--select=s", "--stdlib-crate=core"];
+    let pos = CaptureFixture::new(mk("", &ord("i8", "=1")).as_bytes());
+    let pos_out = pos.command_for_crate("core").args(sel).output().unwrap();
+    assert!(pos_out.status.success(), "{pos_out:?}");
+    assert_eq!(parse_status(&pos_out)["status"], "captured");
+    let bare = mk("", "");
+    let bin = bare.replacen("#![no_core]", "#![no_main]\n#![no_core]", 1);
+    let pan =
+        "#![no_std]\n#[panic_handler] fn p(_:&core::panic::PanicInfo)->!{loop{}}\npub fn s(){}";
+    for (k, s, a, w) in [
+        ("bad", bare.as_str(), sel, "crate name bad"),
+        ("core", &bin, &["--select=s", "--crate-type=bin", "--stdlib-crate=core"], "library"),
+        ("core", &bare, &["--scope=crate", "--stdlib-crate=core"], "selected roots"),
+        ("core", "pub fn s(x:u8)->u8{x}", sel, "no other crate"),
+        ("core", &mk("", &ord("i8,align(2)", "=1")), sel, "Ordering"),
+        ("core", &mk("", &ord("i8", "=2")), sel, "Ordering"),
+        ("core", &mk("", &ord("i8", "(u8)")), sel, "Ordering"),
+        ("core", &mk(",ergonomic_clones", ""), sel, "optimize_use_clone"),
+        ("core", &mk(",doc_alias", ""), sel, "doc_alias"),
+        ("core", &bare, &["--select=s", "--stdlib-crate=core", "--overflow-checks"], "overflow"),
+        ("demo", pan, &["--select=s"], "PanicImpl"),
+    ] {
+        assert_refused(k, s.as_bytes(), a, false, w);
+    }
+}
+
+// Whole-crate constant HIR safety, pure-value type admission, and unselected
+// CTFE static-reference refusal checks.
+#[test]
+fn whole_crate_const_safety_shapes_and_tripwire_filters() {
+    let ok =
+        CaptureFixture::new(b"pub const Z:()=();pub const P:(u8,bool)=(1,true);pub fn g()->u8{1}");
+    let ok_out = ok.command().arg("--scope=crate").output().unwrap();
+    assert!(ok_out.status.success(), "{ok_out:?}");
+    assert_eq!(parse_status(&ok_out)["status"], "captured");
+
+    let sc: &[&str] = &["--scope=crate"];
+    for (s, a, items, w) in [
+        ("pub const U:u32=unsafe{1};", sc, true, "unsafe blocks"),
+        ("const fn k()->usize{1} pub fn g()->[u8;k()]{[0;1]}", sc, true, "calls"),
+        ("pub fn g()->[u8;{let _=||1usize;1}]{[0;1]}", sc, true, "closures"),
+        ("pub fn g()->[u8;{struct S;1}]{[0;1]}", sc, true, "nested items"),
+        ("pub const F:f32=1.0;", sc, true, "unsupported constant type"),
+        (
+            "pub static S:u8=7;pub const R:&u8=&S;pub fn g()->u8{1}",
+            &["--select=g"],
+            false,
+            "static",
+        ),
+    ] {
+        assert_refused("demo", s.as_bytes(), a, items, w);
+    }
+}
