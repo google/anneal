@@ -220,3 +220,50 @@ pub(super) fn checks_three_tier_diff(
         String::from_utf8_lossy(&invalid_diff.stderr)
     );
 }
+
+#[test]
+fn diff_classification_renders_and_unknown_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (mut clean, ..) = sample_receipt_bundle(&t.join("art"));
+    let wv = |n: &str, v: &Value| fs::write(t.join(n), serde_json::to_vec(v).unwrap()).unwrap();
+    let df = |b: &str, h: &str, ex: &str, rc: i32, pat: &str| {
+        let (x, y) = (t.join(b), t.join(h));
+        let mut a = vec!["--diff", x.to_str().unwrap(), y.to_str().unwrap()];
+        a.extend(ex.split_whitespace());
+        let o = run_inspect(&a, None);
+        let s =
+            format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.code() == Some(rc) && pat.split(';').all(|q| s.contains(q)), "{pat}: {s}");
+    };
+    wv("c", &clean);
+    df("c", "c", "", 0, "NO REGRESSIONS;  no changes");
+    df("c", "c", "--format markdown", 0, "No differences recorded across verified fields.");
+    df("c", "c", "--format ledger", 0, "diff.has_regressions=false;diff.change_count=0");
+    let mut v = clean.clone();
+    v["taint_reasons"] = json!(["x"]);
+    wv("i", &v);
+    v["z_ext"] = json!(1);
+    wv("b", &v);
+    v["a_ext"] = json!(1);
+    wv("r", &v);
+    df("b", "c", "--unknown-fields=deny", 2, "deny: /z_ext\n");
+    df("b", "r", "--unknown-fields=deny", 2, "deny: /a_ext, /z_ext\n");
+    clean["elaboration_sandbox"] = json!("linux_landlock_seccomp");
+    clean["configuration"]["stdlib_crate"] = json!("core");
+    clean["audit"]["specification"] = json!("Spec.alt");
+    wv("s", &clean);
+    df("c", "s", "--no-regressions", 0, "audit.specification:;stdlib_crate;elaboration_sandbox");
+    df("c", "s", "--require-unchanged-specs --format json", 1, "ions\": true;audit.specification");
+    clean["assumptions"] = json!(["Rust MIR semantics", "extra"]);
+    clean["artifacts"] = json!("art2");
+    wv("g", &clean);
+    df("i", "g", "--no-regressions", 1, "2 base, 0;/ REGRESSIONS;Tier B Trusted;Tier C Info");
+    df("i", "g", "--no-regressions --format ledger", 1, "violations=2;tier_a_;tier_b_;tier_c_");
+    df("i", "g", "--no-regressions --format markdown", 1, "- **base:**;Tier A (;Tier B (;Tier C (");
+    fs::write(t.join("f1"), br#"{"schema_version":3,"status":"tool_failed","taint_reasons":[],"phase":"p","detail":"d","assurance_stage":"stage1_audited"}"#).unwrap();
+    fs::write(t.join("f0"), br#"{"schema_version":3,"status":"tool_failed","taint_reasons":[],"phase":"p","detail":"d","assurance_stage":"stage0_alpha","horizon":{"kind":"bounded","k":4}}"#).unwrap();
+    df("f1", "f0", "--no-regressions", 1, "assurance_stage;horizon");
+    df("f0", "c", "--no-regressions", 0, "status: tool_failed -> crate_verified");
+    df("c", "f0", "--no-regressions", 1, "[Tier A REGRESSION] status");
+}
