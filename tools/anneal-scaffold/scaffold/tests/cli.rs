@@ -118,3 +118,6 @@ fn non_utf8_arguments_are_usage_errors_or_paths() {
 fn refuses_an_output_that_names_the_capture() {
     path_validation_and_utf8::refuses_an_output_that_names_the_capture();
 }
+
+#[path = "cli/format_schema_and_fs_edges.rs"]
+mod format_schema_and_fs_edges;
