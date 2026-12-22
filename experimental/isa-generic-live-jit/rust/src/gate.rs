@@ -298,6 +298,11 @@ impl<'a> VerifiedSidecar<'a> {
         self.template
     }
 
+    /// Returns the CFI/KCFI preamble expectation authenticated at verify time.
+    pub const fn cfi_expectation(&self) -> Option<CfiPreambleExpectation> {
+        self.cfg.cfi
+    }
+
     /// Phase 2 (hot-path, zero allocation): instantiate `holes` into `out`,
     /// re-verify non-slot bytes via segmented compare, enforce Thumb-2
     /// `IT`-block width preservation, re-verify CFI preamble, and run

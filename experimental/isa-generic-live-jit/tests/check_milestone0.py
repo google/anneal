@@ -46,6 +46,13 @@ REQUIRED_FILES = (
     "rust/src/profiles.rs",
     "rust/src/gate.rs",
     "rust/tests/gate_cross_isa.rs",
+    "runtime/Cargo.toml",
+    "runtime/src/lib.rs",
+    "runtime/src/slab.rs",
+    "runtime/src/icache.rs",
+    "runtime/src/unwind.rs",
+    "runtime/src/epoch.rs",
+    "runtime/tests/runtime_mdwe_and_dispatch.rs",
 )
 
 EXPECTED_NEGATIVES = (
@@ -219,6 +226,26 @@ def main() -> int:
             errors.append("rust/src/lib.rs must declare `#![no_std]`")
         if "#![forbid(unsafe_code)]" not in lib_txt:
             errors.append("rust/src/lib.rs must declare `#![forbid(unsafe_code)]`")
+
+    # Validate zero-external-dep OS/arch runtime shim crate.
+    rt_toml = SLUG_ROOT / "runtime" / "Cargo.toml"
+    if rt_toml.is_file():
+        rt_data = tomllib.loads(rt_toml.read_text(encoding="utf-8"))
+        rt_pkg = rt_data.get("package", {})
+        if rt_pkg.get("publish") is not False:
+            errors.append("runtime/Cargo.toml must set `publish = false`")
+        for dep_key in ("dev-dependencies", "build-dependencies"):
+            if rt_data.get(dep_key):
+                errors.append(
+                    f"runtime/Cargo.toml must keep `[{dep_key}]` empty"
+                )
+        deps = rt_data.get("dependencies", {})
+        if set(deps.keys()) != {"isa-generic-live-jit"} or deps.get(
+            "isa-generic-live-jit"
+        ) != {"path": "../rust"}:
+            errors.append(
+                "runtime/Cargo.toml must depend only on intra-slug `../rust`"
+            )
 
     # Scan all tracked text files in slug.
     for fpath in sorted(SLUG_ROOT.rglob("*")):
