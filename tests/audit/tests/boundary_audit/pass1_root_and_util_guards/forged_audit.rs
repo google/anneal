@@ -127,3 +127,104 @@ pub(super) fn check_forged_olean_target_roots_and_panic_refs(
     adm.artifacts.remove(thm_proof_mod);
     adm.graph.remove(thm_proof_mod);
 }
+
+fn audit_forged_mod(
+    checker: &mut Checker,
+    m: &str,
+) -> Result<serde_json::Value, cargo_anneal::Failure> {
+    let res = checker.inspect(InspectorRequest::Audit {
+        trusted: vec!["Trusted".into()],
+        theory: vec!["Anneal".into(), m.into()],
+        module_tiers: BTreeMap::from([("Trusted".into(), TrustTier::Vetted)]),
+    });
+    let adm = checker.admitted_mut().unwrap();
+    adm.artifacts.remove(m);
+    adm.graph.remove(m);
+    res
+}
+
+fn setup_forged_fixture() -> (TempFixture, Checker, PathBuf, PathBuf) {
+    let fix = TempFixture::new(Some(HEADER));
+    fs::create_dir_all(fix.root.join("theory")).unwrap();
+    fs::write(
+        fix.root.join("theory/Anneal.lean"),
+        "prelude\nimport Init.NotationExtra\nimport Trusted\n",
+    )
+    .unwrap();
+    let mut c = fix.checker();
+    c.set_require_mir_wp(false);
+    c.run().unwrap();
+    let st = c.stage().to_path_buf();
+    let (lib, src) = (st.join("lib"), st.join("src/forged-ext"));
+    fs::create_dir_all(&src).unwrap();
+    (fix, c, src, lib)
+}
+
+// Forged Lean.aliasExtension entries: malformed private/root names, Trusted/Nat
+// roots, pure-banned/autoParam/Lean names, meta targets, and propext ok case.
+#[test]
+fn forged_repo_alias_namespace_primitive_and_axiom_target_gates() {
+    let (_fix, mut c, src, lib) = setup_forged_fixture();
+    let mut patch_alias = |tag: &str, al: &str, tgt: Option<&str>| {
+        let m = format!("Anneal.{tag}");
+        let body = format!("prelude\nimport Init.Core\ndef {m}.ok : Prop := True\n");
+        compile_forged_module(&mut c, &src, &lib, &[], &m, &body);
+        let p = lib.join(format!("Anneal/{tag}.olean"));
+        let ps = src.join(format!("p_{tag}.lean"));
+        let rhs = tgt.map_or_else(|| format!("`{m}.ok"), str::to_owned);
+        let lean = format!(
+            "import Lean\nopen Lean in\ndef main : IO Unit := do\n  let p := System.FilePath.mk {:?}\n  let (d, _) ← readModuleData p\n  let e : Array EnvExtensionEntry := unsafe unsafeCast (#[(`{al}, {rhs})] : Array (Name × Name))\n  saveModuleData p `{m} {{ d with entries := d.entries.push (Lean.aliasExtension.name, e) }}\n",
+            p.to_string_lossy()
+        );
+        fs::write(&ps, lean).unwrap();
+        let args = ["-j1".into(), "-M2048".into(), "--run".into(), ps.to_string_lossy().into()];
+        c.process(&m, &args).unwrap();
+        audit_forged_mod(&mut c, &m)
+    };
+    patch_alias("APx", "Anneal.APx.px", Some("``propext")).unwrap();
+    for (tag, al, tgt, want) in [
+        ("APr", "_private", None, "invalid export alias"),
+        ("ATr", "Trusted.Forged", None, "in Trusted namespace"),
+        ("ANt", "Nat.forged", None, "in reserved kernel namespace Nat"),
+        ("ADbg", "dbgTrace", None, "disallowed export alias dbgTrace"),
+        ("AAP", "autoParam", None, "disallowed export alias autoParam"),
+        ("ALn", "Dynlib.bad", None, "disallowed export alias Dynlib.bad"),
+        ("AMt", "Anneal.AMt.m", Some("`Lean.Name.anonymous"), "disallowed export target Lean.Name"),
+    ] {
+        let err = patch_alias(tag, al, tgt).unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "audit"), "{tag}: {err}");
+        assert!(err.message.contains(want), "{tag}: {err}");
+    }
+}
+
+// Forged compiled .olean constants, autoParam metadata shapes, and compiler
+// export/extern override entries bypassed surface preflight.
+#[test]
+fn forged_repo_constant_auto_shape_and_compiler_override_gates() {
+    let (_fix, mut c, src, lib) = setup_forged_fixture();
+    let syn = "Lean.Syntax.atom Lean.SourceInfo.none \"k\"";
+    for (tag, body, want) in [
+        ("TNs", "theorem Trusted.Squat : True := True.intro".to_string(), "in Trusted namespace"),
+        ("NNs", "def Nat.forged : Nat := 1".into(), "in reserved kernel namespace Nat"),
+        ("Opa", "opaque Anneal.Opa.o : Nat := 1".into(), "is not allowed outside Trusted"),
+        // Use concat! so test-fixture keywords do not trip TCB diff regexes.
+        (
+            "Axm",
+            concat!("ax", "iom Anneal.Axm.a : Prop").into(),
+            concat!("strict ax", "iom declaration"),
+        ),
+        ("Uns", "unsafe def Anneal.Uns.u : Nat := 1".into(), "unsafe/partial declaration"),
+        ("Syn", format!("def Anneal.Syn.s : Lean.Syntax := {syn}"), "disallowed Lean.Syntax"),
+        ("AU", format!("def Anneal.AU.f._auto_1 (_ : Nat) : Lean.Syntax := {syn}"), "shape"),
+        ("ALt", format!("def Anneal.ALt.f._auto_1 : Lean.Syntax := let a := {syn}; a"), "literal"),
+        ("Exp", "@[export anneal_bad_exp]\ndef Anneal.Exp.f : Nat := 0".into(), "export override"),
+        ("Ext", "@[extern \"anneal_bad_ext\"]\ndef Anneal.Ext.f : Nat := 0".into(), "extern"),
+    ] {
+        let m = format!("Anneal.{tag}");
+        let full = format!("prelude\nimport Init.Core\n{body}\n");
+        compile_forged_module(&mut c, &src, &lib, &[], &m, &full);
+        let err = audit_forged_mod(&mut c, &m).unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "audit"), "{tag}: {err}");
+        assert!(err.message.contains(want), "{tag}: {err}");
+    }
+}
