@@ -200,3 +200,6 @@ fn compiles_cold_miri_closure_dag_in_parallel_and_preserves_failure_order() {
         cache_dir,
     );
 }
+
+#[path = "miri_closure/source_lock_and_pin_edges.rs"]
+mod source_lock_and_pin_edges;
