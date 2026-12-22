@@ -274,3 +274,6 @@ fn cargo_shortcut_enforces_policies_and_disallowed_cargo_home_configs() {
     run(Route::Direct, &ch, None, Some("symlink"));
     run(Route::Direct, &wd.join("ch-f"), None, Some("not a regular directory"));
 }
+
+#[path = "cargo_home/config_parser_and_policy.rs"]
+mod config_parser_and_policy;
