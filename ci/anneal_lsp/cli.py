@@ -36,7 +36,6 @@ from .diagnose import diagnose_progress
 from .discovery import (
     discover_workspace,
     find_lean_binary,
-    find_lean_binary_optional,
     validate_no_symlink_target,
 )
 from .proof_health import format_health_report, scan_path
@@ -720,18 +719,25 @@ def main(argv: list[str] | None = None) -> int:
         if ns.cmd == "diagnose":
             homes = caller_homes()
             ch_lex = Path(os.path.abspath(str(homes[0].expanduser()))) if homes else None
-            art_raw = (
-                _abs_lex(ns.artifacts)
-                if ns.artifacts
-                else os.environ.get("ANNEAL_LSP_ARTIFACTS", "").strip() or None
-            )
+            if ns.artifacts is not None:
+                if ns.artifacts == "":
+                    raise ValueError(
+                        "Explicit `--artifacts` path must not be empty."
+                    )
+                art_raw: str | None = _abs_lex(ns.artifacts)
+            else:
+                art_raw = os.environ.get("ANNEAL_LSP_ARTIFACTS", "").strip() or None
             art_valid = (
                 validate_no_symlink_target(art_raw, home=ch_lex, kind="artifacts")
-                if art_raw
+                if art_raw is not None
                 else None
             )
             hint_path: Path | None = None
-            if ns.file:
+            if ns.file is not None:
+                if ns.file == "":
+                    raise ValueError(
+                        "Explicit Lean target path must not be empty."
+                    )
                 hint_path = validate_no_symlink_target(
                     ns.file, home=ch_lex, kind="Lean target"
                 )
@@ -770,16 +776,11 @@ def main(argv: list[str] | None = None) -> int:
                 mem_mb = max(256, int(rm))
             else:
                 mem_mb = 4096
-            exp_lean, exp_lake = find_lean_binary_optional(
-                start=hint_path, use_env=True, home=ch_lex
-            )
             res = diagnose_progress(
                 file=hint_path,
                 artifacts_dir=art_valid,
                 receipt=ns.receipt,
                 timing_sidecar=ns.timing_sidecar,
-                explicit_lean=exp_lean,
-                explicit_lake=exp_lake,
                 extra_lean_path=lean_paths,
                 extra_lean_src_path=lean_src_paths,
                 caller_home=ch_lex,

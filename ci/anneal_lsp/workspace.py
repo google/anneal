@@ -235,9 +235,7 @@ def _cdiag(d: dict[str, Any], lines: list[str] | None = None) -> dict[str, Any]:
             "line": ln0 + 1, "column": col0 + 1, "message": str(d.get("message", "")).strip()}
 
 
-def _scan_decls(path: Path) -> list[dict[str, Any]]:
-    if (raw := _read_regular_text(path)) is None:
-        return []
+def _scan_decls_text(raw: str) -> list[dict[str, Any]]:
     orig = _logical_lines(raw)
     clean = _logical_lines(mask_lean_comments(raw)) + [""] * len(orig)
     out: list[dict[str, Any]] = []
@@ -246,6 +244,12 @@ def _scan_decls(path: Path) -> list[dict[str, Any]]:
             name = ln[m.start(2) : m.end(2)] if m.group(2) is not None else "<anonymous>"
             out.append({"kind": m.group(1), "name": name, "line": i, "signature": ln.strip()})
     return out
+
+
+def _scan_decls(path: Path) -> list[dict[str, Any]]:
+    if (raw := _read_regular_text(path)) is None:
+        return []
+    return _scan_decls_text(raw)
 
 
 def _walk_lean(root: Path) -> Iterator[Path]:

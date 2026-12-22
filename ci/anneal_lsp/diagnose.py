@@ -24,10 +24,11 @@ from .client import mask_lean_comments, path_to_uri
 from .discovery import discover_workspace, validate_no_symlink_target
 from .workspace import (
     WorkspaceWorker,
+    _SCOPE_BOUND_RE,
     _cdiag,
     _has_fatal,
     _logical_lines,
-    _scan_decls,
+    _scan_decls_text,
 )
 
 SCHEMA_VERSION = "anneal-diagnosis/v1"
@@ -37,9 +38,17 @@ MAX_PROBE_BUDGET_S = 86400.0
 _IMPORT_ERR_RE = re.compile(
     r"unknown module prefix|object file .* does not exist", re.DOTALL
 )
+_MEM_ERR_RE = re.compile(
+    r"excessive memory consumption|out of memory|cannot allocate memory|bad_alloc|failed to allocate",
+    re.IGNORECASE,
+)
+
+
+def _clip_goal_excerpt(raw: str, limit: int = 1200) -> str:
+    return raw if len(raw) <= limit else raw[-limit:]
 _SETOPT_OPEN_IN_RE = re.compile(r"^\s*(?:set_option|open)\b.*\bin\s*$")
 _HEADER_PRELUDE_RE = re.compile(r"^(?:module|prelude)\b")
-_IMPORT_LINE_RE = re.compile(r"^\s*(?:public\s+|meta\s+)?import\s")
+_IMPORT_LINE_RE = re.compile(r"^\s*(?:(?:public|meta)\s+)*import\s")
 
 _TIMEOUT_DETAIL_SECS_RE = re.compile(
     r"^sandboxed child exceeded wall-clock timeout of (\d+(?:\.\d+)?)s"
@@ -212,13 +221,17 @@ def load_timing_sidecar(
     )
 
 
-def _is_pos_num(val: Any) -> bool:
+def _is_nonneg_num(val: Any) -> bool:
     return (
         not isinstance(val, bool)
         and isinstance(val, (int, float))
         and math.isfinite(val)
-        and val > 0
+        and val >= 0
     )
+
+
+def _is_pos_num(val: Any) -> bool:
+    return _is_nonneg_num(val) and val > 0
 
 
 def _safe_nonneg_float(
@@ -261,7 +274,9 @@ def _extract_sidecar_phases(
     if not isinstance(timing_sidecar, dict):
         return False, False, None
     phases = timing_sidecar.get("phases_ms")
-    if not isinstance(phases, dict) or not _is_pos_num(phases.get("elaborate")):
+    if not isinstance(phases, dict) or not _is_nonneg_num(
+        phases.get("elaborate")
+    ):
         return False, False, None
 
     has_ndjson = any(_is_pos_num(phases.get(k)) for k in _SIDECAR_NDJSON_KEYS)
@@ -315,8 +330,24 @@ def route_receipt_timeout(
     has_ndjson, _has_replay, norm_tm = _extract_sidecar_phases(timing_sidecar)
     if not has_ndjson or norm_tm is None:
         return None
+    confirmed_timeout = is_timeout_rc or (
+        isinstance(timing_sidecar, dict)
+        and (
+            timing_sidecar.get("phase") == "sandbox-timeout"
+            or _is_pos_num(timing_sidecar.get("child_timeout_secs"))
+            or bool(
+                _TIMEOUT_DETAIL_SECS_RE.match(
+                    str(timing_sidecar.get("detail") or "")
+                )
+            )
+        )
+    )
     return {
-        "status": "timeout_in_replay_or_audit",
+        "status": (
+            "timeout_in_replay_or_audit"
+            if confirmed_timeout
+            else "failed_in_replay_or_audit"
+        ),
         "timeout_subphase": "ndjson_audit",
         "timing_ms": norm_tm,
     }
@@ -389,6 +420,31 @@ def _has_import_error(errs: list[dict[str, Any]]) -> bool:
     return any(_IMPORT_ERR_RE.search(d["message"]) for d in errs)
 
 
+def _enclosing_decl(
+    text: str, line_no: int, *, masked_lines: list[str] | None = None
+) -> dict[str, Any] | None:
+    mlines = (
+        _logical_lines(mask_lean_comments(text))
+        if masked_lines is None
+        else masked_lines
+    )
+    decls = _scan_decls_text(text)
+    n = len(mlines)
+    for idx, d in enumerate(decls):
+        start = max(1, min(int(d["line"]), n)) if n else 1
+        raw_stop = decls[idx + 1]["line"] - 1 if idx + 1 < len(decls) else n
+        stop = min(raw_stop, n)
+        end = start
+        for ln in range(start + 1, stop + 1):
+            if _SCOPE_BOUND_RE.match(mlines[ln - 1]):
+                break
+            if mlines[ln - 1].strip():
+                end = ln
+        if start <= line_no <= (min(end, n) if n else 1):
+            return d
+    return None
+
+
 def _validated_opt_secs(val: float, name: str) -> float:
     if isinstance(val, bool) or not math.isfinite(val) or val < 0.0:
         raise ValueError(f"`{name}` must be a finite non-negative number.")
@@ -424,11 +480,24 @@ def diagnose_progress(
         else None
     )
     ch_res = ch_lex.resolve() if ch_lex is not None else None
+    if artifacts_dir is not None and str(artifacts_dir) == "":
+        raise ValueError("Explicit `--artifacts` path must not be empty.")
+    if file is not None and str(file) == "":
+        raise ValueError("Explicit Lean target path must not be empty.")
     art = (
         validate_no_symlink_target(artifacts_dir, home=ch_lex, kind="artifacts")
-        if artifacts_dir
+        if artifacts_dir is not None
         else None
     )
+    if art is not None:
+        if not art.exists():
+            raise FileNotFoundError(
+                f"`--artifacts` directory does not exist: `{art}`."
+            )
+        if not art.is_dir():
+            raise NotADirectoryError(
+                f"`--artifacts` is not a directory: `{art}`."
+            )
     if file is None:
         if art is None:
             raise ValueError("Pass `<file>` or `--artifacts <dir>`.")
@@ -450,18 +519,24 @@ def diagnose_progress(
     lines = _logical_lines(text)
     clean_lines = _logical_lines(mask_lean_comments(text))
 
-    rc_path = (
-        validate_no_symlink_target(receipt, home=ch_lex, kind="receipt")
-        if receipt
-        else None
-    )
-    ts_path = (
-        validate_no_symlink_target(
+    if receipt is not None:
+        if str(receipt) == "":
+            raise ValueError("Explicit `--receipt` path must not be empty.")
+        rc_path = validate_no_symlink_target(
+            receipt, home=ch_lex, kind="receipt"
+        )
+    else:
+        rc_path = None
+    if timing_sidecar is not None:
+        if str(timing_sidecar) == "":
+            raise ValueError(
+                "Explicit `--timing-sidecar` path must not be empty."
+            )
+        ts_path = validate_no_symlink_target(
             timing_sidecar, home=ch_lex, kind="timing sidecar"
         )
-        if timing_sidecar
-        else None
-    )
+    else:
+        ts_path = None
     rc = load_receipt(rc_path, art)
     ts = load_timing_sidecar(ts_path, art)
     routed = route_receipt_timeout(rc, timing_sidecar=ts)
@@ -470,12 +545,12 @@ def diagnose_progress(
         elab_ms = routed["timing_ms"].get("lean_elab_ms")
         elab_note = (
             f" (`lean_elab_ms={elab_ms}ms`)"
-            if _is_pos_num(elab_ms)
+            if _is_nonneg_num(elab_ms)
             else ""
         )
         summary_lead = (
             "Timed out in `[6/6]` sub-phase"
-            if _receipt_is_timeout(rc)
+            if routed["status"] == "timeout_in_replay_or_audit"
             else "Recorded `tool_failed` in `[6/6]` sub-phase"
         )
         out: dict[str, Any] = {
@@ -730,7 +805,12 @@ def diagnose_progress(
                 break
 
         probe_ms = round((time.monotonic() - t_open) * 1000)
-        early_diags = [_cdiag(d, lines) for d in worker.diags(uri)][:10]
+        raw_diags = list(worker.diags(uri))
+        all_diags = [_cdiag(d, lines) for d in raw_diags]
+        early_diags = (
+            [d for d in all_diags if d["severity"] == "error"]
+            + [d for d in all_diags if d["severity"] != "error"]
+        )[:10]
 
         loc: dict[str, Any] = {
             "status": status,
@@ -748,6 +828,8 @@ def diagnose_progress(
             loc["timing_ms"] = prior_replay_tm
         resolved_line = 1
         lean_decl: str | None = None
+        err_attr_line: int | None = None
+        attr_excerpt: str | None = None
         if picked is not None:
             rng = next(
                 (r for r in (last_ranges or []) if r[0] == picked),
@@ -756,11 +838,7 @@ def diagnose_progress(
             resolved_line = _resolve_decl_line_with_lookahead(
                 clean_lines, picked
             )
-            decls = _scan_decls(proof)
-            enc = None
-            for d in decls:
-                if d["line"] <= resolved_line:
-                    enc = d
+            enc = _enclosing_decl(text, resolved_line, masked_lines=clean_lines)
             lean_decl = (enc or {}).get("name")
             loc.update(
                 {
@@ -779,19 +857,109 @@ def diagnose_progress(
                             "character": 0,
                         },
                     },
-                    1.5,
+                    0.3,
                 )
                 if isinstance(pg, dict) and pg.get("rendered"):
-                    plain_goal_excerpt = str(pg["rendered"])[:1200]
+                    full_goal = _clip_goal_excerpt(str(pg["rendered"]), 65536)
+                    attr_excerpt = full_goal
+                    plain_goal_excerpt = _clip_goal_excerpt(full_goal)
+        elif status == "completed_with_errors":
+            raw_err, cd_err = next(
+                (
+                    (raw_d, cd_d)
+                    for raw_d, cd_d in zip(raw_diags, all_diags)
+                    if cd_d.get("severity") == "error"
+                ),
+                (None, None),
+            )
+            if cd_err is not None:
+                raw_err_line = int(cd_err["line"])
+                err_attr_line = raw_err_line
+                if 1 <= raw_err_line <= len(clean_lines):
+                    err_ln_txt = clean_lines[raw_err_line - 1]
+                    if err_ln_txt.strip().startswith("@[") or (
+                        _SETOPT_OPEN_IN_RE.match(err_ln_txt)
+                    ):
+                        err_attr_line = _resolve_decl_line_with_lookahead(
+                            clean_lines, raw_err_line
+                        )
+                enc = _enclosing_decl(
+                    text, err_attr_line, masked_lines=clean_lines
+                )
+                if enc is not None:
+                    loc["lean_decl"] = enc["name"]
+                    loc["resolved_decl_line"] = enc["line"]
+                raw_msg = cd_err["message"]
+                err_msg = _clip_goal_excerpt(raw_msg, 65536)
+                # Lean often anchors `"unsolved goals"` at `by`, where
+                # `$/lean/plainGoal` returns the pre-tactic opening goal rather
+                # than the remaining subgoal embedded in `cd_err["message"]`.
+                prefer_msg_goal = "unsolved goals" in raw_msg.lower() and any(
+                    tok in err_msg
+                    for tok in (
+                        "FrameState",
+                        "blockIdx",
+                        "evalStep",
+                        "evalCall",
+                        "⊢",
+                        "|-",
+                    )
+                )
+                if prefer_msg_goal:
+                    attr_excerpt = err_msg
+                    plain_goal_excerpt = _clip_goal_excerpt(err_msg)
+                else:
+                    raw_pos = (
+                        (raw_err.get("range") or {}).get("start") or {}
+                        if raw_err is not None
+                        else {}
+                    )
+                    pg_ln0 = int(
+                        raw_pos.get("line", max(0, raw_err_line - 1))
+                    )
+                    pg_ch0 = int(raw_pos.get("character", 0))
+                    with contextlib.suppress(Exception):
+                        pg = worker.lsp.request(
+                            "$/lean/plainGoal",
+                            {
+                                "textDocument": {"uri": uri},
+                                "position": {
+                                    "line": pg_ln0,
+                                    "character": pg_ch0,
+                                },
+                            },
+                            1.5,
+                        )
+                        if isinstance(pg, dict) and pg.get("rendered"):
+                            full_goal = _clip_goal_excerpt(
+                                str(pg["rendered"]), 65536
+                            )
+                            attr_excerpt = full_goal
+                            plain_goal_excerpt = _clip_goal_excerpt(full_goal)
+                    if plain_goal_excerpt is None and any(
+                        tok in err_msg
+                        for tok in (
+                            "FrameState",
+                            "blockIdx",
+                            "evalStep",
+                            "evalCall",
+                        )
+                    ):
+                        attr_excerpt = err_msg
+                        plain_goal_excerpt = _clip_goal_excerpt(err_msg)
         loc["plain_goal_excerpt"] = plain_goal_excerpt
         loc["early_diagnostics"] = early_diags
     finally:
         worker.close()
 
-    attr_line = resolved_line if picked is not None else 1
+    attr_line = (
+        resolved_line
+        if picked is not None
+        else (err_attr_line if err_attr_line is not None else None)
+    )
     from .attribution import attribute_proof_location
 
-    if picked is None:
+    if attr_line is None:
         rust_attr: dict[str, Any] = {
             "scope": "unavailable",
             "attribution_via": "no_stall_range",
@@ -804,7 +972,7 @@ def diagnose_progress(
                 proof_path=proof,
                 proof_text=text,
                 target_line=attr_line,
-                excerpt=plain_goal_excerpt,
+                excerpt=attr_excerpt,
             )
         except Exception as exc:  # pragma: no cover - defensive error fence
             rust_attr = {
@@ -847,7 +1015,7 @@ def _build_remediation_summary(
     ):
         tm = loc.get("timing_ms") or {}
         notes = []
-        if _is_pos_num(tm.get("lean_elab_ms")):
+        if _is_nonneg_num(tm.get("lean_elab_ms")):
             notes.append(f"`lean_elab_ms={tm['lean_elab_ms']}ms`")
         if _is_pos_num(tm.get("lean_replay_ms")):
             notes.append(f"`lean_replay_ms={tm['lean_replay_ms']}ms`")
@@ -879,7 +1047,7 @@ def _build_remediation_summary(
             if errs
             else "LSP diagnostics contained errors"
         )
-        if "memory" in msg.lower():
+        if _MEM_ERR_RE.search(msg):
             return (
                 f"Lean server completed with memory error (`{msg[:120]}`); "
                 "pass `--memory-mb <MB>`."
@@ -921,12 +1089,19 @@ def _render_human_summary(doc: dict[str, Any]) -> str:
         f"({_sanitize_display(loc.get('probe_elapsed_ms', 0))} ms)"
     ]
     if loc.get("lean_decl"):
-        rng = loc.get("range") or {}
+        rng = loc.get("range")
+        range_txt = (
+            f", active range {_sanitize_display(rng.get('start_line'))}-"
+            f"{_sanitize_display(rng.get('end_line'))}"
+            if isinstance(rng, dict)
+            and rng.get("start_line") is not None
+            and rng.get("end_line") is not None
+            else ""
+        )
         lines.append(
             f"  Lean Decl  : {_sanitize_display(loc['lean_decl'])} "
-            f"(L{_sanitize_display(loc.get('resolved_decl_line'))}, "
-            f"active range {_sanitize_display(rng.get('start_line'))}-"
-            f"{_sanitize_display(rng.get('end_line'))})"
+            f"(L{_sanitize_display(loc.get('resolved_decl_line'))}"
+            f"{range_txt})"
         )
     if ra.get("items"):
         lines.append(
