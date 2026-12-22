@@ -48,6 +48,48 @@ pub(super) const FORGED_CASES: &[(&str, &[&str], &str, &str)] = &[
         "cannot export alias Spec.targetSpec in reserved kernel namespace Spec",
     ),
     (
+        "Anneal.ForgeSquatLakeMain",
+        &[],
+        "prelude\nimport Init.Core\ndef LakeMain.shadowDecl : Nat := 0\n",
+        "in reserved kernel namespace LakeMain",
+    ),
+    (
+        "Anneal.ForgeSquatLeanChecker",
+        &[],
+        "prelude\nimport Init.Core\ndef LeanChecker.shadowDecl : Nat := 0\n",
+        "in reserved kernel namespace LeanChecker",
+    ),
+    (
+        "Anneal.ForgeSquatLeanc",
+        &[],
+        "prelude\nimport Init.Core\ndef Leanc.shadowDecl : Nat := 0\n",
+        "in reserved kernel namespace Leanc",
+    ),
+    (
+        "Anneal.ForgeExportLakeMainAlias",
+        &[],
+        "prelude\nimport Init.Core\n\
+             namespace Anneal.Foo.LakeMain\ndef aliasTarget : Prop := True\nend Anneal.Foo.LakeMain\n\
+             export Anneal.Foo (LakeMain.aliasTarget)\n",
+        "cannot export alias LakeMain.aliasTarget in reserved kernel namespace LakeMain",
+    ),
+    (
+        "Anneal.ForgeExportLeanCheckerAlias",
+        &[],
+        "prelude\nimport Init.Core\n\
+             namespace Anneal.Foo.LeanChecker\ndef aliasTarget : Prop := True\nend Anneal.Foo.LeanChecker\n\
+             export Anneal.Foo (LeanChecker.aliasTarget)\n",
+        "cannot export alias LeanChecker.aliasTarget in reserved kernel namespace LeanChecker",
+    ),
+    (
+        "Anneal.ForgeExportLeancAlias",
+        &[],
+        "prelude\nimport Init.Core\n\
+             namespace Anneal.Foo.Leanc\ndef aliasTarget : Prop := True\nend Anneal.Foo.Leanc\n\
+             export Anneal.Foo (Leanc.aliasTarget)\n",
+        "cannot export alias Leanc.aliasTarget in reserved kernel namespace Leanc",
+    ),
+    (
         "Anneal.ForgePanicCore",
         &[],
         "prelude\nimport Init.Core\ndef Anneal.ForgePanicCore.x : Nat := panicCore \"p\"\n",

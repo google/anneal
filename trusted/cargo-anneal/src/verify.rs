@@ -2649,10 +2649,10 @@ fn module_of(name: &str) -> Result<String> {
 ///
 /// The `Trusted` and `Anneal` namespaces hold the installed model and theory,
 /// `Captured` and `Expected` are the captured subject and generated claim, and
-/// `Init`, `Std`, `Lean`, `Lake`, `TrustedBoundary`, and `SpecPreflight` are
-/// reserved for the Lean toolchain and inspector in both pinned and unpinned
-/// modes so exported `LEAN_PATH` directories cannot shadow sysroot or
-/// inspector modules.
+/// `Init`, `Std`, `Lean`, `Lake`, `LakeMain`, `LeanChecker`, `Leanc`, `LeanIR`,
+/// `LeanExport`, `TrustedBoundary`, and `SpecPreflight` are reserved for the
+/// Lean toolchain and inspector in both pinned and unpinned modes so exported
+/// `LEAN_PATH` directories cannot shadow sysroot or inspector modules.
 fn reserved_proof_module(module: &str) -> bool {
     matches!(
         module.split('.').next(),
@@ -2665,6 +2665,11 @@ fn reserved_proof_module(module: &str) -> bool {
                 | "Std"
                 | "Lean"
                 | "Lake"
+                | "LakeMain"
+                | "LeanChecker"
+                | "Leanc"
+                | "LeanIR"
+                | "LeanExport"
                 | "TrustedBoundary"
                 | "SpecPreflight"
         )
@@ -10388,6 +10393,16 @@ mod tests {
             "Lean.Elab",
             "Lake",
             "Lake.DSL",
+            "LakeMain",
+            "LakeMain.Helper",
+            "LeanChecker",
+            "LeanChecker.Helper",
+            "Leanc",
+            "Leanc.Helper",
+            "LeanIR",
+            "LeanIR.Helper",
+            "LeanExport",
+            "LeanExport.Helper",
             "TrustedBoundary",
             "TrustedBoundary.Helper",
             "SpecPreflight",

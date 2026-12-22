@@ -99,6 +99,11 @@ const RESERVED_MODULE_ROOTS: &[&str] = &[
     "Std",
     "Lean",
     "Lake",
+    "LakeMain",
+    "LeanChecker",
+    "Leanc",
+    "LeanIR",
+    "LeanExport",
     "TrustedBoundary",
     "SpecPreflight",
 ];

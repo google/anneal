@@ -507,3 +507,113 @@ fn rejects_init_util_ptr_primitives_in_spec_while_preserving_deriving_repr() {
     assert_eq!(report["replay"], true);
     assert_eq!(report["exactType"], true);
 }
+
+#[test]
+fn rejects_lean_toolchain_driver_roots_across_all_target_roles() {
+    // Lean compiler/driver/IR/export roots (`LakeMain`, `LeanChecker`,
+    // `Leanc`, `LeanIR`, `LeanExport`) must be rejected across
+    // `"spec-preflight"`, `"target-audit"`, and `"target-consts"` in every
+    // target role (declarations and `export`).
+    for root in ["LakeMain", "LeanChecker", "Leanc", "LeanIR", "LeanExport"] {
+        let mut f_spec = Fixture::new(PROOF);
+        f_spec.set(
+            "Spec",
+            TargetRole::Specification,
+            &format!(
+                "prelude\nimport Model\n\
+                 namespace {root}\ndef spoof : Nat := 0\nend {root}\n\
+                 def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n"
+            ),
+        );
+        let err_spec = f_spec.run().unwrap_err();
+        assert_eq!(
+            (err_spec.code, err_spec.phase.as_str()),
+            (1, "spec-preflight"),
+            "{root}: {err_spec}",
+        );
+        assert!(
+            err_spec.message.contains("disallowed reference")
+                || err_spec.message.contains("forbidden namespace"),
+            "{root}: {err_spec}"
+        );
+        let err_cargo_spec = f_spec.cargo_checker().run_target(&f_spec.request).unwrap_err();
+        assert_eq!(
+            (err_cargo_spec.code, err_cargo_spec.phase.as_str()),
+            (1, "spec-preflight"),
+            "{root} cargo: {err_cargo_spec}",
+        );
+        assert!(
+            err_cargo_spec.message.contains("disallowed reference")
+                || err_cargo_spec.message.contains("forbidden namespace"),
+            "{root} cargo: {err_cargo_spec}"
+        );
+
+        let mut f_spec_imp = Fixture::new(PROOF);
+        f_spec_imp.set(
+            "Spec",
+            TargetRole::Specification,
+            &format!(
+                "prelude\nimport Model\nimport {root}\n\
+                 def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n"
+            ),
+        );
+        let err_spec_imp = f_spec_imp.cargo_checker().run_target(&f_spec_imp.request).unwrap_err();
+        assert_eq!(
+            (err_spec_imp.code, err_spec_imp.phase.as_str()),
+            (1, "headers"),
+            "{root} imp: {err_spec_imp}",
+        );
+        assert!(
+            err_spec_imp.message.contains("disallowed sysroot import"),
+            "{root} imp: {err_spec_imp}"
+        );
+
+        let mut f_cap = Fixture::new(PROOF);
+        f_cap.set(
+            "Captured",
+            TargetRole::Capture,
+            &format!(
+                "prelude\nimport Model\n\
+                 def {root}.shadow : Nat := 0\n\
+                 def Captured.program : BitVec 8 := BitVec.ofNat 8 7\n"
+            ),
+        );
+        f_cap.reject_audit(&format!("in reserved kernel namespace {root}"));
+
+        let mut f_alias = Fixture::new(PROOF);
+        f_alias.set(
+            "Captured",
+            TargetRole::Capture,
+            &format!(
+                "prelude\nimport Model\n\
+                 def Captured.program : BitVec 8 := BitVec.ofNat 8 7\n\
+                 namespace {root}\nexport Captured (program)\nend {root}\n"
+            ),
+        );
+        f_alias.reject_audit(&format!(
+            "cannot export alias {root}.program in reserved kernel namespace {root}"
+        ));
+
+        let mut checker = f_alias.cargo_checker();
+        let _ = checker.run_target(&f_alias.request);
+        let roles: BTreeMap<String, TargetRole> =
+            f_alias.request.modules.iter().map(|m| (m.module.clone(), m.role)).collect();
+        let is_module: BTreeMap<String, bool> =
+            f_alias.request.modules.iter().map(|m| (m.module.clone(), false)).collect();
+        let sp_err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
+        assert_eq!(sp_err.code, 1, "{root}: {sp_err}");
+        assert!(
+            sp_err.message.contains(&format!(
+                "cannot export alias {root}.program in reserved kernel namespace {root}"
+            )),
+            "{root}: {sp_err}"
+        );
+
+        let f_proof = Fixture::new(&format!(
+            "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+             def {root}.shadow : Nat := 0\n\
+             theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n"
+        ));
+        f_proof.reject_audit(&format!("in reserved kernel namespace {root}"));
+    }
+}

@@ -135,6 +135,11 @@ BARE_FORBIDDEN_WORDS = frozenset(
         "reduceNat",
         "Lean",
         "Lake",
+        "LakeMain",
+        "LeanChecker",
+        "Leanc",
+        "LeanIR",
+        "LeanExport",
         "System",
         "IO",
         "BaseIO",
@@ -1454,8 +1459,11 @@ FORBIDDEN_CANARY_DECL_ROOTS = frozenset(
         "Init",
         "Std",
         "Lake",
+        "LakeMain",
+        "LeanChecker",
         "LeanExport",
         "LeanIR",
+        "Leanc",
         "System",
         "IO",
         "BaseIO",
@@ -2161,7 +2169,8 @@ private def allowedCanarySyntaxKinds : NameSet := .ofList [
 ]
 
 private def forbiddenRootNamespaces : List Name := [
-  `Lean, `Lake, `System, `IO, `BaseIO, `EIO, `EST, `ST, `Task
+  `Lean, `Lake, `LakeMain, `LeanChecker, `Leanc, `LeanIR, `LeanExport,
+  `System, `IO, `BaseIO, `EIO, `EST, `ST, `Task
 ]
 
 private def forbiddenPureIdents : List Name := [
@@ -2209,7 +2218,8 @@ private def isForbiddenIdent (val : Name) : Bool :=
     true
   else
     let badParts : List String := [
-      "Lean", "Lake", "System", "IO", "BaseIO", "EIO", "EST", "ST", "Task",
+      "Lean", "Lake", "LakeMain", "LeanChecker", "Leanc", "LeanIR", "LeanExport",
+      "System", "IO", "BaseIO", "EIO", "EST", "ST", "Task",
       "sorry", "sorryAx", "admit", "skipKernelTC",
       "ofReduceBool", "ofReduceNat", "trustCompiler",
       "reduceBool", "reduceNat", "autoParam", "_unsafe_rec",
