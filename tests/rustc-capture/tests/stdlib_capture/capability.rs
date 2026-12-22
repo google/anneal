@@ -410,3 +410,6 @@ fn imported_sysroot_snippet_probes_do_not_mask_compiler_diagnostics() {
     assert!(!stdout.contains("undeclared compiler read"), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("E0061"), "{output:?}");
 }
+
+#[path = "capability/stdlib_capability_and_allowlist_edges.rs"]
+mod stdlib_capability_and_allowlist_edges;
