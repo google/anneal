@@ -258,3 +258,6 @@ fn overwrite_invalidates_prior_success_checks_manifest_and_sets_mode() {
         assert_eq!(fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }
+
+#[path = "admission_and_late_retention/sandbox_mapper_and_inspector_edges.rs"]
+mod sandbox_mapper_and_inspector_edges;
