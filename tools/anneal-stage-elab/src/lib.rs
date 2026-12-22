@@ -87,6 +87,7 @@ pub enum CapturePhase {
 }
 
 impl CapturePhase {
+    /// Return the canonical CLI/label string for this capture phase.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Single => "single",
@@ -95,6 +96,11 @@ impl CapturePhase {
         }
     }
 
+    /// Parse a capture phase name (`single`, `pre`, or `post`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `s` is not `single`, `pre`, or `post`.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "single" => Ok(Self::Single),
