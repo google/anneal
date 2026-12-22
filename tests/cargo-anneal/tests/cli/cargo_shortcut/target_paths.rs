@@ -205,14 +205,12 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     let proj = tempfile::tempdir().unwrap();
     let p = proj.path();
 
-    // Package `Cargo.toml` overrides (`[profile.*]`, `[patch.*]`, `[replace]`,
-    // `[lints]`, `package.{forced,default}-target`, and `cargo-features`) are
-    // rejected fail-closed.
+    // Active package profile overrides, `[patch.*]`, `[replace]`,
+    // `package.{forced,default}-target`, and `cargo-features` are rejected.
     for (idx, (tail, expected)) in [
-        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
+        ("[profile.dev]\npanic = \"abort\"\n", "table [profile.dev]"),
         ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
         ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
-        ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),
         ("forced-target = \"x86_64-unknown-none\"\n", "key package.forced-target"),
         ("default-target = \"x86_64-unknown-none\"\n", "key package.default-target"),
     ]
@@ -232,29 +230,51 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     .unwrap();
     bad(p, &cf_pkg, "ev-ov-cf", &[], "key cargo-features");
 
-    // Workspace-root `Cargo.toml` `[profile.*]` and `[workspace.lints]` are
-    // also rejected when distinct from the package manifest.
-    for (idx, (ws_tail, expected)) in [
-        ("[profile.dev]\npanic = \"abort\"\n", "table [profile]"),
-        ("[workspace.lints.rust]\nwarnings = \"deny\"\n", "table [workspace.lints]"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mem = mk(
-            p,
-            &format!("wov{idx}/mem"),
-            "workspace = \"../ws\"\n",
-            &[("src/lib.rs", "")],
-        );
-        std::fs::create_dir_all(p.join(format!("wov{idx}/ws"))).unwrap();
-        std::fs::write(
-            p.join(format!("wov{idx}/ws/Cargo.toml")),
-            format!("[workspace]\nmembers = [\"../mem\"]\n{ws_tail}"),
-        )
-        .unwrap();
-        bad(p, &mem, &format!("ev-wov{idx}"), &[], expected);
-    }
+    // Active workspace-root development profiles remain fail-closed.
+    let dev_profile = mk(
+        p,
+        "wov-dev/mem",
+        "workspace = \"../ws\"\n",
+        &[("src/lib.rs", "")],
+    );
+    std::fs::create_dir_all(p.join("wov-dev/ws")).unwrap();
+    std::fs::write(
+        p.join("wov-dev/ws/Cargo.toml"),
+        "[workspace]\nmembers = [\"../mem\"]\n[profile.dev]\npanic = \"abort\"\n",
+    )
+    .unwrap();
+    bad(p, &dev_profile, "ev-wov-dev", &[], "table [profile.dev]");
+
+    // Unused release settings and shared lint policy do not alter the
+    // shortcut's explicit development compilation request.
+    let release_profile = mk(
+        p,
+        "wov-release/mem",
+        "workspace = \"../ws\"\n",
+        &[("src/lib.rs", "")],
+    );
+    std::fs::create_dir_all(p.join("wov-release/ws")).unwrap();
+    std::fs::write(
+        p.join("wov-release/ws/Cargo.toml"),
+        "[workspace]\nmembers = [\"../mem\"]\n[profile.release]\nlto = true\ncodegen-units = 1\n",
+    )
+    .unwrap();
+    let _ = req(p, &release_profile, "ev-wov-release", &[]);
+
+    let lint_member = mk(
+        p,
+        "wov-lints/mem",
+        "workspace = \"../ws\"\nlints.workspace = true\n",
+        &[("src/lib.rs", "")],
+    );
+    std::fs::create_dir_all(p.join("wov-lints/ws")).unwrap();
+    std::fs::write(
+        p.join("wov-lints/ws/Cargo.toml"),
+        "[workspace]\nmembers = [\"../mem\"]\n\
+         [workspace.lints.rust]\nunsafe_code = \"forbid\"\n",
+    )
+    .unwrap();
+    let _ = req(p, &lint_member, "ev-wov-lints", &[]);
 
     // Symlinked package `Cargo.toml` is rejected fail-closed.
     #[cfg(unix)]
