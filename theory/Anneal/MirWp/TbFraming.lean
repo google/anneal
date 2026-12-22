@@ -562,8 +562,8 @@ theorem tbAccessMem_preserves_other_alloc (st st' : StateTb)
 
 /-- `miriRegisterProtectorOpt` leaves `allocTrees` completely unchanged. -/
 theorem miriRegisterProtectorOpt_preserves_allocTrees (st : MiriTbState)
-    (frameIdOpt : Option Nat) (allocId : AllocId) (tag : Nat) :
-    (miriRegisterProtectorOpt st frameIdOpt allocId tag).allocTrees =
+    (frameIdOpt : Option Nat) (kind : MiriProtectorKind) (allocId : AllocId) (tag : Nat) :
+    (miriRegisterProtectorOpt st frameIdOpt kind allocId tag).allocTrees =
       st.allocTrees := by
   cases frameIdOpt <;> rfl
 
@@ -625,11 +625,11 @@ theorem miriRunInsideParentAccesses_preserves_other_alloc (st st' : MiriTbState)
 /-- `miriReborrowPrepared` on `allocId1` preserves `miriFindAllocTree? allocId2`
 for every `allocId2 ≠ allocId1`. -/
 theorem miriReborrowPrepared_preserves_other_alloc (mem : MemoryState)
-    (st st' : MiriTbState) (frameIdOpt : Option Nat)
+    (st st' : MiriTbState) (frameIdOpt : Option Nat) (kind : MiriProtectorKind)
     (allocId1 allocId2 : AllocId) (newTag parentTag : Nat)
     (spans : List MiriPreparedSpan) (outsideLoc : MiriLocState) (size : Nat)
     (hNe : Nat.beq allocId1 allocId2 = false)
-    (hOk : miriReborrowPrepared mem st frameIdOpt allocId1 newTag parentTag
+    (hOk : miriReborrowPrepared mem st frameIdOpt kind allocId1 newTag parentTag
       spans outsideLoc size = .ok st') :
     miriFindAllocTree? allocId2 st'.allocTrees =
       miriFindAllocTree? allocId2 st.allocTrees := by
@@ -665,7 +665,7 @@ theorem miriReborrowPrepared_preserves_other_alloc (mem : MemoryState)
               rw [hParent] at hOk
               dsimp only at hOk
               cases hRun : miriRunInsideParentAccesses
-                  (miriRegisterProtectorOpt st frameIdOpt allocId1 newTag)
+                  (miriRegisterProtectorOpt st frameIdOpt kind allocId1 newTag)
                   allocId1 parentTag _ spans with
               | err _ _ => rw [hRun] at hOk; cases hOk
               | ok stAfter =>
@@ -678,7 +678,7 @@ theorem miriReborrowPrepared_preserves_other_alloc (mem : MemoryState)
                   dsimp only at hOk
                   cases hOk
                   have hAfter := miriRunInsideParentAccesses_preserves_other_alloc
-                    (miriRegisterProtectorOpt st frameIdOpt allocId1 newTag)
+                    (miriRegisterProtectorOpt st frameIdOpt kind allocId1 newTag)
                     stAfter allocId1 allocId2 parentTag _ spans hNe hRun
                   rw [miriFindAllocTree?_miriReplaceAllocTree_ne allocId2 _ stAfter.allocTrees hNe,
                     hAfter, miriRegisterProtectorOpt_preserves_allocTrees]
@@ -730,14 +730,15 @@ theorem miriReborrowTagRanged_preserves_other_alloc (mem : MemoryState)
           | ok outsideLoc =>
             rw [hOut] at hOk
             dsimp only at hOk
-            cases hReb : miriReborrowPrepared mem st frameIdOpt allocId1 newTag
+            cases hReb : miriReborrowPrepared mem st frameIdOpt
+                (miriProtectorKindOfBox isBox) allocId1 newTag
                 parentTag (if Nat.beq size 0 then [] else prepSpans) outsideLoc size with
             | err _ _ => rw [hReb] at hOk; cases hOk
             | ok st1 =>
               rw [hReb] at hOk
               cases hOk
               exact miriReborrowPrepared_preserves_other_alloc mem st st'
-                frameIdOpt allocId1 allocId2 newTag parentTag _ outsideLoc size hNe hReb
+                frameIdOpt _ allocId1 allocId2 newTag parentTag _ outsideLoc size hNe hReb
 
 /-- `tbReborrowOnePtr` on a pointer into `allocId1` preserves
 `miriFindAllocTree? allocId2` for every disjoint `allocId2 ≠ allocId1`. -/

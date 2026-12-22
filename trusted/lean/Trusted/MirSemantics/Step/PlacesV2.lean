@@ -1955,21 +1955,19 @@ noncomputable def storeIndirectTb (st : StateTb) (ty : MirTy) (place : MemPlace)
         let cleared := tbClearMemTagsRange place.allocId place.offset lay.size st1.memTags
         .ok { st1 with mem := mem1, memTags := tbRecordValTags place.allocId place.offset ty val tval cleared }
 
-/-- Deallocate stack-local slot storage after a TB `.write` access over
-`[0, alloc.bytes.length)` and remove any stored pointer tags in `aid`.
-Miri's `Tree::dealloc` (`vendor/lean-miri/Miri/TreeBorrows/TreeState.lean`)
-also runs a `ProtectedDealloc` check on protected tags; that pass is omitted
-here under the current stack-only fail-closed fragment (where `StorageDead`
-locals carry no active protectors and heap deallocation / `.drop` fail closed)
-and must be implemented before admitting heap deallocation or `.drop`. -/
+/-- Deallocate stack-local slot storage after the Tree Borrows deallocation
+check over `[0, alloc.bytes.length)` (`tbDeallocMem`: a `.write` access plus
+Miri's `ProtectedDealloc` strong-protector scan) and remove any stored pointer
+tags in `aid`. Heap deallocation and `.drop` still fail closed under Tree
+Borrows. -/
 noncomputable def deallocateLocalTb (st : StateTb) :
     LocalSlot → Except FaultKind StateTb
   | .indirect mplace =>
     match findAllocation mplace.allocId st.mem.allocations with
     | Option.none => .error .undefined
     | Option.some a =>
-      match tbAccessMem st (Option.some mplace.allocId)
-          (tbLookupRootTag mplace.allocId st.allocRootTags) 0 a.bytes.length .write with
+      match tbDeallocMem st mplace.allocId
+          (tbLookupRootTag mplace.allocId st.allocRootTags) a.bytes.length with
       | .error k => .error k
       | .ok st1 =>
         match deallocateStack st1.mem mplace with

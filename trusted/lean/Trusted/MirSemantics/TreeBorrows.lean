@@ -132,6 +132,7 @@ inductive MiriTbError where
   | uncoveredRange (allocId : AllocId)
   | duplicateFrame (frameId : Nat)
   | multipleRoots (tag : Nat)
+  | protectedDealloc (tag : Nat)
 
 /-- State-retaining Tree Borrows outcome (`LocationState.lean:108-122`). -/
 inductive MiriTbResult (α : Type) where
@@ -380,10 +381,33 @@ structure MiriTraversalEvent where
   tag : Nat
   rel : MiriRelatedness
 
-/-- Call-frame protector registration list in forward registration order. -/
+/-- Miri `ProtectorKind` (`GlobalState.lean:17-19`). Function-entry retags of
+`Box` get a weak protector, and every other function-entry retag gets a strong
+one (`RetagPolicy.lean:83-86`). The kind matters only when the allocation is
+deallocated (`miriCheckProtectedDealloc`): access transitions and protector
+release treat both kinds the same. -/
+inductive MiriProtectorKind where
+  | weak
+  | strong
+
+/-- Protector kind installed by a function-entry retag
+(`RetagPolicy.lean:83-86`): weak for a `Box`, strong for a reference. Only
+`Box<T>` with the global allocator reaches here; `rustc-capture` refuses
+`Box<T, A>` for any other `A`.
+-/
+def miriProtectorKindOfBox (isBox : Bool) : MiriProtectorKind :=
+  if isBox then .weak else .strong
+
+/-- Call-frame protector registration list in forward registration order.
+
+`protectedTags` lists every protected `(allocId, tag)` of the frame, of either
+kind. `weakTags` lists the ones registered with a weak protector. Any tag not in
+`weakTags` is strongly protected, so a frame built without naming `weakTags`
+(which defaults to `[]`) can only reject more deallocations, never fewer. -/
 structure MiriFrameProtectors where
   frameId : Nat
   protectedTags : List (AllocId × Nat)
+  weakTags : List (AllocId × Nat) := []
 
 /-- Per-allocation borrow tree (`tree` topology + disjoint positive-size
 `segments`). -/
@@ -628,15 +652,19 @@ def miriBeginFrame (st : MiriTbState) (frameId : Nat) : MiriTbResult MiriTbState
   | none => .ok { frames := { frameId := frameId, protectedTags := [] } :: st.frames, allocTrees := st.allocTrees }
 
 /-- Appends `(allocId, newTag)` to the protected tags of frame `fid` when
-`frameIdOpt = some fid`. -/
+`frameIdOpt = some fid`, and also to its weak tags when `kind = .weak`
+(`GlobalState.addProtector`, `GlobalState.lean:134-141`). -/
 def miriRegisterProtectorOpt (st : MiriTbState) (frameIdOpt : Option Nat)
-    (allocId : AllocId) (newTag : Nat) : MiriTbState :=
+    (kind : MiriProtectorKind) (allocId : AllocId) (newTag : Nat) : MiriTbState :=
   match frameIdOpt with
   | none => st
   | some fid =>
     { frames := st.frames.map (fun f =>
         if Nat.beq f.frameId fid then
-          { frameId := f.frameId, protectedTags := f.protectedTags ++ [(allocId, newTag)] }
+          { frameId := f.frameId, protectedTags := f.protectedTags ++ [(allocId, newTag)],
+            weakTags := match kind with
+              | .weak => f.weakTags ++ [(allocId, newTag)]
+              | .strong => f.weakTags }
         else f)
       allocTrees := st.allocTrees }
 
@@ -731,13 +759,14 @@ def miriRunInsideParentAccesses (st : MiriTbState) (allocId : AllocId)
 /-- Common child-insertion helper shared by `miriReborrowTag` and
 `miriReborrowTagRanged`. -/
 def miriReborrowPrepared (mem : MemoryState) (st : MiriTbState)
-    (frameIdOpt : Option Nat) (allocId : AllocId) (newTag parentTag : Nat)
+    (frameIdOpt : Option Nat) (kind : MiriProtectorKind) (allocId : AllocId)
+    (newTag parentTag : Nat)
     (spans : List MiriPreparedSpan) (outsideLoc : MiriLocState) (size : Nat) :
     MiriTbResult MiriTbState :=
   match miriCheckFrameOpt frameIdOpt st.frames with
   | .error err => .err st err
   | .ok () =>
-    let stReg := miriRegisterProtectorOpt st frameIdOpt allocId newTag
+    let stReg := miriRegisterProtectorOpt st frameIdOpt kind allocId newTag
     match miriIsAllocLiveIn allocId mem.allocations with
     | false => .err stReg (.deadOrMissingAlloc allocId)
     | true =>
@@ -791,7 +820,8 @@ maps, `!Unpin` no-op exemptions, and `&dyn Tr` `.cell`/`.frozen` selection
 When `miriShouldRetag refKind isBox mode facts = false` (`!Unpin` `&mut`/`Box`,
 or `.raw`/`.none` mode), preserves `parentTag` unchanged by returning
 `.ok (st, parentTag)`. Otherwise allocates `newTag` and returns
-`.ok (st', newTag)`. -/
+`.ok (st', newTag)`. A protected (`.fnEntry`) retag registers a weak protector
+when `isBox` and a strong one otherwise (`miriProtectorKindOfBox`). -/
 def miriReborrowTagRanged (mem : MemoryState) (st : MiriTbState)
     (frameIdOpt : Option Nat) (allocId : AllocId) (newTag parentTag : Nat)
     (refKind : MiriRefKind) (isBox : Bool) (mode : MiriRetagMode)
@@ -814,8 +844,8 @@ def miriReborrowTagRanged (mem : MemoryState) (st : MiriTbState)
           | .error err => .err (st, newTag) err
           | .ok outsideLoc =>
             let spansForZero := if Nat.beq size 0 then [] else prepSpans
-            match miriReborrowPrepared mem st frameIdOpt allocId newTag parentTag
-                spansForZero outsideLoc size with
+            match miriReborrowPrepared mem st frameIdOpt (miriProtectorKindOfBox isBox)
+                allocId newTag parentTag spansForZero outsideLoc size with
             | .ok st' => .ok (st', newTag)
             | .err partialSt err => .err (partialSt, newTag) err
 
@@ -858,6 +888,63 @@ def miriReleaseTagListForward (mem : MemoryState) (st : MiriTbState)
       match miriFindAllocation pair.1 mem.allocations with
       | none => .err curSt (.deadOrMissingAlloc pair.1)
       | some a => if a.live then miriReleaseOneProtector curSt pair.1 pair.2 else .ok curSt) (.ok st)
+
+/-- Collects the strongly protected tags registered on `allocId` across active
+`frames`: every protected tag on `allocId` that its frame did not register as
+weak. -/
+def miriStrongProtectedTagsOnAlloc (allocId : AllocId) (frames : List MiriFrameProtectors) :
+    List Nat :=
+  frames.foldl (fun acc f =>
+    f.protectedTags.foldl (fun acc2 p =>
+      if Nat.beq p.1 allocId &&
+          !f.weakTags.foldl (fun accW w => accW || (Nat.beq w.1 p.1 && Nat.beq w.2 p.2)) false then
+        acc2 ++ [p.2]
+      else acc2) acc) []
+
+/-- The strong-protector scan of Miri's `Tree::dealloc`
+(`TreeState.lean:1644-1708`), run after the deallocation's `.write` access has
+succeeded. Deallocation is UB (`.protectedDealloc tag`) when some segment of
+`allocId` overlapping `[off, off + size)` holds a strongly protected `tag` whose
+state there is accessed and not `.cell`. Weakly protected tags never block
+deallocation, which is what lets a function deallocate a `Box` argument it
+owns. The scan visits every tag in the tree, so the reported `tag` may differ
+from the one Miri reports when several qualify; whether deallocation is UB does
+not depend on the order. -/
+def miriCheckProtectedDealloc (st : MiriTbState) (allocId : AllocId) (off size : Nat) :
+    MiriTbResult MiriTbState :=
+  match miriFindAllocTree? allocId st.allocTrees with
+  | none => .err st (.uncoveredRange allocId)
+  | some atree =>
+    let strong := miriStrongProtectedTagsOnAlloc allocId st.frames
+    let hit := atree.segments.foldl (fun (acc : Option Nat) seg =>
+      match acc with
+      | some t => some t
+      | none =>
+        if !miriSegmentOverlaps off size seg then none
+        else
+          seg.entries.foldl (fun (acc2 : Option Nat) e =>
+            match acc2 with
+            | some t => some t
+            | none =>
+              match miriAssociatedAccess e.loc.perm with
+              | none => none
+              | some _ =>
+                if e.loc.accessed && miriNatListMem e.tag strong then some e.tag else none)
+            none) none
+    match hit with
+    | none => .ok st
+    | some t => .err st (.protectedDealloc t)
+
+/-- Miri `Tree::dealloc` (`TreeState.lean:1710-1717`): a `.write` access
+through `tag` over `[off, off + size)`, then the strong-protector scan
+(`miriCheckProtectedDealloc`) on the state the write produced. A weak protector
+still takes part in the write, so deallocating a `Box` argument through an
+unrelated (foreign) tag remains UB (`.protectedDisabled`). -/
+def miriDeallocate (st : MiriTbState) (allocId : AllocId) (tag off size : Nat) :
+    MiriTbResult MiriTbState :=
+  match miriPerformRangedAccess st allocId tag off size .write .visitChildrenOfAccessed with
+  | .err partialSt err => .err partialSt err
+  | .ok st1 => miriCheckProtectedDealloc st1 allocId off size
 
 /-- `GlobalState.endCall` (`TreeBorrows/GlobalState.lean:146-148`). -/
 def miriEndCall (st : MiriTbState) (frameId : Nat) : MiriTbState :=

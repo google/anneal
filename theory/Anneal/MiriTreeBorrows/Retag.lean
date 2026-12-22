@@ -43,7 +43,8 @@ export Trusted.MirSemantics (
   miriSplitSegmentsAll miriMinInsideOutsideSifa miriSelectChildLocForSeg
   miriRunInsideParentAccesses miriReborrowPrepared miriIsProtectedOpt
   miriReborrowTagRanged miriReleaseOneProtector miriReleaseTagListForward
-  miriEndCall miriExitCallFrame
+  miriEndCall miriExitCallFrame MiriProtectorKind miriProtectorKindOfBox
+  miriStrongProtectedTagsOnAlloc miriCheckProtectedDealloc miriDeallocate
 )
 
 /-- Returns `true` iff `allocId` exists in `mem` with `live = true`. -/
@@ -65,7 +66,7 @@ export Trusted.MirSemantics (
         match Nat.beq size 0 with
         | true => [{ absOff := off, size := 0, perm := insidePerm, loc := insideLoc }]
         | false => [{ absOff := off, size := size, perm := insidePerm, loc := insideLoc }]
-      miriReborrowPrepared mem st frameIdOpt allocId newTag parentTag spans
+      miriReborrowPrepared mem st frameIdOpt .strong allocId newTag parentTag spans
         outsideLoc size
 
 /-- `RetagMode.FnEntry` uniform-freeze reborrow wrapper using
@@ -114,7 +115,7 @@ theorem miriReborrowTag_rejects_write_on_readonly_alloc (mem : MemoryState)
     (hMut : a.mutability = .shared) :
     miriReborrowTag mem st frameIdOpt allocId newTag parentTag .unique
       outsidePerm off size =
-      .err (miriRegisterProtectorOpt st frameIdOpt allocId newTag)
+      .err (miriRegisterProtectorOpt st frameIdOpt .strong allocId newTag)
         (.writeToReadOnly allocId) := by
   unfold miriReborrowTag
   dsimp only [miriInitialInsideLoc, miriPermIsInitial, miriStrongestSifa,
@@ -154,7 +155,7 @@ theorem miriReborrowTag_dead_alloc_retains_protector (mem : MemoryState)
     (hDead : miriIsAllocLive allocId mem = false) :
     miriReborrowTag mem st (some fid) allocId newTag parentTag insidePerm
       outsidePerm off size =
-      .err (miriRegisterProtectorOpt st (some fid) allocId newTag)
+      .err (miriRegisterProtectorOpt st (some fid) .strong allocId newTag)
         (.deadOrMissingAlloc allocId) := by
   unfold miriReborrowTag
   dsimp only [miriIsProtectedOpt]
