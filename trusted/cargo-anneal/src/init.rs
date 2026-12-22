@@ -59,7 +59,7 @@ const STANDALONE_PROOF_LEAN: &str = include_str!("../assets/scalar/Proof.lean");
 /// Strip a leading `<comment_prefix> Copyright ...` license header block and
 /// its immediately following blank line, returning `contents` unchanged when no
 /// matching header is present.
-fn strip_license_header<'a>(contents: &'a str, comment_prefix: &str) -> &'a str {
+pub(crate) fn strip_license_header<'a>(contents: &'a str, comment_prefix: &str) -> &'a str {
     let Some(after_prefix) = contents.strip_prefix(comment_prefix) else {
         return contents;
     };

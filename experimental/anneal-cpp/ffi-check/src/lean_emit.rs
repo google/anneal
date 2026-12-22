@@ -196,30 +196,6 @@ pub fn emit_lean_parity(
 
     let safe_triple = sanitize_comment_text(target_triple);
     let mut out = String::new();
-    let _ = writeln!(out, "-- Copyright 2026 The Fuchsia Authors");
-    let _ = writeln!(out, "--");
-    let _ = writeln!(
-        out,
-        "-- Licensed under a BSD-style license <LICENSE-BSD>, \
-         Apache License, Version 2.0"
-    );
-    let _ = writeln!(
-        out,
-        "-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, \
-         or the MIT"
-    );
-    let _ = writeln!(
-        out,
-        "-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, \
-         at your option."
-    );
-    let _ = writeln!(
-        out,
-        "-- This file may not be copied, modified, or distributed except \
-         according to"
-    );
-    let _ = writeln!(out, "-- those terms.");
-    let _ = writeln!(out);
     let _ = writeln!(out, "module");
     let _ = writeln!(out, "prelude");
     let _ = writeln!(out, "public import Init.Core");
