@@ -116,13 +116,49 @@ pub(super) struct CliArgs {
     /// Disable Lean authority execution.
     #[arg(long)]
     pub(super) no_lean: bool,
+
+    /// Optional frozen `anneal-correspondence-ledger/v1` JSON path to weight
+    /// fuzzing toward unproved semantic holes.
+    #[arg(long, value_name = "PATH")]
+    pub(super) hole_ledger: Option<PathBuf>,
+
+    /// Require a Profile v2 run: fail unless `--fuzz-v2` is also passed.
+    /// Profile v2 telemetry labeling itself follows from `--fuzz-v2`.
+    #[arg(long)]
+    pub(super) profile_v2: bool,
+
+    /// Generate N deterministic Profile v2 differential fuzz cases.
+    #[arg(long, value_name = "N")]
+    pub(super) fuzz_v2: Option<usize>,
+
+    /// Restrict Profile v2 fuzzing to slices, strings, arrays, and ranges
+    /// (ignores `--hole-ledger` weights for Profile v2 cases).
+    #[arg(long)]
+    pub(super) v2_arrays: bool,
+
+    /// Weight the default Profile v2 family rotation toward `Box`/`Vec`,
+    /// ADTs, and core bit operations (superseded by `--hole-ledger` weights
+    /// when a ledger is supplied).
+    #[arg(long)]
+    pub(super) v2_alloc_adt: bool,
+
+    /// Accepted for compatibility with external fuzzing wrappers; currently
+    /// has no effect (`--hole-ledger` alone enables hole weighting).
+    #[arg(long)]
+    pub(super) guided: bool,
+
+    /// Accepted for compatibility with external fuzzing wrappers; currently
+    /// has no effect.
+    #[arg(long, value_name = "N")]
+    pub(super) batch_size: Option<usize>,
 }
 
 pub(super) fn should_run_curated_corpus(args: &CliArgs) -> bool {
-    // Only explicit CLI `--fuzz` or `--corpus-dir` skips the default curated
-    // corpus when `--corpus` is omitted; an ambient `ANNEAL_CORPUS_DIR` adds
-    // seeds without silently suppressing curated corpus checks.
-    args.corpus || (args.fuzz.is_none() && args.corpus_dir.is_none())
+    // Only explicit CLI `--fuzz`, `--fuzz-v2`, or `--corpus-dir` skips the
+    // default curated corpus when `--corpus` is omitted; an ambient
+    // `ANNEAL_CORPUS_DIR` adds seeds without silently suppressing curated
+    // corpus checks.
+    args.corpus || (args.fuzz.is_none() && args.fuzz_v2.is_none() && args.corpus_dir.is_none())
 }
 
 pub(super) fn normalize_branch_override(raw: &str) -> Result<String, String> {
