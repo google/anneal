@@ -139,3 +139,98 @@ pub(super) fn run(spec_base: &str, vectors: &[(&str, &str, &str)]) {
         );
     }
 }
+
+// Direct wire-protocol SpecPreflight.lean header, module-mode, attribute,
+// set_option, System.Platform, and multi-spec grouped run_target guards.
+#[test]
+fn wire_protocol_spec_preflight_header_modifier_and_grouped_guards() {
+    let ok = "def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n";
+    let pf =
+        "import Expected\ntheorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n";
+    let mut f = Fixture::new(pf);
+    f.set("Spec", TargetRole::Specification, &format!("import Model\n{ok}"));
+    with_spec_preflight(&f);
+    let mut sp = f.cargo_checker();
+    sp.set_allow_unpinned_lean(true);
+    sp.set_spec_preflight_mode_via_spec_preflight(true);
+    sp.run_target(&f.request).unwrap();
+
+    let mod_ok = format!(
+        "module\nimport Model\n@[expose] public section\n\
+         @[expose] public def Spec.ex (n : Nat) : Nat := n\nend\n{ok}"
+    );
+    let plat_ok = format!(
+        "import Model\nopen System.Platform (numBits)\nset_option linter.all true in\n\
+         @[simp high] theorem Spec.t : True := trivial\n\
+         def Spec.bits : Nat := System.Platform.numBits\n{ok}"
+    );
+    for (idx, body) in [("mod-ok", mod_ok), ("plat-ok", plat_ok)] {
+        let p = f.root.join(format!("pos_{idx}.lean"));
+        fs::write(&p, body).unwrap();
+        let res = sp.inspect_spec_preflight(&[("Spec".to_owned(), p)]).unwrap();
+        assert_eq!(res["checked"], serde_json::json!(["Spec"]), "{idx}: {res}");
+    }
+
+    let m = |s: &str| format!("import Model\n{s}\n{ok}");
+    for (tag, body, want) in [
+        ("hdr-err", "import\n".to_owned(), "header parser error"),
+        ("hdr-all", format!("module\nimport all Model\n{ok}"), "import modifiers"),
+        ("hdr-meta", format!("module\nmeta import Model\n{ok}"), "unsupported syntax kind"),
+        ("hdr-lean", format!("import Lean.Parser\n{ok}"), "disallowed sysroot import"),
+        ("nonmod-pub", m("public def Spec.p := 0"), "unsupported declaration modifier"),
+        ("nonmod-exp-d", m("@[expose] def Spec.e := 0"), "unsupported attribute expose"),
+        ("nonmod-exp-s", m("@[expose] section S\nend S"), "unsupported section/namespace modifier"),
+        ("attr-erase", m("attribute [-expose] Nat.add"), "unsupported attribute removal expose"),
+        (
+            "attr-ext",
+            m("@[ext 1 + 1] structure Spec.S where"),
+            "unsupported arguments on ext attribute",
+        ),
+        (
+            "attr-spec",
+            m("@[specialize IO.println] def Spec.s := 0"),
+            "unsupported arguments on specialize attribute",
+        ),
+        ("opt-pp", m("set_option pp.all true in def Spec.x := 0"), "unsupported option pp.all"),
+        (
+            "opt-lint",
+            m("set_option linter.unusedVariables 1 in def Spec.x := 0"),
+            "boolean literal",
+        ),
+        ("opt-hb", m("set_option maxHeartbeats true in def Spec.x := 0"), "numeric literal"),
+        ("cmd-err", m("def Spec.bad :="), "command parser error"),
+        ("plat-bad", m("open System.Platform (FS)"), "disallowed open item System.Platform.FS"),
+        (
+            "mod-meta-s",
+            format!("module\nmeta section S\nend S\n{ok}"),
+            "unsupported section/namespace modifier",
+        ),
+    ] {
+        let p = f.root.join(format!("neg_{tag}.lean"));
+        fs::write(&p, body).unwrap();
+        let err = sp.inspect_spec_preflight(&[("Spec".to_owned(), p)]).unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "spec-preflight"), "{tag}: {err}");
+        assert!(err.message.contains(want), "{tag}: expected {want:?} in {err}");
+    }
+
+    let mut multi = Fixture::new(pf);
+    multi.set("Spec", TargetRole::Specification, &format!("import Model\n{ok}"));
+    multi.set(
+        "SpecB",
+        TargetRole::Specification,
+        "import Model\n#eval 1\ndef SpecB.ok : Prop := True\n",
+    );
+    multi.set(
+        "Expected",
+        TargetRole::Expected,
+        "import Captured\nimport Spec\nimport SpecB\n\
+         def Expected.claim : Prop := Spec.specs Captured.program ∧ SpecB.ok\n",
+    );
+    with_spec_preflight(&multi);
+    let mut mc = multi.cargo_checker();
+    mc.set_allow_unpinned_lean(true);
+    mc.set_spec_preflight_mode_via_spec_preflight(true);
+    let err = mc.run_target(&multi.request).unwrap_err();
+    assert_eq!((err.code, err.phase.as_str()), (1, "spec-preflight"), "multi: {err}");
+    assert!(err.message.contains("unsupported command"), "multi: {err}");
+}
