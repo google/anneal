@@ -263,3 +263,6 @@ fn minirust_upstream_validation_and_provenance_diff_tiers() {
         assert!(so.contains(&format!("tier_b_trusted: correspondence_provenance.{k} ")), "{so}");
     }
 }
+
+#[path = "spec_warnings_and_provenance/inspect_provenance_and_diff_edges.rs"]
+mod inspect_provenance_and_diff_edges;
