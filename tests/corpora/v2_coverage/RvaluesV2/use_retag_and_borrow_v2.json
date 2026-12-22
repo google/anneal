@@ -2,7 +2,8 @@
   "schema_version": 1,
   "cluster": "RvaluesV2",
   "op": "use_retag_and_borrow_v2",
-  "status": "UNBRIDGED_V2",
-  "issue": "https://github.com/google/anneal/issues/59",
-  "notes": "Rvalue.useRetag and Rvalue.ref correspondence pending a dedicated correspondence canary."
+  "status": "CORRESPONDED_V2",
+  "correspondence_scope": "canary_witness",
+  "correspondence_theorem": "Anneal.MirCorrespondence.V2_useRetagAndBorrow_lockstep",
+  "notes": "Positive lockstep canary covering Rvalue.useRetag and Rvalue.ref."
 }
