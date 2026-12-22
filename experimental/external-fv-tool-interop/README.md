@@ -45,6 +45,24 @@ Anneal specifications and external verification tools:
   (`EXTENDS Integers, Sequences`, `CONSTANTS`, `_action` + `VIEW`, and one
   isolated `Next<Action>BugControl` + `<Name><Action>BugControl.cfg` per
   mutated action).
+- **ITF v1 encoder and TLC `-tool` decoder (`src/trace_itf.rs`):** ITF v1
+  JSON encoder (`#bigint` integers, tagged initial `_action`, and all declared
+  variables defined in every state), TLC 2.15 `-tool` safety trace decoder
+  supporting BFS (`2217`) and DFID (`2216`) frames with 80-column wrapped
+  continuation-line joining, contiguous 1..n state validation, and TLC string
+  unescaping (rejecting liveness `2122`/`2218`), Kani `concrete_vals`
+  extractor, and identifier-validated Rust `#[test]` replay code generator
+  asserting invariants at initial state 0 and every step while honoring
+  `shadow_wrapper` observer allowlists.
+- **External evidence and assurance algebra (`src/evidence.rs`):**
+  Exhaustively content-addressed `anneal-external-evidence/1` sidecar records
+  (safe path-component validation, leaving Receipt v3 untouched), four-axis
+  composition (`anneal-composite-claim/1`) enforcing link well-formedness on
+  all parts, structural `external:` attribution and normalized effective-trust
+  `lean-kernel` anti-impersonation, single implementation digest + exact
+  `refines` set equality + non-sampled model checks in mixed composites,
+  commutative `Coverage::combine`, non-laundering census tier projection
+  (blocking `clauses_unchecked`), and discrimination-gated statement rendering.
 
 ## Not Exercised (Prototype Surrogates)
 
@@ -66,7 +84,10 @@ external tools:
   independently per backend with no cross-tool equivalence check, and
   `protocol_spec_sha256` pins handler path strings rather than handler bodies.
 - `fixtures/DstLayout.golden.tla` is string-compared in unit tests (not run
-  through SANY/TLC during `cargo test`).
+  through SANY/TLC during `cargo test`), TLC `-tool` decoder tests (including
+  80-column wrapped multi-line state values) use synthetic trace fixtures, and
+  `fixtures/tlc_evidence.golden.json` is a synthetic record carrying SHA-256
+  digests of sample payloads.
 - `padding_needed_for` and `DstLayout` are local stand-in models rather than
   real `zerocopy` items (integer-only `ParamSpec` cannot yet express
   `NonZeroUsize`, and `experimental/` may not depend on external crates).
@@ -94,8 +115,8 @@ cargo test --offline --locked \
 ```
 
 Run the sandboxed experimental CI check (offline `bwrap`, validating committed
-golden fixtures under `fixtures/` and running `rustc --test` only when `rustc`
-is on `$PATH`):
+golden fixtures under `fixtures/` with the mirrored Python validator and
+running `rustc --test` only when `rustc` is on `$PATH`):
 
 ```bash
 python3 -I -B ci/run_experimental_ci.py --mode changed --base origin/main

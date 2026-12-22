@@ -7,19 +7,23 @@
 // those terms.
 
 //! Experimental incubator crate for Anneal external verification tool
-//! interoperability: shared specification core, content-addressed digests, and
-//! multi-mode state-bridge emitters (runtime checks, proptest, Kani,
-//! Stateright, and TLA+/TLC with `_action`, `VIEW`, and per-mutant isolated
-//! `BugControl` configs).
+//! interoperability: shared specification core, multi-mode state-bridge
+//! emitters (runtime checks, proptest, Kani, Stateright, TLA+/TLC with
+//! `_action`, `VIEW`, and per-mutant isolated `BugControl` configs), ITF v1
+//! encoder and TLC `-tool` decoder, Rust replay code generator,
+//! content-addressed `anneal-external-evidence/1` sidecars, four-axis assurance
+//! algebra, and two-axis non-vacuity checks.
 
 pub mod emitters;
+pub mod evidence;
 pub mod sha256;
 pub mod spec_core;
+pub mod trace_itf;
 
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         path::PathBuf,
         process::Command,
         sync::atomic::{AtomicU64, Ordering},
@@ -30,10 +34,21 @@ mod tests {
             emit_kani_contract, emit_kani_playback_shim, emit_proptest_harness,
             emit_runtime_checks, emit_stateright_model, emit_tlc_module, fn_contract_slug,
         },
+        evidence::{
+            combine_composite, project_census_tier, validate_external_record, CensusTier,
+            ClaimPart, Coverage, ExternalEvidenceRecord, NonVacuity, Outcome, ReplayStatus,
+            SampledKind, SpecLink, TargetKind, VacuityAxis, EXTERNAL_EVIDENCE_SCHEMA,
+            LEAN_KERNEL_COMPONENT,
+        },
+        sha256::sha256_prefixed,
         spec_core::{
             ActionArg, ActionContract, BinOp, ClauseClass, Expr, ExprTy, FnContract, IntTy,
             NamedClause, ParamSpec, ProtocolInvariant, ProtocolSpec, StateBridgeMode, StateField,
             Val,
+        },
+        trace_itf::{
+            decode_kani_usize_le, decode_tlc_tool_trace, extract_kani_concrete_vals,
+            generate_rust_replay_test, parse_tla_value, parse_tlc_state_counts, ItfTrace, ItfValue,
         },
     };
 
@@ -95,6 +110,23 @@ mod tests {
             String::from_utf8_lossy(&run.stderr)
         );
         true
+    }
+
+    fn lean_ref_part(from: &str, to: &str, link_ref: &str) -> ClaimPart {
+        ClaimPart::LeanReceipt {
+            spec_digest: from.to_string(),
+            target: TargetKind::Implementation,
+            spec_link: SpecLink::Refines {
+                from: from.to_string(),
+                to: to.to_string(),
+                link_ref: link_ref.to_string(),
+            },
+            non_vacuity: NonVacuity {
+                habitation: VacuityAxis { shown: true, detail: "ActionHabited".to_string() },
+                discrimination: VacuityAxis { shown: true, detail: "mutant refuted".to_string() },
+            },
+            property: "HandlerRefinement".to_string(),
+        }
     }
 
     pub fn sample_padding_contract() -> FnContract {
@@ -961,5 +993,452 @@ fn main() {{
         let dst_tlc = emit_tlc_module(&sample_dst_layout_protocol(StateBridgeMode::ModelViewTrait))
             .expect("dst tlc");
         assert_eq!(dst_tlc.files[0].1, include_str!("../fixtures/DstLayout.golden.tla"));
+    }
+
+    #[test]
+    fn tlc_trace_contiguity_string_unescaping_itf_vars_and_init_invariant() {
+        assert_eq!(parse_tla_value(r#""a\"b\\c\nd""#), Ok(ItfValue::Str("a\"b\\c\nd".into())));
+        assert!(parse_tla_value(r#""foo" "bar""#).is_err());
+        assert!(parse_tla_value("[a |-> 1, a |-> 2]").is_err());
+        assert!(parse_tla_value("[ |-> 1]").is_err());
+        assert!(parse_tla_value("<<1, >>").is_err());
+        assert!(parse_tla_value("{1, }").is_err());
+        assert!(parse_tla_value("[a |-> 1, ]").is_err());
+        assert!(parse_tla_value("[#bigint |-> \"not-a-number\"]").is_err());
+        // parse_tlc_state_counts ignores later malformed lines rather than
+        // erasing an earlier valid count match.
+        assert_eq!(
+            parse_tlc_state_counts(
+                "6 states generated, 3 distinct states found.\n states generated, \n"
+            ),
+            Some((6, 3))
+        );
+        // Unknown _action keys, empty _action name, and init-state actions
+        // fail closed.
+        assert!(decode_tlc_tool_trace(
+            "@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ _action = \"NONE\"\n@!@!@ENDMSG 2217 @!@!@\n\
+             @!@!@STARTMSG 2217:4 @!@!@\n2:\n/\\ x = 1\n/\\ _action = [name |-> \"Extend\", arg |-> <<4>>]\n@!@!@ENDMSG 2217 @!@!@\n"
+        ).is_err());
+        let mut init_act_trace = ItfTrace {
+            source: "synthetic".into(),
+            vars: vec!["x".into(), "_action".into()],
+            states: vec![crate::trace_itf::ItfState {
+                index: 0,
+                action: Some(crate::trace_itf::ActionLabel { name: "Init".into(), args: vec![] }),
+                vars: BTreeMap::from([("x".into(), ItfValue::Int(0))]),
+            }],
+        };
+        assert!(generate_rust_replay_test(
+            "bad_init_act",
+            "StateMachine",
+            StateBridgeMode::ModelViewTrait,
+            None,
+            &init_act_trace
+        )
+        .is_err());
+        init_act_trace.states[0].action = None;
+        assert!(generate_rust_replay_test(
+            "ok_init_act",
+            "StateMachine",
+            StateBridgeMode::ModelViewTrait,
+            None,
+            &init_act_trace
+        )
+        .is_ok());
+        // Inline first assignment and 1-state trace without `_action` work and
+        // still declare `_action` in `vars`; `#meta` and missing `:` fail.
+        let inline_one = "@!@!@STARTMSG 2217:4 @!@!@\n1: x = 7\n@!@!@ENDMSG 2217 @!@!@\n";
+        let t_one = decode_tlc_tool_trace(inline_one).expect("inline 1-state");
+        assert_eq!(t_one.states[0].vars.get("x"), Some(&ItfValue::Int(7)));
+        assert!(t_one.vars.contains(&"_action".to_string()));
+        assert!(t_one.to_json().contains("\"_action\""));
+        let inline_wrap = "@!@!@STARTMSG 2216:4 @!@!@\n1: x =\n  7\n@!@!@ENDMSG 2216 @!@!@\n";
+        assert_eq!(
+            decode_tlc_tool_trace(inline_wrap).expect("inline wrap").states[0].vars.get("x"),
+            Some(&ItfValue::Int(7))
+        );
+        // Truncated frame missing ENDMSG before a later same-code frame fails.
+        assert!(decode_tlc_tool_trace(
+            "@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ _action = \"NONE\"\n\
+             @!@!@STARTMSG 2217:4 @!@!@\n2:\n/\\ x = 1\n/\\ _action = [name |-> \"A\", args |-> <<>>]\n@!@!@ENDMSG 2217 @!@!@\n"
+        )
+        .is_err());
+        // State 1 omitting _action while state 2 defines it fails closed.
+        assert!(decode_tlc_tool_trace(
+            "@!@!@STARTMSG 2217:4 @!@!@\n1:\nx = 0\n@!@!@ENDMSG 2217 @!@!@\n\
+             @!@!@STARTMSG 2217:4 @!@!@\n2:\n/\\ x = 1\n/\\ _action = [name |-> \"A\", args |-> <<>>]\n@!@!@ENDMSG 2217 @!@!@\n"
+        )
+        .is_err());
+        assert!(decode_tlc_tool_trace(
+            "@!@!@STARTMSG 2217:4 @!@!@\n1\n/\\ x = 0\n@!@!@ENDMSG 2217 @!@!@\n"
+        )
+        .is_err());
+        assert!(decode_tlc_tool_trace(
+            "@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ #meta = 0\n@!@!@ENDMSG 2217 @!@!@\n"
+        )
+        .is_err());
+
+        let bfs_2217 = concat!(
+            "@!@!@STARTMSG 2217:4 @!@!@\n1: <Init>\n/\\ x = 0\n/\\ secret = 99\n/\\ tag = \"init\\\"0\"\n/\\ _action = \"NONE\"\n@!@!@ENDMSG 2217 @!@!@\n",
+            "@!@!@STARTMSG 2217:4 @!@!@\n2: <Mark>\n/\\ x = 1\n/\\ secret = 99\n/\\ tag = \"mark\\\\1\"\n/\\ _action = [name |-> \"Mark\", args |-> <<1>>]\n@!@!@ENDMSG 2217 @!@!@\n",
+            "6 states generated, 3 distinct states found, 0 states left on queue.\n"
+        );
+        assert_eq!(parse_tlc_state_counts(bfs_2217), Some((6, 3)));
+        let trace = decode_tlc_tool_trace(bfs_2217).expect("valid 2217 trace");
+        assert_eq!(trace.states[0].vars.get("tag"), Some(&ItfValue::Str("init\"0".into())));
+        assert_eq!(trace.states[1].vars.get("tag"), Some(&ItfValue::Str("mark\\1".into())));
+
+        // Exercise DFID (2216) framing and 80-column pretty-printed line wraps.
+        let dfid_2216 = bfs_2217.replace("2217", "2216");
+        assert_eq!(decode_tlc_tool_trace(&dfid_2216).expect("valid 2216 trace"), trace);
+        let wrapped_2217 = concat!(
+            "@!@!@STARTMSG 2217:4 @!@!@\n",
+            "1: <Init>\n",
+            "/\\ payload = [\n",
+            "     a |-> 1,\n",
+            "     b |-> <<10, 20>>\n",
+            "   ]\n",
+            "/\\ _action = \"NONE\"\n",
+            "@!@!@ENDMSG 2217 @!@!@\n",
+            "@!@!@STARTMSG 2217:4 @!@!@\n",
+            "2: <Extend>\n",
+            "/\\ payload = [\n",
+            "     a |-> 2,\n",
+            "     b |-> <<30, 40>>\n",
+            "   ]\n",
+            "/\\ _action = [name |-> \"Extend\",\n",
+            "              args |-> <<4, 8>>]\n",
+            "@!@!@ENDMSG 2217 @!@!@\n",
+        );
+        let wrapped = decode_tlc_tool_trace(wrapped_2217).expect("valid wrapped trace");
+        assert_eq!(wrapped.states.len(), 2);
+        assert_eq!(
+            wrapped.states[1].action,
+            Some(crate::trace_itf::ActionLabel {
+                name: "Extend".into(),
+                args: vec![ItfValue::Int(4), ItfValue::Int(8)],
+            })
+        );
+        assert_eq!(
+            wrapped.states[1].vars.get("payload"),
+            Some(&ItfValue::Record(BTreeMap::from([
+                ("a".into(), ItfValue::Int(2)),
+                ("b".into(), ItfValue::List(vec![ItfValue::Int(30), ItfValue::Int(40)])),
+            ])))
+        );
+
+        let shadow_test = generate_rust_replay_test(
+            "replay_shadow",
+            "StateMachine",
+            StateBridgeMode::ShadowWrapper,
+            Some(&["x", "tag"]),
+            &trace,
+        )
+        .expect("shadow");
+        assert!(shadow_test.contains("invariant violated at initial state 0"));
+        assert!(shadow_test.contains("sut.project_x()"));
+        assert!(!shadow_test.contains("project_secret"));
+
+        assert!(decode_tlc_tool_trace(&format!("{bfs_2217}{bfs_2217}")).is_err());
+        assert!(decode_tlc_tool_trace("@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ _action = \"NONE\"\n@!@!@ENDMSG 2217 @!@!@\n@!@!@STARTMSG 2217:4 @!@!@\n3:\n/\\ x = 2\n/\\ _action = [name |-> \"A\", args |-> <<>>]\n@!@!@ENDMSG 2217 @!@!@\n").is_err());
+        assert!(decode_tlc_tool_trace("@!@!@STARTMSG 2217:4 @!@!@\n2:\n/\\ x = 1\n/\\ _action = [name |-> \"A\", args |-> <<>>]\n@!@!@ENDMSG 2217 @!@!@\n").is_err());
+        assert!(decode_tlc_tool_trace("@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ _action = [name |-> \"A\", args |-> <<>>]\n@!@!@ENDMSG 2217 @!@!@\n").is_err());
+        // Duplicate var, omitted (-difftrace) var, and truncated frame fail.
+        assert!(decode_tlc_tool_trace("@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ x = 1\n/\\ _action = \"NONE\"\n@!@!@ENDMSG 2217 @!@!@\n").is_err());
+        assert!(decode_tlc_tool_trace("@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ y = 1\n/\\ _action = \"NONE\"\n@!@!@ENDMSG 2217 @!@!@\n@!@!@STARTMSG 2217:4 @!@!@\n2:\n/\\ x = 1\n/\\ _action = [name |-> \"A\", args |-> <<>>]\n@!@!@ENDMSG 2217 @!@!@\n").is_err());
+        assert!(decode_tlc_tool_trace("@!@!@STARTMSG 2217:4 @!@!@\n1:\n/\\ x = 0\n/\\ _action = \"NONE\"\n@!@!@ENDMSG 2217 @!@!@\n@!@!@STARTMSG 2217:4 @!@!@\n2:\n/\\ x = 1\n").is_err());
+
+        let single = ItfTrace::from_single_step(
+            "kani@0.67.0",
+            "padding_needed_for",
+            vec![ItfValue::Int(0), ItfValue::Int(4)],
+            Some(ItfValue::Int(4)),
+        );
+        assert!(
+            single.states[0].vars.contains_key("result")
+                && single.states[1].vars.contains_key("result")
+        );
+        assert!(single.to_json().contains("\"result\":{\"tag\":\"none\"}"));
+    }
+
+    #[test]
+    fn kani_concrete_playback_reproduces_padding_mutant_and_passes_exact() {
+        let padding_exact = |len: usize, align: usize| len.wrapping_neg() & (align - 1);
+        let padding_mutant = |len: usize, align: usize| align - (len & (align - 1));
+        let kani_output = "let concrete_vals: Vec<Vec<u8>> = vec![\n  vec![0, 0, 0, 0, 0, 0, 0, 0],\n  vec![4, 0, 0, 0, 0, 0, 0, 0],\n];\n";
+        let vals = extract_kani_concrete_vals(kani_output).expect("extract");
+        let (len, align) =
+            (decode_kani_usize_le(&vals[0]).unwrap(), decode_kani_usize_le(&vals[1]).unwrap());
+        assert_eq!((len, align), (0, 4));
+        assert!(!(padding_mutant(len, align) < align));
+        let p = padding_exact(len, align);
+        assert!(p < align && len.wrapping_add(p) % align == 0);
+    }
+
+    #[test]
+    fn assurance_algebra_non_laundering_hardening_and_golden_parity() {
+        let proto_sha = sha256_prefixed(b"lease-proto-spec");
+        let tla_sha = sha256_prefixed(b"lease-tla-export");
+        let src_sha = sha256_prefixed(b"src/lease.rs-v1");
+        let rust1_sha = sha256_prefixed(b"rust-impl-1");
+        let rust2_sha = sha256_prefixed(b"rust-impl-2");
+        let never_sha = sha256_prefixed(b"never-checked-proto");
+        let sources = BTreeMap::from([("src/lease.rs".into(), src_sha)]);
+        let tlc_rec = ExternalEvidenceRecord {
+            schema: EXTERNAL_EVIDENCE_SCHEMA.into(),
+            tool_name: "tlc".into(),
+            tool_version: "2.15".into(),
+            adapter: "anneal-evidence-tlc@0.1.0".into(),
+            subject_kind: "protocol".into(),
+            spec_digest: proto_sha.clone(),
+            sources: sources.clone(),
+            cfg: vec![],
+            target: TargetKind::ModelOnly,
+            state_projection: None,
+            property: "MutualExclusion".into(),
+            clauses_checked: vec!["inv:MutualExclusion".into()],
+            clauses_unchecked: vec![],
+            coverage: Coverage::ExhaustiveWithin { bounds: BTreeMap::from([("N".into(), 3)]) },
+            trusted_components: vec!["tlc@2.15".into()],
+            spec_link: SpecLink::Exported {
+                from: proto_sha.clone(),
+                to: tla_sha.clone(),
+                exporter: "anneal-model-export@0.1.0".into(),
+            },
+            non_vacuity: NonVacuity {
+                habitation: VacuityAxis { shown: true, detail: "all actions fired".into() },
+                discrimination: VacuityAxis { shown: true, detail: "BugControl exited 12".into() },
+            },
+            outcome: Outcome::Pass,
+            replay_status: None,
+            proposed_tier: None,
+            reproduce: "tlc -tool -dfid 6 Lease.tla".into(),
+        };
+
+        // Sidecar path traversal and violated outcome gating fail closed.
+        let mut trav = tlc_rec.clone();
+        trav.tool_name = ["..", "..", "etc"].join("/");
+        assert!(
+            trav.sidecar_rel_path().is_err() && validate_external_record(&trav, false).is_err()
+        );
+
+        let mut viol = tlc_rec.clone();
+        viol.outcome = Outcome::Violated;
+        assert!(validate_external_record(&viol, false).is_err());
+        viol.replay_status = Some(ReplayStatus::Reproduced);
+        assert!(validate_external_record(&viol, false).is_ok());
+        assert!(viol.render_statement().is_err());
+        assert!(combine_composite("MutualExclusion", &[ClaimPart::External(viol)], false).is_err());
+        // Passing record with replay_status or invalid subject_kind fails.
+        let mut pass_replay = tlc_rec.clone();
+        pass_replay.replay_status = Some(ReplayStatus::Reproduced);
+        assert!(validate_external_record(&pass_replay, false).is_err());
+        let mut bad_kind = tlc_rec.clone();
+        bad_kind.subject_kind = "bad kind!".into();
+        assert!(validate_external_record(&bad_kind, false).is_err());
+
+        // Effective-trusted lean-kernel impersonation (incl. near-miss forms)
+        // and non-64-hex digests all fail closed.
+        let mut kani_impl = tlc_rec.clone();
+        kani_impl.tool_name = "kani".into();
+        kani_impl.tool_version = "0.67.0".into();
+        kani_impl.adapter = "anneal-evidence-kani@0.1.0".into();
+        kani_impl.target = TargetKind::Implementation;
+        kani_impl.coverage = Coverage::Universal;
+        kani_impl.trusted_components = vec!["cbmc".into(), "kissat".into()];
+        kani_impl.spec_link = SpecLink::SameSpec { digest: proto_sha.clone() };
+        kani_impl.proposed_tier = Some(CensusTier::ExternallyChecked);
+        assert_eq!(
+            project_census_tier(&kani_impl, &proto_sha, &sources, true),
+            Some(CensusTier::ExternallyChecked)
+        );
+        // Omitting a live source file fails freshness and blocks projection.
+        let mut extra_sources = sources.clone();
+        extra_sources.insert("src/other.rs".into(), sha256_prefixed(b"src/other.rs-v1"));
+        assert!(!kani_impl.is_fresh(&proto_sha, &extra_sources));
+        assert_eq!(project_census_tier(&kani_impl, &proto_sha, &extra_sources, true), None);
+
+        for bad_comp in [
+            "Lean-Kernel@4.9.0",
+            "cbmc, lean-kernel",
+            "lean-kernel\u{200b}",
+            "lean-kernel.",
+            "lean_kernel",
+            "lean--kernel",
+            "leankernel",
+            "lean-kernel-",
+            "-lean-kernel",
+            "x@lean-kernel",
+            "lean-kernel-4.9.0",
+            "lean-kernel4",
+            "lean4-kernel",
+            "lean-kernel-v4",
+            "1ean-kernel",
+            "lean-kerne1",
+            "lean@kernel",
+            "1ean4-kernel",
+            "lean4-kerne1",
+            "lean-v4-kernel",
+        ] {
+            let mut r = kani_impl.clone();
+            r.trusted_components = vec![bad_comp.into()];
+            assert!(validate_external_record(&r, false).is_err(), "must reject {bad_comp}");
+        }
+        let ext_stmt = kani_impl.render_statement().expect("ext stmt");
+        assert!(ext_stmt.contains("external:cbmc") && ext_stmt.contains("external:kani@0.67.0"));
+        // Standalone render_statement rejects undischarged SpecLink::Refines.
+        let mut ref_only = kani_impl.clone();
+        ref_only.proposed_tier = None;
+        ref_only.spec_link = SpecLink::Refines {
+            from: proto_sha.clone(),
+            to: tla_sha.clone(),
+            link_ref: "receipt:undischarged".into(),
+        };
+        assert!(ref_only.render_statement().is_err());
+        for mutate in [
+            Box::new(|r: &mut ExternalEvidenceRecord| r.adapter = LEAN_KERNEL_COMPONENT.into())
+                as Box<dyn Fn(&mut ExternalEvidenceRecord)>,
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.tool_name = LEAN_KERNEL_COMPONENT.into();
+                r.tool_version.clear();
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.tool_name = "lean".into();
+                r.tool_version = "kernel".into();
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| r.tool_version = "2.15, lean-kernel".into()),
+            Box::new(|r: &mut ExternalEvidenceRecord| r.adapter = "@leading-at".into()),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.spec_link = SpecLink::Exported {
+                    from: r.spec_digest.clone(),
+                    to: tla_sha.clone(),
+                    exporter: "x, lean-kernel".into(),
+                }
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.property = "P holds for all inputs as checked by lean-kernel; Q".into()
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.coverage = Coverage::sampled_single(
+                    10,
+                    "proptest, lean-kernel",
+                    SampledKind::RuntimeChecks,
+                )
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.coverage = Coverage::sampled_single(0, "proptest", SampledKind::RuntimeChecks)
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.coverage = Coverage::ExhaustiveWithin {
+                    bounds: BTreeMap::from([("N, lean-kernel".into(), 1)]),
+                }
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.clauses_unchecked = vec![("c, lean-kernel".into(), "not_lowered".into())]
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.spec_digest = "sha256:proto1".into();
+                r.spec_link = SpecLink::SameSpec { digest: "sha256:proto1".into() };
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.sources.insert("src/lease.rs".into(), "not-a-digest".into());
+            }),
+            Box::new(|r: &mut ExternalEvidenceRecord| {
+                r.sources.insert("/etc/passwd".into(), tla_sha.clone());
+            }),
+        ] {
+            let mut r = kani_impl.clone();
+            mutate(&mut r);
+            assert!(validate_external_record(&r, false).is_err());
+        }
+
+        // Non-empty clauses_unchecked blocks ExternallyChecked tier projection.
+        let mut partial = kani_impl.clone();
+        partial.clauses_unchecked = vec![("ens_ghost".into(), "non_executable_clause".into())];
+        partial.proposed_tier = None;
+        assert_eq!(project_census_tier(&partial, &proto_sha, &sources, true), None);
+        partial.proposed_tier = Some(CensusTier::ExternallyChecked);
+        assert!(validate_external_record(&partial, false).is_err());
+
+        // Coverage::combine is commutative and preserves bounds & generators.
+        let ca = Coverage::sampled_single(50, "proptest", SampledKind::RuntimeChecks);
+        let cb = Coverage::sampled_single(100, "bolero", SampledKind::RuntimeChecksAndFuzz);
+        let ce = Coverage::ExhaustiveWithin { bounds: BTreeMap::from([("N".into(), 4)]) };
+        assert_eq!(ca.combine(&cb), cb.combine(&ca));
+        assert_eq!(ca.combine(&ce), ce.combine(&ca));
+        if let Coverage::Sampled { generators, bounds, .. } = ca.combine(&cb).combine(&ce) {
+            assert_eq!(generators, BTreeSet::from(["bolero".into(), "proptest".into()]));
+            assert_eq!(bounds.get("N"), Some(&4));
+        } else {
+            panic!("expected Sampled");
+        }
+
+        // Mixed composite rejects extra impl digests, dangling refines,
+        // sampled model simulation, and unrelated property.
+        let lean_ref = lean_ref_part(&rust1_sha, &proto_sha, "receipt:lease_refinement");
+        let dangling_other = lean_ref_part(&rust2_sha, &never_sha, "receipt:dangling");
+        let dangling_same = lean_ref_part(&rust1_sha, &never_sha, "receipt:dangling");
+        assert!(combine_composite(
+            "MutualExclusion",
+            &[ClaimPart::External(tlc_rec.clone()), lean_ref.clone(), dangling_other],
+            true
+        )
+        .is_err());
+        assert!(combine_composite(
+            "MutualExclusion",
+            &[ClaimPart::External(tlc_rec.clone()), lean_ref.clone(), dangling_same],
+            true
+        )
+        .is_err());
+
+        let mut sampled_model = tlc_rec.clone();
+        sampled_model.coverage = Coverage::sampled_single(100, "tlc-sim", SampledKind::FuzzOnly);
+        assert!(combine_composite(
+            "MutualExclusion",
+            &[ClaimPart::External(sampled_model), lean_ref.clone()],
+            true
+        )
+        .is_err());
+        assert!(combine_composite(
+            "MemorySafetyOfWholeCrate",
+            &[ClaimPart::External(tlc_rec.clone()), lean_ref.clone()],
+            true
+        )
+        .is_err());
+
+        let mut tlc_no_disc = tlc_rec.clone();
+        tlc_no_disc.non_vacuity.discrimination.shown = false;
+        let comp_no_disc = combine_composite(
+            "MutualExclusion",
+            &[ClaimPart::External(tlc_no_disc), lean_ref.clone()],
+            false,
+        )
+        .expect("no disc");
+        assert!(comp_no_disc.render_statement().is_err());
+
+        let mut tlc_partial = tlc_rec.clone();
+        tlc_partial.clauses_unchecked = vec![("inv:Liveness".into(), "not_lowered".into())];
+        let comp_ok = combine_composite(
+            "MutualExclusion",
+            &[ClaimPart::External(tlc_partial), lean_ref],
+            true,
+        )
+        .expect("valid");
+        assert_eq!(comp_ok.subject_digest, rust1_sha);
+        assert!(!comp_ok.is_kernel_checked);
+        let rendered = comp_ok.render_statement().expect("render");
+        assert!(
+            rendered.contains(&format!("[{rust1_sha}]"))
+                && rendered.contains("unchecked clauses: inv:Liveness")
+        );
+        // Struct mutation cannot launder a composite into kernel-checked.
+        let mut forged_comp = comp_ok.clone();
+        forged_comp.is_kernel_checked = true;
+        assert!(forged_comp.render_statement().is_err());
+
+        assert_eq!(
+            tlc_rec.to_canonical_json(),
+            include_str!("../fixtures/tlc_evidence.golden.json").trim()
+        );
     }
 }
