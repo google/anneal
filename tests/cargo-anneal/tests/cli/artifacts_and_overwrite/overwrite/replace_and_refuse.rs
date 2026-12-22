@@ -261,3 +261,6 @@ fn overwrite_artifacts_refuses_file_dest_corrupt_markers_and_nested_foreign_dir(
     assert_eq!(fs::read(dp.join("partial_m/.cargo-anneal-artifacts")).unwrap(), part);
     assert_eq!(fs::read(dp.join("nested/foreign_dir/keep")).unwrap(), b"stay");
 }
+
+#[path = "replace_and_refuse/ndjson_comparator_parser_and_verdict_edges.rs"]
+mod ndjson_comparator_parser_and_verdict_edges;
