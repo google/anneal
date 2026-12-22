@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -152,13 +152,34 @@ impl RegistryConfig {
     }
 }
 
+/// Required OCI registry permission scope for an HTTP request.
+///
+/// Ordered strictly monotonically (`Pull < PullPush`) so a slower read thread
+/// can never downgrade a cached `pull,push` bearer token back to `pull`-only
+/// during concurrent `batch_put_claims` uploads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TokenScope {
+    Pull = 1,
+    PullPush = 2,
+}
+
+#[derive(Debug, Clone)]
+struct ExchangedToken {
+    token: String,
+    scope: TokenScope,
+}
+
 /// Synchronous OCI Distribution v1.1 client with bounded concurrency and
 /// retry/backoff.
 pub struct OciClient {
     config: RegistryConfig,
     /// Cached exchanged bearer token (if a 401 WWW-Authenticate exchange
-    /// succeeded).
-    exchanged_token: RwLock<Option<String>>,
+    /// succeeded), tagged with its granted scope (`Pull` vs `PullPush`).
+    exchanged_token: RwLock<Option<ExchangedToken>>,
+    /// Serializes bearer token exchanges and stale-token invalidation so
+    /// concurrent workers share one exchange per scope upgrade and never race
+    /// to downgrade `PullPush` -> `Pull`.
+    auth_exchange_lock: Mutex<()>,
 }
 
 impl OciClient {
@@ -166,6 +187,7 @@ impl OciClient {
         Self {
             config,
             exchanged_token: RwLock::new(None),
+            auth_exchange_lock: Mutex::new(()),
         }
     }
 
@@ -189,23 +211,39 @@ impl OciClient {
         })
     }
 
-    fn current_auth_header(&self) -> Option<String> {
+    /// Returns `(authorization_header, used_exchanged_raw_token)` suitable for
+    /// a request needing `required_scope`.
+    ///
+    /// If the cached exchanged token only grants `Pull` and the caller needs
+    /// `PullPush`, returns `(None, None)` so GHCR responds with a clean
+    /// `401 WWW-Authenticate: ...scope="...:pull,push"` challenge instead of
+    /// `403 DENIED` without `WWW-Authenticate`.
+    fn current_auth_header(&self, required_scope: TokenScope) -> (Option<String>, Option<String>) {
         if let Ok(guard) = self.exchanged_token.read()
-            && let Some(tok) = guard.as_ref()
+            && let Some(cached) = guard.as_ref()
         {
-            return Some(format!("Bearer {tok}"));
+            if cached.scope >= required_scope {
+                return (
+                    Some(format!("Bearer {}", cached.token)),
+                    Some(cached.token.clone()),
+                );
+            }
+            return (None, None);
         }
         // Never send a raw GitHub token (`ghs_...`/`ghp_...`) as `Bearer`
         // directly to GHCR `/v2/`;
         // GHCR rejects it with 403 `DENIED: invalid token` instead of issuing a
         // 401 token challenge.
         if self.is_ghcr_or_github_token() {
-            return None;
+            return (None, None);
         }
-        self.config
-            .bearer_token
-            .as_ref()
-            .map(|t| format!("Bearer {t}"))
+        (
+            self.config
+                .bearer_token
+                .as_ref()
+                .map(|t| format!("Bearer {t}")),
+            None,
+        )
     }
 
     fn manifest_url(&self, reference: &str) -> String {
@@ -237,20 +275,25 @@ impl OciClient {
         &self,
         op_desc: &str,
         expected_size_bytes: u64,
+        required_scope: TokenScope,
         mut send_once: F,
     ) -> Result<Response, CasError>
     where
         F: FnMut(&Agent, Option<&str>) -> Result<Response, Box<ureq::Error>>,
     {
-        self.execute_with_retry_fallible(op_desc, expected_size_bytes, |agent, auth| {
-            Ok(send_once(agent, auth))
-        })
+        self.execute_with_retry_fallible(
+            op_desc,
+            expected_size_bytes,
+            required_scope,
+            |agent, auth| Ok(send_once(agent, auth)),
+        )
     }
 
     fn execute_with_retry_fallible<F>(
         &self,
         op_desc: &str,
         expected_size_bytes: u64,
+        required_scope: TokenScope,
         mut send_once: F,
     ) -> Result<Response, CasError>
     where
@@ -260,22 +303,53 @@ impl OciClient {
         let agent = self.build_agent(timeout);
         let max_attempts = self.config.retry_policy.max_attempts.max(1);
         let mut did_auth_exchange = false;
+        let mut did_invalidate_stale = false;
         let mut attempt: u32 = 1;
 
         while attempt <= max_attempts {
-            let auth = self.current_auth_header();
+            let (auth, used_exchanged_tok) = self.current_auth_header(required_scope);
             match send_once(&agent, auth.as_deref())? {
                 Ok(resp) => return Ok(resp),
                 Err(boxed_err) => match *boxed_err {
-                    ureq::Error::Status(401 | 403, resp)
+                    ureq::Error::Status(code @ (401 | 403), resp)
                         if !did_auth_exchange && resp.header("www-authenticate").is_some() =>
                     {
                         did_auth_exchange = true;
-                        if let Some(www_auth) = resp.header("www-authenticate")
-                            && let Some(tok) = self.exchange_bearer_token(&agent, www_auth)?
+                        let www_auth = resp.header("www-authenticate").unwrap_or("").to_string();
+                        let _lock = self
+                            .auth_exchange_lock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        // Single-flight check: another thread may already have
+                        // exchanged/upgraded the token while we waited on the
+                        // lock.
+                        let already_upgraded = self.exchanged_token.read().ok().is_some_and(|g| {
+                            g.as_ref().is_some_and(|cur| {
+                                cur.scope >= required_scope
+                                    && Some(cur.token.as_str()) != used_exchanged_tok.as_deref()
+                            })
+                        });
+                        if already_upgraded {
+                            continue;
+                        }
+                        if let Some((tok, granted_scope)) =
+                            self.exchange_bearer_token(&agent, &www_auth, required_scope)?
                         {
                             if let Ok(mut guard) = self.exchanged_token.write() {
-                                *guard = Some(tok);
+                                let should_store = match guard.as_ref() {
+                                    None => true,
+                                    Some(cur) => {
+                                        granted_scope >= cur.scope
+                                            || Some(cur.token.as_str())
+                                                == used_exchanged_tok.as_deref()
+                                    }
+                                };
+                                if should_store {
+                                    *guard = Some(ExchangedToken {
+                                        token: tok,
+                                        scope: granted_scope,
+                                    });
+                                }
                             }
                             // Auth token exchange is a standard OCI handshake,
                             // not a retryable failure.
@@ -283,9 +357,32 @@ impl OciClient {
                         }
                         return Err(CasError::HttpStatus {
                             op: op_desc.to_string(),
-                            status: 401,
+                            status: code,
                             body: read_error_body(resp),
                         });
+                    }
+                    ureq::Error::Status(401 | 403, _resp)
+                        if !did_invalidate_stale
+                            && !did_auth_exchange
+                            && used_exchanged_tok.is_some() =>
+                    {
+                        // Cached exchanged token was rejected without a
+                        // `WWW-Authenticate` header (e.g., expired or
+                        // scope-insufficient). Invalidate only if the cache
+                        // still holds that exact token, then retry once to
+                        // obtain a fresh OCI challenge.
+                        did_invalidate_stale = true;
+                        let _lock = self
+                            .auth_exchange_lock
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Ok(mut guard) = self.exchanged_token.write()
+                            && guard.as_ref().map(|cur| cur.token.as_str())
+                                == used_exchanged_tok.as_deref()
+                        {
+                            *guard = None;
+                        }
+                        continue;
                     }
                     ureq::Error::Status(code, resp) => {
                         if is_retryable_status(code) && attempt < max_attempts {
@@ -334,10 +431,16 @@ impl OciClient {
         &self,
         agent: &Agent,
         www_authenticate: &str,
-    ) -> Result<Option<String>, CasError> {
+        required_scope: TokenScope,
+    ) -> Result<Option<(String, TokenScope)>, CasError> {
         let params = parse_bearer_challenge(www_authenticate);
         let Some(realm) = params.get("realm") else {
             return Ok(None);
+        };
+        let granted_scope = match scope_grants_push(params.get("scope").map(String::as_str)) {
+            Some(true) => TokenScope::PullPush,
+            Some(false) => TokenScope::Pull,
+            None => required_scope,
         };
         let mut url = realm.clone();
         let mut sep = if url.contains('?') { '&' } else { '?' };
@@ -389,13 +492,17 @@ impl OciClient {
         let body: TokenResponse = resp
             .into_json()
             .map_err(|e| CasError::Protocol(format!("malformed bearer token JSON: {e}")))?;
-        Ok(body.token.or(body.access_token))
+        Ok(body.token.or(body.access_token).map(|t| (t, granted_scope)))
     }
 
     /// `HEAD /v2/<repo>/manifests/<reference>`. Returns `Ok(None)` on HTTP 404.
     pub fn head_manifest(&self, reference: &str) -> Result<Option<ManifestHead>, CasError> {
         let url = self.manifest_url(reference);
-        let res = self.execute_with_retry(&format!("HEAD manifest {reference}"), 0, |agent, auth| {
+        let res = self.execute_with_retry(
+            &format!("HEAD manifest {reference}"),
+            0,
+            TokenScope::Pull,
+            |agent, auth| {
             let mut req = agent
                 .head(&url)
                 .set("Accept", OCI_MANIFEST_MEDIA_TYPE);
@@ -435,7 +542,11 @@ impl OciClient {
         reference: &str,
     ) -> Result<Option<(OciManifest, String)>, CasError> {
         let url = self.manifest_url(reference);
-        let res = self.execute_with_retry(&format!("GET manifest {reference}"), 0, |agent, auth| {
+        let res = self.execute_with_retry(
+            &format!("GET manifest {reference}"),
+            0,
+            TokenScope::Pull,
+            |agent, auth| {
             let mut req = agent
                 .get(&url)
                 .set("Accept", OCI_MANIFEST_MEDIA_TYPE);
@@ -483,6 +594,7 @@ impl OciClient {
         let _resp = self.execute_with_retry(
             &format!("PUT manifest {reference}"),
             bytes.len() as u64,
+            TokenScope::PullPush,
             |agent, auth| {
                 let mut req = agent
                     .put(&url)
@@ -501,7 +613,11 @@ impl OciClient {
     pub fn blob_exists(&self, digest: &str) -> Result<bool, CasError> {
         let norm = normalize_sha256_digest(digest)?;
         let url = self.blob_url(&norm);
-        let res = self.execute_with_retry(&format!("HEAD blob {norm}"), 0, |agent, auth| {
+        let res = self.execute_with_retry(
+            &format!("HEAD blob {norm}"),
+            0,
+            TokenScope::Pull,
+            |agent, auth| {
             let mut req = agent.head(&url);
             if let Some(a) = auth {
                 req = req.set("Authorization", a);
@@ -523,6 +639,7 @@ impl OciClient {
         let resp = self.execute_with_retry(
             &format!("GET blob {norm}"),
             expected_size_bytes,
+            TokenScope::Pull,
             |agent, auth| {
                 let mut req = agent.get(&url);
                 if let Some(a) = auth {
@@ -540,6 +657,76 @@ impl OciClient {
         Ok(bytes)
     }
 
+    fn initiate_blob_upload(&self, digest: &str) -> Result<String, CasError> {
+        let init_url = self.blob_uploads_url();
+        let init_resp = self.execute_with_retry(
+            &format!("POST blob upload init {digest}"),
+            0,
+            TokenScope::PullPush,
+            |agent, auth| {
+                let mut req = agent.post(&init_url);
+                if let Some(a) = auth {
+                    req = req.set("Authorization", a);
+                }
+                req.call().map_err(Box::new)
+            },
+        )?;
+        let location = init_resp
+            .header("location")
+            .ok_or_else(|| {
+                CasError::Protocol(
+                    "blob upload init response missing `Location` header".to_string(),
+                )
+            })?
+            .to_string();
+        Ok(resolve_upload_location(
+            &self.config.base_url,
+            &location,
+            digest,
+        ))
+    }
+
+    /// Execute a two-step OCI blob upload (`POST /blobs/uploads/` followed by
+    /// `PUT ?digest=...`), re-initiating a fresh upload session if GHCR drops
+    /// the ephemeral upload UUID with `404 BLOB_UPLOAD_UNKNOWN`.
+    fn upload_blob_with_session_retry<F>(
+        &self,
+        digest: &str,
+        mut put_once: F,
+    ) -> Result<(), CasError>
+    where
+        F: FnMut(&str) -> Result<(), CasError>,
+    {
+        let max_sessions = self.config.retry_policy.max_attempts.max(1);
+        for session_attempt in 1..=max_sessions {
+            let upload_url = self.initiate_blob_upload(digest)?;
+            match put_once(&upload_url) {
+                Ok(()) => return Ok(()),
+                Err(CasError::HttpStatus {
+                    status: 404,
+                    ref body,
+                    ..
+                }) if body.contains("BLOB_UPLOAD_UNKNOWN") && session_attempt < max_sessions => {
+                    // Check existence first in case a prior PUT committed right
+                    // before a dropped connection consumed the upload UUID.
+                    if self.blob_exists(digest)? {
+                        return Ok(());
+                    }
+                    let sleep_dur = self
+                        .config
+                        .retry_policy
+                        .backoff_for_attempt(session_attempt, None);
+                    std::thread::sleep(sleep_dur);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(CasError::HttpTransport {
+            op: format!("PUT blob {digest}"),
+            detail: "exhausted blob upload session retries".to_string(),
+        })
+    }
+
     /// Upload an OCI blob via standard Distribution v1.1 `POST /blobs/uploads/`
     /// and `PUT ?digest=...`.
     /// Skips upload if `HEAD /blobs/<digest>` already returns 200.
@@ -549,42 +736,23 @@ impl OciClient {
             return Ok(digest);
         }
 
-        let init_url = self.blob_uploads_url();
-        let init_resp = self.execute_with_retry(
-            &format!("POST blob upload init {digest}"),
-            0,
-            |agent, auth| {
-                let mut req = agent.post(&init_url);
-                if let Some(a) = auth {
-                    req = req.set("Authorization", a);
-                }
-                req.call().map_err(Box::new)
-            },
-        )?;
-
-        let location = init_resp
-            .header("location")
-            .ok_or_else(|| {
-                CasError::Protocol(
-                    "blob upload init response missing `Location` header".to_string(),
-                )
-            })?
-            .to_string();
-
-        let upload_url = resolve_upload_location(&self.config.base_url, &location, &digest);
-        let _put_resp = self.execute_with_retry(
-            &format!("PUT blob {digest}"),
-            bytes.len() as u64,
-            |agent, auth| {
-                let mut req = agent
-                    .put(&upload_url)
-                    .set("Content-Type", "application/octet-stream");
-                if let Some(a) = auth {
-                    req = req.set("Authorization", a);
-                }
-                req.send_bytes(bytes).map_err(Box::new)
-            },
-        )?;
+        self.upload_blob_with_session_retry(&digest, |upload_url| {
+            let _put_resp = self.execute_with_retry(
+                &format!("PUT blob {digest}"),
+                bytes.len() as u64,
+                TokenScope::PullPush,
+                |agent, auth| {
+                    let mut req = agent
+                        .put(upload_url)
+                        .set("Content-Type", "application/octet-stream");
+                    if let Some(a) = auth {
+                        req = req.set("Authorization", a);
+                    }
+                    req.send_bytes(bytes).map_err(Box::new)
+                },
+            )?;
+            Ok(())
+        })?;
 
         Ok(digest)
     }
@@ -618,45 +786,26 @@ impl OciClient {
             return Ok((digest, size_bytes));
         }
 
-        let init_url = self.blob_uploads_url();
-        let init_resp = self.execute_with_retry(
-            &format!("POST blob upload init {digest}"),
-            0,
-            |agent, auth| {
-                let mut req = agent.post(&init_url);
-                if let Some(a) = auth {
-                    req = req.set("Authorization", a);
-                }
-                req.call().map_err(Box::new)
-            },
-        )?;
-
-        let location = init_resp
-            .header("location")
-            .ok_or_else(|| {
-                CasError::Protocol(
-                    "blob upload init response missing `Location` header".to_string(),
-                )
-            })?
-            .to_string();
-
-        let upload_url = resolve_upload_location(&self.config.base_url, &location, &digest);
         let size_hdr = size_bytes.to_string();
-        let _put_resp = self.execute_with_retry_fallible(
-            &format!("PUT blob file {digest}"),
-            size_bytes,
-            |agent, auth| {
-                let file = open_regular_nofollow(path)?;
-                let mut req = agent
-                    .put(&upload_url)
-                    .set("Content-Type", "application/octet-stream")
-                    .set("Content-Length", &size_hdr);
-                if let Some(a) = auth {
-                    req = req.set("Authorization", a);
-                }
-                Ok(req.send(file).map_err(Box::new))
-            },
-        )?;
+        self.upload_blob_with_session_retry(&digest, |upload_url| {
+            let _put_resp = self.execute_with_retry_fallible(
+                &format!("PUT blob file {digest}"),
+                size_bytes,
+                TokenScope::PullPush,
+                |agent, auth| {
+                    let file = open_regular_nofollow(path)?;
+                    let mut req = agent
+                        .put(upload_url)
+                        .set("Content-Type", "application/octet-stream")
+                        .set("Content-Length", &size_hdr);
+                    if let Some(a) = auth {
+                        req = req.set("Authorization", a);
+                    }
+                    Ok(req.send(file).map_err(Box::new))
+                },
+            )?;
+            Ok(())
+        })?;
 
         Ok((digest, size_bytes))
     }
@@ -812,6 +961,7 @@ impl OciClient {
         let resp = self.execute_with_retry(
             &format!("GET artifact layer {norm_digest}"),
             layer.size,
+            TokenScope::Pull,
             |agent, auth| {
                 let mut req = agent.get(&url);
                 if let Some(a) = auth {
@@ -985,6 +1135,7 @@ impl OciClient {
             let resp = self.execute_with_retry(
                 &format!("GET rootfs layer {norm_digest}"),
                 layer.size,
+                TokenScope::Pull,
                 |agent, auth| {
                     let mut req = agent.get(&url);
                     if let Some(a) = auth {
@@ -1082,6 +1233,29 @@ fn resolve_upload_location(base_url: &str, location: &str, digest: &str) -> Stri
     };
     let sep = if full.contains('?') { '&' } else { '?' };
     format!("{full}{sep}digest={digest}")
+}
+
+/// Determine whether an OCI Bearer `scope` string grants `push` (or `*`).
+///
+/// Returns `None` if `scope` is absent or empty so callers can fall back to the
+/// scope of the triggering request.
+fn scope_grants_push(scope: Option<&str>) -> Option<bool> {
+    let raw = scope?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let has_push = raw.split_whitespace().any(|entry| {
+        entry
+            .rsplit_once(':')
+            .map(|(_, actions)| actions)
+            .unwrap_or(entry)
+            .split(',')
+            .any(|act| {
+                let a = act.trim();
+                a.eq_ignore_ascii_case("push") || a == "*"
+            })
+    });
+    Some(has_push)
 }
 
 /// Parse `WWW-Authenticate: Bearer realm="...",service="...",scope="..."` using
@@ -1515,6 +1689,550 @@ mod tests {
         assert_eq!(
             parsed.get("scope").map(String::as_str),
             Some("repository:example/anneal/ci-cas:pull,push")
+        );
+    }
+
+    #[test]
+    fn scope_grants_push_parses_oci_scopes() {
+        assert_eq!(scope_grants_push(None), None);
+        assert_eq!(scope_grants_push(Some("   ")), None);
+        assert_eq!(
+            scope_grants_push(Some("repository:google/anneal/ci-cas:pull")),
+            Some(false)
+        );
+        assert_eq!(
+            scope_grants_push(Some("repository:google/anneal/ci-cas:pull,push")),
+            Some(true)
+        );
+        assert_eq!(
+            scope_grants_push(Some("repository:google/anneal/ci-cas:push")),
+            Some(true)
+        );
+        assert_eq!(
+            scope_grants_push(Some("repository:google/anneal/ci-cas:*")),
+            Some(true)
+        );
+        assert_eq!(
+            scope_grants_push(Some(
+                "repository:google/anneal/a:pull repository:google/anneal/b:pull,push"
+            )),
+            Some(true)
+        );
+    }
+
+    /// Strict GHCR-faithful OCI mock server enforcing scoped Bearer tokens:
+    /// - Rejects raw GitHub tokens (`ghs_...`) with `403 DENIED` (no
+    ///   `WWW-Authenticate`).
+    /// - Issues `401 WWW-Authenticate: ...scope="...:pull"` on unauthenticated
+    ///   reads (`HEAD`/`GET`) and `scope="...:pull,push"` on unauthenticated
+    ///   writes (`POST`/`PUT`).
+    /// - Rejects `pull`-only tokens on writes with `403 DENIED` and NO
+    ///   `WWW-Authenticate` header (exact GHCR behavior).
+    /// - Optionally delays `/token?...:pull` to deterministically trigger
+    ///   slow-read vs fast-write races, and supports token revocation via
+    ///   `min_valid_gen` or permanent write denial via `deny_all_push`.
+    struct ScopedAuthFakeRegistry {
+        base_url: String,
+        token_exchanges: Arc<AtomicUsize>,
+        write_403_count: Arc<AtomicUsize>,
+        min_valid_gen: Arc<AtomicUsize>,
+        deny_all_push: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl ScopedAuthFakeRegistry {
+        fn start(pull_token_delay_ms: u64) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base_url = format!("http://{addr}");
+            let blobs = Arc::new(RwLock::new(BTreeMap::<String, Vec<u8>>::new()));
+            let manifests = Arc::new(RwLock::new(BTreeMap::<String, Vec<u8>>::new()));
+            let token_exchanges = Arc::new(AtomicUsize::new(0));
+            let write_403_count = Arc::new(AtomicUsize::new(0));
+            let min_valid_gen = Arc::new(AtomicUsize::new(1));
+            let deny_all_push = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            let b = Arc::clone(&blobs);
+            let m = Arc::clone(&manifests);
+            let te = Arc::clone(&token_exchanges);
+            let w403 = Arc::clone(&write_403_count);
+            let mvg = Arc::clone(&min_valid_gen);
+            let dap = Arc::clone(&deny_all_push);
+            let realm = format!("{base_url}/token");
+
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let b = Arc::clone(&b);
+                    let m = Arc::clone(&m);
+                    let te = Arc::clone(&te);
+                    let w403 = Arc::clone(&w403);
+                    let mvg = Arc::clone(&mvg);
+                    let dap = Arc::clone(&dap);
+                    let realm = realm.clone();
+                    std::thread::spawn(move || {
+                        handle_scoped_auth_conn(
+                            stream,
+                            &realm,
+                            pull_token_delay_ms,
+                            &b,
+                            &m,
+                            &te,
+                            &w403,
+                            &mvg,
+                            &dap,
+                        );
+                    });
+                }
+            });
+
+            Self {
+                base_url,
+                token_exchanges,
+                write_403_count,
+                min_valid_gen,
+                deny_all_push,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_scoped_auth_conn(
+        mut stream: std::net::TcpStream,
+        realm: &str,
+        pull_token_delay_ms: u64,
+        blobs: &RwLock<BTreeMap<String, Vec<u8>>>,
+        manifests: &RwLock<BTreeMap<String, Vec<u8>>>,
+        token_exchanges: &AtomicUsize,
+        write_403_count: &AtomicUsize,
+        min_valid_gen: &AtomicUsize,
+        deny_all_push: &std::sync::atomic::AtomicBool,
+    ) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut req_line = String::new();
+        if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+            return;
+        }
+        let parts: Vec<&str> = req_line.split_whitespace().collect();
+        if parts.len() < 2 {
+            return;
+        }
+        let method = parts[0];
+        let target = parts[1];
+
+        let mut content_len = 0usize;
+        let mut auth_header: Option<String> = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse().unwrap_or(0);
+                } else if k.trim().eq_ignore_ascii_case("authorization") {
+                    auth_header = Some(v.trim().to_string());
+                }
+            }
+        }
+
+        let mut body = vec![0u8; content_len];
+        if content_len > 0 {
+            let _ = reader.read_exact(&mut body);
+        }
+
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+        if path == "/token" {
+            let expected_basic = format!(
+                "Basic {}",
+                BASE64_STD.encode("x-access-token:ghs_test_secret")
+            );
+            if auth_header.as_deref() != Some(expected_basic.as_str()) {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            let scope = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("scope="))
+                .unwrap_or("");
+            let is_push = scope.contains("push");
+            if !is_push && pull_token_delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(pull_token_delay_ms));
+            }
+            let tok_gen = token_exchanges.fetch_add(1, Ordering::SeqCst) + 1;
+            let tok = if is_push {
+                format!("tok-push-{tok_gen}")
+            } else {
+                format!("tok-pull-{tok_gen}")
+            };
+            let payload = format!(r#"{{"token":"{tok}"}}"#);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+
+        let is_write = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
+        let needed_scope = if is_write {
+            "repository:google/anneal/ci-cas:pull,push"
+        } else {
+            "repository:google/anneal/ci-cas:pull"
+        };
+
+        let Some(auth) = auth_header.as_deref() else {
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"{realm}\",service=\"ghcr.io\",scope=\"{needed_scope}\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        };
+
+        let Some(tok) = auth.strip_prefix("Bearer ") else {
+            let body = r#"{"errors":[{"code":"DENIED","message":"denied"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        };
+
+        let min_gen = min_valid_gen.load(Ordering::SeqCst);
+        let parsed_token = tok
+            .strip_prefix("tok-push-")
+            .and_then(|g| g.parse::<usize>().ok().map(|n| (true, n)))
+            .or_else(|| {
+                tok.strip_prefix("tok-pull-")
+                    .and_then(|g| g.parse::<usize>().ok().map(|n| (false, n)))
+            });
+
+        let authorized = match parsed_token {
+            Some((has_push, tok_gen)) if tok_gen >= min_gen => {
+                if is_write {
+                    has_push && !deny_all_push.load(Ordering::SeqCst)
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        };
+
+        if !authorized {
+            if is_write {
+                write_403_count.fetch_add(1, Ordering::SeqCst);
+            }
+            let body = r#"{"errors":[{"code":"DENIED","message":"denied"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+
+        if method == "POST" && path.ends_with("/blobs/uploads/") {
+            let loc = path.trim_end_matches('/').to_string() + "/uuid-1";
+            let resp = format!(
+                "HTTP/1.1 202 Accepted\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if method == "PUT" && path.contains("/blobs/uploads/") {
+            let digest = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("digest="))
+                .unwrap_or("")
+                .to_string();
+            blobs.write().unwrap().insert(digest.clone(), body);
+            let resp = format!(
+                "HTTP/1.1 201 Created\r\nDocker-Content-Digest: {digest}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if let Some(idx) = path.find("/blobs/") {
+            let digest = &path[idx + "/blobs/".len()..];
+            let map = blobs.read().unwrap();
+            if let Some(data) = map.get(digest) {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nDocker-Content-Digest: {digest}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                if method != "HEAD" {
+                    let _ = stream.write_all(data);
+                }
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+            return;
+        }
+        if let Some(idx) = path.find("/manifests/") {
+            let reference = &path[idx + "/manifests/".len()..];
+            if method == "PUT" {
+                let dig = sha256_digest_prefixed(&body);
+                let mut map = manifests.write().unwrap();
+                map.insert(reference.to_string(), body.clone());
+                map.insert(dig.clone(), body);
+                let resp = format!(
+                    "HTTP/1.1 201 Created\r\nDocker-Content-Digest: {dig}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                return;
+            }
+            let map = manifests.read().unwrap();
+            if let Some(data) = map.get(reference) {
+                let dig = sha256_digest_prefixed(data);
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {OCI_MANIFEST_MEDIA_TYPE}\r\nContent-Length: {}\r\nDocker-Content-Digest: {dig}\r\nConnection: close\r\n\r\n",
+                    data.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                if method != "HEAD" {
+                    let _ = stream.write_all(data);
+                }
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_batch_put_never_downgrades_push_token_to_pull() {
+        let reg = ScopedAuthFakeRegistry::start(40);
+        let cfg = RegistryConfig::with_base_url(
+            &reg.base_url,
+            "google/anneal/ci-cas",
+            Some("ghs_test_secret".to_string()),
+        );
+        let client = OciClient::new(cfg);
+
+        let items: Vec<(CasTag, Vec<u8>)> = (0..24usize)
+            .map(|i| {
+                let tag = CasTag::parse(format!("asha256-{i:064x}")).unwrap();
+                (tag, format!("{{\"claim\":{i}}}").into_bytes())
+            })
+            .collect();
+
+        let results = client.batch_put_claims(&items, 16);
+        assert_eq!(results.len(), 24);
+        for (tag, res) in &results {
+            assert!(
+                res.is_ok(),
+                "concurrent batch_put_claims failed for {tag}: {res:?}"
+            );
+        }
+        // Writes must never send a pull-only token or trigger 403 DENIED.
+        assert_eq!(reg.write_403_count.load(Ordering::SeqCst), 0);
+        // Single-flight exchange: at most 1 pull + 1 pull,push upgrade.
+        let exchanges = reg.token_exchanges.load(Ordering::SeqCst);
+        assert!(
+            exchanges <= 2,
+            "expected <= 2 single-flight token exchanges, got {exchanges}"
+        );
+    }
+
+    #[test]
+    fn write_after_read_upgrades_pull_token_without_403() {
+        let reg = ScopedAuthFakeRegistry::start(0);
+        let cfg = RegistryConfig::with_base_url(
+            &reg.base_url,
+            "google/anneal/ci-cas",
+            Some("ghs_test_secret".to_string()),
+        );
+        let client = OciClient::new(cfg);
+
+        let tag = CasTag::parse(format!("asha256-{}", "1".repeat(64))).unwrap();
+        assert!(client.head_manifest(tag.as_str()).unwrap().is_none());
+        let dig = client
+            .put_sigstore_claim(&tag, br#"{"ok":true}"#)
+            .unwrap();
+        assert!(dig.starts_with("sha256:"));
+        assert_eq!(reg.write_403_count.load(Ordering::SeqCst), 0);
+        assert_eq!(reg.token_exchanges.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stale_token_403_without_www_authenticate_invalidates_and_recovers() {
+        let reg = ScopedAuthFakeRegistry::start(0);
+        let cfg = RegistryConfig::with_base_url(
+            &reg.base_url,
+            "google/anneal/ci-cas",
+            Some("ghs_test_secret".to_string()),
+        );
+        let client = OciClient::new(cfg);
+
+        let tag1 = CasTag::parse(format!("asha256-{}", "2".repeat(64))).unwrap();
+        client
+            .put_sigstore_claim(&tag1, br#"{"first":true}"#)
+            .unwrap();
+        let gen_after_first = reg.token_exchanges.load(Ordering::SeqCst);
+
+        // Revoke all previously minted tokens so the next write receives a
+        // bare 403 DENIED without `WWW-Authenticate`.
+        reg.min_valid_gen
+            .store(gen_after_first + 1, Ordering::SeqCst);
+
+        let tag2 = CasTag::parse(format!("asha256-{}", "3".repeat(64))).unwrap();
+        let dig2 = client
+            .put_sigstore_claim(&tag2, br#"{"second":true}"#)
+            .unwrap();
+        assert!(dig2.starts_with("sha256:"));
+        assert!(reg.token_exchanges.load(Ordering::SeqCst) > gen_after_first);
+
+        // Permanent 403 denial must fail closed with HTTP 403 (not loop or
+        // mask as 401).
+        reg.deny_all_push.store(true, Ordering::SeqCst);
+        let tag3 = CasTag::parse(format!("asha256-{}", "4".repeat(64))).unwrap();
+        let err = client
+            .put_sigstore_claim(&tag3, br#"{"third":true}"#)
+            .unwrap_err();
+        assert!(
+            matches!(err, CasError::HttpStatus { status: 403, .. }),
+            "expected HTTP 403 on permanent denial, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn put_blob_restarts_session_on_blob_upload_unknown_404() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let blobs = Arc::new(RwLock::new(BTreeMap::<String, Vec<u8>>::new()));
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let fail_put_remaining = Arc::new(AtomicUsize::new(1));
+
+        let b = Arc::clone(&blobs);
+        let ic = Arc::clone(&init_count);
+        let fpr = Arc::clone(&fail_put_remaining);
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let b = Arc::clone(&b);
+                let ic = Arc::clone(&ic);
+                let fpr = Arc::clone(&fpr);
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let parts: Vec<&str> = req_line.split_whitespace().collect();
+                    if parts.len() < 2 {
+                        return;
+                    }
+                    let method = parts[0];
+                    let target = parts[1];
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    if content_len > 0 {
+                        let _ = reader.read_exact(&mut body);
+                    }
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+
+                    if method == "POST" && path.ends_with("/blobs/uploads/") {
+                        let n = ic.fetch_add(1, Ordering::SeqCst) + 1;
+                        let loc = format!("{}/uuid-{n}", path.trim_end_matches('/'));
+                        let resp = format!(
+                            "HTTP/1.1 202 Accepted\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        return;
+                    }
+                    if method == "PUT" && path.contains("/blobs/uploads/") {
+                        let rem = fpr.load(Ordering::SeqCst);
+                        if rem > 0
+                            && fpr
+                                .compare_exchange(rem, rem - 1, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                        {
+                            let err_body = r#"{"errors":[{"code":"BLOB_UPLOAD_UNKNOWN","message":"blob upload unknown to registry"}]}"#;
+                            let resp = format!(
+                                "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                err_body.len(),
+                                err_body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            return;
+                        }
+                        let digest = query
+                            .split('&')
+                            .find_map(|p| p.strip_prefix("digest="))
+                            .unwrap_or("")
+                            .to_string();
+                        b.write().unwrap().insert(digest.clone(), body);
+                        let resp = format!(
+                            "HTTP/1.1 201 Created\r\nDocker-Content-Digest: {digest}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        return;
+                    }
+                    if let Some(idx) = path.find("/blobs/") {
+                        let digest = &path[idx + "/blobs/".len()..];
+                        if b.read().unwrap().contains_key(digest) {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut cfg = RegistryConfig::with_base_url(&base_url, "google/anneal/ci-cas", None);
+        cfg.retry_policy = RetryPolicy {
+            max_attempts: 3,
+            initial_backoff_ms: 5,
+            max_backoff_ms: 20,
+        };
+        let client = OciClient::new(cfg);
+
+        // First PUT gets 404 BLOB_UPLOAD_UNKNOWN; outer session retry must
+        // issue a second POST /blobs/uploads/ and succeed.
+        let dig = client.put_blob_bytes(b"hello-upload-session-retry").unwrap();
+        assert!(dig.starts_with("sha256:"));
+        assert_eq!(init_count.load(Ordering::SeqCst), 2);
+
+        // Permanent BLOB_UPLOAD_UNKNOWN past max_attempts must fail closed
+        // with HTTP 404.
+        fail_put_remaining.store(10, Ordering::SeqCst);
+        let err = client.put_blob_bytes(b"always-dropped-upload").unwrap_err();
+        assert!(
+            matches!(err, CasError::HttpStatus { status: 404, .. }),
+            "expected HTTP 404 on persistent BLOB_UPLOAD_UNKNOWN, got {err:?}"
         );
     }
 }
