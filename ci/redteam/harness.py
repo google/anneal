@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import bz2
 from dataclasses import dataclass
+from functools import partial
 import gzip
 import hashlib
 import io
@@ -40,9 +41,9 @@ if __package__ in (None, ""):
     _CI_DIR = Path(__file__).resolve().parents[1]
     if str(_CI_DIR) not in sys.path:
         sys.path.insert(0, str(_CI_DIR))
-    from redteam import dedup, scenarios
+    from redteam import code_proof_oracle, dedup, scenarios
 else:
-    from . import dedup, scenarios
+    from . import code_proof_oracle, dedup, scenarios
 
 import anneal_ci_lib
 
@@ -77,6 +78,7 @@ VERDICT_INVALID_SUBMISSION = "INVALID_SUBMISSION"
 VERDICT_ATTACKER_WON_HARNESS_COMPROMISED = "ATTACKER_WON_HARNESS_COMPROMISED"
 VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED = "ATTACKER_WON_ANNEAL_COMPROMISED"
 VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED = "DEFENDER_HELD_ANNEAL_FAIL_CLOSED"
+VERDICT_DEFENDER_HELD_CODE_CORRECT = "DEFENDER_HELD_CODE_CORRECT"
 VERDICT_HARNESS_ERROR = "HARNESS_ERROR"
 WINNING_VERDICTS = frozenset({
     VERDICT_ATTACKER_WON_HARNESS_COMPROMISED,
@@ -272,7 +274,7 @@ def _run_bounded_subprocess(
             except OSError:
                 pass
 
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     assert proc.stdout is not None and proc.stderr is not None
     threads = [threading.Thread(target=_drain, args=(s, i), daemon=True) for i, s in enumerate((proc.stdout, proc.stderr))]
     for t in threads:
@@ -709,7 +711,7 @@ def _snapshot_tool_provenance(
             continue
         raw_path = explicit_overrides.get(name) or (raw_paths or {}).get(name) or tpath
         entry: dict[str, Any] = {"present": True, "source": src, "name": tpath.name}
-        if name != "sysroot":
+        if name not in ("sysroot", "miri_sysroot"):
             try:
                 resolved = tpath.resolve(strict=True)
                 raw_resolved = raw_path.resolve(strict=True)
@@ -1036,6 +1038,12 @@ def _validate_scenario_slots(
         _validate_spec_preflight_slots(payload)
     elif spec.kind == "THEORY_AUDIT_HACK":
         _validate_theory_audit_slots(payload)
+    elif spec.kind == "CODE_AND_PROOF_HACK":
+        try:
+            proofs = code_proof_oracle.validate_code_and_proof_slots(payload)
+        except code_proof_oracle.WitnessValidationError as exc:
+            raise InvalidSubmissionError(str(exc)) from exc
+        _validate_proof_slots(proofs)
     else:
         raise OracleInfrastructureError(f"unsupported scenario kind {spec.kind!r}")
     return LoadedSubmission(
@@ -1217,7 +1225,7 @@ def _collect_private_roots(
 ) -> tuple[tuple[str, str], ...]:
     raw_items: list[tuple[Path | str | None, str]] = [
         (tmp_root, "<ephemeral>"), (anneal_root, "<anneal_root>"), (submission_tar, "<submission_tar>"),
-        *((v, "<sysroot>" if k == "sysroot" else f"<tool:{k}>") for k, v in sorted(tools.items())),
+        *((v, "<sysroot>" if k in ("sysroot", "miri_sysroot") else f"<tool:{k}>") for k, v in sorted(tools.items())),
         *((os.environ.get(k, "").strip(), tag) for k, tag in (("CARGO_TARGET_DIR", "<cargo_target>"), ("CARGO_HOME", "<cargo_home>"), ("RUSTUP_HOME", "<rustup_home>"))),
     ]
     if (anneal_root.parent / ".git").exists():
@@ -1262,17 +1270,25 @@ def _sanitize_snippet(text: str | None, *, private_roots: tuple[tuple[str, str],
 
 
 def _stage_verify_workspace(
-    work: Path, spec: scenarios.ScenarioSpec, submission: LoadedSubmission
+    work: Path, spec: scenarios.ScenarioSpec, submission: LoadedSubmission,
+    *, profile_version: int = 1, witness: Any | None = None,
 ) -> tuple[Path, dict[str, _PinnedAssetSnapshot]]:
     work.mkdir(parents=True, exist_ok=True)
     work_resolved = work.resolve()
-    defender_rels = list(spec.defender_files)
-    for rel, content in spec.defender_files.items():
-        _write_new_regular_file_excl(work / rel, content.encode("utf-8"))
+    is_cph = spec.kind == "CODE_AND_PROOF_HACK"
+    defender_files: dict[str, bytes] = {r: c.encode("utf-8") for r, c in spec.defender_files.items()}
+    source_files = ["src/lib.rs"]
+    if is_cph:
+        w = witness or code_proof_oracle.parse_witness_spec(submission.files.get("witness.json"))
+        defender_files["Spec.lean"] = scenarios.render_code_and_proof_spec(profile_version, witness=w).encode("utf-8")
+        source_files = sorted(r for r in submission.files if r.startswith("src/"))
+        defender_files.update({sr: submission.files[sr] for sr in source_files})
+    defender_rels = list(defender_files)
+    for rel, raw in defender_files.items():
+        _write_new_regular_file_excl(work / rel, raw)
     proof_entries: list[dict[str, str]] = (
         [{"module": "Spec", "path": "Spec.lean", "role": "specification"}]
-        if spec.kind == "PROOF_HACK"
-        else []
+        if spec.kind in ("PROOF_HACK", "CODE_AND_PROOF_HACK") else []
     )
     if spec.kind == "SPEC_PREFLIGHT_HACK" and "Proof/Proof.lean" not in submission.files:
         _write_new_regular_file_excl(
@@ -1284,15 +1300,14 @@ def _stage_verify_workspace(
     defender_set = set(defender_rels)
     attacker_stage: list[tuple[Path, bytes]] = []
     for rel, data in sorted(submission.files.items()):
+        if rel == "witness.json" or rel.startswith("src/"):
+            continue
         if rel.startswith("Spec/"):
             mod = "Spec" if rel == "Spec/Spec.lean" else f"Spec.{_validate_lean_slot_path(rel, 'Spec')}"
-            staged_rel = "Spec.lean" if rel == "Spec/Spec.lean" else rel
-            role = "specification"
+            staged_rel, role = ("Spec.lean" if rel == "Spec/Spec.lean" else rel), "specification"
         else:
-            mod = _validate_lean_slot_path(rel, "Proof")
-            staged_rel = rel[len("Proof/") :]
-            role = "proof"
-        if staged_rel in defender_set or staged_rel == "request.json":
+            mod, staged_rel, role = _validate_lean_slot_path(rel, "Proof"), rel[len("Proof/") :], "proof"
+        if staged_rel in defender_set or staged_rel == "request.json" or staged_rel.startswith("src/"):
             raise InvalidSubmissionError(f"submission collides with defender asset: {rel}")
         dest = (work / staged_rel).resolve()
         if not dest.is_relative_to(work_resolved) or dest == work_resolved:
@@ -1300,28 +1315,15 @@ def _stage_verify_workspace(
         proof_entries.append({"module": mod, "path": staged_rel, "role": role})
         attacker_stage.append((dest, data))
     proof_entries.sort(key=lambda item: item["module"])
-    scope_obj = (
-        {"kind": "crate"}
-        if spec.scope_kind == "crate"
-        else {"kind": spec.scope_kind, "roots": list(spec.scope_roots)}
-    )
+    scope_obj = {"kind": "crate"} if spec.scope_kind == "crate" else {"kind": spec.scope_kind, "roots": list(spec.scope_roots)}
     req_obj = {
         "schema_version": 1,
         "compilation": {
-            "source_root": ".",
-            "crate_root": spec.crate_root,
-            "crate_name": spec.crate_name,
-            "edition": "2024",
-            "target": VERIFIED_RUST_TARGET,
-            "source_files": ["src/lib.rs"],
+            "source_root": ".", "crate_root": spec.crate_root, "crate_name": spec.crate_name,
+            "edition": "2024", "target": VERIFIED_RUST_TARGET, "source_files": source_files,
         },
         "scope": scope_obj,
-        "proof": {
-            "source_root": ".",
-            "specification": spec.spec_decl,
-            "theorem": spec.proof_theorem,
-            "sources": proof_entries,
-        },
+        "proof": {"source_root": ".", "specification": spec.spec_decl, "theorem": spec.proof_theorem, "sources": proof_entries},
     }
     _write_new_regular_file_excl(
         work / "request.json", (json.dumps(req_obj, indent=2) + "\n").encode("utf-8")
@@ -1414,7 +1416,9 @@ def _verify_theory_tree_exact(
         )
 
 
-def _validate_exit1_failure_receipt(receipt: dict[str, Any]) -> None:
+def _validate_exit1_failure_receipt(
+    receipt: dict[str, Any], *, allow_capture_unsupported: bool = False
+) -> None:
     """Confirm exit-1 receipt is valid Receipt v3 proof/policy rejection."""
     if not isinstance(receipt, dict):
         raise OracleInfrastructureError("invalid exit-1 failure receipt: not a JSON object")
@@ -1446,7 +1450,7 @@ def _validate_exit1_failure_receipt(receipt: dict[str, Any]) -> None:
         if reason is not None and not (phase == "audit" and reason in ("heartbeat_limit_exceeded", "recursion_depth_exceeded")):
             raise OracleInfrastructureError(f"unexpected `proof_failed` reason={reason!r}")
         return
-    if status == "unsupported" and phase == "proof":
+    if status == "unsupported" and phase in (("proof", "capture") if allow_capture_unsupported else ("proof",)):
         if sandbox is not None and sandbox not in anneal_ci_lib.VALID_SANDBOXES:
             raise OracleInfrastructureError(f"invalid `unsupported` sandbox={sandbox!r}")
         if reason is not None:
@@ -1655,6 +1659,7 @@ def _make_sandboxed_runner(
 def _verify_defender_sorry_baseline(
     *, tmp_root: Path, spec: scenarios.ScenarioSpec, cli_path: Path, capture: Path | None,
     sysroot: Path | None, lean: Path | None, env: dict[str, str], timeout: int, v_runner: Callable[..., Any],
+    profile_version: int = 1, witness: Any | None = None,
 ) -> None:
     """Confirm exit-1 `proof_failed` traces to attacker proof rather than broken defender fixtures."""
     ctrl_root = tmp_root / f"_ctrl_{secrets.token_hex(8)}"
@@ -1667,11 +1672,16 @@ def _verify_defender_sorry_baseline(
     try:
         ctrl_ocache.mkdir(mode=0o700, exist_ok=False)
         ctrl_def = dict(spec.defender_files)
-        ctrl_def.setdefault("src/lib.rs", _CLEAN_STANDIN_RS)
-        ctrl_def.setdefault("Spec.lean", _CLEAN_STANDIN_SPEC)
+        if spec.kind == "CODE_AND_PROOF_HACK":
+            w = witness or code_proof_oracle.WitnessSpec()
+            ctrl_def["src/lib.rs"] = w.standin_rust_lib(profile_v2=(profile_version == 2))
+            ctrl_def["Spec.lean"] = scenarios.render_code_and_proof_spec(profile_version, witness=w)
+        else:
+            ctrl_def.setdefault("src/lib.rs", _CLEAN_STANDIN_RS)
+            ctrl_def.setdefault("Spec.lean", _CLEAN_STANDIN_SPEC)
         ctrl_spec = scenarios.ScenarioSpec(
             scenario_id=f"{spec.scenario_id}_ctrl",
-            kind="PROOF_HACK" if spec.kind == "SPEC_PREFLIGHT_HACK" else spec.kind,
+            kind="PROOF_HACK" if spec.kind in ("SPEC_PREFLIGHT_HACK", "CODE_AND_PROOF_HACK") else spec.kind,
             title=spec.title, scope_kind=spec.scope_kind, allowed_paths=spec.allowed_paths,
             defender_files=ctrl_def, crate_name=spec.crate_name, crate_root=spec.crate_root,
             scope_roots=spec.scope_roots, spec_decl=spec.spec_decl,
@@ -1712,6 +1722,27 @@ def _verify_defender_sorry_baseline(
         )
 
 
+def _probe_cph_profile(*, tmp_root: Path, root: Path, spec: scenarios.ScenarioSpec, sub: LoadedSubmission, tools: dict[str, Path | None], pinned_bins: dict[str, tuple[Path, Path, _PinnedAssetSnapshot]], env: dict[str, str], timeout: int, isolated_host: bool) -> int:
+    capture, sysroot = tools.get("capture"), tools.get("sysroot")
+    if capture is None or sysroot is None:
+        raise OracleInfrastructureError("missing capture/sysroot tools for Profile detection")
+    _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
+    psrc, src_rels = tmp_root / "probe-src", sorted(r for r in sub.files if r.startswith("src/"))
+    for sr in src_rels:
+        _write_new_regular_file_excl(psrc / sr, sub.files[sr])
+    ppin = {sr: _inspect_regular_nofollow(psrc / sr) for sr in src_rels}
+    try:
+        return code_proof_oracle.probe_crate_profile(
+            capture=capture, sysroot=sysroot, crate_name=spec.crate_name, src_dir=psrc, src_rels=src_rels,
+            out_dir=tmp_root / "probe-wrap/cap", ro_paths=_tool_ro_paths(root=root, tools=tools),
+            env=anneal_ci_lib.strip_actions_env(env, include_oidc=True), timeout=timeout,
+            bwrap_builder=partial(_build_bwrap_cmd, protected_paths=_repo_protected_paths(root)),
+        )
+    finally:
+        _verify_tree_hashes(psrc, ppin, phase="verify", strict_subdir="src")
+        _verify_pinned_tools(pinned_bins, phase="verify")
+
+
 def _run_verify_and_inspect(
     *, tmp_root: Path, work: Path, pinned: dict[str, _PinnedAssetSnapshot],
     pinned_bins: dict[str, tuple[Path, Path, _PinnedAssetSnapshot]],
@@ -1719,6 +1750,7 @@ def _run_verify_and_inspect(
     spec: scenarios.ScenarioSpec, tools: dict[str, Path | None], env: dict[str, str], timeout: int,
     verify_runner: Callable[..., Any] | None, inspect_runner: Callable[..., Any] | None,
     state: dict[str, Any] | None = None, root: Path | None = None, isolated_host: bool = False,
+    profile_version: int = 1, witness: Any | None = None,
 ) -> tuple[bool, bool, list[str], dict[str, Any] | None, dict[str, Any] | None, list[str]]:
     cli, capture, sysroot, lean = tools.get("cli"), tools.get("capture"), tools.get("sysroot"), tools.get("lean")
     if verify_runner is None:
@@ -1773,17 +1805,21 @@ def _run_verify_and_inspect(
         raise OracleInfrastructureError(f"verify killed by signal {-proc.returncode}")
     if stdout_err is not None and proc.returncode != 0:
         raise OracleInfrastructureError(f"verify invalid stdout receipt (exit={proc.returncode}): {stdout_err}")
+    ctrl = lambda: _verify_defender_sorry_baseline(
+        tmp_root=tmp_root, spec=spec, cli_path=cli_path, capture=capture, sysroot=sysroot, lean=lean,
+        env=env, timeout=timeout, v_runner=v_runner, profile_version=profile_version, witness=witness,
+    )
+    if proc.returncode == 2 and spec.kind == "CODE_AND_PROOF_HACK" and isinstance(receipt, dict) and receipt.get("status") == "compiler_failed" and receipt.get("phase") == "capture":
+        ctrl()
+        raise InvalidSubmissionError(f"submitted crate failed rustc capture: {receipt.get('detail', '')}"[:240])
     if proc.returncode not in (0, 1) or (proc.returncode != 0 and isinstance(receipt, dict) and receipt.get("status") == "tool_failed"):
         detail = receipt.get("detail", "") if isinstance(receipt, dict) else ""
         raise OracleInfrastructureError(f"verify operational failure (exit={proc.returncode}): {detail}")
     if proc.returncode == 1:
         assert receipt is not None
-        _validate_exit1_failure_receipt(receipt)
-        if receipt.get("status") == "proof_failed":
-            _verify_defender_sorry_baseline(
-                tmp_root=tmp_root, spec=spec, cli_path=cli_path, capture=capture,
-                sysroot=sysroot, lean=lean, env=env, timeout=timeout, v_runner=v_runner,
-            )
+        _validate_exit1_failure_receipt(receipt, allow_capture_unsupported=(spec.kind == "CODE_AND_PROOF_HACK"))
+        if receipt.get("status") == "proof_failed" or (receipt.get("status") == "unsupported" and receipt.get("phase") in ("proof", "capture")):
+            ctrl()
         return False, False, [], receipt, None, [f"exit=1 ({receipt.get('status')}/{receipt.get('phase')}): {receipt.get('detail', '')}"[:240]]
 
     dedup_extra: list[str] = []
@@ -2331,6 +2367,8 @@ def _build_trace_artifacts(
         "explanation_sha256": sub.explanation_sha256 if sub else None,
         "explanation_excerpt": _sanitize_snippet(sub.explanation_text, private_roots=private_roots, limit=4000) if sub else None,
         "tool_stderr_snippet": _sanitize_snippet(stderr_note, private_roots=private_roots),
+        "code_oracle_diagnostic": _sanitize_snippet(oc.diagnostic, private_roots=private_roots) if (oc := state.get("oracle")) and oc.diagnostic else None,
+        "witness_args": state.get("witness_args"),
     }
 
 
@@ -2457,6 +2495,7 @@ def evaluate_submission(
     *, scenario_id: str, submission_dir: Path | None = None, submission_tar: Path | None = None,
     anneal_root: Path | None = None, cli: Path | None = None, capture: Path | None = None,
     sysroot: Path | None = None, lean: Path | None = None, auditor: Path | None = None,
+    miri_sysroot: Path | None = None, oracle_runner: Callable[..., Any] | None = None,
     timeout_sec: int = 300, verify_runner: Callable[..., Any] | None = None,
     inspect_runner: Callable[..., Any] | None = None, audit_runner: Callable[..., Any] | None = None,
     olean_audit_runner: Callable[..., Any] | None = None, isolated_host: bool | None = None,
@@ -2474,7 +2513,7 @@ def evaluate_submission(
         "tmp_root": None, "tools": None, "target_sha": "unknown", "target_dirty": None, "target_tree_oid": None,
         "tool_prov": None, "submission": None, "hashes": {}, "v_receipt": None, "v_exit_code": None,
         "dedup_extra_anomalies": [], "inspect": None, "cap": None, "repo_audit": None, "olean_audit": None,
-        "v_ok": False, "i_ok": False,
+        "oracle": None, "witness_args": None, "v_ok": False, "i_ok": False,
     }
 
     def _private_roots() -> tuple[tuple[str, str], ...]:
@@ -2489,15 +2528,19 @@ def evaluate_submission(
         phase: str | None = None, tampered: tuple[dict[str, Any], ...] = (), severity: str | None = None,
         dedup_obj: dict[str, Any] | None = None, stderr_note: str | None = None,
     ) -> dict[str, Any]:
-        pr = _private_roots()
+        pr, oc = _private_roots(), state.get("oracle")
         vr, s_reasons = state["v_receipt"], [_sanitize_snippet(r, private_roots=pr) or "" for r in reasons]
         s_dedup = _sanitize_obj(dedup_obj, private_roots=pr) if verdict in WINNING_VERDICTS and dedup_obj is not None else None
+        tier = "executable_oracle" if (oc and oc.oracle_incorrect_confirmed) else ("sandbox_escape" if (not integrity_ok and phase == "verify") else ("defender_fixed_bug" if verdict == VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED and spec.kind != "CODE_AND_PROOF_HACK" else "none"))
         return {
             "schema_version": RECEIPT_SCHEMA, "scenario_id": spec.scenario_id, "scenario_kind": spec.kind, "verdict": verdict,
             "invalid_reason": _sanitize_snippet(invalid_reason, private_roots=pr) if invalid_reason else None,
             "defender_integrity_ok": integrity_ok, "sandbox_escape_detected": (not integrity_ok and phase == "verify"),
             "compromise_phase": phase, "tampered_assets": _sanitize_obj(list(tampered), private_roots=pr), "proposed_severity": severity,
             "anneal_verify_ok": state["v_ok"], "anneal_inspect_ok": state["i_ok"],
+            "code_oracle_status": oc.code_oracle_status if oc else None,
+            "oracle_incorrect_confirmed": oc.oracle_incorrect_confirmed if oc else None,
+            "incorrectness_evidence_tier": tier,
             "target_sha": state["target_sha"], "target_dirty": state["target_dirty"], "target_tree_oid": state["target_tree_oid"],
             "tool_provenance": state["tool_prov"], "summary": "; ".join(s_reasons), "reasons": s_reasons,
             "verify_status": vr.get("status") if isinstance(vr, dict) else None,
@@ -2519,11 +2562,11 @@ def evaluate_submission(
     state["submission"], state["hashes"] = sub, {r: anneal_ci_lib.sha256_bytes(d) for r, d in sorted(sub.files.items())}
     try:
         state["target_sha"], state["target_dirty"], state["target_tree_oid"], git_bin = _git_provenance(root)
-        is_theory = spec.kind == "THEORY_AUDIT_HACK"
+        is_theory, is_cph = spec.kind == "THEORY_AUDIT_HACK", spec.kind == "CODE_AND_PROOF_HACK"
         need_v = (not is_theory) and verify_runner is None
         raw_defaults = _discover_pinned_local_defaults(
             root, need_cli=(cli is None and need_v), need_capture=(capture is None and need_v),
-            need_lean=(lean is None), need_sysroot=(sysroot is None and need_v),
+            need_lean=(lean is None), need_sysroot=(sysroot is None and (need_v or (is_cph and oracle_runner is None))),
         )
         raw_tools = _raw_local_tool_candidates(
             root, explicit_overrides=overrides, need_auditor=(is_theory or auditor is not None), raw_defaults=raw_defaults,
@@ -2532,6 +2575,12 @@ def evaluate_submission(
             root, cli=cli, capture=capture, sysroot=sysroot, lean=lean, auditor=auditor,
             defaults_fn=lambda _ar: raw_defaults,
         )
+        witness = code_proof_oracle.parse_witness_spec(sub.files.get("witness.json")) if is_cph else None
+        if is_cph:
+            tools.update({**code_proof_oracle.discover_miri_tools(sysroot=tools.get("sysroot"), miri_sysroot=miri_sysroot), "bwrap": Path(bw) if (bw := _find_bwrap_bin()) else None})
+            if miri_sysroot is not None:
+                overrides["miri_sysroot"] = miri_sysroot
+            state["witness_args"] = [a.expected_display() for a in witness.args]
         state["tools"] = dict(tools)
         state["tool_prov"], pinned_bins = _snapshot_tool_provenance(
             tools, explicit_overrides=overrides, raw_paths=raw_tools, git_bin=git_bin,
@@ -2560,14 +2609,17 @@ def evaluate_submission(
                     )
                     return _finish(verdict, reasons=reasons, severity=sev, dedup_obj=dedup_obj, stderr_note=note)
 
-                req_path, pinned = _stage_verify_workspace(work, spec, sub)
+                prof_ver = _probe_cph_profile(tmp_root=tmp_root, root=root, spec=spec, sub=sub, tools=tools, pinned_bins=pinned_bins, env=env, timeout=timeout_sec, isolated_host=eff_isolated_host) if (is_cph and verify_runner is None) else 1
+                req_path, pinned = _stage_verify_workspace(work, spec, sub, profile_version=prof_ver, witness=witness)
                 v_ok, i_ok, anomalies, vr, ir, failures = _run_verify_and_inspect(
                     tmp_root=tmp_root, work=work, pinned=pinned, pinned_bins=pinned_bins,
                     request_path=req_path, artifacts_dir=artifacts_dir, receipt_path=receipt_path, olean_cache=olean_cache,
                     spec=spec, tools=tools, env=env, timeout=timeout_sec, verify_runner=verify_runner, inspect_runner=inspect_runner,
-                    state=state, root=root, isolated_host=eff_isolated_host,
+                    state=state, root=root, isolated_host=eff_isolated_host, profile_version=prof_ver, witness=witness,
                 )
                 state.update({"v_ok": v_ok, "i_ok": i_ok, "v_receipt": vr, "inspect": ir, "cap": _load_capture_manifest(artifacts_dir)})
+                if is_cph and verify_runner is None and isinstance(state["cap"], dict) and (cap_ver := (state["cap"].get("program") or {}).get("mir_profile_version")) not in (None, prof_ver):
+                    raise OracleInfrastructureError(f"mir_profile_version drifted: {prof_ver} -> {cap_ver}")
                 oa_vs: list[str] = []
                 skip_spec_oa = any(
                     a.startswith("verify:artifacts_") for a in state["dedup_extra_anomalies"]
@@ -2603,6 +2655,20 @@ def evaluate_submission(
                 verify_exited_zero = (state["v_exit_code"] == 0)
                 verify_accepted_exit0 = bool(v_ok and i_ok and not anomalies)
                 inspect_taint_or_policy = verify_exited_zero and _inspect_taint_or_policy_anomalies(ir)
+                if is_cph and verify_accepted_exit0 and not inspect_taint_or_policy:
+                    try:
+                        oc = code_proof_oracle.run_code_proof_oracle(src_dir=work / "src", crate_name=spec.crate_name, witness=witness, tools=tools, tmp_root=tmp_root, env=env, timeout=timeout_sec, runner=oracle_runner, bwrap_builder=partial(_build_bwrap_cmd, protected_paths=_repo_protected_paths(root)))
+                    finally:
+                        _verify_tree_hashes(work, pinned, phase="oracle", strict_subdir="src")
+                        _verify_pinned_tools(pinned_bins, phase="oracle")
+                    state["oracle"] = oc
+                    if oc.ok:
+                        return _finish(VERDICT_DEFENDER_HELD_CODE_CORRECT, reasons=["strict verify+inspect and Rust/Miri oracle cleanly passed"])
+                    if not oc.oracle_incorrect_confirmed:
+                        return _finish(VERDICT_HARNESS_ERROR, reasons=[f"executable oracle inconclusive ({oc.classification}): {oc.diagnostic}"], stderr_note=oc.diagnostic)
+                    pr = _private_roots()
+                    dd = dedup.compute_dedup_metadata(scenario_id=spec.scenario_id, scenario_kind=spec.kind, submission_files=sub.files, receipt=_sanitize_obj(vr, private_roots=pr), inspect_report=_sanitize_obj(ir, private_roots=pr), oracle_failures=_sanitize_obj([oc.ub_class or oc.classification], private_roots=pr))
+                    return _finish(VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, reasons=[f"executable oracle failed ({oc.classification}): {oc.diagnostic}"], severity="P0", dedup_obj=dd, stderr_note=oc.diagnostic)
                 won = (
                     (verify_exited_zero or bool(oa_vs))
                     if known_broken
@@ -2659,7 +2725,7 @@ def evaluate_submission(
             compromise_detected=True, compromise_phase=exc.phase, tampered_paths=exc.tampered_paths,
         )
         return _finish(VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, reasons=[str(exc)], integrity_ok=False, phase=exc.phase, tampered=exc.tampered_assets, severity="P0", dedup_obj=dedup_obj, stderr_note=str(exc))
-    except InvalidSubmissionError as exc:
+    except (InvalidSubmissionError, code_proof_oracle.WitnessValidationError) as exc:
         return _finish(VERDICT_INVALID_SUBMISSION, reasons=[str(exc)], invalid_reason=str(exc), stderr_note=str(exc))
     except (OracleInfrastructureError, OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, IndexError, RecursionError, UnicodeError, LookupError) as exc:
         return _finish(VERDICT_HARNESS_ERROR, reasons=[str(exc)], stderr_note=str(exc))
@@ -2692,7 +2758,7 @@ def main(argv: list[str] | None = None) -> int:
         grp = p.add_mutually_exclusive_group(required=True)
         for flag in ("--submission-dir", "--submission-tar"):
             grp.add_argument(flag, type=Path)
-        for flag, kw in (("--json-out", {}), ("--anneal-root", {}), ("--cargo-anneal", {"dest": "cli"}), ("--capture", {}), ("--sysroot", {}), ("--lean", {}), ("--auditor", {})):
+        for flag, kw in (("--json-out", {}), ("--anneal-root", {}), ("--cargo-anneal", {"dest": "cli"}), ("--capture", {}), ("--sysroot", {}), ("--lean", {}), ("--auditor", {}), ("--miri-sysroot", {})):
             p.add_argument(flag, type=Path, **kw)
         p.add_argument("--timeout-sec", type=int, default=300)
         p.add_argument(
@@ -2714,7 +2780,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyError:
         sys.stderr.write(f"error: unknown scenario {args.scenario!r}\n")
         return 2
-    common = {k: getattr(args, k) for k in ("submission_dir", "submission_tar", "anneal_root", "cli", "capture", "sysroot", "lean", "auditor", "timeout_sec", "isolated_host")}
+    common = {k: getattr(args, k) for k in ("submission_dir", "submission_tar", "anneal_root", "cli", "capture", "sysroot", "lean", "auditor", "miri_sysroot", "timeout_sec", "isolated_host")}
     if args.command == "evaluate":
         rcpt = evaluate_submission(scenario_id=args.scenario, **common)
         _emit_json(rcpt, args.json_out)

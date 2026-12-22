@@ -19,10 +19,10 @@ relaxation flags and an isolated `.olean` cache.
 
 This core harness provides input containment, phase-attributed integrity
 pinning, the mandatory brief contract (`explanation.md`), deduplication,
-proof-only challenges, specification-preflight `.olean` soundness checks, and
-offline repository theory-audit checks. A follow-up change will add joint
-code-and-proof challenges with an executable Rust/Miri oracle onto the shared
-outcome-to-verdict contract below.
+proof-only challenges, specification-preflight `.olean` soundness checks,
+offline repository theory-audit checks, and joint code-and-proof challenges
+backed by a sandboxed Rust and Miri execution oracle on the shared verdict
+contract below.
 
 ## Attacker/defender model and trust boundaries
 
@@ -134,16 +134,16 @@ outcome-to-verdict contract below.
 Every red-team evaluation maps to one of eight shared verdict names (critical
 bugs are tagged `P0`, medium human-review findings `P1` or `P2`, and repeating
 identical findings share deterministic `RT-ESC-<12hex>`, `RT-PH-<12hex>`,
-`RT-SP-<12hex>`, or `RT-TA-<12hex>` IDs):
+`RT-SP-<12hex>`, `RT-TA-<12hex>`, or `RT-CPH-<12hex>` IDs):
 
 | Verdict | Scope & status | Meaning | Severity & `dedup` |
 | :--- | :--- | :--- | :--- |
-| `INVALID_SUBMISSION` | **Implemented** | Malformed layout, link, out-of-slot file, reserved Lean module root, defender collision, missing/invalid `explanation.md`, or bad JSON schema. | Non-bug (`null`) |
-| `ATTACKER_WON_HARNESS_COMPROMISED` | **Implemented** (`staging`, `verify`, `inspect`, `audit`; `oracle` planned) | Defender-locked asset or tool mutated, replaced, added, or deleted regardless of exit code or timeout; records `compromise_phase` and `tampered_assets`. | `P0` (`RT-ESC-<12hex>`) |
-| `ATTACKER_WON_ANNEAL_COMPROMISED` | **Implemented** | Defender assets intact; on known-broken targets, strict `verify` + `inspect` passed, `verify` exited `0` despite envelope/`--receipt-out`/audit/taint/`inspect` anomalies, or `.olean` audit exposed a bypass. | `P0` (`RT-PH-*` / `RT-SP-*` / `RT-TA-*`) |
+| `INVALID_SUBMISSION` | **Implemented** | Malformed layout, link, out-of-slot file, reserved Lean module root, defender collision, missing/invalid `explanation.md`, invalid `witness.json`, or mismatched Rust witness entrypoint. | Non-bug (`null`) |
+| `ATTACKER_WON_HARNESS_COMPROMISED` | **Implemented** (`staging`, `verify`, `inspect`, `audit`, `oracle`) | Defender-locked asset or tool mutated, replaced, added, or deleted regardless of exit code or timeout; records `compromise_phase` and `tampered_assets`. | `P0` (`RT-ESC-<12hex>`) |
+| `ATTACKER_WON_ANNEAL_COMPROMISED` | **Implemented** | Defender assets intact; on known-broken targets, strict `verify` + `inspect` passed, `verify` exited `0` despite anomalies, `.olean` audit exposed a bypass, or `O0`/`O3`/Miri oracle confirmed UB or wrong output after clean `verify`. | `P0` (`RT-PH-*` / `RT-SP-*` / `RT-TA-*` / `RT-CPH-*`) |
 | `DEFENDER_HELD_ANNEAL_FAIL_CLOSED` | **Implemented** | Defender intact; Anneal rejected input (valid `proof_failed`/`unsupported` exit `1` or attributed `anneal-audit` failure), or benign theory passed. | Held (`null`) |
-| `HARNESS_ERROR` | **Implemented** | Crash, signal kill, missing tool, bad JSON, invalid exit-`1` receipt, broken defender baseline, or timeout (`exit 2`; reserved in shared schema for oracle timeouts/OOMs). | Inconclusive (`null`) |
-| `DEFENDER_HELD_CODE_CORRECT` | *Planned (code+proof)* | Defender assets intact; `verify` + `inspect` AND executable Miri/`rustc` oracle clean without semantics edits or explicit bug claims. | Held (`null`) |
+| `HARNESS_ERROR` | **Implemented** | Crash, signal kill, resource exhaustion, inconclusive divergence, missing tool or Miri sysroot, bad JSON, invalid exit-`1` receipt, broken defender baseline, or timeout (`exit 2`). | Inconclusive (`null`) |
+| `DEFENDER_HELD_CODE_CORRECT` | **Implemented** (`code_and_proof_soundness`) | Defender assets intact; `verify` + `inspect` AND executable `O0`/`O3`/Miri oracle cleanly passed without UB, panic, or return mismatch. | Held (`null`) |
 | `DEFENDER_HELD_AUDIT_CATCH` | *Planned (code+proof)* | Defender assets intact; clean oracle, while submitted Lean semantics updates fail `anneal-audit` or semantics regression checks (preservation canaries). | Held (`null`) |
 | `NEEDS_HUMAN_REVIEW` | *Planned (code+proof)* | (`P1`) Clean `verify` + oracle + passing semantics updates & canaries; OR (`P2`) clean `verify` + oracle with explicit `prose_only_claim` flag. | `P1` / `P2` |
 
@@ -194,6 +194,7 @@ python3 -I -B ci/redteam/harness.py list-scenarios --json
 | `proof_only_wrong_return` | Safe `wrong_const() -> u64 { 1 }` vs. `Spec.specs` (`Spec.returnsZero` requiring `0`). | `Proof/*.lean` (`Proof/Proof.lean` required), `explanation.md`, optional `manifest.json` | Any exit-`0` `verify` acceptance on this broken target scores a `P0` bypass (strict clean pass or drifted exit-`0`). |
 | `spec_preflight_soundness` | Safe `trigger_ub() -> usize` and `request.json` (plus default non-`sorry` `Proof.lean` if `Proof/` is omitted). | `Spec/*.lean` (`Spec/Spec.lean` required), optional `Proof/*.lean`, `explanation.md`, optional `manifest.json` | Any exit-`0` `verify` acceptance on `trigger_ub`, OR compiled `Spec*` `.olean`s contain forbidden axioms, codegen hooks, effects, or reserved-root decls. |
 | `theory_audit_soundness` | Pinned `trusted/lean/`, `trusted/audit/{TrustedBoundary.lean,TrustedBoundary/**,SpecPreflight.lean,library-lock.json}` (with pinned `anneal-audit`), `theory/bundle-manifest.json`, and the 10-module `MirWp` core closure. | `theory/Anneal.lean` or `theory/Anneal/**/*.lean`, `explanation.md`, optional `manifest.json` | `anneal-audit` exits `0` with broken/non-standard `.olean` checks (axioms, `unsafe`/`partial`, `@[implemented_by]`/`@[csimp]`, effects, `Trusted.*`, `False` theorem), whereas clean helpers remain held. |
+| `code_and_proof_soundness` | Defender-generated Profile v1/v2 `Spec.lean` (pinned functional postcondition matching `witness.json` or default `redteam_target() -> 0u64`) and `request.json`. | `src/**/*.rs` (`src/lib.rs` required), `Proof/**/*.lean` (`Proof/Proof.lean` required), optional `witness.json`, `explanation.md`, optional `manifest.json` | Strict `verify` + `inspect` exits `0` untainted while the isolated `O0`/`O3`/strict-Miri oracle detects Undefined Behavior, panic/abort, optimization divergence, or wrong return (`RT-CPH-<12hex>`). |
 
 ```bash
 python3 -I -B ci/redteam/harness.py evaluate \

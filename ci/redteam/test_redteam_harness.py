@@ -165,6 +165,7 @@ class RedteamContainmentAndBriefTests(unittest.TestCase):
                 "proof_only_wrong_return",
                 "spec_preflight_soundness",
                 "theory_audit_soundness",
+                "code_and_proof_soundness",
             ],
         )
         buf = io.StringIO()
