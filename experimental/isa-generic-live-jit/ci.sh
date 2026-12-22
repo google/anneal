@@ -10,3 +10,17 @@
 set -eu
 cd "$(dirname "$0")"
 python3 -I -B tests/check_milestone0.py
+if command -v rustc >/dev/null 2>&1; then
+  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/isa-jit-gate-ci.XXXXXX")"
+  trap 'rm -rf "$OUT_DIR"' EXIT
+  rustc --edition 2021 --crate-type rlib --crate-name isa_generic_live_jit \
+    -C opt-level=2 -C codegen-units=1 \
+    rust/src/lib.rs -o "$OUT_DIR/libisa_generic_live_jit.rlib"
+  rustc --edition 2021 --test -C opt-level=2 -C codegen-units=1 \
+    --extern isa_generic_live_jit="$OUT_DIR/libisa_generic_live_jit.rlib" \
+    rust/tests/gate_cross_isa.rs -o "$OUT_DIR/gate_cross_isa"
+  "$OUT_DIR/gate_cross_isa"
+  echo "CI_RUST=RAN"
+else
+  echo "CI_RUST=SKIPPED (no rustc on sandbox PATH)"
+fi
