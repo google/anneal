@@ -136,3 +136,6 @@ pub(super) fn rejects_forged_keys_and_headers(
     );
     checker
 }
+
+#[path = "headers/miri_staging_and_checker_edges.rs"]
+mod miri_staging_and_checker_edges;
