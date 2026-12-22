@@ -229,3 +229,6 @@ fn non_utf8_program_names_fail_without_panicking_or_callback_evidence() {
         assert!(!stderr(&output).contains("panicked"), "{output:?}");
     }
 }
+
+#[path = "diagnostics/capture_cli_driver_and_publication_edges.rs"]
+mod capture_cli_driver_and_publication_edges;
