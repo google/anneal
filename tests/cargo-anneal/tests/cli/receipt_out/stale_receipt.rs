@@ -263,3 +263,6 @@ fn stale_receipt_refuses_bad_destinations_and_aliases_without_clobbering() {
         b"[package]\nname=\"s\"\nversion=\"0.1.0\"\n"
     );
 }
+
+#[path = "stale_receipt/output_rendering_and_badge_edges.rs"]
+mod output_rendering_and_badge_edges;
