@@ -260,3 +260,6 @@ fn numeric_bounds_and_invalid_enum_values_rejected() {
     assert_result(&panic_out, 2, "", "invalid value 'bogus'");
     assert!(panic_out.stdout.is_empty(), "{panic_out:?}");
 }
+
+#[path = "host_policy/sandbox_promotion_and_mount_edges.rs"]
+mod sandbox_promotion_and_mount_edges;
