@@ -326,8 +326,9 @@ python3 -I -B ci/check_pr_hygiene.py --base origin/main
 ./ci/check_actions.sh
 ./ci/check_flake_eval.sh
 ./ci/check_non_stable_version.sh
-python3 -B -m unittest discover -s ci -p 'test_*.py'
 ```
+
+See [CI Python suites](#ci-python-suites) for the Python checks.
 
 `ci/check_pr_hygiene.py` fails fast on mechanical defects that reviewers
 otherwise report: commit-message layout and `Agent-authored-by:` trailers,
@@ -378,3 +379,21 @@ Receipt. Besides its prose
 path; `--emit-receipt-footer` prints it. `--json` emits a report for tooling,
 and `--skip-commit-messages` skips commit-message checks, which CI does for
 PRs whose GitHub author is a bot.
+
+## CI Python suites
+
+Use the Python commands from the current `lint-and-tools` plan. The plan
+includes the exclusions that CI applies to legacy v1 tests.
+
+From the repository root, use `jq` to print the two commands.
+
+```bash
+python3 -I -B ci/checks/lint_and_tools.py --work-dir "$PWD" --jobs 2 --dry-run |
+  jq -er '.steps[] |
+    select(.label == "python-ci-checks-tests" or
+           .label == "python-ci-test-suites") |
+    ["env", "ANNEAL_JOBS=" + .env.ANNEAL_JOBS] + .cmd | @sh'
+```
+
+Run both printed commands from the same directory in the Linux environment
+described above. The archive tests use GNU tar and `zstd`.

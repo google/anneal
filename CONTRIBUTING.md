@@ -52,5 +52,5 @@ Before opening a pull request:
 - Run local checks from the repository root:
   - `./ci/check_todo.sh`
   - `./ci/check_non_stable_version.sh`
-  - `python3 -B -m unittest discover -s ci -p 'test_*.py'`
+  - Run [CI Python suites](docs/contributing/scaffolding.md#ci-python-suites).
   - `cargo test --locked`
