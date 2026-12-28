@@ -7514,7 +7514,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             "unhashed": [
                 "Lean shared libraries, identified by lean --version",
                 "Lean sysroot modules outside the admitted Init/Std closure",
-                "Rust compiler and sysroot, identified by their reported commit",
+                "Rust compiler and sysroot, with reported compiler metadata recorded in capture.json and bound by capture_sha256",
             ],
         })
     } else if runtime_libs_verified {
@@ -7529,7 +7529,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             ],
             "sha256_recorded": ["capture executable as capture_binary_sha256"],
             "unhashed": [
-                "Rust compiler and sysroot, identified by their reported commit",
+                "Rust compiler and sysroot, with reported compiler metadata recorded in capture.json and bound by capture_sha256",
             ],
         })
     } else {
@@ -7543,7 +7543,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             "sha256_recorded": ["capture executable as capture_binary_sha256"],
             "unhashed": [
                 "Lean shared libraries, identified by lean --version",
-                "Rust compiler and sysroot, identified by their reported commit",
+                "Rust compiler and sysroot, with reported compiler metadata recorded in capture.json and bound by capture_sha256",
             ],
         })
     };
@@ -7574,9 +7574,12 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // `toolchain_identity` separates toolchain files whose SHA-256 digests
     // verification compares with the bundled locks from the capture
     // executable, whose digest is only recorded, and from components that
-    // verification does not hash. At most a version that the toolchain
-    // reports about itself identifies an unhashed component, so its integrity
-    // rests on the uncompromised execution environment assumed by
+    // verification does not hash directly. For the Rust compiler and sysroot,
+    // the reported commit, version, and digests live in `capture.json`, which
+    // is itself covered by `capture_sha256`; Receipt Schema v3 points there
+    // instead of duplicating that metadata. At most a version that the
+    // toolchain reports about itself identifies an unhashed component, so its
+    // integrity rests on the uncompromised execution environment assumed by
     // THREAT_MODEL.md section 2.1.
     // `ValidEntryArgsV2` quantifies only over entry queries whose reference
     // arguments satisfy `refsValidInMemList` (live, in-bounds, aligned, and
