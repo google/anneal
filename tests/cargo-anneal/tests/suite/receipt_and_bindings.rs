@@ -134,7 +134,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         ],
         "sha256_recorded": ["capture executable as capture_binary_sha256"],
         "unhashed": [
-            "Rust compiler and sysroot, identified by their reported commit"
+            "Rust compiler and sysroot, with reported compiler metadata recorded in capture.json and bound by capture_sha256"
         ]
     });
     assert_eq!(ok.toolchain_identity, expected_identity);
